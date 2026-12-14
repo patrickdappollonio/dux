@@ -1516,7 +1516,7 @@ fn remove_created_branch(repo_path: &Path, name: &str, created_at: &str) {
         .output();
     match output {
         Ok(output) if output.status.success() => {}
-        Ok(output) => crate::logger::warn(&format!(
+        Ok(output) => crate::logger::warn(&crate::format_whole!(
             "{:#}",
             git_failure("git branch -D", repo_path, &output)
         )),
@@ -2048,6 +2048,20 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
 /// advice, else the error itself; cut like a command's output, with no closing
 /// full stop.
 pub fn unpushed_count_failure_reason(err: &anyhow::Error) -> String {
+    let said = unpushed_count_failure_text(err);
+    if let Some(failed) = err
+        .chain()
+        .find_map(|layer| layer.downcast_ref::<crate::command_output::CommandFailed>())
+        && said != failed.output()
+    {
+        failed.log_whole();
+    }
+    said
+}
+
+/// [`unpushed_count_failure_reason`] with nothing written to dux.log, for a caller
+/// that has the whole output there already.
+pub fn unpushed_count_failure_text(err: &anyhow::Error) -> String {
     use crate::command_output::{CommandFailed, for_status};
     let Some(failed) = err
         .chain()
@@ -2056,17 +2070,13 @@ pub fn unpushed_count_failure_reason(err: &anyhow::Error) -> String {
         return for_status(&err.to_string());
     };
     let output = failed.output();
-    let said = for_status(
+    for_status(
         output
             .lines()
             .map(str::trim)
             .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
             .unwrap_or(output),
-    );
-    if said != output {
-        failed.log_whole();
-    }
-    said
+    )
 }
 
 /// How many commits branch `have` has that branch `want` lacks, compared
@@ -4186,9 +4196,19 @@ pub fn delete_kept_branch(repo_path: &Path, kept: &KeptBranch) -> Result<KeptBra
     Ok(match resolve_branch_oid(repo_path, &kept.name)? {
         None => KeptBranchDeletion::AlreadyGone,
         Some(now) if now != recorded => KeptBranchDeletion::Moved,
-        Some(_) => KeptBranchDeletion::Refused {
-            reason: whole_git_reason(&stderr_said(&output.stderr)),
-        },
+        Some(_) => {
+            // The refusal is told to the person, so what git printed goes to
+            // dux.log when the reason shown is shorter.
+            crate::command_output::CommandFailed::new(
+                format!("git update-ref -d {reference} failed"),
+                repo_path,
+                &String::from_utf8_lossy(&output.stderr),
+            )
+            .log_whole_if_shown_short();
+            KeptBranchDeletion::Refused {
+                reason: whole_git_reason(&stderr_said(&output.stderr)),
+            }
+        }
     })
 }
 
@@ -4391,7 +4411,7 @@ fn finish_failed_removal(
         // The worktree is gone from disk: forget THIS registration only, because a
         // bare `git worktree prune` is repository-wide and severs a sibling.
         if let Err(err) = forget_missing_worktree_registration(repo_path, worktree_path) {
-            crate::logger::warn(&format!(
+            crate::logger::warn(&crate::format_whole!(
                 "removed worktree {} is gone from disk, but its registration could not be \
                  forgotten: {err:#}",
                 worktree_path.display()
@@ -7707,6 +7727,25 @@ pub fn failure_reason_redacted(
     failure_words(error, Layers::Chain, Wording::Cut, &|text| {
         redact_resolved_worktree_path(text, worktree, canonical)
     })
+}
+
+/// What `{error}` prints, as a status carries it when `worktree`'s path must
+/// not show: the path is redacted from the whole words, whatever wraps a
+/// command's output, and only then are they cut. The whole words are for the
+/// caller's log line.
+pub fn redacted_error_text(
+    error: &anyhow::Error,
+    worktree: &Path,
+    canonical: Option<&Path>,
+) -> String {
+    let whole = crate::command_output::with_whole_output(|| error.to_string());
+    redacted_status_words(&whole, worktree, canonical)
+}
+
+/// `whole`, a failure's words written whole, as a status carries them when
+/// `worktree`'s path must not show: the path goes first, then the cut.
+pub fn redacted_status_words(whole: &str, worktree: &Path, canonical: Option<&Path>) -> String {
+    crate::command_output::for_status(&redact_resolved_worktree_path(whole, worktree, canonical))
 }
 
 /// The status for a git action that failed: `lead` saying which, then
@@ -12728,9 +12767,8 @@ mod tests {
         assert!(quiet.is_empty(), "{quiet:#?}");
     }
 
-    /// A failed session cleanup is said as `{err:#}`: git's refusal, with a
-    /// long lock reason in it, reaches that sentence tidied and cut, and dux.log
-    /// gets all of it once.
+    /// A refused worktree removal said as `{err:#}`: git's refusal, with a long
+    /// lock reason in it, reads tidied and cut, and dux.log gets all of it once.
     #[test]
     fn a_refused_removal_s_text_is_cut_and_its_whole_output_logged_once() {
         let repo = init_test_repo();
@@ -12753,7 +12791,7 @@ mod tests {
         let (shown, lines) = crate::logger::capture_for_test(|| {
             let err = remove_worktree_keep_branch(repo.path(), &wt)
                 .expect_err("a locked worktree is not removed");
-            let shown = format!("Session cleanup failed: {err:#}");
+            let shown = format!("Worktree removal failed: {err:#}");
             let _ = format!("{err:#}");
             shown
         });
@@ -12925,6 +12963,36 @@ mod tests {
         ));
         assert!(wt.exists());
         assert!(resolve_branch_oid(repo.path(), "held").unwrap().is_some());
+    }
+
+    /// A branch git refuses to delete is told with git's reason, and what git
+    /// printed is in dux.log, which the refusal's status points to.
+    #[test]
+    fn a_kept_branch_git_refuses_to_delete_logs_what_git_printed() {
+        let repo = init_test_repo();
+        let head = head_commit(repo.path()).unwrap();
+        run_git(repo.path(), &["update-ref", "refs/heads/stuck", &head]);
+        std::fs::write(repo.path().join(".git/refs/heads/stuck.lock"), "").unwrap();
+        let stuck = KeptBranch {
+            name: "stuck".to_string(),
+            oid: Some(head),
+            provenance: None,
+        };
+
+        let (deletion, lines) =
+            crate::logger::capture_for_test(|| delete_kept_branch(repo.path(), &stuck).unwrap());
+
+        let KeptBranchDeletion::Refused { reason } = deletion else {
+            panic!("git cannot lock the ref");
+        };
+        assert!(reason.contains("cannot lock ref"), "{reason}");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains("stuck.lock"), "{}", lines[0]);
+        assert!(
+            lines[0].contains(&repo.path().display().to_string()),
+            "{}",
+            lines[0]
+        );
     }
 
     /// Once git has dropped the registration and only the folder is left, the

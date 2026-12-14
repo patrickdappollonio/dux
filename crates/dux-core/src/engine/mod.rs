@@ -281,6 +281,9 @@ pub struct ChangedFilesRefreshQueue {
     /// Folder whose plain-folder listing is currently failing, so dux.log gets
     /// one line when the failure starts and one when it ends.
     plain_list_failing: Option<PathBuf>,
+    /// The folder whose git read is failing and what that failure said, so a
+    /// failure that repeats every round reaches dux.log once.
+    git_read_failing: Option<(PathBuf, String)>,
 }
 
 impl ChangedFilesRefreshQueue {
@@ -362,6 +365,31 @@ impl ChangedFilesRefreshQueue {
         }
         self.plain_list_failing = Some(path.to_path_buf());
         true
+    }
+
+    /// Record that git failed reading `path` with `said`; answers `true` unless that
+    /// same failure was the last one recorded.
+    fn note_git_read_failed(&mut self, path: &Path, said: &str) -> bool {
+        if self
+            .git_read_failing
+            .as_ref()
+            .is_some_and(|(failing, last)| failing == path && last == said)
+        {
+            return false;
+        }
+        self.git_read_failing = Some((path.to_path_buf(), said.to_string()));
+        true
+    }
+
+    /// Record that git read `path` again.
+    fn note_git_read_recovered(&mut self, path: &Path) {
+        if self
+            .git_read_failing
+            .as_ref()
+            .is_some_and(|(failing, _)| failing == path)
+        {
+            self.git_read_failing = None;
+        }
     }
 
     /// Record that listing `path` is no longer failing; answers `true` only when a failure ends.
@@ -561,6 +589,23 @@ fn dropped_input_status(pty_id: &str, what: &str, name: &str) -> StatusUpdate {
 
 /// Take the changed-files queue lock, recovering from poisoning: the guarded state
 /// is two plain fields that no panic can leave half-written.
+/// What a failed changed-files read tells the surface.
+fn changed_files_failure(
+    queue: &Mutex<ChangedFilesRefreshQueue>,
+    path: &Path,
+    error: &anyhow::Error,
+) -> String {
+    let whole = crate::format_whole!("{error:#}");
+    if lock_changed_files_queue(queue).note_git_read_failed(path, &whole) {
+        crate::logger::error(&format!(
+            "changed-files refresh failed for {}: {whole}",
+            path.display()
+        ));
+    }
+    let canonical = std::fs::canonicalize(path).ok();
+    crate::git::redacted_error_text(error, path, canonical.as_deref())
+}
+
 fn lock_changed_files_queue(
     queue: &Mutex<ChangedFilesRefreshQueue>,
 ) -> std::sync::MutexGuard<'_, ChangedFilesRefreshQueue> {
@@ -1227,7 +1272,7 @@ pub enum WebDeleteOutcome {
     /// failed; `message` is the formatted error.
     CleanupFailed {
         /// The formatted error.
-        message: StatusText,
+        message: String,
     },
 }
 
@@ -3522,7 +3567,7 @@ fn branch_sync_read(
     let read = match crate::git::current_branch_opt(worktree) {
         Ok(read) => read,
         Err(err) => {
-            crate::logger::error(&format!(
+            crate::logger::error(&crate::format_whole!(
                 "branch sync could not read the branch of {}: {err:#}",
                 worktree.display()
             ));
@@ -3599,7 +3644,7 @@ fn branch_sync_update(
             seen
         }
         Err(err) => {
-            crate::logger::warn(&format!(
+            crate::logger::warn(&crate::format_whole!(
                 "branch sync could not read the HEAD reflog of {}: {err:#}",
                 worktree.display()
             ));
@@ -4328,18 +4373,11 @@ impl Engine {
                 }
                 // The failure's text reaches the status line and browsers, so it is
                 // redacted of both path spellings; the unredacted chain still goes to dux.log.
-                let outcome = crate::changes_lane::request_changed_files(&path).map_err(|e| {
-                    crate::logger::error(&format!(
-                        "changed-files refresh failed for {}: {e:#}",
-                        path.display()
-                    ));
-                    let canonical = std::fs::canonicalize(&path).ok();
-                    crate::git::redact_resolved_worktree_path(
-                        &e.to_string(),
-                        &path,
-                        canonical.as_deref(),
-                    )
-                });
+                let outcome = crate::changes_lane::request_changed_files(&path)
+                    .map_err(|e| changed_files_failure(&queue_for_worker, &path, &e));
+                if outcome.is_ok() {
+                    lock_changed_files_queue(&queue_for_worker).note_git_read_recovered(&path);
+                }
                 if tx
                     .send(WorkerEvent::ChangedFilesReady {
                         outcome,
@@ -7900,6 +7938,44 @@ mod tests {
     use crate::engine::test_support::{
         sample_project, sample_session, sample_standalone_session, sample_tab, test_engine,
     };
+
+    /// A read that fails the same way every round writes dux.log once, a read that
+    /// fails another way or fails again after a good one writes again; the line
+    /// carries what git said, and what the surface is told has the worktree's path
+    /// out of it before it is cut.
+    #[test]
+    fn a_changed_files_read_failing_every_round_is_logged_once_per_failure() {
+        let worktree = PathBuf::from(format!("/somewhere/{}", "p".repeat(80)));
+        let said = format!(
+            "fatal: {} {}/f.txt is wrong {}",
+            "w".repeat(crate::command_output::STATUS_OUTPUT_CHARS - 20),
+            worktree.display(),
+            "t".repeat(crate::command_output::STATUS_OUTPUT_CHARS)
+        );
+        let failure = |said: &str| -> anyhow::Error {
+            crate::command_output::CommandFailed::new("git status failed", &worktree, said).into()
+        };
+        let queue = Mutex::new(ChangedFilesRefreshQueue::default());
+
+        let (shown, lines) = crate::logger::capture_for_test(|| {
+            let shown = changed_files_failure(&queue, &worktree, &failure(&said));
+            for _ in 0..3 {
+                changed_files_failure(&queue, &worktree, &failure(&said));
+            }
+            shown
+        });
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains(&"t".repeat(crate::command_output::STATUS_OUTPUT_CHARS)));
+        assert!(!shown.contains("/somewhere"), "{shown}");
+        assert!(shown.contains("the full output is in dux.log"), "{shown}");
+
+        let ((), again) = crate::logger::capture_for_test(|| {
+            changed_files_failure(&queue, &worktree, &failure("another failure"));
+            lock_changed_files_queue(&queue).note_git_read_recovered(&worktree);
+            changed_files_failure(&queue, &worktree, &failure("another failure"));
+        });
+        assert_eq!(again.len(), 2, "{again:#?}");
+    }
 
     /// Changing the base branch of a project git cannot list: the refusal
     /// carries git's words tidied and cut.

@@ -114,6 +114,15 @@ pub fn with_whole_output<R>(build: impl FnOnce() -> R) -> R {
     build()
 }
 
+/// `format!` run inside [`with_whole_output`]: for a log line, so that a failed
+/// command it names is written whole in that line and nowhere else.
+#[macro_export]
+macro_rules! format_whole {
+    ($($arg:tt)*) => {
+        $crate::command_output::with_whole_output(|| ::std::format!($($arg)*))
+    };
+}
+
 /// `prose` closed by a full stop, unless it already ends a sentence.
 pub(crate) fn closed(prose: Prose) -> Prose {
     if prose.plain().ends_with(['.', '!', '?']) {

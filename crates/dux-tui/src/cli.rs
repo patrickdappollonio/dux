@@ -1381,7 +1381,7 @@ fn delete_branches_kept_with_leftovers(
                 Ok(git::KeptBranchDeletion::Unverifiable) => {
                     "no commit was recorded for it".to_string()
                 }
-                Err(error) => format!("git could not check it ({error:#})"),
+                Err(error) => dux_core::format_whole!("git could not check it ({error:#})"),
             };
             report.warn(format_args!(
                 "warning: kept branch {} in {}: {why}",
@@ -1748,9 +1748,10 @@ fn remove_session_worktree(
             .is_some_and(|err| err.downcast_ref::<git::RemovalWorthRetrying>().is_some())
             && let Err(err) = remove()
         {
+            let said = dux_core::format_whole!("{err:#}");
             report.warn(format_args!(
                 "warning: removed {} but could not forget its registration in {project_path}: \
-                 {err:#}",
+                 {said}",
                 worktree.display()
             ));
         }
@@ -4777,6 +4778,59 @@ mod tests {
             !String::from_utf8_lossy(&worktrees.stdout).contains(removed_registration.as_ref()),
             "no stale worktree registration for the removed path may remain in the repo",
         );
+    }
+
+    /// The command line is not a status surface: what it prints for a branch git
+    /// could not be asked about is git's whole reason, never the cut one with a
+    /// pointer to dux.log.
+    #[test]
+    fn a_reset_warning_about_a_branch_git_could_not_check_prints_git_s_whole_reason() {
+        let repo = TempDir::new().expect("repo");
+        let words = "y".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS * 2);
+        for args in [
+            vec!["init".to_string(), "-q".to_string()],
+            vec![
+                "config".into(),
+                "core.repositoryformatversion".into(),
+                "1".into(),
+            ],
+            vec![
+                "config".into(),
+                format!("extensions.{words}"),
+                "true".into(),
+            ],
+        ] {
+            let ok = dux_core::test_git::fixture_git()
+                .args(&args)
+                .current_dir(repo.path())
+                .status()
+                .expect("git")
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        let provenance = dux_core::model::BranchProvenance::CreatedByDux;
+        let record = dux_core::leftover_folders::LeftoverFolderRecord {
+            path: "/gone".to_string(),
+            project_id: "proj".to_string(),
+            branches: vec![git::KeptBranch {
+                name: "made".to_string(),
+                oid: Some("0".repeat(40)),
+                provenance: Some(provenance),
+            }],
+            provenance: Some(provenance),
+            identity: dux_core::leftover_folders::FolderIdentity {
+                dev: 0,
+                ino: 0,
+                birth_ns: None,
+            },
+        };
+        let (mut report, _out, err) = reading_report();
+
+        delete_branches_kept_with_leftovers(&[(repo.path().to_path_buf(), record)], &mut report);
+
+        let printed = err.text();
+        assert!(printed.contains(&words), "{printed}");
+        assert!(!printed.contains("dux.log"), "{printed}");
     }
 
     /// A reset nobody was asked about deletes only the branch dux can prove it

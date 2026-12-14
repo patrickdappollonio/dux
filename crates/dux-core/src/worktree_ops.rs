@@ -533,6 +533,9 @@ struct Inner {
     state: Mutex<State>,
     /// Notified whenever a hold is released or a removal finishes.
     changed: Condvar,
+    /// What each folder's last failed check said, so a check that fails the same
+    /// way every round reaches dux.log once.
+    failed_checks: Mutex<std::collections::HashMap<PathBuf, String>>,
 }
 
 /// The registry. `Clone` shares it.
@@ -680,6 +683,28 @@ impl WorktreeOps {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records that checking `folder` failed and said `said`; answers `false`
+    /// when that is what the last check of it said too.
+    pub(crate) fn note_failed_check(&self, folder: &Path, said: &str) -> bool {
+        let mut failed = self
+            .inner
+            .failed_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failed
+            .insert(path_key(folder), said.to_string())
+            .is_none_or(|last| last != said)
+    }
+
+    /// Records that checking `folder` worked.
+    pub(crate) fn note_good_check(&self, folder: &Path) {
+        self.inner
+            .failed_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&path_key(folder));
     }
 
     /// Register an operation on `path` for as long as the returned guard lives.

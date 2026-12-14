@@ -93,6 +93,22 @@ enum ChildrenError {
     Git(String),
 }
 
+/// What a failed folder listing tells the browser, with `worktree`'s path out of
+/// the whole words before they are cut.
+fn children_unavailable_message(
+    detail: &str,
+    worktree: &std::path::Path,
+    canonical: Option<&std::path::Path>,
+) -> String {
+    let redacted = dux_core::git::redacted_status_words(detail, worktree, canonical);
+    let redacted = redacted.trim();
+    if redacted.ends_with(['.', '!', '?']) {
+        format!("Could not list the folder right now. {redacted} Try again in a moment.")
+    } else {
+        format!("Could not list the folder right now. {redacted}. Try again in a moment.")
+    }
+}
+
 /// The children of `dir` on `side`, refusing anything the listing does not show as
 /// a folder: the path must be plain, and nothing may be read through a symlink.
 fn list_children(
@@ -137,7 +153,7 @@ fn list_children(
     let (staged, unstaged) = match listing {
         Some(listing) => listing,
         None => dux_core::changes_lane::request_changed_files(worktree)
-            .map_err(|e| ChildrenError::Git(format!("{e:#}")))?,
+            .map_err(|e| ChildrenError::Git(dux_core::format_whole!("{e:#}")))?,
     };
     let files = match side {
         ChangesSide::Staged => &staged,
@@ -146,7 +162,7 @@ fn list_children(
     let listed = match dux_core::model::listing_row_for(files, dir) {
         Some(row) if row.path == dir => row.is_expandable(),
         Some(_) => rows_answering(worktree, files, side, &[dir.to_string()])
-            .map_err(|e| ChildrenError::Git(format!("{e:#}")))?
+            .map_err(|e| ChildrenError::Git(dux_core::format_whole!("{e:#}")))?
             .contains(dir),
         None => false,
     };
@@ -172,7 +188,8 @@ fn list_children(
             ),
         ));
     }
-    changed_dir_children(worktree, dir, side).map_err(|e| ChildrenError::Git(format!("{e:#}")))
+    changed_dir_children(worktree, dir, side)
+        .map_err(|e| ChildrenError::Git(dux_core::format_whole!("{e:#}")))
 }
 
 /// `GET /api/v1/sessions/:id/changes/children`: one level of a folded folder. The
@@ -240,17 +257,7 @@ async fn get_children(
             .into_response(),
         Ok(Err((ChildrenError::Git(detail), canonical))) => {
             dux_core::logger::warn(&format!("[web] could not list a folder: {detail}"));
-            let redacted = dux_core::git::redact_resolved_worktree_path(
-                &detail,
-                &worktree,
-                canonical.as_deref(),
-            );
-            let redacted = redacted.trim();
-            let message = if redacted.ends_with(['.', '!', '?']) {
-                format!("Could not list the folder right now. {redacted} Try again in a moment.")
-            } else {
-                format!("Could not list the folder right now. {redacted}. Try again in a moment.")
-            };
+            let message = children_unavailable_message(&detail, &worktree, canonical.as_deref());
             Answer::new(Reason::Unavailable, message)
                 .retry_after(RETRY_AFTER_SECS)
                 .into_response()
@@ -811,5 +818,62 @@ mod tests {
                 .count();
             eprintln!("{label}: one tick of 3 expanded folders runs {processes} git processes");
         }
+    }
+
+    /// What a failed listing tells the browser has the worktree's path out of it
+    /// before it is cut, so no piece of the path shows.
+    #[test]
+    fn a_listing_failure_s_path_is_redacted_before_it_is_cut() {
+        let worktree = std::path::PathBuf::from(format!("/somewhere/{}", "p".repeat(80)));
+        let said = format!(
+            "{} {}/f.txt is wrong {}",
+            "w".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS - 20),
+            worktree.display(),
+            "t".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS)
+        );
+
+        let message = children_unavailable_message(&said, &worktree, None);
+
+        assert!(!message.contains("/somewhere"), "{message}");
+        assert!(
+            message.contains("the full output is in dux.log"),
+            "{message}"
+        );
+    }
+
+    /// The failure the route words is git's whole text, so the path is redacted
+    /// from all of it rather than from a text already cut.
+    #[test]
+    fn a_folder_git_cannot_list_fails_with_git_s_whole_words() {
+        let words = "y".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS * 2);
+        let repo = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "core.repositoryformatversion", "1"],
+        ] {
+            let ok = dux_core::test_git::fixture_git()
+                .args(&args)
+                .current_dir(repo.path())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        let ok = dux_core::test_git::fixture_git()
+            .args(["config", &format!("extensions.{words}"), "true"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+
+        let Err(ChildrenError::Git(detail)) =
+            list_children(repo.path(), "src", ChangesSide::Unstaged, None)
+        else {
+            panic!("git cannot read the repository");
+        };
+
+        assert!(detail.contains(&words), "{detail}");
+        assert!(!detail.contains("dux.log"), "{detail}");
     }
 }

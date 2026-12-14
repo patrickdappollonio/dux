@@ -66,7 +66,7 @@ fn rollback_created_worktree(
     } else if let Some(moved) = &rollback.moved_forward
         && let Err(err) = git::rewind_worktree(worktree, &moved.commit, &moved.old_tip)
     {
-        logger::warn(&format!(
+        logger::warn(&crate::format_whole!(
             "could not put \"{}\" back from inside its worktree: {err:#}",
             moved.branch
         ));
@@ -118,7 +118,7 @@ fn rollback_created_worktree(
                     &moved.old_tip,
                 )
             {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not put \"{}\" back after the failed create: {err:#}",
                     moved.branch
                 ));
@@ -505,7 +505,7 @@ fn branch_name_is_free(repo_path: &Path, candidate: &str) -> bool {
     match git::refs_exist_below(repo_path, candidate) {
         Ok(below) => !below,
         Err(err) => {
-            logger::error(&format!(
+            logger::error(&crate::format_whole!(
                 "could not check for branches below \"{candidate}\" in {}; passing the name over: {err:#}",
                 repo_path.display()
             ));
@@ -1258,7 +1258,7 @@ impl CreatePlanContext<'_> {
                     Ok(git::PulledBase::Local) => {}
                     Ok(git::PulledBase::Diverged(divergence)) => return Some(divergence),
                     Err(git::PullFailure::Fetch(err)) => {
-                        logger::error(&format!(
+                        logger::error(&crate::format_whole!(
                             "pre-create fetch failed for {}: {err:#}",
                             project.path
                         ));
@@ -1269,7 +1269,7 @@ impl CreatePlanContext<'_> {
                         ]);
                     }
                     Err(git::PullFailure::Refused(blocker, err)) => {
-                        logger::error(&format!(
+                        logger::error(&crate::format_whole!(
                             "pre-create pull refused for {}: {err:#}",
                             project.path
                         ));
@@ -1280,7 +1280,7 @@ impl CreatePlanContext<'_> {
                         ));
                     }
                     Err(git::PullFailure::FastForward(err)) => {
-                        logger::error(&format!(
+                        logger::error(&crate::format_whole!(
                             "pre-create pull failed for {}: {err:#}",
                             project.path
                         ));
@@ -1297,7 +1297,7 @@ impl CreatePlanContext<'_> {
                 project.path
             )),
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "pre-create origin check failed for {}: {err:#}",
                     project.path
                 ));
@@ -1336,7 +1336,7 @@ impl CreatePlanContext<'_> {
                     return None;
                 }
                 Err(error) => {
-                    logger::warn(&format!(
+                    logger::warn(&crate::format_whole!(
                         "could not tell whether {} has uncommitted changes: {error:#}",
                         project.path
                     ));
@@ -1822,7 +1822,10 @@ impl CreatePlanContext<'_> {
             ]
         };
         let head = git::head_commit(worktree).map_err(|err| {
-            logger::error(&format!("could not read {}: {err:#}", worktree.display()));
+            logger::error(&crate::format_whole!(
+                "could not read {}: {err:#}",
+                worktree.display()
+            ));
             changed()
         })?;
         if let Some((old_tip, commit)) = fast_forward {
@@ -1914,7 +1917,7 @@ impl CreatePlanContext<'_> {
         let worktrees = match git::list_worktrees(repo_path) {
             Ok(worktrees) => worktrees,
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not list the worktrees of {} to find an agent with the pull request's code: {err:#}",
                     repo_path.display()
                 ));
@@ -1993,9 +1996,10 @@ impl CreatePlanContext<'_> {
                 return 0;
             }
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not tell whether fresh copy \"{}\" is behind \"{}\": {err:#}",
-                    copy.new_branch, copy.busy_branch
+                    copy.new_branch,
+                    copy.busy_branch
                 ));
                 return 0;
             }
@@ -2003,9 +2007,10 @@ impl CreatePlanContext<'_> {
         match git::commits_missing_from(repo_path, &copy.busy_branch, &copy.new_branch) {
             Ok(count) => count,
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not count the commits \"{}\" has and its fresh copy \"{}\" lacks: {err:#}",
-                    copy.busy_branch, copy.new_branch
+                    copy.busy_branch,
+                    copy.new_branch
                 ));
                 0
             }
@@ -2235,7 +2240,7 @@ impl CreatePlanContext<'_> {
             }
             Err(sentence) => {
                 if let Err(err) = git::remove_worktree_keep_branch(fetch.repo_path, worktree_path) {
-                    logger::error(&format!(
+                    logger::error(&crate::format_whole!(
                         "could not remove {} after refusing to reuse \"{resolved_name}\": {err:#}",
                         worktree_path.display()
                     ));
@@ -3803,7 +3808,7 @@ pub fn copy_start_warning(repo_path: &Path, leading_branch: &str) -> Option<Pros
     let divergence = match git::recorded_divergence(repo_path, leading_branch) {
         Ok(divergence) => divergence?,
         Err(error) => {
-            logger::debug(&format!(
+            logger::debug(&crate::format_whole!(
                 "could not compare {leading_branch} with origin's in {}: {error:#}",
                 repo_path.display()
             ));
@@ -3821,7 +3826,7 @@ pub fn copy_start_warning(repo_path: &Path, leading_branch: &str) -> Option<Pros
                 .text(". Untick the box to start it from origin's latest instead."),
         ),
         Err(error) => {
-            logger::debug(&format!(
+            logger::debug(&crate::format_whole!(
                 "could not tell whether {} has uncommitted changes: {error:#}",
                 repo_path.display()
             ));
@@ -8123,6 +8128,22 @@ mod tests {
         let level = init_test_repo();
         std::fs::write(level.path().join("mine.txt"), "uncommitted\n").unwrap();
         assert_eq!(copy_start_warning(level.path(), "main"), None);
+    }
+
+    /// A failure nobody is told about is one line in dux.log that carries what git
+    /// said, written whether or not its level is switched on.
+    #[test]
+    fn a_copy_start_warning_git_cannot_read_logs_what_git_said_once() {
+        let repo = init_test_repo();
+        let _bare = diverge_from_origin(repo.path());
+        std::fs::write(repo.path().join(".git/index"), "not an index").unwrap();
+
+        let (warning, lines) =
+            crate::logger::capture_for_test(|| copy_start_warning(repo.path(), "main"));
+
+        assert_eq!(warning, None);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains("index file smaller"), "{}", lines[0]);
     }
 
     /// An attach starts at the existing branch, so a diverged leading branch is not

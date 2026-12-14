@@ -400,7 +400,7 @@ pub fn load_projects<S: std::hash::BuildHasher>(
             match git::current_branch_opt(&path) {
                 Ok(branch) => branch.unwrap_or_default(),
                 Err(error) => {
-                    crate::logger::warn(&format!(
+                    crate::logger::warn(&crate::format_whole!(
                         "could not read the checked-out branch of {}: {error:#}",
                         path.display()
                     ));

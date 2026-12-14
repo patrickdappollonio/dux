@@ -201,7 +201,7 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
         })
         .into_response(),
         Ok(Some(Err(error))) => {
-            dux_core::logger::warn(&format!(
+            dux_core::logger::warn(&dux_core::format_whole!(
                 "could not list branches for {}: {error}",
                 project.name
             ));
@@ -778,7 +778,8 @@ fn inspect_repo_blocking(repo: &Path) -> Result<InspectReply, String> {
         dux_core::git::RepoPathKind::BareRoot => "bare",
         _ => "repo",
     };
-    let branch = dux_core::git::current_branch_opt(repo).map_err(|e| format!("{e:#}"))?;
+    let branch =
+        dux_core::git::current_branch_opt(repo).map_err(|e| dux_core::format_whole!("{e:#}"))?;
     let has_commits = dux_core::git::repo_has_commits(repo);
     // Only the warning selection is the shared core decision; `kind` comes from
     // `RepoPathKind` and `has_commits` drives the initial-commit offer.

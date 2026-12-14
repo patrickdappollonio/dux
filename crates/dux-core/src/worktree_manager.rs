@@ -162,14 +162,25 @@ pub fn list_manageable_worktrees_with_busy(
                 in_use_by(&entry.path, entry.attached_session_id.as_deref(), busy)
             };
             entry.dirty = match git::worktree_is_dirty(&entry.path) {
-                Ok(true) => DirtyState::Dirty,
-                Ok(false) => DirtyState::Clean,
+                Ok(dirty) => {
+                    ops.note_good_check(&entry.path);
+                    if dirty {
+                        DirtyState::Dirty
+                    } else {
+                        DirtyState::Clean
+                    }
+                }
                 Err(err) => {
-                    crate::logger::warn(&format!(
-                        "could not check the worktree at {} for uncommitted changes: {err:#}",
-                        entry.path.display()
-                    ));
-                    DirtyState::Unchecked(git::unpushed_count_failure_reason(&err))
+                    let said = crate::format_whole!("{err:#}");
+                    if ops.note_failed_check(&entry.path, &said) {
+                        crate::logger::warn(&format!(
+                            "could not check the worktree at {} for uncommitted changes: {err:#}",
+                            entry.path.display()
+                        ));
+                        DirtyState::Unchecked(git::unpushed_count_failure_reason(&err))
+                    } else {
+                        DirtyState::Unchecked(git::unpushed_count_failure_text(&err))
+                    }
                 }
             };
             entry
@@ -1118,6 +1129,55 @@ mod tests {
                 .any(|line| line.contains(reason) && line.contains("free")),
             "the failure names the worktree in dux.log: {logged:?}"
         );
+    }
+
+    /// A worktree git keeps failing to check is listed unchecked every round but
+    /// reaches dux.log once; one that is read again and fails afresh is written again.
+    #[test]
+    fn a_worktree_git_keeps_failing_to_check_reaches_the_log_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, worktree) = real_repo(root.path());
+        let linked = fs::read_to_string(worktree.join(".git")).unwrap();
+        let gitdir = PathBuf::from(linked.trim().trim_start_matches("gitdir: "));
+        let index = gitdir.join("index");
+        let good_index = fs::read(&index).ok();
+        fs::write(&index, vec![0_u8; 200]).unwrap();
+        let ops = WorktreeOps::new();
+        let round = || {
+            crate::logger::capture_for_test(|| {
+                list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+            })
+        };
+
+        let (first, first_lines) = round();
+        let (second, second_lines) = round();
+        let (_, third_lines) = round();
+
+        for listed in [first, second] {
+            let rows = listed.expect("the worktree is still listed");
+            assert!(
+                rows.iter()
+                    .any(|row| row.dirty.unchecked_reason().is_some())
+            );
+        }
+        assert!(!first_lines.is_empty(), "the failure was never written");
+        assert!(second_lines.is_empty(), "{second_lines:#?}");
+        assert!(third_lines.is_empty(), "{third_lines:#?}");
+
+        match good_index {
+            Some(bytes) => fs::write(&index, bytes).unwrap(),
+            None => fs::remove_file(&index).unwrap(),
+        }
+        let (healed, _) = round();
+        assert!(
+            healed
+                .expect("listed")
+                .iter()
+                .all(|row| row.dirty.unchecked_reason().is_none())
+        );
+        fs::write(&index, vec![0_u8; 200]).unwrap();
+        let (_, again) = round();
+        assert!(!again.is_empty(), "a failure after a good read is new");
     }
 
     /// A `git status` that failed with more than one line is reported as the

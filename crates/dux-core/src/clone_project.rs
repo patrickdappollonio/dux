@@ -1491,14 +1491,21 @@ fn check_destination(dest: &Path) -> Result<(), StatusText> {
 /// The sentence for a clone git did not finish.
 fn clone_failure(address: &str, dest: &Path, error: &crate::git::CloneError) -> StatusText {
     match error {
-        crate::git::CloneError::Failed(said) => crate::status_text![
-            "Couldn't clone ",
-            n(address),
-            format!(
-                ": {}. Nothing was added to the workspace.",
-                said.trim_end_matches('.')
-            )
-        ],
+        crate::git::CloneError::Failed(said) => {
+            let failed = crate::command_output::CommandFailed::new(
+                crate::prose::Prose::new()
+                    .text("Couldn't clone ")
+                    .name(address),
+                dest,
+                said,
+            );
+            StatusText::keeping_output(|| {
+                failed
+                    .status(&str::to_string)
+                    .text(". Nothing was added to the workspace.")
+                    .into()
+            })
+        }
         crate::git::CloneError::Stalled(after) => crate::status_text![
             "Stopped cloning ",
             n(address),
@@ -1594,6 +1601,51 @@ mod tests {
                 "ghe.corp.example:8443".to_string(),
             ],
         }
+    }
+
+    /// A clone git refuses is told like every other failed git command: git's
+    /// advice and prefixes gone, the reason cut, and dux.log holding all of it.
+    #[test]
+    fn a_failed_clone_is_told_tidied_and_cut_with_the_whole_output_in_the_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp
+            .path()
+            .join("m".repeat(200))
+            .join("n".repeat(200))
+            .join("repo");
+        let dest = tmp.path().join("dest");
+        let address = missing.to_string_lossy().into_owned();
+        let error = crate::git::clone_repository_with_env(
+            &address,
+            &dest,
+            std::time::Duration::from_secs(60),
+            &crate::git::CloneProcesses::default(),
+            crate::git::StartedBy::User,
+            &[],
+        )
+        .expect_err("there is no repository there");
+
+        let (shown, lines) = crate::logger::capture_for_test(|| {
+            clone_failure("the remote", &dest, &error)
+                .message()
+                .to_string()
+        });
+
+        assert!(shown.starts_with("Couldn't clone the remote: "), "{shown}");
+        assert!(!shown.contains("fatal:"), "{shown}");
+        assert!(
+            shown.ends_with("(the full output is in dux.log). Nothing was added to the workspace."),
+            "{shown}"
+        );
+        assert!(
+            shown.chars().count() < crate::command_output::STATUS_OUTPUT_CHARS * 2,
+            "{shown}"
+        );
+        let logged: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains(&format!("{}' does not exist", missing.display())))
+            .collect();
+        assert_eq!(logged.len(), 1, "{lines:#?}");
     }
 
     #[test]
