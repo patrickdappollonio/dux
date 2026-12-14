@@ -1,0 +1,55 @@
+// The New agent picker's footer actions, which leave the list for another
+// place, are drawn as buttons with an icon (never as underlined links), at the
+// height a finger needs on a phone, each wholly inside the footer.
+const DOORS = ["Add a new project…", "Add standalone agent…"]
+
+async function doorsOf(page) {
+  return page.evaluate((names) => {
+    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)
+    const footer = dialog && dialog.querySelector('[data-slot="modal-footer"]')
+    if (!footer) return null
+    const f = footer.getBoundingClientRect()
+    return names.map((name) => {
+      const el = [...footer.querySelectorAll("button,a")].find((e) => window.__checkNameOf(e) === name)
+      if (!el) return { name, found: false }
+      const r = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      return {
+        name,
+        found: true,
+        tag: el.tagName.toLowerCase(),
+        underlined: /underline/.test(style.textDecorationLine),
+        icon: Boolean(el.querySelector("svg")),
+        height: r.height,
+        inside: r.top >= f.top - 0.5 && r.bottom <= f.bottom + 0.5 && r.left >= f.left - 0.5 && r.right <= f.right + 0.5,
+      }
+    })
+  }, DOORS)
+}
+
+async function check(H, dev, what, minHeight) {
+  await H.goto(dev, "")
+  await H.press(dev, { name: "^New agent…$", selector: "button" })
+  await H.waitForDialog(dev, "^New agent$")
+  const doors = await H.until(async () => {
+    const now = await doorsOf(dev.page)
+    return now && now.every((d) => d.found) ? now : null
+  }, `the picker's footer to show ${DOORS.join(" and ")} on ${what}`)
+  for (const d of doors) {
+    H.expect(d.tag === "button" && !d.underlined, `on ${what} "${d.name}" should be a button without an underline; it is a ${d.tag}${d.underlined ? ", underlined" : ""}`)
+    H.expect(d.icon, `on ${what} the button "${d.name}" should carry an icon; it has none`)
+    H.expect(d.height >= minHeight, `on ${what} the button "${d.name}" should be at least ${minHeight}px tall; it is ${Math.round(d.height)}px`)
+    H.expect(d.inside, `on ${what} the button "${d.name}" should lie inside the picker's footer; it sticks out`)
+  }
+  await dev.page.keyboard.press("Escape")
+  await H.waitForNoDialog(dev, `the picker on Escape on ${what}`)
+}
+
+module.exports = {
+  protects:
+    "The New agent picker's footer actions, Add a new project… and Add standalone agent…, are buttons with an icon rather than underlined links, at least 32px tall on a computer and 40px on a phone, and lie inside the footer.",
+  async run(ctx, H) {
+    await check(H, await H.device(ctx, "computer"), "a computer", 32)
+    await check(H, await H.device(ctx, "phone"), "a phone", 40)
+  },
+}
