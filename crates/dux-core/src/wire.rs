@@ -2293,9 +2293,11 @@ fn delete_final(o: &crate::engine::WebDeleteOutcome) -> crate::engine::Final {
         WebDeleteOutcome::Failed { message } => Final::error(message.clone()).sticky(),
         // STICKY: same half-done delete from the other side, the worktree went but the records
         // did not, so the agent can come back on restart.
-        WebDeleteOutcome::CleanupFailed { message } => {
-            Final::error(format!("Session cleanup failed: {message}")).sticky()
-        }
+        WebDeleteOutcome::CleanupFailed { message } => Final::error(crate::status_text![
+            "Session cleanup failed: ",
+            message.clone()
+        ])
+        .sticky(),
     }
 }
 
@@ -5338,13 +5340,15 @@ impl Engine {
             Err(e) => match self.pending_delete_ops_web.remove(session_id) {
                 Some(op) => wire_statuses_from_reaction(
                     &op.resolve(&crate::engine::WebDeleteOutcome::CleanupFailed {
-                        message: format!("{e:#}"),
+                        message: StatusText::keeping_output(|| StatusText::plain(format!("{e:#}"))),
                     })
                     .into_reaction(),
                 ),
                 None => vec![WireStatus::new(
                     "error",
-                    format!("Session cleanup failed: {e:#}"),
+                    StatusText::keeping_output(|| {
+                        StatusText::plain(format!("Session cleanup failed: {e:#}"))
+                    }),
                 )],
             },
         }

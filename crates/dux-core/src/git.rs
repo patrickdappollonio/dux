@@ -21,7 +21,7 @@ use crate::worker::BranchWarningKind;
 pub(crate) mod askpass_fixtures;
 mod clone;
 #[cfg(test)]
-mod failure_status_tests;
+pub(crate) mod failure_status_tests;
 mod folding;
 pub(crate) mod listing_child;
 pub use clone::{CloneError, CloneProcesses, StartedBy, clone_repository};
@@ -2063,8 +2063,8 @@ pub fn unpushed_count_failure_reason(err: &anyhow::Error) -> String {
             .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
             .unwrap_or(output),
     );
-    if said.ends_with(crate::command_output::CUT_NOTE) {
-        logger::warn(&format!("{failed}; what git printed: {output}"));
+    if said != output {
+        failed.log_whole();
     }
     said
 }
@@ -4019,7 +4019,21 @@ impl RemoveResult {
 /// happened. `--` so the name is a REF and never an option (measured on git 2.55:
 /// without it a ref named `--delete` is parsed as the flag), and a failure is
 /// disambiguated with `show-ref --verify` rather than by reading git's prose.
+/// A refusal is told to the person, so what git printed goes to dux.log when
+/// the reason shown is shorter.
 fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDeletion> {
+    let (deletion, refused) = run_branch_delete(repo_path, branch_name)?;
+    if let Some(refused) = refused {
+        refused.log_whole_if_shown_short();
+    }
+    Ok(deletion)
+}
+
+/// [`delete_branch_force`] with nothing logged, and git's refusal beside the outcome.
+fn run_branch_delete(
+    repo_path: &Path,
+    branch_name: &str,
+) -> Result<(BranchDeletion, Option<crate::command_output::CommandFailed>)> {
     let output = Command::new("git")
         .args([
             "-C",
@@ -4037,20 +4051,26 @@ fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDele
             )
         })?;
     if output.status.success() {
-        return Ok(BranchDeletion::Deleted);
+        return Ok((BranchDeletion::Deleted, None));
     }
     if !branch_still_exists(repo_path, branch_name) {
-        return Ok(BranchDeletion::AlreadyGone);
+        return Ok((BranchDeletion::AlreadyGone, None));
     }
-    let reason = stderr_said(&output.stderr);
-    Ok(BranchDeletion::Refused { reason })
+    let said = String::from_utf8_lossy(&output.stderr);
+    let refused = crate::command_output::CommandFailed::new(
+        format!("git branch -D {branch_name} failed"),
+        repo_path,
+        &said,
+    );
+    let reason = crate::command_output::tidy(&said);
+    Ok((BranchDeletion::Refused { reason }, Some(refused)))
 }
 
 /// Force-delete a branch dux minted moments ago and then failed to build the
 /// agent around: the window its worktree rollback cannot cover. The outcome is
 /// discarded, because the caller is already reporting a failure.
 pub(crate) fn delete_created_branch_best_effort(repo_path: &Path, branch_name: &str) {
-    let _ = delete_branch_force(repo_path, branch_name);
+    let _ = run_branch_delete(repo_path, branch_name);
 }
 
 /// The object id `refs/heads/<branch_name>` points at, `None` when there is no
@@ -4074,9 +4094,10 @@ pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<
         .output()
         .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "{}",
-            whole_git_reason(&stderr_said(&output.stderr))
+        return Err(git_failed(
+            format!("git could not resolve {reference}"),
+            repo_path,
+            &output.stderr,
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -4295,9 +4316,10 @@ pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Re
         return Ok(());
     }
     if worktree_path.exists() && worktree_is_registered(repo_path, worktree_path) {
-        return Err(anyhow::Error::new(RemovalWorthRetrying {
-            git_error: stderr_said(&output.stderr),
-        }));
+        return Err(anyhow::Error::new(RemovalWorthRetrying::new(
+            worktree_path,
+            &String::from_utf8_lossy(&output.stderr),
+        )));
     }
     finish_failed_removal(repo_path, worktree_path, &output)
 }
@@ -4315,13 +4337,26 @@ pub(crate) const WORKTREE_REMOVAL_RETRY_PAUSE: std::time::Duration =
 /// its folder is still there: a transient refusal a second attempt may get past.
 #[derive(Debug)]
 pub struct RemovalWorthRetrying {
-    /// git's own error text from the failed removal.
-    pub git_error: String,
+    /// The failed removal, with everything git printed.
+    failed: crate::command_output::CommandFailed,
+}
+
+impl RemovalWorthRetrying {
+    /// The removal of `worktree_path` failed, and git printed `said`.
+    pub(crate) fn new(worktree_path: &Path, said: &str) -> Self {
+        Self {
+            failed: crate::command_output::CommandFailed::new(
+                "git worktree remove failed",
+                worktree_path,
+                said,
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for RemovalWorthRetrying {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "git worktree remove failed: {}", self.git_error)
+        self.failed.fmt(f)
     }
 }
 
@@ -4364,10 +4399,14 @@ fn finish_failed_removal(
         }
         return Ok(());
     }
-    let git_error = stderr_said(&output.stderr);
     if worktree_is_registered(repo_path, worktree_path) {
-        return Err(anyhow!("git worktree remove failed: {git_error}"));
+        return Err(git_failed(
+            "git worktree remove failed",
+            worktree_path,
+            &output.stderr,
+        ));
     }
+    let git_error = stderr_said(&output.stderr);
     let (leftovers, more) = list_leftovers(worktree_path, LEFTOVERS_NAMED);
     Err(anyhow::Error::new(LeftoverWorktreeFolder {
         path: worktree_path.to_path_buf(),
@@ -7400,12 +7439,26 @@ impl IndexLockWait {
         output: &std::process::Output,
         redact: Option<&Path>,
     ) -> anyhow::Error {
-        if !stopped_by_index_lock(output) {
+        let Some(lock) = &self.lock else {
+            return error;
+        };
+        if !stopped_by_index_lock(lock, output) {
             return error;
         }
         let Some(note) = self.refusal_note() else {
             return error;
         };
+        match error
+            .chain()
+            .find_map(|layer| layer.downcast_ref::<crate::command_output::CommandFailed>())
+        {
+            Some(failed) => failed.log_whole(),
+            None => logger::warn(&format!(
+                "git stopped on {}: {error:#}; what it printed: {}",
+                lock.display(),
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            )),
+        }
         let note = match redact {
             Some(worktree) => {
                 redact_prose(&note, worktree, fs::canonicalize(worktree).ok().as_deref())
@@ -7416,15 +7469,16 @@ impl IndexLockWait {
     }
 }
 
-/// Git's lockfile refusal calls `die()` (exit 128) and names `index.lock` on
-/// stderr; other failures (hooks, a bad option) never match even when a lock
-/// happens to exist at the same time.
-fn stopped_by_index_lock(output: &std::process::Output) -> bool {
-    output.status.code() == Some(128)
-        && output
-            .stderr
-            .windows(b"index.lock".len())
-            .any(|window| window == b"index.lock")
+/// Whether git's own message names `lock`. git refuses on the lock file with
+/// exit code 128 from most commands and 1 from a merge, so the code tells
+/// nothing; a failure with another cause (a hook, a bad option) does not name
+/// the lock even when one is there at the same time.
+fn stopped_by_index_lock(lock: &Path, output: &std::process::Output) -> bool {
+    let said = String::from_utf8_lossy(&output.stderr);
+    [Some(lock.to_path_buf()), fs::canonicalize(lock).ok()]
+        .into_iter()
+        .flatten()
+        .any(|path| said.contains(path.to_string_lossy().as_ref()))
 }
 
 /// What to do about an index lock over a minute old, which may be a crash's leftover;
@@ -7584,7 +7638,11 @@ fn failure_words(
             crate::prose::Prose::from(match wording {
                 Wording::Cut => {
                     let shown = for_status(&text);
-                    if shown.ends_with(crate::command_output::CUT_NOTE) {
+                    // A command's output inside the text was cut, and logged,
+                    // when the text was formatted.
+                    if shown.ends_with(crate::command_output::CUT_NOTE)
+                        && !text.contains(crate::command_output::CUT_NOTE)
+                    {
                         logger::warn(&format!("a status cut what an error said: {text}"));
                     }
                     shown
@@ -7600,11 +7658,7 @@ fn failure_words(
             break;
         }
     }
-    if words.plain().ends_with(['.', '!', '?']) {
-        words
-    } else {
-        words.text(".")
-    }
+    crate::command_output::closed(words)
 }
 
 /// `error`'s words as a status shows them, cut, with the whole of them kept
@@ -7625,12 +7679,9 @@ fn failure_text(
         Wording::Cut,
         &same,
     )))
-    .with_uncut(with_lead(failure_words(
-        error,
-        layers,
-        Wording::Whole,
-        &same,
-    )))
+    .with_uncut(with_lead(crate::command_output::with_whole_output(|| {
+        failure_words(error, layers, Wording::Whole, &same)
+    })))
 }
 
 /// Why a git action failed, for a status, from the error's outer sentence
@@ -12646,6 +12697,79 @@ mod tests {
         );
         assert!(wt.exists());
         assert!(worktree_is_registered(repo.path(), &wt));
+    }
+
+    /// git refuses to delete a branch another worktree has checked out: the
+    /// refusal is told, so what git printed is in dux.log once, naming the
+    /// repository; the rollback's delete, whose outcome nobody is told, writes
+    /// nothing.
+    #[test]
+    fn a_refused_branch_delete_is_logged_only_when_told() {
+        let repo = init_test_repo();
+        let _wt = add_worktree(repo.path(), "held");
+
+        let (told, lines) =
+            crate::logger::capture_for_test(|| delete_branch_force(repo.path(), "held").unwrap());
+        let ((), quiet) = crate::logger::capture_for_test(|| {
+            delete_created_branch_best_effort(repo.path(), "held");
+        });
+
+        assert!(matches!(told, BranchDeletion::Refused { .. }));
+        let logged: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("error: cannot delete branch"))
+            .collect();
+        assert_eq!(logged.len(), 1, "{lines:#?}");
+        assert!(
+            logged[0].contains(&repo.path().display().to_string()),
+            "{}",
+            logged[0]
+        );
+        assert!(quiet.is_empty(), "{quiet:#?}");
+    }
+
+    /// A failed session cleanup is said as `{err:#}`: git's refusal, with a
+    /// long lock reason in it, reaches that sentence tidied and cut, and dux.log
+    /// gets all of it once.
+    #[test]
+    fn a_refused_removal_s_text_is_cut_and_its_whole_output_logged_once() {
+        let repo = init_test_repo();
+        let wt = add_worktree(repo.path(), "locked");
+        let reason = "r".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2);
+        let locked = std::process::Command::new("git")
+            .args([
+                "-C",
+                repo.path().to_string_lossy().as_ref(),
+                "worktree",
+                "lock",
+                "--reason",
+                &reason,
+            ])
+            .arg(&wt)
+            .output()
+            .unwrap();
+        assert!(locked.status.success());
+
+        let (shown, lines) = crate::logger::capture_for_test(|| {
+            let err = remove_worktree_keep_branch(repo.path(), &wt)
+                .expect_err("a locked worktree is not removed");
+            let shown = format!("Session cleanup failed: {err:#}");
+            let _ = format!("{err:#}");
+            shown
+        });
+
+        assert!(!shown.contains("fatal:"), "{shown}");
+        assert!(
+            shown.ends_with("(the full output is in dux.log)"),
+            "{shown}"
+        );
+        let logged: Vec<&String> = lines.iter().filter(|line| line.contains(&reason)).collect();
+        assert_eq!(logged.len(), 1, "{lines:#?}");
+        assert!(
+            logged[0].contains(&wt.display().to_string()),
+            "{}",
+            logged[0]
+        );
     }
 
     #[test]

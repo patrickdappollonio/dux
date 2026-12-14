@@ -4173,6 +4173,29 @@ mod tests {
             crate::engine::Final::Clear => panic!("expected a message, got a clear"),
         }
     }
+
+    /// Recreating a working copy in a repository git cannot read: the failure
+    /// carries git's words tidied and cut.
+    #[test]
+    fn a_recreate_git_refuses_is_told_tidied_and_cut() {
+        let repo = crate::git::failure_status_tests::repo_needing_extension(
+            &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
+        );
+        let worktree = repo.path().join("gone");
+        let result =
+            crate::working_copy::recreate_working_copy(repo.path(), &worktree, "feature", "main")
+                .map_err(|err| format!("{err:#}"));
+        assert!(result.is_err(), "git cannot read the repository");
+
+        let outcome = crate::engine::RecreateOutcome {
+            result,
+            live: crate::working_copy::RunningTabs::default(),
+            restart: None,
+        };
+        let shown = super::recreate_final(&outcome, "agent", &worktree, "feature");
+
+        crate::git::failure_status_tests::assert_tidy(final_words(&shown).1);
+    }
     use crate::ids::{TabId, TabIdRef};
     use crate::tab_verdict::TabRunEnding;
     use std::path::Path;

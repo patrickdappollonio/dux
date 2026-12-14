@@ -2737,6 +2737,38 @@ mod tests {
         }
     }
 
+    /// A branch git cannot read because the repository asks for a long
+    /// extension git does not know: git's words reach the status tidied and cut.
+    #[test]
+    fn a_branch_git_cannot_read_is_told_tidied_and_cut() {
+        let dir = tempdir().expect("tempdir");
+        let extension = "y".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS * 2);
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "core.repositoryformatversion", "1"],
+            vec!["config", &format!("extensions.{extension}"), "true"],
+        ] {
+            let out = dux_core::test_git::fixture_git()
+                .args(&args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}");
+        }
+
+        let error = inspection_error(inspected_project(dir.path(), None));
+
+        let text = error.message();
+        assert!(!text.contains("fatal:"), "{text}");
+        assert!(text.ends_with("(the full output is in dux.log)"), "{text}");
+        assert!(
+            error
+                .uncut()
+                .is_some_and(|whole| whole.plain().contains(&extension)),
+            "the record keeps the whole: {text}"
+        );
+    }
+
     #[test]
     fn a_branch_that_cannot_be_inspected_names_the_project_as_a_chip() {
         let dir = tempdir().expect("tempdir");

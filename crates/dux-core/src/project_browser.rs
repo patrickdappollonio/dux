@@ -518,7 +518,9 @@ pub(crate) fn run_project_branch_status_job(project: Project, worker_tx: &Sender
             };
             (branch, branch_status)
         })
-        .map_err(|err| format!("{err:#}"));
+        // Only dux.log's debug level reads this, so it keeps git's words whole
+        // and writes nothing more on every poll.
+        .map_err(|err| crate::command_output::with_whole_output(|| format!("{err:#}")));
     let _ = worker_tx.send(WorkerEvent::ProjectBranchStatusReady {
         project_id: project.id,
         result,

@@ -2092,7 +2092,7 @@ pub(crate) fn look_up_pull_request(
                 .map_err(StatusText::from)
         }
         GhCallOutcome::Completed(output) => {
-            let failed = crate::command_output::CommandFailed::new(
+            let failed = crate::command_output::CommandFailed::for_repository(
                 format!(
                     "Failed to resolve PR #{} from {}",
                     lookup.number, lookup.owner_repo
@@ -2101,8 +2101,9 @@ pub(crate) fn look_up_pull_request(
                 &String::from_utf8_lossy(&output.stderr),
             );
             let same = |text: &str| text.to_string();
-            Err(StatusText::from(failed.status(&same).text("."))
-                .with_uncut(failed.uncut(&same).text(".")))
+            let closed = crate::command_output::closed;
+            Err(StatusText::from(closed(failed.status(&same)))
+                .with_uncut(closed(failed.uncut(&same))))
         }
         GhCallOutcome::TimedOut => Err(format!(
             "gh pr view timed out after {}s resolving PR #{} from {}.",

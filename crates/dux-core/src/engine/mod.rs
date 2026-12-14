@@ -1227,7 +1227,7 @@ pub enum WebDeleteOutcome {
     /// failed; `message` is the formatted error.
     CleanupFailed {
         /// The formatted error.
-        message: String,
+        message: StatusText,
     },
 }
 
@@ -7900,6 +7900,30 @@ mod tests {
     use crate::engine::test_support::{
         sample_project, sample_session, sample_standalone_session, sample_tab, test_engine,
     };
+
+    /// Changing the base branch of a project git cannot list: the refusal
+    /// carries git's words tidied and cut.
+    #[test]
+    fn a_base_branch_listing_git_refuses_is_told_tidied_and_cut() {
+        let repo = crate::git::failure_status_tests::repo_needing_extension(
+            &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
+        );
+        let failure = crate::base_branch::switch_to_base_branch(
+            repo.path(),
+            "develop",
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+            &crate::base_branch::HolderContext::default(),
+        )
+        .expect_err("git cannot list the branches");
+
+        let shown =
+            change_base_refusal_final("app", "develop", &failure, &repo.path().to_string_lossy());
+
+        let Final::Message { text, .. } = &shown else {
+            panic!("a refusal says why");
+        };
+        crate::git::failure_status_tests::assert_tidy(text);
+    }
 
     /// Both surfaces print this confirmation word for word (the browser's copy
     /// lives in `lib/checkoutDefaultBranch.ts` and is pinned to the same text).

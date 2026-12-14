@@ -36,7 +36,7 @@ fn long_reason() -> String {
 }
 
 /// What a status built on `text` must never carry.
-fn assert_tidy(text: &str) {
+pub(crate) fn assert_tidy(text: &str) {
     assert!(!text.contains("hint:"), "an advice line reached it: {text}");
     assert!(!text.contains("fatal:"), "git's prefix reached it: {text}");
     assert!(!text.ends_with(".."), "a doubled full stop: {text}");
@@ -53,7 +53,7 @@ fn assert_tidy(text: &str) {
 
 /// A repository at a short path that asks for an extension git does not know,
 /// so every git command run there fails naming `extension` in git's own words.
-fn repo_needing_extension(extension: &str) -> tempfile::TempDir {
+pub(crate) fn repo_needing_extension(extension: &str) -> tempfile::TempDir {
     let repo = repo();
     git(
         repo.path(),
@@ -193,10 +193,12 @@ fn each_git_helper_s_status_cuts_what_git_printed_and_its_error_keeps_it() {
             !text.contains("fatal:"),
             "{helper} kept git's prefix: {text}"
         );
+        let whole = crate::command_output::with_whole_output(|| format!("{error:#}"));
         assert!(
-            format!("{error:#}").contains(&extension),
-            "{helper}'s error lost what git said: {error:#}"
+            whole.contains(&extension),
+            "{helper}'s error lost what git said: {whole}"
         );
+        assert_tidy(&format!("{error:#}"));
         let kept = status.uncut().expect("the record keeps the whole").plain();
         assert!(
             kept.contains(&extension),
@@ -396,6 +398,44 @@ fn a_lock_taken_while_git_runs_is_told_as_the_lock() {
     );
 
     assert!(error.downcast_ref::<IndexLocked>().is_some(), "{error:#}");
+}
+
+/// git stops a merge on the lock with exit code 1, not 128: a pull under a
+/// held lock is still told as the lock, and what git printed is in dux.log.
+#[test]
+fn a_pull_under_a_held_index_lock_says_so_and_logs_what_git_said() {
+    let (origin, repo) = clone_of_local_origin();
+    git(repo.path(), &["switch", "-q", "main"]);
+    git(
+        origin.path(),
+        &["commit", "-q", "--allow-empty", "-m", "ahead"],
+    );
+    let lock = repo.path().join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+
+    let (error, lines) = crate::logger::capture_for_test(|| {
+        pull_current_branch(
+            repo.path(),
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+            None,
+            StartedBy::User,
+        )
+        .expect_err("the lock is held")
+    });
+
+    assert!(error.downcast_ref::<IndexLocked>().is_some(), "{error:#}");
+    assert!(
+        failure_status("Pull from remote failed", &error)
+            .message()
+            .contains("Another git program"),
+        "{error:#}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Unable to create") && line.contains("index.lock")),
+        "git's own words are not in dux.log: {lines:#?}"
+    );
 }
 
 /// A lock that is there the whole time does not make every failure a lock:

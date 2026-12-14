@@ -2724,6 +2724,61 @@ mod tests {
         }
     }
 
+    /// The worktree manager of a project git cannot list, because it asks for a
+    /// long extension git does not know: git's words reach the status tidied and cut.
+    #[test]
+    fn a_worktree_listing_git_refuses_is_told_tidied_and_cut() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let extension = "y".repeat(dux_core::command_output::STATUS_OUTPUT_CHARS * 2);
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "core.repositoryformatversion", "1"],
+            vec!["config", &format!("extensions.{extension}"), "true"],
+        ] {
+            let out = dux_core::test_git::fixture_git()
+                .args(&args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}");
+        }
+        let mut app = test_app(default_bindings());
+        let mut project = app.engine.projects[0].clone();
+        project.path = dir.path().to_string_lossy().into_owned();
+        let error = dux_core::worktree_manager::list_manageable_worktrees(
+            &project,
+            &app.engine.paths,
+            &[],
+            app.engine.worktree_ops(),
+        )
+        .expect_err("git cannot list the worktrees");
+        app.begin_manage_worktrees_for_project(project, None);
+        let op_id = app
+            .pending_worktree_ops
+            .keys()
+            .next()
+            .cloned()
+            .expect("the listing op is registered");
+        let op = app.pending_worktree_ops.remove(&op_id).expect("registered");
+
+        app.apply_reaction(
+            op.resolve(&WorktreesFinalOutcome::Failed(error))
+                .into_reaction(),
+        );
+
+        let held = app.status.snapshot();
+        let shown = held
+            .iter()
+            .find(|status| status.message.contains("Failed to list worktrees"))
+            .expect("the failure is shown");
+        assert!(!shown.message.contains("fatal:"), "{}", shown.message);
+        assert!(
+            shown.message.ends_with("(the full output is in dux.log)"),
+            "{}",
+            shown.message
+        );
+    }
+
     #[test]
     fn a_failed_worktree_listing_names_the_project_as_a_chip() {
         let mut app = test_app(default_bindings());

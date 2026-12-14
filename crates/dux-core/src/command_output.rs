@@ -1,12 +1,21 @@
 //! What a failed git or `gh` command printed, made fit for a status sentence.
 //!
-//! An error carries the whole output; a status keeps the lines that give the
-//! reason, drops git's advice and cuts past [`STATUS_OUTPUT_CHARS`], and the
-//! status builder writes the whole output to dux.log.
+//! A [`CommandFailed`] carries the whole output. Wherever its text is shown,
+//! formatted or built into a status, it keeps the lines that give the reason,
+//! drops git's advice and cuts past [`STATUS_OUTPUT_CHARS`], and the first time
+//! it is shown so the whole output goes to dux.log. Inside
+//! [`with_whole_output`] it is written whole, for an operation record.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::prose::Prose;
+
+thread_local! {
+    /// Set while [`with_whole_output`] runs on this thread.
+    static WHOLE_OUTPUT: Cell<bool> = const { Cell::new(false) };
+}
 
 /// How many characters of a command's output a status carries before it is cut.
 pub const STATUS_OUTPUT_CHARS: usize = 300;
@@ -91,31 +100,112 @@ pub fn sentence(text: &str) -> String {
     }
 }
 
-/// A command that failed: dux's words for which one, the repository or folder
-/// it ran in, and everything it printed.
+/// What `build` returns with every [`CommandFailed`] it formats written with
+/// its whole output, tidied, and nothing logged: what an operation record keeps.
+pub fn with_whole_output<R>(build: impl FnOnce() -> R) -> R {
+    /// Puts the thread's mode back however `build` ends.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WHOLE_OUTPUT.with(|whole| whole.set(self.0));
+        }
+    }
+    let _restore = Restore(WHOLE_OUTPUT.with(|whole| whole.replace(true)));
+    build()
+}
+
+/// `prose` closed by a full stop, unless it already ends a sentence.
+pub(crate) fn closed(prose: Prose) -> Prose {
+    if prose.plain().ends_with(['.', '!', '?']) {
+        prose
+    } else {
+        prose.text(".")
+    }
+}
+
+/// Where a failed command ran, as its log line names it.
+#[derive(Debug)]
+enum Place {
+    /// A git command, in a repository or worktree folder.
+    Folder(PathBuf),
+    /// A `gh` command, about a repository on the forge, as `owner/name`.
+    Repository(String),
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Folder(path) => write!(f, "in {}", path.display()),
+            Self::Repository(name) => write!(f, "for repository {name}"),
+        }
+    }
+}
+
+/// A command that failed: dux's words for which one, the folder or repository
+/// it ran for, and everything it printed.
 ///
-/// Its text is the lead and the whole output as the command printed it; a
-/// status shows the output tidied and cut by [`Self::status`].
+/// Its text, however it is formatted, is the lead and the output as a status
+/// shows it: tidied and cut. [`Self::output`] and [`with_whole_output`] give the
+/// whole of it.
 #[derive(Debug)]
 pub struct CommandFailed {
     lead: Prose,
-    place: PathBuf,
+    place: Place,
     output: String,
+    /// Whether the whole output is in dux.log already.
+    logged: AtomicBool,
 }
 
 impl CommandFailed {
     /// `lead` says which command failed; `output` is everything it printed.
     pub fn new(lead: impl Into<Prose>, place: impl AsRef<Path>, output: &str) -> Self {
+        Self::at(lead, Place::Folder(place.as_ref().to_path_buf()), output)
+    }
+
+    /// [`Self::new`] for a `gh` command about `repository` (`owner/name`).
+    pub fn for_repository(lead: impl Into<Prose>, repository: &str, output: &str) -> Self {
+        Self::at(lead, Place::Repository(repository.to_string()), output)
+    }
+
+    fn at(lead: impl Into<Prose>, place: Place, output: &str) -> Self {
         Self {
             lead: lead.into(),
-            place: place.as_ref().to_path_buf(),
+            place,
             output: output.trim_end().to_string(),
+            logged: AtomicBool::new(false),
         }
     }
 
     /// Everything the command printed.
     pub fn output(&self) -> &str {
         &self.output
+    }
+
+    /// Writes the whole output to dux.log, unless it is there already.
+    pub(crate) fn log_whole(&self) {
+        if self.logged.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        crate::logger::warn(&format!(
+            "{} ({}); what it printed: {}",
+            self.lead.plain(),
+            self.place,
+            self.output
+        ));
+    }
+
+    /// [`Self::log_whole`] for output about to be shown in place of this error,
+    /// when what is shown is less than the command printed.
+    pub(crate) fn log_whole_if_shown_short(&self) {
+        if self.shown_short() {
+            self.log_whole();
+        }
+    }
+
+    /// Whether a status shows less of the output than the command printed.
+    fn shown_short(&self) -> bool {
+        let tidied = tidy(&self.output);
+        tidied != self.output || tidied.chars().count() > STATUS_OUTPUT_CHARS
     }
 
     /// The lead, then the output as `show` words it.
@@ -129,14 +219,14 @@ impl CommandFailed {
     }
 
     /// The lead, then the output as a status carries it, with every word passed
-    /// through `redact` before anything is cut. The whole output goes to dux.log.
+    /// through `redact` before anything is cut. When that is less than the
+    /// command printed, the whole output goes to dux.log. Inside
+    /// [`with_whole_output`], [`Self::uncut`].
     pub fn status(&self, redact: &dyn Fn(&str) -> String) -> Prose {
-        crate::logger::warn(&format!(
-            "{} (in {}); what it printed: {}",
-            self.lead.plain(),
-            self.place.display(),
-            self.output
-        ));
+        if WHOLE_OUTPUT.with(Cell::get) {
+            return self.uncut(redact);
+        }
+        self.log_whole_if_shown_short();
         redact_words(&self.worded(|raw| for_status(&redact(raw))), redact)
     }
 
@@ -165,7 +255,7 @@ pub(crate) fn redact_words(prose: &Prose, redact: &dyn Fn(&str) -> String) -> Pr
 
 impl std::fmt::Display for CommandFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.worded(str::to_string).plain())
+        f.write_str(&self.status(&str::to_string).plain())
     }
 }
 
@@ -229,7 +319,91 @@ mod tests {
             kept,
             format!("{lead}: {}", "o".repeat(STATUS_OUTPUT_CHARS * 2))
         );
-        assert_eq!(failed.to_string(), format!("{lead}: {output}"));
+        assert_eq!(
+            failed.to_string(),
+            shown,
+            "formatting the error shows the same"
+        );
+        assert_eq!(with_whole_output(|| failed.to_string()), kept);
+        assert_eq!(failed.output(), output, "the error keeps every word");
+    }
+
+    /// However often the error is shown, its whole output reaches dux.log
+    /// once, naming where the command ran.
+    #[test]
+    fn a_shown_failure_logs_its_whole_output_once() {
+        let output = format!(
+            "hint: advice\nfatal: {}",
+            "o".repeat(STATUS_OUTPUT_CHARS * 2)
+        );
+        let failed = CommandFailed::new("git add failed", Path::new("/repo"), &output);
+        let same = |text: &str| text.to_string();
+
+        let ((), shown) = crate::logger::capture_for_test(|| {
+            let _ = failed.to_string();
+            let _ = format!(
+                "{:#}",
+                anyhow::Error::msg("outer").context(failed.to_string())
+            );
+        });
+        let ((), again) = crate::logger::capture_for_test(|| {
+            let _ = failed.status(&same);
+            let _ = with_whole_output(|| failed.to_string());
+        });
+
+        let whole: Vec<&String> = shown
+            .iter()
+            .filter(|line| line.contains(&"o".repeat(STATUS_OUTPUT_CHARS * 2)))
+            .collect();
+        assert_eq!(whole.len(), 1, "{shown:#?}");
+        assert!(whole[0].contains("/repo"), "{}", whole[0]);
+        assert!(again.is_empty(), "written twice: {again:#?}");
+    }
+
+    /// Output a person sees as git printed it says nothing new in dux.log, and a
+    /// failure formatted only for a record writes nothing.
+    #[test]
+    fn a_failure_shown_whole_or_never_shown_writes_nothing() {
+        let short = CommandFailed::new("git add failed", Path::new("/repo"), "no such path");
+        let long = CommandFailed::new(
+            "git add failed",
+            Path::new("/repo"),
+            &format!("fatal: {}", "o".repeat(STATUS_OUTPUT_CHARS * 2)),
+        );
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            assert_eq!(short.to_string(), "git add failed: no such path");
+            let _ = with_whole_output(|| long.to_string());
+        });
+
+        assert!(lines.is_empty(), "{lines:#?}");
+    }
+
+    /// A gh failure names the repository it asked about as a repository.
+    #[test]
+    fn a_gh_failure_s_log_names_its_repository() {
+        let failed = CommandFailed::for_repository(
+            "Failed to resolve PR #7",
+            "acme/widget",
+            &format!("error: {}", "o".repeat(STATUS_OUTPUT_CHARS * 2)),
+        );
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            let _ = failed.to_string();
+        });
+
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains("repository acme/widget"), "{}", lines[0]);
+        assert!(!lines[0].contains("(in acme/widget)"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn a_sentence_closes_after_cut_output_without_a_stop_after_a_question() {
+        assert_eq!(
+            closed(Prose::new().text("Is it there?")).plain(),
+            "Is it there?"
+        );
+        assert_eq!(closed(Prose::new().text("It is not")).plain(), "It is not.");
     }
 
     #[test]

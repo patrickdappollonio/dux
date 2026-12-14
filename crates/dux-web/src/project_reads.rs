@@ -523,7 +523,7 @@ impl BranchOutcomeReply {
             dux_core::git::BranchDeletion::Refused { reason } => Self {
                 name,
                 outcome: "refused",
-                reason: Some(reason.clone()),
+                reason: Some(dux_core::command_output::for_status(reason)),
             },
         }
     }
@@ -873,6 +873,26 @@ mod tests {
     use axum::body::to_bytes;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
+
+    /// The browser's toast for a refused branch delete shows git's reason cut
+    /// like every other status.
+    #[test]
+    fn a_refused_branch_delete_s_reason_is_cut_for_the_toast() {
+        let limit = dux_core::command_output::STATUS_OUTPUT_CHARS;
+        let reason = format!("cannot delete branch {}", "b".repeat(limit * 2));
+
+        let reply = BranchOutcomeReply::from_core(
+            "feature".to_string(),
+            &dux_core::git::BranchDeletion::Refused { reason },
+        );
+
+        let shown = reply.reason.expect("a refusal carries its reason");
+        assert!(
+            shown.ends_with("(the full output is in dux.log)"),
+            "{shown}"
+        );
+        assert!(shown.chars().count() < limit + 100, "{shown}");
+    }
 
     use crate::test_support::router_no_auth;
 

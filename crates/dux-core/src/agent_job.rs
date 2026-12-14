@@ -1833,15 +1833,17 @@ impl CreatePlanContext<'_> {
                 logger::error(&format!(
                     "could not move \"{name}\" forward to the head of PR {pr}: {err:#}"
                 ));
-                crate::status_text![
-                    "Could not move branch ",
-                    q(name),
-                    " forward to the latest commit of PR ",
-                    n(pr.clone()),
-                    format!(
-                        ": {err:#}. Nothing was created. Try again, and if the branch keeps changing, choose another name for the agent."
-                    )
-                ]
+                crate::status_text::StatusText::keeping_output(|| {
+                    crate::status_text![
+                        "Could not move branch ",
+                        q(name),
+                        " forward to the latest commit of PR ",
+                        n(pr.clone()),
+                        format!(
+                            ": {err:#}. Nothing was created. Try again, and if the branch keeps changing, choose another name for the agent."
+                        )
+                    ]
+                })
             })?;
             return Ok(Some(MovedForward {
                 branch: name.to_string(),
@@ -1861,7 +1863,9 @@ impl CreatePlanContext<'_> {
                 git::StartedBy::User,
             )
             .map_err(|err| {
-                crate::status_text!["Failed to fetch PR ", n(pr.clone()), format!(": {err}")]
+                crate::status_text::StatusText::keeping_output(|| {
+                    crate::status_text!["Failed to fetch PR ", n(pr.clone()), format!(": {err}")]
+                })
             })?,
         };
         match git::worktree_head_contains(worktree, &commit) {
@@ -2540,11 +2544,13 @@ impl CreatePlanContext<'_> {
                     "failed to read the branch of {}: {error}",
                     worktree_path.display()
                 ));
-                self.send_unnamed_failure(crate::status_text![
-                    "Failed to inspect worktree ",
-                    q(worktree_path.display()),
-                    format!(": {error}")
-                ]);
+                self.send_unnamed_failure(crate::status_text::StatusText::keeping_output(|| {
+                    crate::status_text![
+                        "Failed to inspect worktree ",
+                        q(worktree_path.display()),
+                        format!(": {error}")
+                    ]
+                }));
                 return None;
             }
         };
@@ -4190,6 +4196,30 @@ mod tests {
 
     use super::*;
     use crate::model::{Project, ProjectBranchStatus, ProviderKind};
+
+    /// Creating an agent from a pull request whose branch git cannot compare:
+    /// the review copy warning carries git's words tidied and cut.
+    #[test]
+    fn a_pull_request_branch_git_cannot_compare_is_told_tidied_and_cut() {
+        let repo = crate::git::failure_status_tests::repo_needing_extension(
+            &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
+        );
+
+        let verdict = head_branch_verdict(
+            repo.path(),
+            "feature",
+            7,
+            Some("0123456789abcdef0123456789abcdef01234567"),
+            None,
+            None,
+            &HeadContainment::Lacks,
+        );
+
+        let HeadBranchVerdict::Copy(reason @ FreshCopyReason::Unknown(_)) = verdict else {
+            panic!("git could not compare, so a copy is asked for");
+        };
+        crate::git::failure_status_tests::assert_tidy(taken_clause(&reason).message());
+    }
 
     /// A create that fails takes its worktree back through the same removal,
     /// which refuses a worktree with another filesystem mounted inside it and

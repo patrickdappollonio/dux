@@ -136,14 +136,33 @@ impl StatusText {
         }
     }
 
+    /// The sentence `build` makes, which may format a failed command's error,
+    /// with the same sentence carrying that command's whole output kept for
+    /// the operation record. `build` runs twice.
+    pub fn keeping_output(build: impl Fn() -> Self) -> Self {
+        let shown = build();
+        let whole = crate::command_output::with_whole_output(&build);
+        let whole = match whole.uncut {
+            Some(uncut) => *uncut,
+            None => whole.as_prose(),
+        };
+        shown.with_uncut(whole)
+    }
+
     /// An engine error's sentence, with its names as chips when it carries them.
     pub fn from_error(error: &anyhow::Error) -> Self {
-        Self::from_parts(error.to_string(), crate::answer::reason_of(error).segments)
+        Self::keeping_output(|| {
+            Self::from_parts(error.to_string(), crate::answer::reason_of(error).segments)
+        })
     }
 
     /// [`Self::from_error`] for the whole chain, as `{error:#}` prints it: the
     /// outer layer keeps its names as chips and its causes follow as words.
     pub fn from_error_chain(error: &anyhow::Error) -> Self {
+        Self::keeping_output(|| Self::chain_of(error))
+    }
+
+    fn chain_of(error: &anyhow::Error) -> Self {
         let outer = error.to_string();
         let full = format!("{error:#}");
         let prose = crate::answer::reason_of(error)
