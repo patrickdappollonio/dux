@@ -1148,7 +1148,10 @@ mod tests {
         assert!(
             busy.segments().is_some_and(|segments| segments.contains(
                 &dux_core::prose::ProseSegment::Name {
-                    name: dux_core::home_path::shorten_home(&worktree),
+                    // The listing reports the folder as git resolves it, which
+                    // differs from the spelling the test built when the
+                    // temporary folder sits behind a symbolic link (macOS).
+                    name: dux_core::home_path::shorten_home(&worktree.canonicalize().unwrap()),
                     quoted: false,
                 }
             )),

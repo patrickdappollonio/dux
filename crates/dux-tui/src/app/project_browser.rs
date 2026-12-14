@@ -1141,6 +1141,10 @@ mod tests {
         run(&["init", "-q", "-b", "main"]);
         let typed = outside.path().join("subdir");
         std::fs::create_dir_all(&typed).expect("typed dir");
+        // The modal names the folder as the filesystem resolves it, which
+        // differs from the typed spelling when the temporary folder sits behind
+        // a symbolic link (macOS).
+        let resolved = typed.canonicalize().expect("resolved typed dir");
         app.prompt = PromptState::BrowseProjects {
             purpose: crate::app::BrowsePurpose::AddProject,
             current_dir: root,
@@ -1176,7 +1180,7 @@ mod tests {
                     })
                     .collect();
                 assert!(
-                    chips.contains(&typed.to_string_lossy().as_ref()),
+                    chips.contains(&resolved.to_string_lossy().as_ref()),
                     "the folder is a chip, got {chips:?}"
                 );
             }

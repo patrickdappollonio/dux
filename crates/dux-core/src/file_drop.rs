@@ -3534,7 +3534,13 @@ mod tree_drop_dir {
             "20260809-120000",
         )
         .expect("save");
-        assert_eq!(saved.path, wt.path().join("we\nird/logo.png"));
+        // The saved path is the folder as the filesystem resolves it, which
+        // differs from the spelling the test built when the temporary folder
+        // sits behind a symbolic link (macOS).
+        assert_eq!(
+            saved.path,
+            wt.path().canonicalize().unwrap().join("we\nird/logo.png")
+        );
         assert_eq!(std::fs::read(&saved.path).unwrap(), b"png");
     }
 
@@ -3604,7 +3610,13 @@ mod tree_drop_dir {
 
         assert_eq!(saved.saved_name, "logo.png");
         assert!(!saved.renamed);
-        assert_eq!(saved.path, wt.path().join("assets/logo.png"));
+        // The saved path is the folder as the filesystem resolves it, which
+        // differs from the spelling the test built when the temporary folder
+        // sits behind a symbolic link (macOS).
+        assert_eq!(
+            saved.path,
+            wt.path().canonicalize().unwrap().join("assets/logo.png")
+        );
         assert!(
             !wt.path().join("assets/.gitignore").exists(),
             "a durable drop must not hide itself from git"

@@ -491,7 +491,10 @@ fn standalone_processes_keep_in_worktree_and_subfolder_names_both_places() {
     use std::os::unix::process::CommandExt;
 
     let tmp = tempfile::tempdir().unwrap();
-    let wt = tmp.path().join("wt");
+    // A process reports the folder it runs in as the filesystem resolves it,
+    // so the worktree is spelled that way when the temporary folder sits
+    // behind a symbolic link (macOS).
+    let wt = tmp.path().canonicalize().unwrap().join("wt");
     let sub = wt.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     let spawn_sleep = |dir: &std::path::Path| {

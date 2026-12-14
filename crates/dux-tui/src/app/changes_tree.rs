@@ -3932,7 +3932,11 @@ mod tests {
     #[test]
     fn folder_op_pending_and_hold_refusals_use_prose_chips_and_set_engine_error() {
         let (mut app, worktree) = repo_app();
-        let short_wt = dux_core::home_path::shorten_home(&worktree);
+        // A claim names the folder as the filesystem resolves it, which differs
+        // from the spelling the test built when the temporary folder sits behind
+        // a symbolic link (macOS).
+        let short_wt =
+            dux_core::home_path::shorten_home(&worktree.canonicalize().expect("worktree"));
         let session_id = app.selected_session().expect("selected").id.clone();
 
         // 1. Already-pending folder op shows the folder name as a chip, never quoted.
@@ -3972,7 +3976,8 @@ mod tests {
         .expect("create plain folder");
         let plain_root = created.path.clone();
         std::fs::write(plain_root.join("notes.txt"), "hello\n").expect("write notes");
-        let short_plain = dux_core::home_path::shorten_home(&plain_root);
+        let short_plain =
+            dux_core::home_path::shorten_home(&plain_root.canonicalize().expect("plain folder"));
         let mut plain_session = app.engine.sessions[0].clone();
         plain_session.id = "s-plain".to_string();
         plain_session.slot_tab_id = "s-plain-slot".to_string();

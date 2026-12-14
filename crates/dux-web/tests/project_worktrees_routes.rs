@@ -885,6 +885,10 @@ async fn a_question_asked_after_a_settle_stands_until_a_later_one_settles_it() {
     let asked = target["asked"].clone();
     let folder = target["folder"].as_str().expect("the folder").to_string();
     let turn = asked["turn"].as_u64().expect("a turn");
+    // The admission settles the folder as the delete request spelled it; the
+    // question names it as the filesystem resolves it, which differs when the
+    // temporary folder sits behind a symbolic link (macOS).
+    let requested = f.free.to_string_lossy().into_owned();
 
     let admitted = frames(
         &mut page,
@@ -892,7 +896,7 @@ async fn a_question_asked_after_a_settle_stands_until_a_later_one_settles_it() {
             v["event"] == "status_cleared"
                 && v["key"]
                     .as_str()
-                    .is_some_and(|key| settle_of(key, &folder).is_some())
+                    .is_some_and(|key| settle_of(key, &requested).is_some())
         }],
     )
     .await;
@@ -900,7 +904,7 @@ async fn a_question_asked_after_a_settle_stands_until_a_later_one_settles_it() {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let (run, settled_at) = settle_of(&key, &folder).expect("a settle of the folder");
+    let (run, settled_at) = settle_of(&key, &requested).expect("a settle of the folder");
     assert_eq!(run, asked["run"].as_str().unwrap_or_default());
     assert!(
         settled_at < turn,
