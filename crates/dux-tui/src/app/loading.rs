@@ -149,9 +149,11 @@ mod tests {
     #[test]
     fn exit_interactive_while_scrolled_back_snaps_to_the_live_edge() {
         let mut app = test_app(default_bindings());
+        // The terminal's echo is the only output, so once its last line shows
+        // nothing more arrives to move a scrolled-back view.
         let client = crate::pty::PtyClient::spawn(
             "sh",
-            &["-c".to_string(), "cat".to_string()],
+            &["-c".to_string(), "cat >/dev/null".to_string()],
             std::path::Path::new("."),
             10,
             40,
