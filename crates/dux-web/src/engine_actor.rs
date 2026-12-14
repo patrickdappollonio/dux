@@ -6462,6 +6462,16 @@ mod tests {
         assert_eq!(answer, Err(ProjectSaveFailure::NotSent));
     }
 
+    /// A named pipe at `path`, made by `mkfifo(1)` because rustix has no
+    /// `mkfifoat` on macOS.
+    fn make_pipe(path: &std::path::Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(made.success(), "mkfifo {} failed", path.display());
+    }
+
     fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
@@ -12420,12 +12430,7 @@ mod tests {
         // A pipe in the config file's place: opening it for reading waits for
         // a writer that is not there yet.
         std::fs::remove_file(&paths.config_path).unwrap();
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &paths.config_path,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .expect("a pipe in the config file's place");
+        make_pipe(&paths.config_path);
 
         let opening = {
             let handle = handle.clone();
@@ -12461,12 +12466,7 @@ mod tests {
         // A pipe in the config file's place: each open for reading waits for
         // a writer's open.
         std::fs::remove_file(&paths.config_path).unwrap();
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &paths.config_path,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .expect("a pipe in the config file's place");
+        make_pipe(&paths.config_path);
 
         let first = {
             let handle = handle.clone();
