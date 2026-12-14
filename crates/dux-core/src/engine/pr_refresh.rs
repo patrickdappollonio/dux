@@ -89,7 +89,10 @@ fn pr_refresh_final(outcome: &PrRefreshOutcome) -> Final {
             " was removed while dux asked GitHub."
         ]),
         PrRefreshEnd::Failed(PrRefreshFailure::RateLimited { host }) => {
-            cannot(crate::status_text![
+            Final::warning(crate::status_text![
+                "Could not ",
+                REFRESHING,
+                q(agent),
                 ": GitHub is rate-limiting requests to ",
                 n(host),
                 ". Wait for the limit to reset, then try again."

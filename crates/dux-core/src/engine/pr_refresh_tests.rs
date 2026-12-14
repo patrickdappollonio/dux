@@ -368,7 +368,7 @@ fn a_refresh_of_a_pull_request_on_a_host_gh_does_not_serve_says_it_asked_nothing
 }
 
 #[test]
-fn a_refresh_that_github_rate_limits_says_to_wait_for_the_limit() {
+fn a_refresh_that_github_rate_limits_warns_and_says_to_wait_for_the_limit() {
     let (mut engine, _tmp, folder) = engine_with_an_attached_pull_request();
     engine.gh_probe.program = stand_in_gh(
         folder.path(),
@@ -377,8 +377,9 @@ fn a_refresh_that_github_rate_limits_says_to_wait_for_the_limit() {
     .into();
 
     let done = refresh_to_the_end(&mut engine, "sa1");
-    assert_eq!(done.tone, StatusTone::Error, "{}", done.message);
-    assert!(done.message.contains("rate-limiting"), "{}", done.message);
+    assert_eq!(done.tone, StatusTone::Warning, "{}", done.message);
+    assert!(done.message.contains("limiting"), "{}", done.message);
+    assert!(done.message.contains("Wait"), "{}", done.message);
     assert!(done.message.contains(HOST), "{}", done.message);
 }
 
