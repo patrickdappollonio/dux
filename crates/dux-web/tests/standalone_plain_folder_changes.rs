@@ -564,7 +564,7 @@ async fn git_init_transitions_dux_created_folder_to_git_view_on_refresh() {
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["add", "notes.md"]);
 
     let (refresh_status, _, _, _) = post_answer(

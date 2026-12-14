@@ -4472,7 +4472,7 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?} failed");
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "t"]);
         std::fs::write(dir.path().join("a.txt"), "original\n").expect("write file");
@@ -4522,7 +4522,7 @@ mod tests {
         let nested = repo.path().join("clone");
         std::fs::create_dir_all(&nested).expect("folder");
         let status = crate::test_git::fixture_git()
-            .args(["init", "-q"])
+            .args(["init", "-q", "-b", "main"])
             .current_dir(&nested)
             .status()
             .expect("git init");
@@ -4662,7 +4662,7 @@ mod tests {
         std::fs::create_dir_all(vendor.join("lib")).expect("folder");
         std::fs::write(vendor.join("x.js"), "x\n").expect("write");
         let status = crate::test_git::fixture_git()
-            .args(["init", "-q"])
+            .args(["init", "-q", "-b", "main"])
             .current_dir(vendor.join("lib"))
             .status()
             .expect("git init");
@@ -5255,7 +5255,7 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?} failed");
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "t"]);
         std::fs::write(dir.path().join("base.txt"), "base\n").expect("write base");

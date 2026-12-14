@@ -962,7 +962,7 @@ mod tests {
         let repo = base.path().join("repo");
         fs::create_dir(&plain).unwrap();
         fs::create_dir(&repo).unwrap();
-        run_git(&repo, &["init", "-q"]);
+        run_git(&repo, &["init", "-q", "-b", "main"]);
 
         let entries = browser_entries(base.path());
 
@@ -1339,7 +1339,7 @@ mod tests {
         let dir = tempdir().expect("branch tempdir");
         let repo = dir.path().join("broken");
         fs::create_dir(&repo).unwrap();
-        run_git(&repo, &["init", "-q"]);
+        run_git(&repo, &["init", "-q", "-b", "main"]);
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/bad name\n").unwrap();
         let cfg = ProjectConfig {
             id: "broken-project".to_string(),

@@ -1603,7 +1603,7 @@ mod tests {
         let nested = root.join("vendor/lib");
         fs::create_dir_all(&nested).unwrap();
         let git = git_in(&nested);
-        git(&["init", "-q"]);
+        git(&["init", "-q", "-b", "main"]);
         write(&nested, "a.txt", "a\n");
 
         let (_, unstaged) = changed_files_for_display(root).unwrap();
@@ -1638,7 +1638,7 @@ mod tests {
         write(root, "vendor/deep/y.js", "y\n");
         for nested in ["vendor/lib", "vendor/deep/other"] {
             fs::create_dir_all(root.join(nested)).unwrap();
-            git_in(&root.join(nested))(&["init", "-q"]);
+            git_in(&root.join(nested))(&["init", "-q", "-b", "main"]);
             write(&root.join(nested), "inside.txt", "i\n");
         }
 
@@ -1681,7 +1681,7 @@ mod tests {
         let nested = root.join("vendor/lib");
         fs::create_dir_all(&nested).unwrap();
         let git = git_in(&nested);
-        git(&["init", "-q"]);
+        git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@t"]);
         write(&nested, "own.txt", "own\n");
@@ -1704,7 +1704,7 @@ mod tests {
         write(root, "vendor/y.js", "y\n");
         let only = root.join("vendor/sub/lib");
         fs::create_dir_all(&only).unwrap();
-        git_in(&only)(&["init", "-q"]);
+        git_in(&only)(&["init", "-q", "-b", "main"]);
         write(&only, "own.txt", "own\n");
 
         stage_with_report(root, &["vendor".to_string()]).unwrap();
@@ -1783,9 +1783,9 @@ mod tests {
         write(root, "d/sub/b.txt", "b\n");
         write(root, ".gitignore", "*.env\n");
         write(root, "d/deep/secret.env", "s\n");
-        git_in(root)(&["init", "-q", "--bare", "d/bare.git"]);
-        git_in(root)(&["init", "-q", "--bare", "d/deep/b2.git"]);
-        git_in(root)(&["init", "-q", "--bare", "top.git"]);
+        git_in(root)(&["init", "-q", "-b", "main", "--bare", "d/bare.git"]);
+        git_in(root)(&["init", "-q", "-b", "main", "--bare", "d/deep/b2.git"]);
+        git_in(root)(&["init", "-q", "-b", "main", "--bare", "top.git"]);
         repo
     }
 
@@ -1912,7 +1912,7 @@ mod tests {
     fn a_tracked_bare_fixture_stages_like_any_file() {
         let repo = repo();
         let root = repo.path();
-        git_in(root)(&["init", "-q", "--bare", "testdata/fixture.git"]);
+        git_in(root)(&["init", "-q", "-b", "main", "--bare", "testdata/fixture.git"]);
         git_in(root)(&["add", "--", "testdata"]);
         git_in(root)(&["commit", "-q", "-m", "fixture"]);
         let config = root.join("testdata/fixture.git/config");
@@ -1921,7 +1921,7 @@ mod tests {
             format!("{}# edited\n", fs::read_to_string(&config).unwrap()),
         )
         .unwrap();
-        git_in(root)(&["init", "-q", "--bare", "testdata/new.git"]);
+        git_in(root)(&["init", "-q", "-b", "main", "--bare", "testdata/new.git"]);
 
         stage_with_report(root, &["testdata/fixture.git/config".to_string()]).unwrap();
         let (_, unstaged) = changed_files_for_display(root).unwrap();
@@ -1946,7 +1946,7 @@ mod tests {
             "{staged:?}"
         );
         write(root, "d/a.txt", "a\n");
-        git_in(root)(&["init", "-q", "--bare", "d/b.git"]);
+        git_in(root)(&["init", "-q", "-b", "main", "--bare", "d/b.git"]);
         assert!(discard_classify(root, "d/b.git/HEAD").is_err());
         assert!(discard_classify(root, "d/a.txt").unwrap());
     }
@@ -1962,7 +1962,7 @@ mod tests {
         write(root, "a/x", "x\n");
         let nested = root.join("a/repo");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "z", "z\n");
         let (_, unstaged) = changed_files_for_display(root).unwrap();
         let asked: Vec<String> = ["a/repo/z", "a/repo", "a/x"]
@@ -2252,13 +2252,13 @@ mod tests {
         let root = repo.path();
         let nested = root.join("only-repo/lib");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "own.txt", "own\n");
         git_in(root)(&["worktree", "add", "-q", "-b", "a", "only-wt/wt"]);
         git_in(root)(&["worktree", "add", "-q", "-b", "b", "mixed/wt"]);
         let mixed = root.join("mixed/lib");
         fs::create_dir_all(&mixed).unwrap();
-        git_in(&mixed)(&["init", "-q"]);
+        git_in(&mixed)(&["init", "-q", "-b", "main"]);
         write(&mixed, "own.txt", "own\n");
 
         for (folder, holds) in [
@@ -2320,7 +2320,7 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
-        git(&["init", "-q"]);
+        git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@t"]);
         fs::write(nested.join("own.txt"), "own\n").unwrap();
@@ -2366,7 +2366,7 @@ mod tests {
         write(root, "vendor/x.js", "x\n");
         let nested = root.join("vendor/lib");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "own.txt", "own\n");
         git_in(root)(&["worktree", "add", "-q", "-b", "side", "vendor/wt"]);
 
@@ -2540,7 +2540,7 @@ mod tests {
         let root = repo.path();
         let nested = root.join("clone");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "a.txt", "a\n");
 
         let (_, unstaged) = changed_files_for_display(root).unwrap();
@@ -3001,7 +3001,7 @@ mod tests {
         write(root, "config/prod.env", "SECRET=1\n");
         let nested = root.join("config/nested");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "own.txt", "own\n");
 
         assert!(discard_classify(root, "config").unwrap());
@@ -3066,7 +3066,7 @@ mod tests {
         git_in(root)(&["commit", "-q", "-m", "ignore"]);
         write(root, "scratch/a.js", "a\n");
         write(root, "scratch/secret.env", "SECRET=1\n");
-        git_in(&root.join("scratch"))(&["init", "-q"]);
+        git_in(&root.join("scratch"))(&["init", "-q", "-b", "main"]);
 
         let refusal = discard_confirmed(
             root,
@@ -3122,7 +3122,7 @@ mod tests {
         let root = repo.path();
         let nested = root.join("clone");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "a.txt", "a\n");
 
         discard_confirmed(
@@ -3200,7 +3200,7 @@ mod tests {
         let root = repo.path();
         let nested = root.join("vendor/lib");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "own.txt", "own\n");
 
         let refusal = discard_confirmed(
@@ -3260,7 +3260,7 @@ mod tests {
         // An ordinary nested repository is not one.
         let nested = root.join("clone");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         assert_eq!(
             untracked_directory_kind(root, "clone").unwrap(),
             UntrackedDirectoryKind::Repository
@@ -3371,7 +3371,7 @@ mod tests {
         write(root, "build/secret.env", "SECRET=1\n");
         let nested = root.join("build/lib");
         fs::create_dir_all(&nested).unwrap();
-        git_in(&nested)(&["init", "-q"]);
+        git_in(&nested)(&["init", "-q", "-b", "main"]);
         write(&nested, "own.txt", "own\n");
         repo
     }

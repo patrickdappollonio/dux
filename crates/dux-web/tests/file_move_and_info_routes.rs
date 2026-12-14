@@ -182,7 +182,7 @@ async fn moving_outside_the_worktree_is_refused() {
 #[tokio::test]
 async fn moving_through_an_escaping_symlinked_directory_is_refused() {
     let (addr, _tmp, wt) = boot().await;
-    let outside = tempfile::tempdir().unwrap();
+    let outside = dux_core::test_scratch::ScratchDir::new();
     std::os::unix::fs::symlink(outside.path(), wt.join("escape")).unwrap();
     let resp = do_move(addr, "src/moveme.txt", "escape/moveme.txt").await;
     assert_eq!(resp.status(), 400);
@@ -356,7 +356,7 @@ async fn info_refuses_a_dangling_symlink_that_escapes_the_worktree() {
 #[tokio::test]
 async fn moving_a_symlink_whose_target_escapes_the_worktree_moves_the_link() {
     let (addr, _tmp, wt) = boot().await;
-    let outside = tempfile::tempdir().unwrap();
+    let outside = dux_core::test_scratch::ScratchDir::new();
     let secret = outside.path().join("secret.txt");
     std::fs::write(&secret, "top secret\n").unwrap();
     std::os::unix::fs::symlink(&secret, wt.join("escape-link")).unwrap();

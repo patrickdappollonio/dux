@@ -492,8 +492,8 @@ mod tests {
 
     /// An engine on a fresh temp root, with the global-worker flags in the state
     /// `App::run` would have left them in.
-    fn engine_in_tempdir() -> (dux_core::engine::Engine, tempfile::TempDir) {
-        let tmp = tempfile::tempdir().expect("tempdir");
+    fn engine_in_tempdir() -> (dux_core::engine::Engine, dux_core::test_scratch::ScratchDir) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
@@ -1371,8 +1371,8 @@ mod tests {
     fn seed_engine_with_missing_default_and_agent(
         config_toml: &str,
         agent_provider: Option<&str>,
-    ) -> (dux_core::engine::Engine, tempfile::TempDir) {
-        let tmp = tempfile::tempdir().expect("tempdir");
+    ) -> (dux_core::engine::Engine, dux_core::test_scratch::ScratchDir) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         std::fs::write(&paths.config_path, config_toml).expect("write config");

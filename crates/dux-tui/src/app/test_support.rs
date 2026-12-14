@@ -1495,7 +1495,7 @@ pub(crate) fn init_git_repo_with_modified_file(
     std::fs::create_dir_all(worktree).expect("worktree dir");
 
     dux_core::test_git::fixture_git()
-        .args(["init"])
+        .args(["init", "-b", "main"])
         .current_dir(worktree)
         .output()
         .expect("git init");
@@ -1556,7 +1556,7 @@ pub(crate) fn select_a_modified_file_in_a_repo(app: &mut App, repo: &std::path::
             .output()
             .expect("git");
     };
-    git(&["init"]);
+    git(&["init", "-b", "main"]);
     git(&["config", "user.email", "test@example.com"]);
     git(&["config", "user.name", "Test User"]);
     std::fs::write(repo.join("notes.md"), "hello\n").expect("write");

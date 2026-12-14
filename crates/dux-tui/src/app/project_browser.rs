@@ -1138,7 +1138,7 @@ mod tests {
                     .success()
             );
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
         let typed = outside.path().join("subdir");
         std::fs::create_dir_all(&typed).expect("typed dir");
         app.prompt = PromptState::BrowseProjects {

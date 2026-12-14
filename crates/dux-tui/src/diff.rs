@@ -914,7 +914,7 @@ mod tests {
         let repo = dir.path();
 
         dux_core::test_git::fixture_git()
-            .args(["init"])
+            .args(["init", "-b", "main"])
             .current_dir(repo)
             .output()
             .unwrap();
@@ -982,7 +982,7 @@ mod tests {
         let repo = dir.path();
 
         dux_core::test_git::fixture_git()
-            .args(["init"])
+            .args(["init", "-b", "main"])
             .current_dir(repo)
             .output()
             .unwrap();

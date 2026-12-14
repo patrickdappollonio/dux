@@ -6462,8 +6462,8 @@ mod tests {
         assert_eq!(answer, Err(ProjectSaveFailure::NotSent));
     }
 
-    fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
-        let tmp = tempfile::tempdir().expect("tempdir");
+    fn temp_paths() -> (dux_core::test_scratch::ScratchDir, DuxPaths) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
@@ -10722,8 +10722,8 @@ mod tests {
     #[tokio::test]
     async fn raw_save_persists_to_disk_but_does_not_apply_until_reload() {
         let (_tmp, paths) = temp_paths();
-        let dir_a = tempfile::tempdir().unwrap();
-        let dir_b = tempfile::tempdir().unwrap();
+        let dir_a = dux_core::test_scratch::ScratchDir::new();
+        let dir_b = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
@@ -11010,8 +11010,8 @@ mod tests {
     #[tokio::test]
     async fn config_static_mutation_after_a_raw_save_does_not_clobber_it() {
         let (_tmp, paths) = temp_paths();
-        let dir_a = tempfile::tempdir().unwrap();
-        let dir_b = tempfile::tempdir().unwrap();
+        let dir_a = dux_core::test_scratch::ScratchDir::new();
+        let dir_b = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
@@ -11061,8 +11061,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn config_static_mutation_behind_an_unanswered_raw_save_waits_for_it() {
         let (_tmp, paths) = temp_paths();
-        let dir_a = tempfile::tempdir().unwrap();
-        let dir_b = tempfile::tempdir().unwrap();
+        let dir_a = dux_core::test_scratch::ScratchDir::new();
+        let dir_b = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
@@ -11146,7 +11146,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn config_static_mutation_behind_an_unanswered_raw_save_dux_refuses_is_refused() {
         let (_tmp, paths) = temp_paths();
-        let dir_a = tempfile::tempdir().unwrap();
+        let dir_a = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
@@ -11263,7 +11263,7 @@ mod tests {
     fn raw_save_loop(
         text: &str,
     ) -> (
-        tempfile::TempDir,
+        dux_core::test_scratch::ScratchDir,
         DuxPaths,
         Engine,
         EngineHandle,
@@ -11546,7 +11546,7 @@ mod tests {
 
     /// A `cat`-backed companion terminal on a bootstrapped engine, so a
     /// `WritePty` actually reaches a live PTY.
-    fn engine_with_terminal() -> (tempfile::TempDir, Engine, String) {
+    fn engine_with_terminal() -> (dux_core::test_scratch::ScratchDir, Engine, String) {
         let (tmp, paths) = temp_paths();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -12102,7 +12102,7 @@ mod tests {
         let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
         let mut statuses = handle.subscribe_status();
 
-        let worktree = tempfile::tempdir().expect("worktree");
+        let worktree = dux_core::test_scratch::ScratchDir::new();
         let now = chrono::Utc::now();
         engine.sessions.push(dux_core::model::AgentSession {
             id: "s1".to_string(),
@@ -12412,7 +12412,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn reading_the_raw_config_does_not_stop_the_engine_loop() {
         let (_tmp, paths) = temp_paths();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir.path());
         let engine = bootstrap_engine(&paths).expect("bootstrap");
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
@@ -12453,7 +12453,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn raw_config_reads_against_a_disk_that_does_not_answer_wait_on_one_read() {
         let (_tmp, paths) = temp_paths();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir.path());
         let engine = bootstrap_engine(&paths).expect("bootstrap");
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);

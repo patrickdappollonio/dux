@@ -1141,7 +1141,7 @@ mod tests {
     fn a_colored_stdout_console_and_the_capture_record_the_same_text() {
         let (stdout, sink) = Console::test_capture(Coloring::Colored);
         let ring = ActivityRing::new(100);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         let log_in = |name: &str| {
             let server = dux_core::config::ServerConfig {
                 log_path: dir.path().join(name).to_string_lossy().into_owned(),
@@ -1191,7 +1191,7 @@ mod tests {
     fn qr_codes_and_tailnet_rows_reach_both_surfaces_as_the_same_lines() {
         let (stdout, sink) = Console::test_capture(Coloring::Colored);
         let ring = ActivityRing::new(200);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = dux_core::test_scratch::ScratchDir::new();
         let server = dux_core::config::ServerConfig {
             log_path: dir.path().join("qr.log").to_string_lossy().into_owned(),
             ..Default::default()

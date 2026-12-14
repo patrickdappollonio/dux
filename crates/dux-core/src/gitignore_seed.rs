@@ -197,7 +197,7 @@ mod tests {
     fn init_repo_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let out = crate::git::test_support::git_command()
-            .args(["init"])
+            .args(["init", "-b", "main"])
             .current_dir(dir.path())
             .output()
             .unwrap();

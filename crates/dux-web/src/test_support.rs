@@ -120,7 +120,7 @@ pub(crate) fn unstarted_test_engine(tmp: &Path) -> dux_core::engine::Engine {
 mod tests {
     #[test]
     fn the_test_boot_cannot_launch_a_real_agent_cli() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = super::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = super::bootstrap_test_engine(&paths).unwrap();

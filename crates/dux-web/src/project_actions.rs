@@ -1481,7 +1481,7 @@ mod tests {
     /// record ends once the write lands.
     #[tokio::test]
     async fn a_project_add_still_being_written_is_accepted_not_created() {
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_with_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -1543,7 +1543,7 @@ mod tests {
     /// at once as dux's own failure, in the rollback's sentence, followed or not.
     #[tokio::test]
     async fn a_plain_add_rolled_back_answers_failed_at_once() {
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_with_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -1756,7 +1756,7 @@ mod tests {
     /// first add made, and adds nothing.
     #[tokio::test]
     async fn a_repeated_add_after_its_record_is_pruned_answers_the_project_it_made() {
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_no_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -2261,7 +2261,7 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_with_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -2372,7 +2372,7 @@ mod tests {
     async fn a_repeated_add_that_ended_at_dispatch_answers_its_record_after_a_prune() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_with_commit(repo.path());
         let path = repo.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -3402,8 +3402,8 @@ mod tests {
 
     /// A router whose project `p1` was loaded from config.toml with two
     /// variables no agent could start with, `1BAD` and `2BAD`, beside `KEEP`.
-    fn router_with_unstartable_variables() -> (tempfile::TempDir, axum::Router) {
-        let tmp = tempfile::tempdir().unwrap();
+    fn router_with_unstartable_variables() -> (dux_core::test_scratch::ScratchDir, axum::Router) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_repo_with_commit(&repo);
@@ -3537,8 +3537,8 @@ mod tests {
 
     fn router_with_project_engine(
         setup: impl FnOnce(&mut dux_core::engine::Engine),
-    ) -> (tempfile::TempDir, axum::Router) {
-        let tmp = tempfile::tempdir().unwrap();
+    ) -> (dux_core::test_scratch::ScratchDir, axum::Router) {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
@@ -3642,7 +3642,8 @@ mod tests {
         }
     }
 
-    fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
+    fn router_with_launching_project_session() -> (dux_core::test_scratch::ScratchDir, axum::Router)
+    {
         router_with_project_engine(|engine| {
             engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
                 engine
@@ -3654,7 +3655,7 @@ mod tests {
 
     /// The removal route held by a followed change to `p1`, as a browser or the
     /// command line would leave it.
-    fn router_with_p1_held_by_an_operation() -> (tempfile::TempDir, axum::Router) {
+    fn router_with_p1_held_by_an_operation() -> (dux_core::test_scratch::ScratchDir, axum::Router) {
         use dux_core::engine::InFlightKey;
         use dux_core::operations::{Hold, OperationKind};
         router_with_project_engine(|engine| {
@@ -3896,7 +3897,7 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
-        let repo = tempfile::tempdir().unwrap();
+        let repo = dux_core::test_scratch::ScratchDir::new();
         init_repo_with_commit(repo.path());
         let resp = app
             .oneshot(

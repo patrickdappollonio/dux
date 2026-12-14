@@ -59,7 +59,7 @@ async fn boot_with_terminal(
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     std::fs::write(root.join("f.txt"), "one\n").expect("write the file");
@@ -2105,7 +2105,7 @@ async fn a_write_through_another_root_is_judged_by_where_it_lands() {
         "the driver through the project terminal: {body}"
     );
     // A folder outside every driven working copy is nobody's.
-    let elsewhere = tempfile::tempdir().expect("a folder of its own");
+    let elsewhere = dux_core::test_scratch::ScratchDir::new();
     let (status, body) = send(
         addr,
         &Method::POST,
@@ -2673,7 +2673,7 @@ async fn git_discard_refuses_targets_landing_in_a_driven_nested_agent() {
             .success();
         assert!(ok, "git {args:?} failed");
     };
-    run(&["init", "-q"]);
+    run(&["init", "-q", "-b", "main"]);
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     std::fs::write(wt.join("f.txt"), "one\n").unwrap();

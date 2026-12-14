@@ -3037,7 +3037,10 @@ mod tests {
     fn a_folder_that_became_a_repository_after_the_dialog_is_not_deleted() {
         let (mut app, worktree) = repo_app();
         app.confirm_discard_selected_file();
-        run_git(&worktree.join("node_modules"), &["init", "-q"]);
+        run_git(
+            &worktree.join("node_modules"),
+            &["init", "-q", "-b", "main"],
+        );
 
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
         settle(&mut app, idle);
@@ -3059,7 +3062,7 @@ mod tests {
         let (mut app, worktree) = repo_app();
         let clone = worktree.join("clone");
         std::fs::create_dir_all(&clone).unwrap();
-        run_git(&clone, &["init", "-q"]);
+        run_git(&clone, &["init", "-q", "-b", "main"]);
         std::fs::write(clone.join("a.txt"), "a\n").unwrap();
         load_lists(&mut app, &worktree);
         app.files_index = describe(&app, RightSection::Unstaged)
@@ -4907,7 +4910,7 @@ mod tests {
                 .output()
                 .expect("git");
         };
-        git(&["init"]);
+        git(&["init", "-b", "main"]);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Test User"]);
         // Seed one commit so HEAD exists.
@@ -4988,7 +4991,7 @@ mod tests {
                 .output()
                 .expect("git");
         };
-        git(&["init"]);
+        git(&["init", "-b", "main"]);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Test User"]);
         std::fs::write(worktree.join("a.txt"), "seed\n").expect("seed");
@@ -5038,7 +5041,7 @@ mod tests {
                 .output()
                 .expect("git");
         };
-        git(&["init"]);
+        git(&["init", "-b", "main"]);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Test User"]);
         std::fs::write(worktree.join("a.txt"), "seed\n").expect("seed");
@@ -5077,7 +5080,7 @@ mod tests {
                 .output()
                 .expect("git");
         };
-        git(&["init"]);
+        git(&["init", "-b", "main"]);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Test User"]);
         std::fs::write(worktree.join("a.txt"), "seed\n").expect("seed");

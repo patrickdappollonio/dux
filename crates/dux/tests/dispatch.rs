@@ -3,7 +3,6 @@
 //! and `stdin` is closed so a command that wrongly fell through to the terminal
 //! UI fails instead of waiting for a keyboard.
 
-use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 struct Run {
@@ -22,11 +21,23 @@ impl Run {
     }
 }
 
-fn home(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dux-dispatch-{}-{test}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("make the config folder");
-    dir
+/// An empty config folder, removed when the test that made it ends.
+struct Home(tempfile::TempDir);
+
+impl std::ops::Deref for Home {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        self.0.path()
+    }
+}
+
+fn home(test: &str) -> Home {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("dux-dispatch-{test}-"))
+        .tempdir()
+        .expect("make the config folder");
+    Home(dir)
 }
 
 fn dux(test: &str, args: &[&str]) -> Run {
@@ -835,7 +846,7 @@ fn a_remote_variable_that_is_not_text_stops_the_command() {
     let dir = home("remote-not-text");
     let out = Command::new(env!("CARGO_BIN_EXE_dux"))
         .args(["providers", "ls"])
-        .env("DUX_HOME", &dir)
+        .env("DUX_HOME", &*dir)
         .env_remove("DUX_REMOTE")
         .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
         .stdin(Stdio::null())
@@ -872,7 +883,7 @@ fn a_remote_variable_that_is_not_text_does_not_stop_a_command_naming_its_target(
     let with_variable = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dux"))
             .args(args)
-            .env("DUX_HOME", &dir)
+            .env("DUX_HOME", &*dir)
             .env_remove("DUX_REMOTE")
             .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
             .stdin(Stdio::null())
@@ -908,7 +919,7 @@ fn config_stops_on_a_remote_variable_that_is_not_text_and_checks_a_reset_too() {
     let with_variable = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dux"))
             .args(args)
-            .env("DUX_HOME", &dir)
+            .env("DUX_HOME", &*dir)
             .env_remove("DUX_REMOTE")
             .env("DUX_REMOTE", std::ffi::OsStr::from_bytes(b"\xff"))
             .stdin(Stdio::null())

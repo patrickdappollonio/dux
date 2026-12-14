@@ -72,7 +72,7 @@ fn run_git(cwd: &std::path::Path, args: &[&str]) {
 /// Make `dir` a git repo with a committed `f.txt` plus an uncommitted edit so it
 /// has exactly one unstaged change.
 fn init_repo_with_unstaged(dir: &std::path::Path) {
-    run_git(dir, &["init", "-q"]);
+    run_git(dir, &["init", "-q", "-b", "main"]);
     run_git(dir, &["config", "user.email", "t@example.com"]);
     run_git(dir, &["config", "user.name", "t"]);
     std::fs::write(dir.join("f.txt"), "line1\nline2\n").expect("write the test file");

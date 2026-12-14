@@ -396,7 +396,7 @@ mod tests {
         use dux_core::attachments::{ConnectionFacts, Heard, Surface, Target, TargetKind};
 
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let worktree = tempfile::tempdir().expect("worktree");
+        let worktree = dux_core::test_scratch::ScratchDir::new();
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         let mut agent = crate::test_support::sample_agent("live");
         agent

@@ -9565,7 +9565,7 @@ mod tests {
 
     fn init_plain_repo(path: &std::path::Path) {
         let out = crate::git::test_support::git_command()
-            .args(["init"])
+            .args(["init", "-b", "main"])
             .current_dir(path)
             .output()
             .unwrap();
@@ -9807,7 +9807,7 @@ mod tests {
         let (engine, _tmp) = test_engine();
         let bare = tempfile::tempdir().unwrap();
         let out = crate::git::test_support::git_command()
-            .args(["init", "--bare"])
+            .args(["init", "-b", "main", "--bare"])
             .current_dir(bare.path())
             .output()
             .unwrap();
@@ -9831,7 +9831,7 @@ mod tests {
 
         let bare = tempfile::tempdir().unwrap();
         let out = crate::git::test_support::git_command()
-            .args(["init", "--bare"])
+            .args(["init", "-b", "main", "--bare"])
             .current_dir(bare.path())
             .output()
             .unwrap();

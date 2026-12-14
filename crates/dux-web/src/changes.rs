@@ -1400,7 +1400,7 @@ mod tests {
         // show up as untracked changes and make `changed_files` nondeterministic.
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        run_git(&wt, &["init", "-q"]);
+        run_git(&wt, &["init", "-q", "-b", "main"]);
         run_git(&wt, &["config", "user.email", "t@example.com"]);
         run_git(&wt, &["config", "user.name", "t"]);
         std::fs::write(wt.join("f.txt"), "line1\nline2\n").unwrap();
