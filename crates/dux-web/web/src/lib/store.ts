@@ -585,6 +585,9 @@ export interface DuxState {
   createAgentRandomize: boolean
   // Seeded from config default on open; surfaced in "new" mode only.
   createAgentCopyChanges: boolean
+  // Shown beside a ticked copy box: the agent would start from the local
+  // branch, behind origin, so the changes can be copied. Read when the dialog opens.
+  createAgentCopyWarning: Prose | null
   createAgentGeneratedName: string | null
   // Unsanitized PR reference (URL, `#123`, or `123`) for "pr" mode.
   createAgentPrInput: string
@@ -935,7 +938,8 @@ let state: DuxState = {
   pullRequestsTarget: null,
   createAgentDraft: "",
   createAgentRandomize: false,
-  createAgentCopyChanges: true,
+  createAgentCopyChanges: false,
+  createAgentCopyWarning: null,
   createAgentGeneratedName: null,
   createAgentNamePending: false,
   createAgentPrInput: "",
@@ -7507,7 +7511,8 @@ function openNameDialog(target: CreateAgentTarget): void {
     createAgentDraft: "",
     createAgentRandomize: randomize,
     createAgentCopyChanges:
-      state.bootstrap?.copy_uncommitted_changes_by_default ?? true,
+      state.bootstrap?.copy_uncommitted_changes_by_default ?? false,
+    createAgentCopyWarning: null,
     createAgentGeneratedName: null,
     createAgentNamePending: randomize,
     createAgentPrInput:
@@ -7520,6 +7525,21 @@ function openNameDialog(target: CreateAgentTarget): void {
     pendingPrReference: null,
   })
   if (randomize) requestAgentName()
+  if (target.kind === "new") requestCopyWarning(target)
+}
+
+// Reads whether creating in the project would start the agent behind origin to copy
+// its checkout's changes; a failed read shows no warning, as the create's own status
+// still says where the agent started.
+function requestCopyWarning(target: CreateAgentTarget & { kind: "new" }): void {
+  projectsApi
+    .newAgentOutlook(target.projectId)
+    .then((outlook) => {
+      if (state.createAgentTarget === target) {
+        setState({ createAgentCopyWarning: outlook.copy_changes_warning ?? null })
+      }
+    })
+    .catch((err) => console.warn("[dux] new-agent outlook read failed", err))
 }
 
 export function closeCreateAgent(): void {
@@ -7535,6 +7555,7 @@ export function closeCreateAgent(): void {
     createAgentRefusal: null,
     createAgentPrError: null,
     createAgentReviewCopy: null,
+    createAgentCopyWarning: null,
     createAgentPrRequestId: null,
   })
 }

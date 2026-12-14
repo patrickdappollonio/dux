@@ -80,11 +80,15 @@ const actionCalls: Array<{ url: string; method?: string; body: unknown }> = []
 // Extra fields merged into the bootstrap document (per-test overrides).
 let bootstrapExtra: Record<string, unknown> = {}
 
+// The warning the new-agent outlook read answers for the create dialog's copy box.
+let outlookWarning: Prose | null = null
+
 function isBootRead(u: string): boolean {
   return (
     u.includes("/api/v1/workspace") ||
     u.includes("/api/v1/bootstrap") ||
-    u.includes("/changes")
+    u.includes("/changes") ||
+    u.includes("/new-agent-outlook")
   )
 }
 
@@ -111,6 +115,13 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         text: async () => "",
         headers: { get: () => null },
       } as unknown as Response
+    }
+    if (u.includes("/new-agent-outlook")) {
+      outlookCalls.push(u)
+      return new Response(JSON.stringify({ copy_changes_warning: outlookWarning }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
     }
     if (u.includes("/api/v1/bootstrap")) {
       // Provide a configured provider list so the store's up-front provider
@@ -198,6 +209,8 @@ let beforeAnswer: (() => Promise<void> | void) | null = null
 let actionAnswer: (() => Response) | null = null
 // Every follow of an operation record, which is never answered.
 const operationCalls: string[] = []
+// Every read of a project's new-agent outlook.
+const outlookCalls: string[] = []
 
 // A record of a change dux took, as its 202 holds it and a follow reads it.
 function record(state: string, extra: Record<string, unknown> = {}) {
@@ -232,6 +245,8 @@ beforeEach(() => {
   beforeAnswer = null
   actionAnswer = null
   operationCalls.length = 0
+  outlookCalls.length = 0
+  outlookWarning = null
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -668,17 +683,30 @@ describe("store write actions route to REST", () => {
     expect(actionCalls[0].url).toBe("/api/v1/projects/p1/pull")
   })
 
-  it("openCreateAgent seeds the copy checkbox true when the bootstrap omits the field", async () => {
-    const mod = await loadStore()
-    mod.openCreateAgent("p1")
-    expect(mod.getSnapshot().createAgentCopyChanges).toBe(true)
-  })
-
-  it("openCreateAgent seeds the copy checkbox from the bootstrap default", async () => {
-    bootstrapExtra = { copy_uncommitted_changes_by_default: false }
+  it("openCreateAgent leaves the copy checkbox unticked when the bootstrap omits the field", async () => {
     const mod = await loadStore()
     mod.openCreateAgent("p1")
     expect(mod.getSnapshot().createAgentCopyChanges).toBe(false)
+  })
+
+  it("openCreateAgent reads the project's outlook and keeps its copy warning for the dialog", async () => {
+    outlookWarning = ["The agent will start from the local ", { name: "main", quoted: true }, ", behind origin."]
+    const mod = await loadStore()
+    mod.openCreateAgent("p1")
+    expect(mod.getSnapshot().createAgentCopyWarning).toBeNull()
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().createAgentCopyWarning).toEqual(outlookWarning),
+    )
+    expect(outlookCalls).toEqual(["/api/v1/projects/p1/new-agent-outlook"])
+    mod.closeCreateAgent()
+    expect(mod.getSnapshot().createAgentCopyWarning).toBeNull()
+  })
+
+  it("openCreateAgent seeds the copy checkbox from the bootstrap default", async () => {
+    bootstrapExtra = { copy_uncommitted_changes_by_default: true }
+    const mod = await loadStore()
+    mod.openCreateAgent("p1")
+    expect(mod.getSnapshot().createAgentCopyChanges).toBe(true)
   })
 
   it("openCreateAgent pre-checks the randomize box when the config default is on", async () => {
@@ -703,7 +731,7 @@ describe("store write actions route to REST", () => {
     const mod = await loadStore()
     mod.openCreateAgent("p1")
     mod.toggleCreateAgentCopyChanges()
-    expect(mod.getSnapshot().createAgentCopyChanges).toBe(false)
+    expect(mod.getSnapshot().createAgentCopyChanges).toBe(true)
     mod.submitNameDialog("feat")
     await vi.waitFor(() => expect(actionCalls.length).toBe(1))
     // Followed as an operation, so the form hears at once whether it started.
@@ -712,7 +740,7 @@ describe("store write actions route to REST", () => {
       kind: "new",
       project_id: "p1",
       name: "feat",
-      copy_uncommitted_changes: false,
+      copy_uncommitted_changes: true,
     })
   })
 })

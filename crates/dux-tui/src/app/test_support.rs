@@ -1255,6 +1255,7 @@ pub(crate) fn complete_create_agent_branch_inspection(
             result: Ok(CreateAgentBranchInspection {
                 current_branch: branch.to_string(),
                 leading_branch: leading_branch.to_string(),
+                copy_start_warning: None,
             }),
             status_op_id: None,
         })
@@ -1636,6 +1637,7 @@ pub(crate) fn inspect_and_hold_the_save(app: &mut App) -> Project {
             result: Ok(CreateAgentBranchInspection {
                 current_branch: "main".to_string(),
                 leading_branch: "main".to_string(),
+                copy_start_warning: None,
             }),
             status_op_id: None,
         })
@@ -2340,6 +2342,7 @@ pub(crate) fn name_new_agent_prompt(app: &App, name: &str) -> PromptState {
         randomize_name: false,
         randomized_name: None,
         copy_changes: false,
+        copy_start_warning: None,
         review_copy: None,
         focus: NameNewAgentFocus::Input,
     }
@@ -2938,6 +2941,7 @@ pub(crate) fn name_new_agent_prompt_with_focus(app: &App, focus: NameNewAgentFoc
         randomize_name: false,
         randomized_name: None,
         copy_changes: false,
+        copy_start_warning: None,
         review_copy: None,
         focus,
     }

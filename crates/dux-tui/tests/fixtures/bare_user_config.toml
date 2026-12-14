@@ -4,7 +4,7 @@ provider = "claude"
 start_directory = "/home/user/code"
 enable_randomized_pet_name_by_default = false
 pull_before_creating_agent_by_default = true
-copy_uncommitted_changes_by_default = true
+copy_uncommitted_changes_by_default = false
 
 [env]
 

@@ -5984,6 +5984,7 @@ mod tests {
                 Some(r#"{"branch":"main"}"#),
             ),
             ("GET", "/api/v1/projects/nope/branches", None),
+            ("GET", "/api/v1/projects/nope/new-agent-outlook", None),
         ];
         for (method, uri, body) in cases {
             assert_eq!(

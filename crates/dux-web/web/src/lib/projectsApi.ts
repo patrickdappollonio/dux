@@ -159,6 +159,14 @@ export const projectsApi = {
       fetched: boolean
       fetch_error?: string
     }>("GET", `${projectUrl(id)}/branches`, undefined, { read: true }),
+  // What the create dialog warns of before a new agent, read from the checkout and the last fetch.
+  newAgentOutlook: (id: string) =>
+    request<{ copy_changes_warning: Prose | null }>(
+      "GET",
+      `${projectUrl(id)}/new-agent-outlook`,
+      undefined,
+      { read: true },
+    ),
   // Accepted immediately; outcome arrives on the status stream (400 carries the refusal reason).
   changeBaseBranch: (id: string, branch: string) =>
     request<void>(

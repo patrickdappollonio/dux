@@ -188,10 +188,11 @@ The right end of the strip holds its controls, which are not part of the link:
 ![The banner's ⋯ list open over the terminal: three pull requests, the open one on fix-login-redirect, a draft attached from acme/infra and a merged one on an earlier branch, with Pull requests… underneath.](/screens/pr-banner-list.png)
 
 On a phone the terminal screen's top bar carries a chip, such as **#123 +2**: the pull
-request the banner shows, and how many more the agent has. With more than one, or while
-finished pull requests are hidden, a tap on the chip opens the same list as a sheet, its
-**Show finished pull requests** and **Refresh pull request information** included; otherwise
-it opens that one pull request.
+request the banner shows, and how many more the agent has. A tap on the chip opens the
+same list as a sheet, even when the agent has only one pull request: tap its first row to
+open that pull request, or use **Pull requests…**, **Hide finished pull requests**
+(**Show finished pull requests** while that is on) and **Refresh pull request
+information** under it.
 
 In the sidebar, an agent with more than one pull request wears a count beside the
 pull-request icon, colored by the one its banner shows first. Clicking the badge opens that

@@ -15472,13 +15472,12 @@ mod tests {
         }
     }
 
-    /// An old JSON body without the copy field still deserializes, and the
-    /// request falls back to the config default (true).
+    /// A body without the copy field falls back to the config default, which
+    /// does not copy.
     #[test]
     fn create_agent_without_copy_field_uses_config_default() {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
-        assert!(engine.config.defaults.copy_uncommitted_changes_by_default);
 
         let json = r#"{"command":"create_agent","args":{"project_id":"p1","name":""}}"#;
         let wire: WireCommand = serde_json::from_str(json).expect("deserialize");
@@ -15488,19 +15487,19 @@ mod tests {
                 CreateAgentRequest::NewProject {
                     copy_uncommitted_changes,
                     ..
-                } => assert!(copy_uncommitted_changes),
+                } => assert!(!copy_uncommitted_changes),
                 other => panic!("expected NewProject, got {other:?}"),
             },
             _ => panic!("expected Command::DispatchCreateAgentRequest variant"),
         }
     }
 
-    /// An explicit per-agent false overrides the config default of true.
+    /// An explicit per-agent false overrides a config default of true.
     #[test]
     fn create_agent_copy_flag_false_overrides_default_true() {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
-        assert!(engine.config.defaults.copy_uncommitted_changes_by_default);
+        engine.config.defaults.copy_uncommitted_changes_by_default = true;
 
         let cmd = engine
             .wire_to_command(WireCommand::CreateAgent {

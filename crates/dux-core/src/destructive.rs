@@ -6,12 +6,32 @@ use std::path::{Path, PathBuf};
 
 use crate::process_sessions::{AgentProcessRegistry, ProcessIdentity, ProcessSession};
 
+/// The kind of thing that stopped a destructive operation, so a caller can tell
+/// the person what to do about it without reading the refusal's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Blocker {
+    /// A running agent, terminal or other program is in the way.
+    Occupied,
+    /// A nested worktree or another project's repository stands there.
+    Nested,
+    /// Another dux operation holds the place.
+    Claimed,
+    /// Something dux is still starting there.
+    Starting,
+    /// A standalone agent's folder stands there, whether or not anything runs in it.
+    Standalone,
+    /// What stands there could not be read, so nobody can say what it is.
+    Unreadable,
+}
+
 /// What stands in the way of deleting or moving one path and everything under
 /// it, as the engine saw it, plus what still has to be looked at off the engine thread.
 #[derive(Clone, Debug)]
 struct CheckedTarget {
     path: PathBuf,
     occupant: Option<crate::prose::Prose>,
+    /// What kind of thing `occupant` is.
+    blocker: Blocker,
     sessions: Vec<ProcessSession>,
     known: Vec<ProcessIdentity>,
 }
@@ -49,6 +69,7 @@ impl DestructiveCheck {
             targets: vec![CheckedTarget {
                 path: path.to_path_buf(),
                 occupant,
+                blocker: Blocker::Occupied,
                 sessions,
                 known,
             }],
@@ -56,6 +77,15 @@ impl DestructiveCheck {
             db_path,
             ops,
         }
+    }
+
+    /// Says what kind of thing the occupant given to [`Self::new`] is.
+    #[must_use]
+    pub(crate) fn occupied_by(mut self, blocker: Blocker) -> Self {
+        for target in &mut self.targets {
+            target.blocker = blocker;
+        }
+        self
     }
 
     /// One check covering the paths of both (both ends of a move).
@@ -109,7 +139,7 @@ impl DestructiveCheck {
         what: &str,
     ) -> Result<Cleared<'a>, crate::prose::Prose> {
         self.clear_or_say_why_prose(claims)
-            .map_err(|(path, reason)| {
+            .map_err(|(path, _, reason)| {
                 crate::prose::Prose::new()
                     .text(format!("dux did not {what} "))
                     .name(crate::home_path::shorten_home(&path))
@@ -124,24 +154,29 @@ impl DestructiveCheck {
     pub(crate) fn clear_or_say_why<'a>(
         &self,
         claims: &[&'a crate::worktree_ops::DestructiveClaim],
-    ) -> Result<Cleared<'a>, (PathBuf, String)> {
+    ) -> Result<Cleared<'a>, (PathBuf, Blocker, String)> {
         self.clear_or_say_why_prose(claims)
-            .map_err(|(path, reason)| (path, reason.plain()))
+            .map_err(|(path, blocker, reason)| (path, blocker, reason.plain()))
     }
 
     fn clear_or_say_why_prose<'a>(
         &self,
         claims: &[&'a crate::worktree_ops::DestructiveClaim],
-    ) -> Result<Cleared<'a>, (PathBuf, crate::prose::Prose)> {
+    ) -> Result<Cleared<'a>, (PathBuf, Blocker, crate::prose::Prose)> {
         crate::engine::destructive_guard::assert_off_engine_thread(
             "clearing a destructive operation",
         );
         for target in &self.targets {
-            let refused = |reason: crate::prose::Prose| (target.path.clone(), reason);
+            let refused = |blocker: Blocker, reason: crate::prose::Prose| {
+                (target.path.clone(), blocker, reason)
+            };
             if !claims.iter().any(|claim| claim.covers(&target.path)) {
-                return Err(refused(crate::prose::Prose::from(
-                    "it was not claimed first, so something could still start in it",
-                )));
+                return Err(refused(
+                    Blocker::Claimed,
+                    crate::prose::Prose::from(
+                        "it was not claimed first, so something could still start in it",
+                    ),
+                ));
             }
             // A spawn that began before the claim registers its session in a
             // moment; the look below must see it.
@@ -149,13 +184,17 @@ impl DestructiveCheck {
                 .registry
                 .wait_for_spawns(&target.path, crate::process_sessions::SPAWN_WAIT)
             {
-                return Err(refused(crate::prose::Prose::from(
-                    "something dux is starting in it has not finished starting",
-                )));
+                return Err(refused(
+                    Blocker::Starting,
+                    crate::prose::Prose::from(
+                        "something dux is starting in it has not finished starting",
+                    ),
+                ));
             }
             let reason = target
                 .occupant
                 .clone()
+                .map(|reason| (target.blocker, reason))
                 .or_else(|| {
                     // The whole rule again: an agent or project created since the
                     // engine was asked is already in the database.
@@ -165,10 +204,12 @@ impl DestructiveCheck {
                         &target.path,
                         None,
                     ) {
-                        Ok(occupant) => {
-                            occupant.map(|occupant| occupant.prose_for(Some(&target.path)))
+                        Ok(occupant) => occupant.map(|occupant| {
+                            (occupant.blocker(), occupant.prose_for(Some(&target.path)))
+                        }),
+                        Err(message) => {
+                            Some((Blocker::Occupied, crate::prose::Prose::new().text(message)))
                         }
-                        Err(message) => Some(crate::prose::Prose::new().text(message)),
                     }
                 })
                 .or_else(|| {
@@ -180,12 +221,17 @@ impl DestructiveCheck {
                         .running_members(&target.sessions, &target.known)
                     {
                         Ok(running) => (!running.is_empty()).then(|| {
-                            crate::prose::Prose::new().text(format!(
-                                "something dux started there is still running ({})",
-                                crate::process_sessions::describe(&running)
-                            ))
+                            (
+                                Blocker::Occupied,
+                                crate::prose::Prose::new().text(format!(
+                                    "something dux started there is still running ({})",
+                                    crate::process_sessions::describe(&running)
+                                )),
+                            )
                         }),
-                        Err(reason) => Some(crate::prose::Prose::new().text(reason)),
+                        Err(reason) => {
+                            Some((Blocker::Unreadable, crate::prose::Prose::new().text(reason)))
+                        }
                     }
                 })
                 .or_else(|| {
@@ -194,10 +240,12 @@ impl DestructiveCheck {
                     if crate::engine::is_symlink(&target.path) {
                         return None;
                     }
-                    self.registry.cwd_occupant(&target.path, &[])
+                    self.registry
+                        .cwd_occupant(&target.path, &[])
+                        .map(|reason| (Blocker::Occupied, reason))
                 });
-            if let Some(reason) = reason {
-                return Err(refused(reason));
+            if let Some((blocker, reason)) = reason {
+                return Err(refused(blocker, reason));
             }
         }
         Ok(Cleared {

@@ -467,9 +467,14 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "pull_before_creating_agent_by_default",
             comment: Some(CommentSource::Static(
-                "# When true, dux safely fast-forward pulls the project source checkout\n\
-                 # before creating a fresh project agent worktree.\n\
-                 # This uses `git pull --ff-only`; it will not create merge commits or rebase.\n\
+                "# When true, dux fetches the leading branch from origin before creating a fresh\n\
+                 # project agent worktree, and fast-forwards the project source checkout to it;\n\
+                 # it never creates merge commits or rebases.\n\
+                 # When the branch and origin's copy have each moved on, the checkout and the\n\
+                 # branch are left as they are, the new agent starts from origin's latest commit,\n\
+                 # and the status says so. When the create copies uncommitted changes and the\n\
+                 # checkout has some, the agent starts from the local branch instead, behind\n\
+                 # origin, so they can be copied; the new-agent prompt warns before you create.\n\
                  # Set to false to keep fresh agent creation from contacting the remote.",
             )),
             value_fn: |c| FieldValue::Bool(c.defaults.pull_before_creating_agent_by_default),
@@ -480,8 +485,10 @@ fn config_schema() -> Vec<ConfigEntry> {
                 "# When true, creating an agent copies the project checkout's uncommitted and\n\
                  # untracked changes into the new worktree, when the checkout and the new\n\
                  # worktree are on the same commit. Files matched by .gitignore never travel.\n\
-                 # Forks always copy regardless of this setting. The new-agent prompt has a\n\
-                 # per-agent checkbox.",
+                 # This sets whether the new-agent prompt's per-agent checkbox starts ticked,\n\
+                 # and what an API create that does not say does. The command line copies only\n\
+                 # when its own --copy-uncommitted flag is passed, whatever this says.\n\
+                 # Forks always copy regardless of this setting. Default: false.",
             )),
             value_fn: |c| FieldValue::Bool(c.defaults.copy_uncommitted_changes_by_default),
         },
@@ -3508,7 +3515,7 @@ mod tests {
         assert!(rendered.contains("provider = \"claude\""));
         assert!(rendered.contains("enable_randomized_pet_name_by_default = false"));
         assert!(rendered.contains("pull_before_creating_agent_by_default = true"));
-        assert!(rendered.contains("copy_uncommitted_changes_by_default = true"));
+        assert!(rendered.contains("copy_uncommitted_changes_by_default = false"));
         assert!(!rendered.contains("prompt_for_name"));
         assert!(rendered.contains("[providers.claude]"));
         assert!(rendered.contains("[providers.codex]"));
@@ -3902,7 +3909,7 @@ enable_randomized_pet_name_by_default = false
     }
 
     #[test]
-    fn old_config_missing_copy_uncommitted_changes_defaults_to_true() {
+    fn a_config_missing_copy_uncommitted_changes_does_not_copy() {
         let parsed: Config = toml::from_str(
             r#"
 [defaults]
@@ -3914,7 +3921,7 @@ pull_before_creating_agent_by_default = true
         )
         .expect("config should parse");
 
-        assert!(parsed.defaults.copy_uncommitted_changes_by_default);
+        assert!(!parsed.defaults.copy_uncommitted_changes_by_default);
     }
 
     #[test]

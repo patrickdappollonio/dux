@@ -2593,10 +2593,13 @@ pub(crate) fn server_restart_warning(serving: BackgroundServing, settings: &[&st
     }
 }
 
+/// Reads what the project checkout is on before the New Agent prompt opens; `defaults`
+/// says whether that create pulls first, which decides the copy warning.
 pub(crate) fn run_create_agent_branch_inspection_job(
     project: Project,
     worker_tx: &Sender<WorkerEvent>,
     status_op_id: Option<String>,
+    defaults: &dux_core::config::Defaults,
 ) {
     let repo_path = PathBuf::from(&project.path);
     let result = git::current_branch_opt(&repo_path)
@@ -2627,6 +2630,10 @@ pub(crate) fn run_create_agent_branch_inspection_job(
             }
             Ok(CreateAgentBranchInspection {
                 current_branch: maybe_branch.unwrap_or_default(),
+                copy_start_warning: defaults
+                    .pull_before_creating_agent_by_default
+                    .then(|| dux_core::agent_job::copy_start_warning(&repo_path, &leading_branch))
+                    .flatten(),
                 leading_branch,
             })
         });
@@ -2716,7 +2723,12 @@ mod tests {
 
     fn inspection_error(project: Project) -> dux_core::status_text::StatusText {
         let (tx, rx) = mpsc::channel();
-        run_create_agent_branch_inspection_job(project, &tx, None);
+        run_create_agent_branch_inspection_job(
+            project,
+            &tx,
+            None,
+            &dux_core::config::Defaults::default(),
+        );
         match rx.recv().expect("the job reports") {
             WorkerEvent::CreateAgentBranchInspected {
                 result: Err(error), ..
@@ -2738,6 +2750,81 @@ mod tests {
             error.message()
         );
         assert_eq!(chips_of(&error), ["shop"]);
+    }
+
+    /// The inspection before the prompt carries the core's warning for a diverged project
+    /// with uncommitted changes, read from the last fetch, and none when creates do not pull.
+    #[test]
+    fn the_inspection_carries_the_local_start_warning_of_a_diverged_project() {
+        let dir = tempdir().expect("tempdir");
+        let origin = tempdir().expect("origin");
+        let git = |args: &[&str]| {
+            let ok = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .expect("spawn git")
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let commit = |message: &str| {
+            git(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ]);
+        };
+        let remote = origin.path().to_string_lossy().into_owned();
+        dux_core::test_git::fixture_git()
+            .args(["init", "-q", "--bare", "-b", "main", &remote])
+            .status()
+            .expect("git init --bare");
+        git(&["init", "-q", "-b", "main"]);
+        commit("shared");
+        git(&["remote", "add", "origin", &remote]);
+        git(&["push", "-q", "origin", "main"]);
+        commit("origin's");
+        git(&["push", "-q", "origin", "main"]);
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        commit("local");
+        std::fs::write(dir.path().join("mine.txt"), "uncommitted\n").expect("write");
+
+        let inspect = |pull: bool| {
+            let (tx, rx) = mpsc::channel();
+            let defaults = dux_core::config::Defaults {
+                pull_before_creating_agent_by_default: pull,
+                ..dux_core::config::Defaults::default()
+            };
+            run_create_agent_branch_inspection_job(
+                inspected_project(dir.path(), Some("main")),
+                &tx,
+                None,
+                &defaults,
+            );
+            match rx.recv().expect("the job reports") {
+                WorkerEvent::CreateAgentBranchInspected {
+                    result: Ok(inspection),
+                    ..
+                } => inspection,
+                other => panic!("expected an inspection, got {other:?}"),
+            }
+        };
+
+        let warning = inspect(true)
+            .copy_start_warning
+            .expect("a diverged project with a change warns")
+            .plain();
+        assert!(
+            warning.starts_with("The agent will start from the local \"main\", behind origin"),
+            "{warning}"
+        );
+        assert_eq!(inspect(false).copy_start_warning, None);
     }
 
     #[test]
@@ -5637,6 +5724,7 @@ mod tests {
         let inspection = || dux_core::worker::CreateAgentBranchInspection {
             current_branch: "main".to_string(),
             leading_branch: "main".to_string(),
+            copy_start_warning: None,
         };
 
         // 1. A support tab exited: the provider is a chip.
@@ -5748,6 +5836,7 @@ mod tests {
         let inspection = || dux_core::worker::CreateAgentBranchInspection {
             current_branch: "main".to_string(),
             leading_branch: "main".to_string(),
+            copy_start_warning: None,
         };
 
         // 1. The write fails, as it does on a full disk or a read-only folder.
@@ -5835,6 +5924,7 @@ mod tests {
             dux_core::worker::CreateAgentBranchInspection {
                 current_branch: "main".to_string(),
                 leading_branch: "main".to_string(),
+                copy_start_warning: None,
             },
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

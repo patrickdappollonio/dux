@@ -676,6 +676,22 @@ pub(crate) enum Occupant {
 }
 
 impl Occupant {
+    /// The kind of thing this occupant is, for telling a person what to do about it.
+    pub(crate) fn blocker(&self) -> crate::destructive::Blocker {
+        use crate::destructive::Blocker;
+        match self {
+            Occupant::Agent {
+                standalone: false, ..
+            }
+            | Occupant::Project { .. } => Blocker::Nested,
+            Occupant::Agent {
+                standalone: true, ..
+            } => Blocker::Standalone,
+            Occupant::Process(_) => Blocker::Occupied,
+            Occupant::BeingCreated => Blocker::Starting,
+        }
+    }
+
     /// What the worktree manager answers: an agent whose own worktree this is
     /// holds it; anything else makes it busy, with what.
     pub(crate) fn manager_outcome(

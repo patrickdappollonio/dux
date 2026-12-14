@@ -13703,14 +13703,30 @@ impl App {
     }
 
     /// The copy-changes box's hint, wrapped to `width` and indented under its
-    /// label.
+    /// label, then, while the box is ticked, the warning that the agent would
+    /// start from the local branch, in the warning color.
     fn copy_changes_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
-        self.hanging_prose_lines(
+        let mut lines = self.hanging_prose_lines(
             &Prose::new().text("Requires the checkout to be on the same commit"),
             Style::default().fg(self.theme.hint_desc_fg),
             Checkbox::indent(),
             width,
-        )
+        );
+        if let PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject { .. },
+            copy_changes: true,
+            copy_start_warning: Some(warning),
+            ..
+        } = &self.prompt
+        {
+            lines.extend(self.hanging_prose_lines(
+                warning,
+                Style::default().fg(self.theme.warning_fg),
+                Checkbox::indent(),
+                width,
+            ));
+        }
+        lines
     }
 
     /// The clone form's pet-name hint, wrapped to `width` and indented under
@@ -29459,6 +29475,7 @@ mod tests {
                 randomize_name,
                 randomized_name,
                 copy_changes,
+                copy_start_warning: None,
                 review_copy: None,
                 focus,
             },
@@ -29880,6 +29897,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         }
@@ -29921,6 +29939,7 @@ mod tests {
             randomize_name,
             randomized_name,
             copy_changes,
+            copy_start_warning: None,
             review_copy: Some(ReviewCopyQuestion {
                 warned: "diverged:pr-head-review".to_string(),
                 warning: dux_core::prose::Prose::new()
@@ -30310,6 +30329,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            copy_start_warning: None,
             review_copy: None,
             focus,
         }

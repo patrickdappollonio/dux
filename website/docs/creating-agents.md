@@ -82,7 +82,7 @@ name falls back to the folder's name
 This is the naming prompt in the terminal UI, with the pet-name checkbox ticked and the
 generated name filled in:
 
-![The terminal UI naming prompt for a new agent, with a generated pet name in the field, a ticked pet-name checkbox, and a ticked checkbox for copying uncommitted changes.](/screens/tui-name-new-agent.png)
+![The terminal UI naming prompt for a new agent, with a generated pet name in the field, a ticked Use randomized pet name checkbox, and a ticked Copy uncommitted changes from the project checkout checkbox with the hint that the checkout must be on the same commit.](/screens/tui-name-new-agent.png)
 
 ### Renaming an agent
 
@@ -256,16 +256,41 @@ for repos with no `origin` remote, and a failed pull does not block creation: th
 starts from the local branch state and the status message says so. That includes a pull
 dux refused because it would have deleted a folder it knows about (see [Switching and pulling safely](#switching-and-pulling-safely)).
 
+When your local leading branch and `origin`'s copy of it have each moved on, so neither
+can fast-forward to the other, dux does not touch the project's checkout or its branch.
+The new agent starts from the latest commit it just fetched from `origin`, and the status
+message says how many commits each side has that the other lacks. Bring the checkout in
+line yourself, from a terminal on the project, whenever you like. When `origin` cannot be
+reached, the agent starts from the local branch and the status message says the fetch
+failed; the details are in `dux.log`.
+
+The one exception is a create that [copies uncommitted changes](#copying-uncommitted-changes)
+when the checkout has some. Those changes only fit the commit the checkout is on, so the
+agent starts from your local leading branch instead, behind `origin`, with the changes
+copied in. The status message says so, with both counts; merge or rebase the agent's branch
+from a terminal on the agent when you want `origin`'s commits. The naming prompt warns you
+before you create: with the copy box ticked, a warning under it (a pill in the browser)
+says the agent will start from the local branch and how far the two sides have moved
+apart. Untick the box and the warning goes, and the agent starts from `origin`'s latest
+with the changes left in the checkout. In the browser the warning also goes once dux has asked whether to attach to an existing branch of the name you typed, because an attach starts at that branch. The warning compares the branch with `origin`'s copy
+as dux last fetched it, without contacting `origin`, so it can miss commits pushed since;
+the fetch when you press create decides, and the status message says where the agent
+really started.
+
 ### Copying uncommitted changes
 
-By default, creating an agent copies the project checkout's uncommitted and untracked
-changes into the new worktree, so in-progress work travels with the agent. Both surfaces
-have a per-agent checkbox in the naming prompt, and the default lives in config:
+Creating an agent can copy the project checkout's uncommitted and untracked changes into
+the new worktree, so in-progress work travels with the agent. Both surfaces have a
+per-agent checkbox in the naming prompt. It starts unticked; to have it start ticked, set
+the default in config:
 
 ```toml
 [defaults]
 copy_uncommitted_changes_by_default = true
 ```
+
+On the command line, `dux agents add` copies only when you pass `--copy-uncommitted`,
+whatever the setting says.
 
 Changes are copied only when the project checkout and the new worktree are on the same
 commit. When they are not, creation still proceeds and the status message notes that

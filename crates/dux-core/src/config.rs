@@ -189,13 +189,18 @@ pub struct Defaults {
     pub standalone_agents_directory: Option<String>,
     /// Whether the new-agent name prompt starts with a random two-word pet name.
     pub enable_randomized_pet_name_by_default: bool,
-    /// Whether dux fast-forward pulls a project's source checkout before creating an agent
-    /// worktree.
+    /// Whether dux fetches the leading branch from `origin` before creating an agent, and
+    /// fast-forwards the project's checkout to it. When the branch and origin's copy have each
+    /// moved on, the checkout is left alone and the new agent starts from origin's commit,
+    /// unless the create copies uncommitted changes and the checkout has some: then it starts
+    /// from the local branch, behind origin, so they can be copied.
     #[serde(default = "default_true")]
     pub pull_before_creating_agent_by_default: bool,
-    /// Whether creating an agent copies the project checkout's uncommitted and untracked changes
-    /// into the new worktree.
-    #[serde(default = "default_true")]
+    /// Whether the create dialog's box that copies the project checkout's uncommitted and
+    /// untracked changes into the new worktree starts ticked, and whether a REST create without
+    /// the flag copies them. The command line copies only when its own flag is passed, whatever
+    /// this says. Off when unset.
+    #[serde(default)]
     pub copy_uncommitted_changes_by_default: bool,
 }
 
@@ -1984,7 +1989,7 @@ impl Default for Defaults {
             standalone_agents_directory: None,
             enable_randomized_pet_name_by_default: false,
             pull_before_creating_agent_by_default: true,
-            copy_uncommitted_changes_by_default: true,
+            copy_uncommitted_changes_by_default: false,
         }
     }
 }

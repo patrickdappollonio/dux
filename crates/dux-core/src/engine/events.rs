@@ -8582,6 +8582,7 @@ mod tests {
             result: Ok(CreateAgentBranchInspection {
                 current_branch: "feature".into(),
                 leading_branch: "main".into(),
+                copy_start_warning: None,
             }),
             status_op_id: None,
         });

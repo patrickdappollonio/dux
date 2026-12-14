@@ -1241,6 +1241,7 @@ pub(super) mod tests {
                     randomize_name: false,
                     randomized_name: None,
                     copy_changes: false,
+                    copy_start_warning: None,
                     review_copy: None,
                     focus: NameNewAgentFocus::Input,
                 },

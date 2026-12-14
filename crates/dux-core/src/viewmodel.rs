@@ -1705,6 +1705,7 @@ impl Engine {
     /// Project the build-/config-static snapshot served once via
     /// `GET /api/v1/bootstrap` and invalidated by `config.changed`.
     pub fn bootstrap(&self) -> BootstrapView {
+        let defaults = &self.config.defaults;
         BootstrapView {
             available_providers: self.available_providers(),
             provider_warnings: self.provider_command_warnings(),
@@ -1713,14 +1714,8 @@ impl Engine {
             macros_version: crate::wire::macros_version(&self.config.macros),
             welcome_tips: crate::welcome::web_tips(),
             dux_version: crate::display_version().to_string(),
-            randomize_agent_names_by_default: self
-                .config
-                .defaults
-                .enable_randomized_pet_name_by_default,
-            copy_uncommitted_changes_by_default: self
-                .config
-                .defaults
-                .copy_uncommitted_changes_by_default,
+            randomize_agent_names_by_default: defaults.enable_randomized_pet_name_by_default,
+            copy_uncommitted_changes_by_default: defaults.copy_uncommitted_changes_by_default,
             gh_available: self.pr_agent_command_available(),
             github_integration: self.config.ui.github_integration,
             github_hosts: self.clone_github_hosts(),

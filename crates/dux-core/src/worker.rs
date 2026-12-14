@@ -273,6 +273,10 @@ pub struct CreateAgentBranchInspection {
     pub current_branch: String,
     /// The branch the project leads with.
     pub leading_branch: String,
+    /// What the prompt says under its ticked copy box when a create would start the agent
+    /// from the local branch, behind origin, to copy the checkout's uncommitted changes;
+    /// see [`crate::agent_job::copy_start_warning`].
+    pub copy_start_warning: Option<crate::prose::Prose>,
 }
 
 /// One process in a sampled process tree.

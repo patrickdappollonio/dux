@@ -1170,7 +1170,22 @@ fn pull_origin_branch(
     timeout: Option<std::time::Duration>,
     started_by: StartedBy,
 ) -> Result<()> {
-    let refspec = format!("refs/heads/{branch}");
+    let incoming = fetch_branch_from_origin(repo_path, branch, timeout, started_by)?;
+    fast_forward_checkout(repo_path, &incoming, guard).map_err(FastForwardStop::into_error)
+}
+
+/// Fetches `branch` from `origin` and answers the commit it fetched, read from this
+/// checkout's own `FETCH_HEAD`; see [`pull_origin_branch`] for why the refspec is full.
+/// The fetch names `refs/remotes/origin/<branch>` as its destination, so the commit is
+/// recorded as origin's even when the remote's configured fetch refspec leaves the
+/// branch out; dux's own unpushed-work counts read that ref.
+fn fetch_branch_from_origin(
+    repo_path: &Path,
+    branch: &str,
+    timeout: Option<std::time::Duration>,
+    started_by: StartedBy,
+) -> Result<String> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let output = network_git(
         repo_path,
         &["fetch", "origin", "--", &refspec],
@@ -1181,17 +1196,34 @@ fn pull_origin_branch(
     if !output.status.success() {
         return Err(git_failure("git fetch", repo_path, &output));
     }
-    let incoming = crate::checkout_move::commit_id(repo_path, "FETCH_HEAD")?
-        .ok_or_else(|| anyhow!("git fetch of {branch} from origin left no commit to merge"))?;
+    crate::checkout_move::commit_id(repo_path, "FETCH_HEAD")?
+        .ok_or_else(|| anyhow!("git fetch of {branch} from origin left no commit to merge"))
+}
+
+/// Fast-forwards the checked-out branch to `incoming`, a fetched commit id.
+fn fast_forward_checkout(
+    repo_path: &Path,
+    incoming: &str,
+    guard: &crate::checkout_move::CheckoutMoveGuard,
+) -> std::result::Result<(), FastForwardStop> {
     // Only a fast-forward moves the tree: an up-to-date or diverged checkout
     // is left where it is (git says which below), so there is nothing to ask.
-    let head = crate::checkout_move::commit_id(repo_path, "HEAD")?;
+    let head =
+        crate::checkout_move::commit_id(repo_path, "HEAD").map_err(FastForwardStop::Failed)?;
     let moves = match &head {
         None => true,
-        Some(head) => head != &incoming && is_ancestor(repo_path, head, &incoming)?,
+        Some(head) => {
+            head != incoming
+                && is_ancestor(repo_path, head, incoming).map_err(FastForwardStop::Failed)?
+        }
     };
     let _clearance = if moves {
-        Some(guard.clear(repo_path, &incoming, "pull")?)
+        Some(guard.clear(repo_path, incoming, "pull").map_err(|error| {
+            match error.downcast_ref::<crate::checkout_move::Refusal>() {
+                Some(refusal) => FastForwardStop::Refused(refusal.blocker(), error),
+                None => FastForwardStop::Failed(error),
+            }
+        })?)
     } else {
         None
     };
@@ -1200,16 +1232,130 @@ fn pull_origin_branch(
     let _turn = crate::changes_lane::ticket(repo_path).wait();
     let lock = IndexLockWait::before_change(repo_path);
     let output = tree_move(repo_path, TreeMove::Merge)
-        .args(["--ff-only", "--no-edit", &incoming])
-        .output()?;
+        .args(["--ff-only", "--no-edit", incoming])
+        .output()
+        .map_err(|error| FastForwardStop::Failed(error.into()))?;
     if !output.status.success() {
-        return Err(lock.explain(
+        return Err(FastForwardStop::Failed(lock.explain(
             git_failure("git merge --ff-only", repo_path, &output),
             &output,
             Some(repo_path),
-        ));
+        )));
     }
     Ok(())
+}
+
+/// Why [`fast_forward_checkout`] did not move the checkout.
+enum FastForwardStop {
+    /// dux declined the move: a [`crate::checkout_move::Refusal`].
+    Refused(crate::destructive::Blocker, anyhow::Error),
+    /// Git or a check on the way failed; the text is git's.
+    Failed(anyhow::Error),
+}
+
+impl FastForwardStop {
+    fn into_error(self) -> anyhow::Error {
+        match self {
+            Self::Refused(_, error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+/// How a local leading branch and origin's copy of it have each moved on from the
+/// commit they share.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Divergence {
+    /// The commit id just fetched from origin.
+    pub origin_tip: String,
+    /// How many commits the local branch has that origin lacks.
+    pub local_only: u32,
+    /// How many commits origin has that the local branch lacks.
+    pub origin_only: u32,
+}
+
+/// What the pull before a new agent left as the commit to start it from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PulledBase {
+    /// The local branch, fast-forwarded or already current.
+    Local,
+    /// Both sides moved on, so the local branch was left alone; the agent starts at
+    /// origin's commit.
+    Diverged(Divergence),
+}
+
+/// Why the pull before a new agent did not finish.
+#[derive(Debug)]
+pub(crate) enum PullFailure {
+    /// origin could not be asked, or the fetch failed.
+    Fetch(anyhow::Error),
+    /// dux declined to move the checkout; the error says why, for the log.
+    Refused(crate::destructive::Blocker, anyhow::Error),
+    /// The fetch worked and the fast-forward did not; the error carries git's own text.
+    FastForward(anyhow::Error),
+}
+
+/// The pull before a new agent on `branch`, which the checkout is already on: a fetch,
+/// then a fast-forward unless both sides moved on, in which case nothing in the
+/// project changes and the divergence is answered for the caller to start from.
+pub(crate) fn pull_for_new_agent(
+    repo_path: &Path,
+    branch: &str,
+    guard: &crate::checkout_move::CheckoutMoveGuard,
+    timeout: Option<std::time::Duration>,
+    started_by: StartedBy,
+) -> std::result::Result<PulledBase, PullFailure> {
+    let incoming = fetch_branch_from_origin(repo_path, branch, timeout, started_by)
+        .map_err(PullFailure::Fetch)?;
+    if let Some(divergence) =
+        divergence_from(repo_path, branch, &incoming).map_err(PullFailure::FastForward)?
+    {
+        return Ok(PulledBase::Diverged(divergence));
+    }
+    fast_forward_checkout(repo_path, &incoming, guard).map_err(|stop| match stop {
+        FastForwardStop::Refused(blocker, error) => PullFailure::Refused(blocker, error),
+        FastForwardStop::Failed(error) => PullFailure::FastForward(error),
+    })?;
+    Ok(PulledBase::Local)
+}
+
+/// The divergence of local `branch` from commit `incoming`, or `None` when one is an
+/// ancestor of the other, which a fast-forward or no move at all settles.
+fn divergence_from(repo_path: &Path, branch: &str, incoming: &str) -> Result<Option<Divergence>> {
+    let Some(local) = crate::checkout_move::commit_id(repo_path, &format!("refs/heads/{branch}"))?
+    else {
+        return Ok(None);
+    };
+    if is_ancestor(repo_path, &local, incoming)? || is_ancestor(repo_path, incoming, &local)? {
+        return Ok(None);
+    }
+    Ok(Some(Divergence {
+        origin_tip: incoming.to_string(),
+        local_only: commits_not_in(repo_path, &local, incoming)?,
+        origin_only: commits_not_in(repo_path, incoming, &local)?,
+    }))
+}
+
+/// The divergence of local `branch` from origin's copy as dux last fetched it, read from
+/// `refs/remotes/origin/<branch>` without asking origin; `None` when that ref is missing or
+/// one side contains the other.
+pub(crate) fn recorded_divergence(repo_path: &Path, branch: &str) -> Result<Option<Divergence>> {
+    let Some(origin) =
+        crate::checkout_move::commit_id(repo_path, &format!("refs/remotes/origin/{branch}"))?
+    else {
+        return Ok(None);
+    };
+    divergence_from(repo_path, branch, &origin)
+}
+
+/// How many commits `have` reaches that `want` does not, both full commit ids.
+fn commits_not_in(repo_path: &Path, have: &str, want: &str) -> Result<u32> {
+    let text = run_git_capture(
+        repo_path,
+        &["rev-list", "--count", have, "--not", want, "--"],
+        crate::prose::Prose::new().text("count the commits only one side has"),
+    )?;
+    text.parse::<u32>()
+        .map_err(|_| anyhow!("git rev-list printed an unexpected count: {text}"))
 }
 
 /// Whether commit `ancestor` is an ancestor of commit `descendant` (both
@@ -3519,32 +3665,59 @@ pub fn copy_uncommitted_changes(
 }
 
 fn uncommitted_status(source: &Path) -> Result<Vec<u8>> {
+    let output = uncommitted_status_command(source).output()?;
+    uncommitted_status_stdout(&output)
+}
+
+/// [`uncommitted_status`], stopped when git does not answer within `timeout`.
+fn uncommitted_status_within(source: &Path, timeout: std::time::Duration) -> Result<Vec<u8>> {
+    let output = match crate::bounded_command::run_command_with_timeout(
+        uncommitted_status_command(source),
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => output,
+        crate::bounded_command::CommandOutcome::TimedOut => return Err(anyhow!("git timed out")),
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            return Err(anyhow!("git could not be run: {err}"));
+        }
+    };
+    uncommitted_status_stdout(&output)
+}
+
+fn uncommitted_status_command(source: &Path) -> Command {
     // Read only, so it never takes the source's index lock.
-    let output = Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "-C",
-            source.to_string_lossy().as_ref(),
-            // Pin rename/copy detection off so every record carries exactly
-            // one path (rename records are two-path and config-dependent).
-            "-c",
-            "status.renames=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            // Every submodule change, whatever `.gitmodules` or the config
-            // says to ignore.
-            "--ignore-submodules=none",
-        ])
-        .output()?;
+    let mut command = Command::new("git");
+    command.args([
+        "--no-optional-locks",
+        "-C",
+        source.to_string_lossy().as_ref(),
+        // Pin rename/copy detection off so every record carries exactly
+        // one path (rename records are two-path and config-dependent).
+        "-c",
+        "status.renames=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        // Every submodule change, whatever `.gitmodules` or the config
+        // says to ignore.
+        "--ignore-submodules=none",
+    ]);
+    command
+}
+
+fn uncommitted_status_stdout(output: &std::process::Output) -> Result<Vec<u8>> {
     if !output.status.success() {
         return Err(anyhow!(
             "git status failed: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    Ok(output.stdout)
+    Ok(output.stdout.clone())
 }
 
 fn classify_uncommitted_records(status: &[u8]) -> Result<UncommittedCopyPlan> {
@@ -3635,7 +3808,7 @@ fn apply_uncommitted_copies(
             }
             Err(err) => return Err(err.into()),
         };
-        if !metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+        if !copy_carries(metadata.file_type()) {
             summary
                 .skipped_paths
                 .push(relative.to_string_lossy().to_string());
@@ -4458,6 +4631,39 @@ fn worktree_is_dirty_within(worktree_path: &Path, timeout: std::time::Duration) 
 /// within [`UNCOMMITTED_COUNT_TIMEOUT`].
 pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
     uncommitted_file_count_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+/// Whether copying `source`'s uncommitted changes into a worktree would carry anything:
+/// a changed or new file or link, or a deletion. A change the copy skips, such as one
+/// inside a submodule, does not count.
+///
+/// # Errors
+///
+/// Fails when the changes cannot be read, or `git status` does not answer within
+/// [`UNCOMMITTED_COUNT_TIMEOUT`].
+pub fn uncommitted_changes_to_copy(source: &Path) -> Result<bool> {
+    uncommitted_changes_to_copy_within(source, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+fn uncommitted_changes_to_copy_within(source: &Path, timeout: std::time::Duration) -> Result<bool> {
+    if !source.is_dir() {
+        return Ok(false);
+    }
+    let plan = classify_uncommitted_records(&uncommitted_status_within(source, timeout)?)?;
+    Ok(!plan.deletions.is_empty()
+        || plan.copies.iter().any(
+            |relative| match fs::symlink_metadata(source.join(relative)) {
+                Ok(metadata) => copy_carries(metadata.file_type()),
+                // Gone from the source: the copy removes it from the new worktree.
+                Err(_) => true,
+            },
+        ))
+}
+
+/// Whether the copy carries a path of this type: a file or a link; anything else, a
+/// submodule's folder or a special file, is skipped.
+fn copy_carries(file_type: fs::FileType) -> bool {
+    file_type.is_file() || file_type.is_symlink()
 }
 
 /// How long one worktree's uncommitted-file count or dirtiness check waits for
@@ -8084,6 +8290,45 @@ pub(crate) mod test_support {
             remote.as_os_str(),
         ]);
         remote
+    }
+
+    /// Adds a committed submodule `sub` to the repository at `repo`, then leaves an
+    /// untracked file inside it, so `git status` lists `sub` as modified and the
+    /// uncommitted-changes copy has nothing of it to carry.
+    pub(crate) fn add_dirty_submodule(repo: &std::path::Path) {
+        // Inside `.git`, so the repository's own status never lists it.
+        let source = repo.join(".git").join("sub-source");
+        run(&[
+            "init".as_ref(),
+            "-q".as_ref(),
+            "-b".as_ref(),
+            "main".as_ref(),
+            source.as_os_str(),
+        ]);
+        let in_source = |args: &[&str]| {
+            let mut all: Vec<&std::ffi::OsStr> = vec!["-C".as_ref(), source.as_os_str()];
+            all.extend(args.iter().map(std::ffi::OsStr::new));
+            run(&all);
+        };
+        in_source(&["config", "user.name", "test"]);
+        in_source(&["config", "user.email", "t@t"]);
+        in_source(&["commit", "-q", "--allow-empty", "-m", "sub init"]);
+        let in_repo = |args: &[&str]| {
+            let mut all: Vec<&std::ffi::OsStr> = vec!["-C".as_ref(), repo.as_os_str()];
+            all.extend(args.iter().map(std::ffi::OsStr::new));
+            run(&all);
+        };
+        in_repo(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "sub",
+        ]);
+        in_repo(&["commit", "-q", "-m", "add a submodule"]);
+        std::fs::write(repo.join("sub").join("scratch.txt"), "untracked\n").unwrap();
     }
 
     /// A bare repository at `dir/empty.git` with no commits at all.
@@ -12567,6 +12812,36 @@ mod tests {
         assert_eq!(uncommitted_file_count(&wt).unwrap(), 3);
     }
 
+    /// The copy carries files and deletions; a submodule's own changes are not its to carry,
+    /// though they make the checkout dirty.
+    #[test]
+    fn the_copy_carries_a_change_only_when_a_file_or_a_deletion_is_in_it() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("kept"), "x").unwrap();
+        run_git(repo.path(), &["add", "kept"]);
+        run_git(repo.path(), &["commit", "-m", "kept"]);
+        assert!(!uncommitted_changes_to_copy(repo.path()).unwrap());
+
+        test_support::add_dirty_submodule(repo.path());
+        assert_eq!(uncommitted_file_count(repo.path()).unwrap(), 1);
+        assert!(
+            !uncommitted_changes_to_copy(repo.path()).unwrap(),
+            "a dirty submodule is the only change, and the copy skips it"
+        );
+
+        std::fs::remove_file(repo.path().join("kept")).unwrap();
+        assert!(
+            uncommitted_changes_to_copy(repo.path()).unwrap(),
+            "a deleted file is carried"
+        );
+        std::fs::write(repo.path().join("kept"), "x").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "x").unwrap();
+        assert!(
+            uncommitted_changes_to_copy(repo.path()).unwrap(),
+            "a new file is carried"
+        );
+    }
+
     /// A worktree folder that is gone holds nothing a delete could lose.
     #[test]
     fn uncommitted_file_count_of_a_missing_worktree_is_zero() {
@@ -12625,6 +12900,60 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// The fsmonitor hook is run by every `git status`, twice when it fails the first
+    /// protocol and git tries the older one; this one logs each run and lets the first two
+    /// through at once, so one status is two log lines, and the later runs sleep, so a
+    /// second status shows as more lines and as a wait.
+    fn status_counting_hook(repo: &Path, later_runs_sleep: u32) -> PathBuf {
+        let hook = repo.join("counting-fsmonitor");
+        let runs = repo.join("fsmonitor-runs");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nif [ \"$(wc -l < '{runs}' 2>/dev/null || echo 0)\" -ge 2 ]; then echo run >> '{runs}'; exec sleep {later_runs_sleep}; fi\necho run >> '{runs}'\nexit 1\n",
+                runs = runs.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        run_git(repo, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        runs
+    }
+
+    /// The answer to "would the copy carry anything" runs one `git status`, and that one
+    /// has a time limit.
+    #[test]
+    fn the_copy_question_runs_one_bounded_git_status() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("new.txt"), "x").unwrap();
+        let runs = status_counting_hook(repo.path(), 4);
+        let started = std::time::Instant::now();
+        assert!(uncommitted_changes_to_copy(repo.path()).unwrap());
+        assert!(
+            std::fs::read_to_string(&runs).unwrap().lines().count() <= 2,
+            "one status answers it"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let wedged = init_test_repo();
+        std::fs::write(wedged.path().join("new.txt"), "x").unwrap();
+        let hook = wedged.path().join("wedged-fsmonitor");
+        std::fs::write(&hook, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        run_git(
+            wedged.path(),
+            &["config", "core.fsmonitor", hook.to_str().unwrap()],
+        );
+        let cap = std::time::Duration::from_millis(500);
+        let started = std::time::Instant::now();
+        let err = uncommitted_changes_to_copy_within(wedged.path(), cap)
+            .expect_err("a git that does not answer is a failed look");
+        assert_eq!(unpushed_count_failure_reason(&err), "git timed out");
+        assert!(started.elapsed() < cap + std::time::Duration::from_millis(1500));
     }
 
     /// A folder that is no repository is a failure to check, never a clean
@@ -14011,6 +14340,354 @@ mod tests {
         )
         .unwrap();
         assert_eq!(head_commit(repo.path()).unwrap(), ahead);
+    }
+
+    /// A repository whose `main` and origin's `main` have each moved on from the commit
+    /// they share, one commit here and two there. Answers the bare origin, which the
+    /// caller keeps alive, then the local and origin tips.
+    fn diverged_from_origin(repo: &Path) -> (tempfile::TempDir, String, String) {
+        let remote = tempfile::tempdir().unwrap();
+        run_git(remote.path(), &["init", "--bare", "-b", "main"]);
+        run_git(
+            repo,
+            &["remote", "add", "origin", remote.path().to_str().unwrap()],
+        );
+        run_git(repo, &["push", "origin", "refs/heads/main:refs/heads/main"]);
+        let shared = head_commit(repo).unwrap();
+        run_git(repo, &["commit", "--allow-empty", "-m", "origin one"]);
+        run_git(repo, &["commit", "--allow-empty", "-m", "origin two"]);
+        run_git(repo, &["push", "origin", "refs/heads/main:refs/heads/main"]);
+        let origin_tip = head_commit(repo).unwrap();
+        run_git(repo, &["reset", "--hard", "--quiet", &shared]);
+        run_git(repo, &["commit", "--allow-empty", "-m", "local one"]);
+        let local_tip = head_commit(repo).unwrap();
+        (remote, local_tip, origin_tip)
+    }
+
+    /// The answer comes from what dux last fetched: origin itself is gone, and the
+    /// divergence is still told; a branch origin never had has none.
+    #[test]
+    fn recorded_divergence_reads_the_last_fetch_without_asking_origin() {
+        let repo = init_test_repo();
+        let (remote, local_tip, origin_tip) = diverged_from_origin(repo.path());
+        drop(remote);
+
+        assert_eq!(
+            recorded_divergence(repo.path(), "main").unwrap(),
+            Some(Divergence {
+                origin_tip,
+                local_only: 1,
+                origin_only: 2,
+            })
+        );
+        run_git(repo.path(), &["branch", "only-here", &local_tip]);
+        assert_eq!(recorded_divergence(repo.path(), "only-here").unwrap(), None);
+    }
+
+    fn pull_for_new_agent_in(repo: &Path) -> std::result::Result<PulledBase, PullFailure> {
+        pull_for_new_agent(
+            repo,
+            "main",
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+            TEST_NETWORK_TIMEOUT,
+            StartedBy::User,
+        )
+    }
+
+    #[test]
+    fn commits_not_in_counts_what_only_one_side_has() {
+        let repo = init_test_repo();
+        let (_remote, local_tip, origin_tip) = diverged_from_origin(repo.path());
+        assert_eq!(
+            commits_not_in(repo.path(), &local_tip, &origin_tip).unwrap(),
+            1
+        );
+        assert_eq!(
+            commits_not_in(repo.path(), &origin_tip, &local_tip).unwrap(),
+            2
+        );
+        assert_eq!(
+            commits_not_in(repo.path(), &local_tip, &local_tip).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn divergence_from_answers_only_for_a_branch_neither_side_contains() {
+        let repo = init_test_repo();
+        let shared = head_commit(repo.path()).unwrap();
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
+        let ahead = head_commit(repo.path()).unwrap();
+        // One side holds the other: a fast-forward or no move settles it.
+        assert_eq!(divergence_from(repo.path(), "main", &shared).unwrap(), None);
+        run_git(repo.path(), &["reset", "--hard", "--quiet", &shared]);
+        assert_eq!(divergence_from(repo.path(), "main", &ahead).unwrap(), None);
+
+        let repo = init_test_repo();
+        let (_remote, _local_tip, origin_tip) = diverged_from_origin(repo.path());
+        assert_eq!(
+            divergence_from(repo.path(), "main", &origin_tip).unwrap(),
+            Some(Divergence {
+                origin_tip,
+                local_only: 1,
+                origin_only: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_new_agent_pull_leaves_a_diverged_checkout_where_it_is() {
+        let repo = init_test_repo();
+        let (_remote, local_tip, origin_tip) = diverged_from_origin(repo.path());
+        std::fs::write(repo.path().join("mine.txt"), "uncommitted\n").unwrap();
+
+        let pulled = pull_for_new_agent_in(repo.path()).unwrap();
+
+        assert_eq!(
+            pulled,
+            PulledBase::Diverged(Divergence {
+                origin_tip,
+                local_only: 1,
+                origin_only: 2,
+            })
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), local_tip);
+        assert!(repo.path().join("mine.txt").exists());
+    }
+
+    #[test]
+    fn a_new_agent_pull_fast_forwards_a_branch_only_origin_moved() {
+        let repo = init_test_repo();
+        let behind = head_commit(repo.path()).unwrap();
+        bare_origin(repo.path());
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
+        let ahead = head_commit(repo.path()).unwrap();
+        run_git(
+            repo.path(),
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        run_git(repo.path(), &["reset", "--hard", "--quiet", &behind]);
+
+        assert_eq!(
+            pull_for_new_agent_in(repo.path()).unwrap(),
+            PulledBase::Local
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), ahead);
+    }
+
+    #[test]
+    fn a_new_agent_pull_keeps_a_branch_that_is_ahead_of_origin() {
+        let repo = init_test_repo();
+        bare_origin(repo.path());
+        run_git(
+            repo.path(),
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
+        let ahead = head_commit(repo.path()).unwrap();
+
+        assert_eq!(
+            pull_for_new_agent_in(repo.path()).unwrap(),
+            PulledBase::Local
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), ahead);
+    }
+
+    #[test]
+    fn a_new_agent_pull_names_an_unreachable_origin_as_a_failed_fetch() {
+        let repo = init_test_repo();
+        run_git(
+            repo.path(),
+            &["remote", "add", "origin", "/nonexistent/dux-test-origin"],
+        );
+        assert!(matches!(
+            pull_for_new_agent_in(repo.path()),
+            Err(PullFailure::Fetch(_))
+        ));
+    }
+
+    /// Origin tracks a file called `vendor` where this checkout holds an ignored
+    /// folder `vendor/lib`: the update would delete the folder. Returns that folder.
+    fn origin_tracks_a_file_over_an_ignored_folder(repo: &Path) -> PathBuf {
+        std::fs::write(repo.join(".gitignore"), "vendor/\n").unwrap();
+        run_git(repo, &["add", ".gitignore"]);
+        run_git(repo, &["commit", "-m", "ignore vendor"]);
+        let behind = head_commit(repo).unwrap();
+        bare_origin(repo);
+        std::fs::write(repo.join("vendor"), "a file now\n").unwrap();
+        run_git(repo, &["add", "-f", "vendor"]);
+        run_git(repo, &["commit", "-m", "vendor is a file"]);
+        run_git(repo, &["push", "origin", "refs/heads/main:refs/heads/main"]);
+        run_git(repo, &["reset", "--hard", "--quiet", &behind]);
+        let inside = repo.join("vendor").join("lib");
+        std::fs::create_dir_all(&inside).unwrap();
+        inside
+    }
+
+    fn refused_blocker(
+        repo: &Path,
+        guard: &crate::checkout_move::CheckoutMoveGuard,
+    ) -> crate::destructive::Blocker {
+        let result = pull_for_new_agent(repo, "main", guard, TEST_NETWORK_TIMEOUT, StartedBy::User);
+        match result {
+            Err(PullFailure::Refused(blocker, _)) => blocker,
+            other => panic!("expected a refused pull, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_pull_says_what_kind_of_thing_was_in_the_way() {
+        use crate::destructive::Blocker;
+        let repo = init_test_repo();
+        let inside = origin_tracks_a_file_over_an_ignored_folder(repo.path());
+        let db = tempfile::tempdir().unwrap();
+        let guard_with = |ops: crate::worktree_ops::WorktreeOps,
+                          projects: Vec<(String, String)>,
+                          ptys: Vec<crate::checkout_move::Pty>| {
+            crate::checkout_move::CheckoutMoveGuard::new(
+                crate::process_sessions::AgentProcessRegistry::default(),
+                db.path().join("sessions.sqlite3"),
+                ops,
+                Vec::new(),
+                projects,
+                ptys,
+            )
+        };
+
+        let terminal = guard_with(
+            crate::worktree_ops::WorktreeOps::default(),
+            Vec::new(),
+            vec![(inside.clone(), None, "a terminal runs there", false)],
+        );
+        assert_eq!(refused_blocker(repo.path(), &terminal), Blocker::Occupied);
+
+        let other_project = guard_with(
+            crate::worktree_ops::WorktreeOps::default(),
+            vec![("other".into(), inside.to_string_lossy().into_owned())],
+            Vec::new(),
+        );
+        assert_eq!(
+            refused_blocker(repo.path(), &other_project),
+            Blocker::Nested
+        );
+
+        let ops = crate::worktree_ops::WorktreeOps::default();
+        let _push = ops
+            .hold(&inside, crate::worktree_ops::WorktreeOpKind::Push)
+            .unwrap();
+        let held = guard_with(ops, Vec::new(), Vec::new());
+        assert_eq!(refused_blocker(repo.path(), &held), Blocker::Claimed);
+
+        let now = chrono::Utc::now();
+        let standalone = crate::model::AgentSession {
+            id: "sa1".to_string(),
+            slot_tab_id: "sa1-slot".to_string(),
+            provider: crate::model::ProviderKind::new("claude"),
+            workspace: crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace::chosen(
+                inside.to_string_lossy().into_owned(),
+            )),
+            title: None,
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: crate::model::SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+        };
+        let stored = crate::checkout_move::CheckoutMoveGuard::new(
+            crate::process_sessions::AgentProcessRegistry::default(),
+            db.path().join("sessions.sqlite3"),
+            crate::worktree_ops::WorktreeOps::default(),
+            vec![standalone],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(refused_blocker(repo.path(), &stored), Blocker::Standalone);
+    }
+
+    /// An error from the guard that is not one of its refusals is a failure of the pull,
+    /// whatever its text says: here the commit to check out does not exist, and its name
+    /// reads like a refusal.
+    #[test]
+    fn a_guard_error_that_is_not_a_refusal_is_a_failed_pull() {
+        let repo = tempfile::tempdir().unwrap();
+        run_git(repo.path(), &["init", "-q", "-b", "main"]);
+        let lookalike = "dux did not pull: Nothing in the checkout changed";
+        let stop = fast_forward_checkout(
+            repo.path(),
+            lookalike,
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+        )
+        .expect_err("the commit does not exist");
+        let FastForwardStop::Failed(error) = stop else {
+            panic!("a guard error that is not a refusal must be a failure");
+        };
+        assert!(
+            error
+                .downcast_ref::<crate::checkout_move::Refusal>()
+                .is_none(),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_new_agent_pull_names_a_blocked_fast_forward_as_a_failed_move() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("shared.txt"), "base\n").unwrap();
+        run_git(repo.path(), &["add", "shared.txt"]);
+        run_git(repo.path(), &["commit", "-m", "base"]);
+        let behind = head_commit(repo.path()).unwrap();
+        bare_origin(repo.path());
+        std::fs::write(repo.path().join("shared.txt"), "origin's\n").unwrap();
+        run_git(repo.path(), &["commit", "-am", "origin edits shared"]);
+        run_git(
+            repo.path(),
+            &["push", "origin", "refs/heads/main:refs/heads/main"],
+        );
+        run_git(repo.path(), &["reset", "--hard", "--quiet", &behind]);
+        std::fs::write(repo.path().join("shared.txt"), "mine, uncommitted\n").unwrap();
+
+        let result = pull_for_new_agent_in(repo.path());
+
+        assert!(
+            matches!(result, Err(PullFailure::FastForward(_))),
+            "{result:?}"
+        );
+        assert_eq!(head_commit(repo.path()).unwrap(), behind);
+    }
+
+    /// An origin that fetches only some branches never updates `refs/remotes/origin/main`
+    /// on its own; the pull records what it fetched there so the commits are known as
+    /// origin's, whatever the remote's fetch refspec says.
+    #[test]
+    fn a_new_agent_pull_records_origins_commit_when_the_remote_fetches_other_branches() {
+        let repo = init_test_repo();
+        let (_remote, _local_tip, origin_tip) = diverged_from_origin(repo.path());
+        run_git(
+            repo.path(),
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/other:refs/remotes/origin/other",
+            ],
+        );
+        run_git(
+            repo.path(),
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+
+        pull_for_new_agent_in(repo.path()).unwrap();
+
+        assert_eq!(
+            run_git_capture(
+                repo.path(),
+                &["rev-parse", "refs/remotes/origin/main"],
+                "read origin's branch"
+            )
+            .unwrap(),
+            origin_tip
+        );
     }
 
     #[test]
