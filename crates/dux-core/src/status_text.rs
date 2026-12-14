@@ -16,6 +16,9 @@ pub struct StatusText {
     /// parts always spell the message.
     prose: Option<Prose>,
     ask: Option<StatusAsk>,
+    /// The sentence with every command output it cut kept whole, when it cut
+    /// one; what an operation record keeps.
+    uncut: Option<Box<Prose>>,
 }
 
 /// A question a refusal puts to the surface that shows it, so the surface can
@@ -109,6 +112,7 @@ impl StatusText {
             message: message.into(),
             prose: None,
             ask: None,
+            uncut: None,
         }
     }
 
@@ -132,17 +136,37 @@ impl StatusText {
             message,
             prose,
             ask: None,
+            uncut: None,
         }
+    }
+
+    /// The sentence `build` makes, which may format a failed command's error,
+    /// with the same sentence carrying that command's whole output kept for
+    /// the operation record. `build` runs twice.
+    pub fn keeping_output(build: impl Fn() -> Self) -> Self {
+        let shown = build();
+        let whole = crate::command_output::with_whole_output(&build);
+        let whole = match whole.uncut {
+            Some(uncut) => *uncut,
+            None => whole.as_prose(),
+        };
+        shown.with_uncut(whole)
     }
 
     /// An engine error's sentence, with its names as chips when it carries them.
     pub fn from_error(error: &anyhow::Error) -> Self {
-        Self::from_parts(error.to_string(), crate::answer::reason_of(error).segments)
+        Self::keeping_output(|| {
+            Self::from_parts(error.to_string(), crate::answer::reason_of(error).segments)
+        })
     }
 
     /// [`Self::from_error`] for the whole chain, as `{error:#}` prints it: the
     /// outer layer keeps its names as chips and its causes follow as words.
     pub fn from_error_chain(error: &anyhow::Error) -> Self {
+        Self::keeping_output(|| Self::chain_of(error))
+    }
+
+    fn chain_of(error: &anyhow::Error) -> Self {
         let outer = error.to_string();
         let full = format!("{error:#}");
         let prose = crate::answer::reason_of(error)
@@ -160,6 +184,26 @@ impl StatusText {
     pub fn with_ask(mut self, ask: StatusAsk) -> Self {
         self.ask = Some(ask);
         self
+    }
+
+    /// This sentence as shown, with `uncut` as the same sentence carrying the
+    /// command output it cut whole; kept only when the two differ.
+    #[must_use]
+    pub fn with_uncut(mut self, uncut: Prose) -> Self {
+        self.uncut = (uncut.plain() != self.message).then(|| Box::new(uncut));
+        self
+    }
+
+    /// The sentence with every command output it cut kept whole, when it cut one.
+    pub fn uncut(&self) -> Option<&Prose> {
+        self.uncut.as_deref()
+    }
+
+    /// This sentence as prose, its plain spelling as words when it has no parts.
+    fn as_prose(&self) -> Prose {
+        self.prose
+            .clone()
+            .unwrap_or_else(|| Prose::new().text(&self.message))
     }
 
     /// The question this sentence puts, if it is one.
@@ -198,6 +242,18 @@ impl StatusText {
         let part = part.into();
         if part.message.is_empty() {
             return;
+        }
+        if self.uncut.is_some() || part.uncut.is_some() {
+            let own = self
+                .uncut
+                .take()
+                .map_or_else(|| self.as_prose(), |own| *own);
+            let added = part
+                .uncut
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| part.as_prose());
+            self.uncut = Some(Box::new(own.then(added)));
         }
         let own = self
             .prose
@@ -292,6 +348,7 @@ impl From<Prose> for StatusText {
             message: prose.plain(),
             prose: Some(prose),
             ask: None,
+            uncut: None,
         }
     }
 }

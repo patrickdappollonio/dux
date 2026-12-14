@@ -266,10 +266,12 @@ fn untracked_records(worktree: &Path, dir: Option<&str>) -> Result<Vec<u8>> {
     }
     let output = super::listing_child::output(&mut command, "git ls-files")?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(crate::command_output::CommandFailed::new(
+            "git ls-files failed",
+            worktree,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
     Ok(output.stdout)
 }
@@ -1094,10 +1096,12 @@ pub fn rows_answering(
     command.arg("--").args(&to_confirm);
     let output = command.output()?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(crate::command_output::CommandFailed::new(
+            "git ls-files failed",
+            worktree,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
     let wanted: HashSet<&str> = to_confirm.into_iter().collect();
     for record in output
@@ -1353,10 +1357,12 @@ fn tracked_status_under(wt: &str, pathspec: &str) -> Result<Vec<u8>> {
         ])
         .output()?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "git status failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(crate::command_output::CommandFailed::new(
+            "git status failed",
+            Path::new(wt),
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
     Ok(output.stdout)
 }

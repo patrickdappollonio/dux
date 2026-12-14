@@ -215,7 +215,7 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
         })
         .into_response(),
         Ok(Some(Err(error))) => {
-            dux_core::logger::warn(&format!(
+            dux_core::logger::warn(&dux_core::format_whole!(
                 "could not list branches for {}: {error}",
                 project.name
             ));
@@ -368,7 +368,7 @@ fn classify_managed_worktrees(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
     ops: &dux_core::worktree_ops::WorktreeOps,
 ) -> Result<Vec<ProjectWorktreeEntryView>, String> {
-    let entries = dux_core::worktree_manager::list_manageable_worktrees_with_busy(
+    let entries = dux_core::worktree_manager::list_manageable_worktrees_whole_error(
         &inputs.project,
         &inputs.paths,
         &inputs.sessions,
@@ -484,7 +484,15 @@ async fn list_worktree_counts(State(state): State<AppState>) -> Response {
     match tokio::task::spawn_blocking(move || {
         let mut counts = BTreeMap::new();
         for (id, found) in inputs {
-            let n = classify_managed_worktrees(&found, &ops).map_or(0, |entries| entries.len());
+            let n = match classify_managed_worktrees(&found, &ops) {
+                Ok(entries) => entries.len(),
+                Err(error) => {
+                    dux_core::logger::warn(&format!(
+                        "could not count worktrees for project {id}: {error}"
+                    ));
+                    0
+                }
+            };
             counts.insert(id, n);
         }
         counts
@@ -537,7 +545,7 @@ impl BranchOutcomeReply {
             dux_core::git::BranchDeletion::Refused { reason } => Self {
                 name,
                 outcome: "refused",
-                reason: Some(reason.clone()),
+                reason: Some(dux_core::command_output::for_status(reason)),
             },
         }
     }
@@ -999,7 +1007,8 @@ fn inspect_repo_blocking(repo: &Path) -> Result<InspectReply, String> {
         dux_core::git::RepoPathKind::BareRoot => "bare",
         _ => "repo",
     };
-    let branch = dux_core::git::current_branch_opt(repo).map_err(|e| format!("{e:#}"))?;
+    let branch =
+        dux_core::git::current_branch_opt(repo).map_err(|e| dux_core::format_whole!("{e:#}"))?;
     let has_commits = dux_core::git::repo_has_commits(repo);
     // Only the warning selection is the shared core decision; `kind` comes from
     // `RepoPathKind` and `has_commits` drives the initial-commit offer.
@@ -1094,6 +1103,26 @@ mod tests {
     use axum::body::to_bytes;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
+
+    /// The browser's toast for a refused branch delete shows git's reason cut
+    /// like every other status.
+    #[test]
+    fn a_refused_branch_delete_s_reason_is_cut_for_the_toast() {
+        let limit = dux_core::command_output::STATUS_OUTPUT_CHARS;
+        let reason = format!("cannot delete branch {}", "b".repeat(limit * 2));
+
+        let reply = BranchOutcomeReply::from_core(
+            "feature".to_string(),
+            &dux_core::git::BranchDeletion::Refused { reason },
+        );
+
+        let shown = reply.reason.expect("a refusal carries its reason");
+        assert!(
+            shown.ends_with("(the full output is in dux.log)"),
+            "{shown}"
+        );
+        assert!(shown.chars().count() < limit + 100, "{shown}");
+    }
 
     use crate::test_support::router_no_auth;
 

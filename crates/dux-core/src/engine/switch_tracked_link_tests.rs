@@ -198,9 +198,10 @@ fn a_removal_retry_looks_again_and_keeps_the_folder_for_a_new_occupant() {
         },
         || {
             runs.set(runs.get() + 1);
-            Err(anyhow::Error::new(crate::git::RemovalWorthRetrying {
-                git_error: "locked".to_string(),
-            }))
+            Err(anyhow::Error::new(crate::git::RemovalWorthRetrying::new(
+                std::path::Path::new("/x"),
+                "locked",
+            )))
         },
     );
     assert_eq!(looks.get(), 2, "looked again before the retry");

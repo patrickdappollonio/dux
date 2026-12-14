@@ -66,7 +66,7 @@ fn rollback_created_worktree(
     } else if let Some(moved) = &rollback.moved_forward
         && let Err(err) = git::rewind_worktree(worktree, &moved.commit, &moved.old_tip)
     {
-        logger::warn(&format!(
+        logger::warn(&crate::format_whole!(
             "could not put \"{}\" back from inside its worktree: {err:#}",
             moved.branch
         ));
@@ -118,7 +118,7 @@ fn rollback_created_worktree(
                     &moved.old_tip,
                 )
             {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not put \"{}\" back after the failed create: {err:#}",
                     moved.branch
                 ));
@@ -505,7 +505,7 @@ fn branch_name_is_free(repo_path: &Path, candidate: &str) -> bool {
     match git::refs_exist_below(repo_path, candidate) {
         Ok(below) => !below,
         Err(err) => {
-            logger::error(&format!(
+            logger::error(&crate::format_whole!(
                 "could not check for branches below \"{candidate}\" in {}; passing the name over: {err:#}",
                 repo_path.display()
             ));
@@ -1220,7 +1220,9 @@ impl CreatePlanContext<'_> {
             self.creation_notes.push(crate::status_text![
                 "Warning: could not switch the project checkout to ",
                 q(leading_branch),
-                format!(": {}. The agent starts from the local branch state.", err)
+                ": ",
+                git::failure_reason(&err),
+                " The agent starts from the local branch state."
             ]);
             return None;
         }
@@ -1256,7 +1258,7 @@ impl CreatePlanContext<'_> {
                     Ok(git::PulledBase::Local) => {}
                     Ok(git::PulledBase::Diverged(divergence)) => return Some(divergence),
                     Err(git::PullFailure::Fetch(err)) => {
-                        logger::error(&format!(
+                        logger::error(&crate::format_whole!(
                             "pre-create fetch failed for {}: {err:#}",
                             project.path
                         ));
@@ -1267,7 +1269,7 @@ impl CreatePlanContext<'_> {
                         ]);
                     }
                     Err(git::PullFailure::Refused(blocker, err)) => {
-                        logger::error(&format!(
+                        logger::error(&crate::format_whole!(
                             "pre-create pull refused for {}: {err:#}",
                             project.path
                         ));
@@ -1278,7 +1280,7 @@ impl CreatePlanContext<'_> {
                         ));
                     }
                     Err(git::PullFailure::FastForward(err)) => {
-                        logger::error(&format!(
+                        logger::error(&crate::format_whole!(
                             "pre-create pull failed for {}: {err:#}",
                             project.path
                         ));
@@ -1295,13 +1297,16 @@ impl CreatePlanContext<'_> {
                 project.path
             )),
             Err(err) => {
-                logger::error(&format!(
-                    "pre-create origin check failed for {}: {err}",
+                logger::error(&crate::format_whole!(
+                    "pre-create origin check failed for {}: {err:#}",
                     project.path
                 ));
-                self.creation_notes.push(format!(
-                    "Warning: could not check for an origin remote: {err}. The agent starts from the local branch state."
-                ).into());
+                self.creation_notes.push(
+                    "Warning: dux could not run git to check whether the project has an origin \
+                     remote, so nothing was pulled and the agent starts from the local branch \
+                     state. dux.log has the details."
+                        .into(),
+                );
             }
         }
         None
@@ -1331,7 +1336,7 @@ impl CreatePlanContext<'_> {
                     return None;
                 }
                 Err(error) => {
-                    logger::warn(&format!(
+                    logger::warn(&crate::format_whole!(
                         "could not tell whether {} has uncommitted changes: {error:#}",
                         project.path
                     ));
@@ -1399,7 +1404,7 @@ impl CreatePlanContext<'_> {
                     format!("Failed to {} for project ", action),
                     q(project.name),
                     ": ",
-                    crate::status_text::StatusText::from_error(&err)
+                    git::failure_reason(&err)
                 ]);
                 None
             }
@@ -1817,7 +1822,10 @@ impl CreatePlanContext<'_> {
             ]
         };
         let head = git::head_commit(worktree).map_err(|err| {
-            logger::error(&format!("could not read {}: {err:#}", worktree.display()));
+            logger::error(&crate::format_whole!(
+                "could not read {}: {err:#}",
+                worktree.display()
+            ));
             changed()
         })?;
         if let Some((old_tip, commit)) = fast_forward {
@@ -1828,15 +1836,17 @@ impl CreatePlanContext<'_> {
                 logger::error(&format!(
                     "could not move \"{name}\" forward to the head of PR {pr}: {err:#}"
                 ));
-                crate::status_text![
-                    "Could not move branch ",
-                    q(name),
-                    " forward to the latest commit of PR ",
-                    n(pr.clone()),
-                    format!(
-                        ": {err:#}. Nothing was created. Try again, and if the branch keeps changing, choose another name for the agent."
-                    )
-                ]
+                crate::status_text::StatusText::keeping_output(|| {
+                    crate::status_text![
+                        "Could not move branch ",
+                        q(name),
+                        " forward to the latest commit of PR ",
+                        n(pr.clone()),
+                        format!(
+                            ": {err:#}. Nothing was created. Try again, and if the branch keeps changing, choose another name for the agent."
+                        )
+                    ]
+                })
             })?;
             return Ok(Some(MovedForward {
                 branch: name.to_string(),
@@ -1856,7 +1866,9 @@ impl CreatePlanContext<'_> {
                 git::StartedBy::User,
             )
             .map_err(|err| {
-                crate::status_text!["Failed to fetch PR ", n(pr.clone()), format!(": {err}")]
+                crate::status_text::StatusText::keeping_output(|| {
+                    crate::status_text!["Failed to fetch PR ", n(pr.clone()), format!(": {err}")]
+                })
             })?,
         };
         match git::worktree_head_contains(worktree, &commit) {
@@ -1905,7 +1917,7 @@ impl CreatePlanContext<'_> {
         let worktrees = match git::list_worktrees(repo_path) {
             Ok(worktrees) => worktrees,
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not list the worktrees of {} to find an agent with the pull request's code: {err:#}",
                     repo_path.display()
                 ));
@@ -1984,9 +1996,10 @@ impl CreatePlanContext<'_> {
                 return 0;
             }
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not tell whether fresh copy \"{}\" is behind \"{}\": {err:#}",
-                    copy.new_branch, copy.busy_branch
+                    copy.new_branch,
+                    copy.busy_branch
                 ));
                 return 0;
             }
@@ -1994,9 +2007,10 @@ impl CreatePlanContext<'_> {
         match git::commits_missing_from(repo_path, &copy.busy_branch, &copy.new_branch) {
             Ok(count) => count,
             Err(err) => {
-                logger::error(&format!(
+                logger::error(&crate::format_whole!(
                     "could not count the commits \"{}\" has and its fresh copy \"{}\" lacks: {err:#}",
-                    copy.busy_branch, copy.new_branch
+                    copy.busy_branch,
+                    copy.new_branch
                 ));
                 0
             }
@@ -2064,7 +2078,7 @@ impl CreatePlanContext<'_> {
                     " from ",
                     n(owner_repo),
                     ": ",
-                    crate::status_text::StatusText::from_error(&err)
+                    git::failure_reason(&err)
                 ]);
                 return None;
             }
@@ -2139,7 +2153,7 @@ impl CreatePlanContext<'_> {
                     " from ",
                     n(owner_repo),
                     ": ",
-                    crate::status_text::StatusText::from_error(&err)
+                    git::failure_reason(&err)
                 ],
             });
             return false;
@@ -2188,7 +2202,7 @@ impl CreatePlanContext<'_> {
                         " in project ",
                         q(project_name),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ],
                 });
                 None
@@ -2226,7 +2240,7 @@ impl CreatePlanContext<'_> {
             }
             Err(sentence) => {
                 if let Err(err) = git::remove_worktree_keep_branch(fetch.repo_path, worktree_path) {
-                    logger::error(&format!(
+                    logger::error(&crate::format_whole!(
                         "could not remove {} after refusing to reuse \"{resolved_name}\": {err:#}",
                         worktree_path.display()
                     ));
@@ -2437,7 +2451,7 @@ impl CreatePlanContext<'_> {
                         "Failed to inspect the source worktree for agent ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2465,7 +2479,7 @@ impl CreatePlanContext<'_> {
                         "Failed to create a forked worktree from agent ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2535,11 +2549,13 @@ impl CreatePlanContext<'_> {
                     "failed to read the branch of {}: {error}",
                     worktree_path.display()
                 ));
-                self.send_unnamed_failure(crate::status_text![
-                    "Failed to inspect worktree ",
-                    q(worktree_path.display()),
-                    format!(": {error}")
-                ]);
+                self.send_unnamed_failure(crate::status_text::StatusText::keeping_output(|| {
+                    crate::status_text![
+                        "Failed to inspect worktree ",
+                        q(worktree_path.display()),
+                        format!(": {error}")
+                    ]
+                }));
                 return None;
             }
         };
@@ -2609,7 +2625,7 @@ impl CreatePlanContext<'_> {
                         "Failed to inspect external worktree ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2639,7 +2655,7 @@ impl CreatePlanContext<'_> {
                         "Failed to create a managed worktree from external worktree ",
                         q(source_label),
                         ": ",
-                        crate::status_text::StatusText::from_error(&err)
+                        git::failure_reason(&err)
                     ]);
                     return None;
                 }
@@ -2759,9 +2775,10 @@ fn handle_copy_mismatch(
 ) -> bool {
     match copy.on_head_mismatch {
         HeadMismatch::SkipWithNote { branch } => {
-            creation_notes.push(if let Some(error) = check_error { format!(
-                "Uncommitted changes were not copied: could not verify the checkout's commit: {error}."
-            ).into() } else { crate::status_text!["Uncommitted changes were not copied: the project checkout is not on ", q(branch), "'s commit."] });
+            creation_notes.push(if let Some(error) = check_error { crate::status_text![
+                "Uncommitted changes were not copied: dux could not verify the checkout's commit: ",
+                git::failure_reason(&error)
+            ] } else { crate::status_text!["Uncommitted changes were not copied: the project checkout is not on ", q(branch), "'s commit."] });
             true
         }
         HeadMismatch::Fail => {
@@ -2777,10 +2794,8 @@ fn handle_copy_mismatch(
                 crate::status_text![
                     "Failed to copy uncommitted changes from ",
                     &copy.source_desc,
-                    format!(
-                        ": could not verify the source worktree's commit: {}.",
-                        error
-                    )
+                    ": could not verify the source worktree's commit: ",
+                    git::failure_reason(&error)
                 ]
             } else {
                 crate::status_text![
@@ -3793,7 +3808,7 @@ pub fn copy_start_warning(repo_path: &Path, leading_branch: &str) -> Option<Pros
     let divergence = match git::recorded_divergence(repo_path, leading_branch) {
         Ok(divergence) => divergence?,
         Err(error) => {
-            logger::debug(&format!(
+            logger::debug(&crate::format_whole!(
                 "could not compare {leading_branch} with origin's in {}: {error:#}",
                 repo_path.display()
             ));
@@ -3811,7 +3826,7 @@ pub fn copy_start_warning(repo_path: &Path, leading_branch: &str) -> Option<Pros
                 .text(". Untick the box to start it from origin's latest instead."),
         ),
         Err(error) => {
-            logger::debug(&format!(
+            logger::debug(&crate::format_whole!(
                 "could not tell whether {} has uncommitted changes: {error:#}",
                 repo_path.display()
             ));
@@ -4186,6 +4201,30 @@ mod tests {
 
     use super::*;
     use crate::model::{Project, ProjectBranchStatus, ProviderKind};
+
+    /// Creating an agent from a pull request whose branch git cannot compare:
+    /// the review copy warning carries git's words tidied and cut.
+    #[test]
+    fn a_pull_request_branch_git_cannot_compare_is_told_tidied_and_cut() {
+        let repo = crate::git::failure_status_tests::repo_needing_extension(
+            &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
+        );
+
+        let verdict = head_branch_verdict(
+            repo.path(),
+            "feature",
+            7,
+            Some("0123456789abcdef0123456789abcdef01234567"),
+            None,
+            None,
+            &HeadContainment::Lacks,
+        );
+
+        let HeadBranchVerdict::Copy(reason @ FreshCopyReason::Unknown(_)) = verdict else {
+            panic!("git could not compare, so a copy is asked for");
+        };
+        crate::git::failure_status_tests::assert_tidy(taken_clause(&reason).message());
+    }
 
     /// A create that fails takes its worktree back through the same removal,
     /// which refuses a worktree with another filesystem mounted inside it and
@@ -8089,6 +8128,22 @@ mod tests {
         let level = init_test_repo();
         std::fs::write(level.path().join("mine.txt"), "uncommitted\n").unwrap();
         assert_eq!(copy_start_warning(level.path(), "main"), None);
+    }
+
+    /// A failure nobody is told about is one line in dux.log that carries what git
+    /// said, written whether or not its level is switched on.
+    #[test]
+    fn a_copy_start_warning_git_cannot_read_logs_what_git_said_once() {
+        let repo = init_test_repo();
+        let _bare = diverge_from_origin(repo.path());
+        std::fs::write(repo.path().join(".git/index"), "not an index").unwrap();
+
+        let (warning, lines) =
+            crate::logger::capture_for_test(|| copy_start_warning(repo.path(), "main"));
+
+        assert_eq!(warning, None);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains("index file smaller"), "{}", lines[0]);
     }
 
     /// An attach starts at the existing branch, so a diverged leading branch is not

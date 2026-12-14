@@ -284,6 +284,9 @@ pub struct ChangedFilesRefreshQueue {
     /// Folder whose plain-folder listing is currently failing, so dux.log gets
     /// one line when the failure starts and one when it ends.
     plain_list_failing: Option<PathBuf>,
+    /// Each folder whose git read is failing and what that failure said, so a
+    /// failure that repeats every round reaches dux.log once.
+    git_read_failing: crate::command_output::RepeatedFailures<PathBuf>,
 }
 
 impl ChangedFilesRefreshQueue {
@@ -365,6 +368,20 @@ impl ChangedFilesRefreshQueue {
         }
         self.plain_list_failing = Some(path.to_path_buf());
         true
+    }
+
+    /// Record that git failed reading `path` with `said`; answers `true` unless that
+    /// same failure was the last one recorded for `path`. Entries for folders that
+    /// no longer exist are dropped.
+    fn note_git_read_failed(&mut self, path: &Path, said: &str) -> bool {
+        self.git_read_failing
+            .forget_gone_except(&path.to_path_buf(), |folder| !folder.exists());
+        self.git_read_failing.failed(path.to_path_buf(), said)
+    }
+
+    /// Record that git read `path` again.
+    fn note_git_read_recovered(&mut self, path: &Path) {
+        self.git_read_failing.recovered(&path.to_path_buf());
     }
 
     /// Record that listing `path` is no longer failing; answers `true` only when a failure ends.
@@ -518,6 +535,7 @@ fn poll_changed_files_tick_with(
     };
     let event = match (path, swept) {
         (Some(worktree_path), Some(Ok((staged, unstaged)))) => {
+            lock_changed_files_queue(reads).note_git_read_recovered(&worktree_path);
             Some(WorkerEvent::ChangedFilesReady {
                 // The poller sends only what it managed to read: a transient
                 // failure is skipped entirely, never reported.
@@ -564,6 +582,23 @@ fn dropped_input_status(pty_id: &str, what: &str, name: &str) -> StatusUpdate {
 
 /// Take the changed-files queue lock, recovering from poisoning: the guarded state
 /// is two plain fields that no panic can leave half-written.
+/// What a failed changed-files read tells the surface.
+fn changed_files_failure(
+    queue: &Mutex<ChangedFilesRefreshQueue>,
+    path: &Path,
+    error: &anyhow::Error,
+) -> String {
+    let whole = crate::format_whole!("{error:#}");
+    if lock_changed_files_queue(queue).note_git_read_failed(path, &whole) {
+        crate::logger::error(&format!(
+            "changed-files refresh failed for {}: {whole}",
+            path.display()
+        ));
+    }
+    let canonical = std::fs::canonicalize(path).ok();
+    crate::git::redacted_error_text(error, path, canonical.as_deref())
+}
+
 fn lock_changed_files_queue(
     queue: &Mutex<ChangedFilesRefreshQueue>,
 ) -> std::sync::MutexGuard<'_, ChangedFilesRefreshQueue> {
@@ -3467,6 +3502,8 @@ impl Engine {
         // Agents this loop last found with no branch checked out, so the engine hears
         // about a change rather than every pass, including when one comes back on a branch.
         let mut no_branch: HashSet<String> = HashSet::new();
+        // What each worktree's last failed read said, so one that fails the same way every pass is logged once.
+        let mut failures = BranchSyncFailures::default();
         self.spawn_loop_worker(
             LoopWorkerSpec {
                 label: "branch-sync".into(),
@@ -3506,7 +3543,8 @@ impl Engine {
                 for entry in &snapshot {
                     // With no branch checked out the agent keeps the branch it
                     // was last seen on: nothing has replaced it.
-                    let Some(actual) = branch_sync_read(entry, tx, &mut streaks, &mut no_branch)
+                    let Some(actual) =
+                        branch_sync_read(entry, tx, &mut streaks, &mut no_branch, &mut failures)
                     else {
                         continue;
                     };
@@ -3516,6 +3554,7 @@ impl Engine {
                         &mut cursors,
                         &mut unprovable,
                         &wait.history_rescan,
+                        &mut failures,
                     ) {
                         updates.push(update);
                     }
@@ -3529,6 +3568,9 @@ impl Engine {
     }
 }
 
+/// The failures branch sync has logged: a worktree's path and which read of it failed.
+type BranchSyncFailures = crate::command_output::RepeatedFailures<(String, &'static str)>;
+
 /// Read the branch one agent's worktree is on for one branch-sync pass; `None` when
 /// no branch is checked out or git could not answer, leaving nothing to sync.
 fn branch_sync_read(
@@ -3536,15 +3578,19 @@ fn branch_sync_read(
     tx: &std::sync::mpsc::Sender<WorkerEvent>,
     streaks: &mut crate::poller_status::FailureStreaks,
     no_branch: &mut HashSet<String>,
+    failures: &mut BranchSyncFailures,
 ) -> Option<String> {
     let worktree = Path::new(&entry.worktree_path);
     let read = match crate::git::current_branch_opt(worktree) {
         Ok(read) => read,
         Err(err) => {
-            crate::logger::error(&format!(
+            let said = crate::format_whole!(
                 "branch sync could not read the branch of {}: {err:#}",
                 worktree.display()
-            ));
+            );
+            if failures.failed((entry.worktree_path.clone(), "branch"), &said) {
+                crate::logger::error(&said);
+            }
             report_missing_directory(tx, &entry.session_id, worktree);
             // A blip is ordinary here (the agent's own commit holds the index
             // lock), so only a streak is worth a sentence.
@@ -3556,6 +3602,7 @@ fn branch_sync_read(
             return None;
         }
     };
+    failures.recovered(&(entry.worktree_path.clone(), "branch"));
     // The branch on screen being right again is the news, so nothing is said
     // in the warning's place.
     if streaks.record_success(&entry.worktree_path) {
@@ -3593,6 +3640,7 @@ fn branch_sync_update(
     cursors: &mut HashMap<String, crate::branch_history::ReflogCursor>,
     unprovable: &mut HashSet<String>,
     rescan: &Mutex<HashSet<String>>,
+    failures: &mut BranchSyncFailures,
 ) -> Option<crate::worker::BranchSyncUpdate> {
     let worktree = Path::new(&entry.worktree_path);
     if rescan
@@ -3615,13 +3663,17 @@ fn branch_sync_update(
             if let Some(cursor) = cursor {
                 cursors.insert(entry.worktree_path.clone(), cursor);
             }
+            failures.recovered(&(entry.worktree_path.clone(), "reflog"));
             seen
         }
         Err(err) => {
-            crate::logger::warn(&format!(
+            let said = crate::format_whole!(
                 "branch sync could not read the HEAD reflog of {}: {err:#}",
                 worktree.display()
-            ));
+            );
+            if failures.failed((entry.worktree_path.clone(), "reflog"), &said) {
+                crate::logger::warn(&said);
+            }
             Vec::new()
         }
     };
@@ -4347,18 +4399,11 @@ impl Engine {
                 }
                 // The failure's text reaches the status line and browsers, so it is
                 // redacted of both path spellings; the unredacted chain still goes to dux.log.
-                let outcome = crate::changes_lane::request_changed_files(&path).map_err(|e| {
-                    crate::logger::error(&format!(
-                        "changed-files refresh failed for {}: {e:#}",
-                        path.display()
-                    ));
-                    let canonical = std::fs::canonicalize(&path).ok();
-                    crate::git::redact_resolved_worktree_path(
-                        &e.to_string(),
-                        &path,
-                        canonical.as_deref(),
-                    )
-                });
+                let outcome = crate::changes_lane::request_changed_files(&path)
+                    .map_err(|e| changed_files_failure(&queue_for_worker, &path, &e));
+                if outcome.is_ok() {
+                    lock_changed_files_queue(&queue_for_worker).note_git_read_recovered(&path);
+                }
                 if tx
                     .send(WorkerEvent::ChangedFilesReady {
                         outcome,
@@ -7919,6 +7964,173 @@ mod tests {
     use crate::engine::test_support::{
         sample_project, sample_session, sample_standalone_session, sample_tab, test_engine,
     };
+
+    /// A read that fails the same way every round writes dux.log once, a read that
+    /// fails another way or fails again after a good one writes again; the line
+    /// carries what git said, and what the surface is told has the worktree's path
+    /// out of it before it is cut.
+    #[test]
+    fn a_changed_files_read_failing_every_round_is_logged_once_per_failure() {
+        let worktree = PathBuf::from(format!("/somewhere/{}", "p".repeat(80)));
+        let said = format!(
+            "fatal: {} {}/f.txt is wrong {}",
+            "w".repeat(crate::command_output::STATUS_OUTPUT_CHARS - 20),
+            worktree.display(),
+            "t".repeat(crate::command_output::STATUS_OUTPUT_CHARS)
+        );
+        let failure = |said: &str| -> anyhow::Error {
+            crate::command_output::CommandFailed::new("git status failed", &worktree, said).into()
+        };
+        let queue = Mutex::new(ChangedFilesRefreshQueue::default());
+
+        let (shown, lines) = crate::logger::capture_for_test(|| {
+            let shown = changed_files_failure(&queue, &worktree, &failure(&said));
+            for _ in 0..3 {
+                changed_files_failure(&queue, &worktree, &failure(&said));
+            }
+            shown
+        });
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains(&"t".repeat(crate::command_output::STATUS_OUTPUT_CHARS)));
+        assert!(!shown.contains("/somewhere"), "{shown}");
+        assert!(shown.contains("the full output is in dux.log"), "{shown}");
+
+        let ((), again) = crate::logger::capture_for_test(|| {
+            changed_files_failure(&queue, &worktree, &failure("another failure"));
+            lock_changed_files_queue(&queue).note_git_read_recovered(&worktree);
+            changed_files_failure(&queue, &worktree, &failure("another failure"));
+        });
+        assert_eq!(again.len(), 2, "{again:#?}");
+    }
+
+    /// Two worktrees that both fail are logged once each however the reads
+    /// alternate between them, and a good read of one by the periodic poll
+    /// makes its next failure new again.
+    #[test]
+    fn failing_worktrees_are_remembered_each_and_forgotten_by_any_good_read() {
+        let first = crate::test_scratch::ScratchDir::new();
+        let second = crate::test_scratch::ScratchDir::new();
+        let (engine, _tmp) = test_engine();
+        let failure = |worktree: &Path| -> anyhow::Error {
+            crate::command_output::CommandFailed::new("git status failed", worktree, "fatal: no")
+                .into()
+        };
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            for _ in 0..3 {
+                changed_files_failure(
+                    &engine.changed_files_refresh,
+                    first.path(),
+                    &failure(first.path()),
+                );
+                changed_files_failure(
+                    &engine.changed_files_refresh,
+                    second.path(),
+                    &failure(second.path()),
+                );
+            }
+        });
+        assert_eq!(lines.len(), 2, "one line for each worktree: {lines:#?}");
+
+        let init = crate::test_git::fixture_git()
+            .args(["init", "-q"])
+            .current_dir(first.path())
+            .output()
+            .expect("git runs");
+        assert!(init.status.success());
+        *engine
+            .watched_worktree
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(first.path().to_path_buf());
+        let (event, _) = poll_changed_files_tick_with(
+            &engine.watched_worktree,
+            &engine.changed_files_refresh,
+            &mut |_| crate::git::FolderRepoStatus::NoRepo,
+            &mut |_, _| {},
+        );
+        assert!(
+            matches!(
+                event,
+                Some(WorkerEvent::ChangedFilesReady { outcome: Ok(_), .. })
+            ),
+            "the poll read the repository"
+        );
+
+        let ((), again) = crate::logger::capture_for_test(|| {
+            changed_files_failure(
+                &engine.changed_files_refresh,
+                first.path(),
+                &failure(first.path()),
+            );
+            changed_files_failure(
+                &engine.changed_files_refresh,
+                second.path(),
+                &failure(second.path()),
+            );
+        });
+        assert_eq!(
+            again.len(),
+            1,
+            "only the worktree that was read well in between is logged again: {again:#?}"
+        );
+    }
+
+    /// Branch sync logs a worktree whose branch git keeps failing to read once
+    /// per distinct failure, and again when the failure changes or follows a good read.
+    #[test]
+    fn branch_sync_logs_a_repeating_read_failure_once() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        let entry = BranchSyncEntry {
+            session_id: "s1".to_string(),
+            worktree_path: dir.path().to_string_lossy().into_owned(),
+            branch_name: "main".to_string(),
+            created_at: chrono::Utc::now(),
+            recorded_tips: Vec::new(),
+            unidentified_birth: None,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut streaks = crate::poller_status::FailureStreaks::default();
+        let mut no_branch = HashSet::new();
+        let mut failures = BranchSyncFailures::default();
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            for _ in 0..3 {
+                assert!(
+                    branch_sync_read(&entry, &tx, &mut streaks, &mut no_branch, &mut failures)
+                        .is_none()
+                );
+            }
+        });
+        let errors: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("could not read the branch"))
+            .collect();
+        assert_eq!(errors.len(), 1, "{lines:#?}");
+    }
+
+    /// Changing the base branch of a project git cannot list: the refusal
+    /// carries git's words tidied and cut.
+    #[test]
+    fn a_base_branch_listing_git_refuses_is_told_tidied_and_cut() {
+        let repo = crate::git::failure_status_tests::repo_needing_extension(
+            &"y".repeat(crate::command_output::STATUS_OUTPUT_CHARS * 2),
+        );
+        let failure = crate::base_branch::switch_to_base_branch(
+            repo.path(),
+            "develop",
+            &crate::checkout_move::CheckoutMoveGuard::default(),
+            &crate::base_branch::HolderContext::default(),
+        )
+        .expect_err("git cannot list the branches");
+
+        let shown =
+            change_base_refusal_final("app", "develop", &failure, &repo.path().to_string_lossy());
+
+        let Final::Message { text, .. } = &shown else {
+            panic!("a refusal says why");
+        };
+        crate::git::failure_status_tests::assert_tidy(text);
+    }
 
     /// Both surfaces print this confirmation word for word (the browser's copy
     /// lives in `lib/checkoutDefaultBranch.ts` and is pinned to the same text).
@@ -12594,8 +12806,15 @@ mod tests {
         let mut cursors = HashMap::new();
         let mut unprovable = HashSet::new();
         let rescan = Mutex::new(HashSet::new());
-        let update = branch_sync_update(&entry, "feat", &mut cursors, &mut unprovable, &rescan)
-            .expect("the pass saw the visit");
+        let update = branch_sync_update(
+            &entry,
+            "feat",
+            &mut cursors,
+            &mut unprovable,
+            &rescan,
+            &mut BranchSyncFailures::default(),
+        )
+        .expect("the pass saw the visit");
         assert_eq!(update.moved_to, None, "the branch name did not change");
         engine.process_worker_event(WorkerEvent::BranchSyncReady(vec![update]));
         let names: Vec<String> = engine
@@ -12607,7 +12826,14 @@ mod tests {
             .collect();
         assert!(names.contains(&"visited".to_string()), "{names:?}");
         assert_eq!(
-            branch_sync_update(&entry, "feat", &mut cursors, &mut unprovable, &rescan),
+            branch_sync_update(
+                &entry,
+                "feat",
+                &mut cursors,
+                &mut unprovable,
+                &rescan,
+                &mut BranchSyncFailures::default(),
+            ),
             None,
             "nothing new since the last pass"
         );
@@ -12681,6 +12907,7 @@ mod tests {
             &mut HashMap::new(),
             &mut HashSet::new(),
             &Mutex::new(HashSet::new()),
+            &mut BranchSyncFailures::default(),
         )
         .expect("the pass saw spike");
         let spike = update

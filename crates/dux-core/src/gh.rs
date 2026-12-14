@@ -1870,11 +1870,9 @@ pub fn run_pull_request_lookup_job(
         }
     };
 
-    let result = look_up_pull_request(program, &lookup)
-        .map_err(StatusText::from)
-        .map(|metadata| {
-            resolved_pull_request(metadata, project, &lookup, custom_name, review_copy, ask_id)
-        });
+    let result = look_up_pull_request(program, &lookup).map(|metadata| {
+        resolved_pull_request(metadata, project, &lookup, custom_name, review_copy, ask_id)
+    });
     let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
         result,
         status_op_id,
@@ -2053,16 +2051,14 @@ pub(crate) fn run_attach_pull_request_lookup_job(
         }
     };
 
-    let result = look_up_pull_request(program, &lookup)
-        .map_err(StatusText::from)
-        .map(|metadata| ResolvedAttachPullRequest {
-            host: lookup.host,
-            owner_repo: lookup.owner_repo,
-            number: metadata.number,
-            title: metadata.title,
-            state: metadata.state,
-            project_remote,
-        });
+    let result = look_up_pull_request(program, &lookup).map(|metadata| ResolvedAttachPullRequest {
+        host: lookup.host,
+        owner_repo: lookup.owner_repo,
+        number: metadata.number,
+        title: metadata.title,
+        state: metadata.state,
+        project_remote,
+    });
     let _ = worker_tx.send(WorkerEvent::PullRequestAttachResolved {
         session_id,
         result,
@@ -2087,27 +2083,37 @@ pub(crate) struct PullRequestMetadata {
 pub(crate) fn look_up_pull_request(
     program: &OsStr,
     lookup: &PullRequestLookup,
-) -> Result<PullRequestMetadata, String> {
+) -> Result<PullRequestMetadata, StatusText> {
     let args = pr_view_args(&lookup.host, &lookup.owner_repo, lookup.number);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     match run_program_with_timeout(program, &arg_refs, GH_CALL_TIMEOUT) {
         GhCallOutcome::Completed(output) if output.status.success() => {
             parse_pull_request_metadata_json(&String::from_utf8_lossy(&output.stdout))
+                .map_err(StatusText::from)
         }
-        GhCallOutcome::Completed(output) => Err(format!(
-            "Failed to resolve PR #{} from {}: {}",
-            lookup.number,
-            lookup.owner_repo,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
+        GhCallOutcome::Completed(output) => {
+            let failed = crate::command_output::CommandFailed::for_repository(
+                format!(
+                    "Failed to resolve PR #{} from {}",
+                    lookup.number, lookup.owner_repo
+                ),
+                &lookup.owner_repo,
+                &String::from_utf8_lossy(&output.stderr),
+            );
+            let same = |text: &str| text.to_string();
+            let closed = crate::command_output::closed;
+            Err(StatusText::from(closed(failed.status(&same)))
+                .with_uncut(closed(failed.uncut(&same))))
+        }
         GhCallOutcome::TimedOut => Err(format!(
             "gh pr view timed out after {}s resolving PR #{} from {}.",
             GH_CALL_TIMEOUT.as_secs(),
             lookup.number,
             lookup.owner_repo,
-        )),
+        )
+        .into()),
         GhCallOutcome::Failed(msg) | GhCallOutcome::NotFound(msg) => {
-            Err(format!("Failed to run gh pr view: {msg}"))
+            Err(format!("Failed to run gh pr view: {msg}").into())
         }
     }
 }
@@ -2196,7 +2202,7 @@ pub(crate) fn look_up_default_branch(
         }
         GhCallOutcome::Completed(output) => Err(format!(
             "Failed to look up the default branch of {owner_repo}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            crate::command_output::tidy(&String::from_utf8_lossy(&output.stderr))
         )),
         GhCallOutcome::TimedOut => Err(format!(
             "gh repo view timed out after {}s looking up the default branch of {owner_repo}.",
@@ -3852,7 +3858,7 @@ mod tests {
             probe_test_support::stand_in_gh_with_pull_request(dir.path(), &[], Err("not found"));
         assert_eq!(
             look_up_pull_request(missing.as_os_str(), &lookup).unwrap_err(),
-            "Failed to resolve PR #7 from acme/widget: not found"
+            "Failed to resolve PR #7 from acme/widget: not found."
         );
     }
 

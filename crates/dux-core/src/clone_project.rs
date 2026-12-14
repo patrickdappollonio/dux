@@ -853,13 +853,12 @@ fn settle_pull_request(
     };
     let metadata =
         crate::gh::look_up_pull_request(&pull_request.gh_program, &lookup).map_err(|said| {
-            let said = said.trim_end();
-            let stop = if said.ends_with(['.', '!', '?']) {
+            let stop = if said.trim_end().ends_with(['.', '!', '?']) {
                 ""
             } else {
                 "."
             };
-            CloneOutcome::Refused(crate::status_text![format!("{said}{stop}"), nothing_was])
+            CloneOutcome::Refused(crate::status_text![said, stop, nothing_was])
         })?;
     let agent_name =
         pull_request_agent_name(&job.agent_name, target, &metadata, parent, nothing_was)?;
@@ -1124,12 +1123,17 @@ fn clone_and_inspect(job: &CloneJob) -> Result<ClonedRepository, CloneOutcome> {
         crate::git::StartedBy::User,
         &env,
     ) {
-        crate::logger::error(&format!(
-            "clone of {address} into {} failed: {error:?}",
-            dest.display()
-        ));
         claim.release_unused();
         let mut said = clone_failure(&address, dest, &error);
+        // Git's own output is in the line `clone_failure` wrote, whole and with its line breaks.
+        let why = match &error {
+            crate::git::CloneError::Failed(_) => String::new(),
+            other => format!(": {other:?}"),
+        };
+        crate::logger::error(&format!(
+            "clone of {address} into {} failed{why}",
+            dest.display()
+        ));
         if let (Some(request), crate::git::CloneError::Failed(_)) = (&job.pull_request, &error)
             && job.url.starts_with("git@")
         {
@@ -1492,14 +1496,22 @@ fn check_destination(dest: &Path) -> Result<(), StatusText> {
 /// The sentence for a clone git did not finish.
 fn clone_failure(address: &str, dest: &Path, error: &crate::git::CloneError) -> StatusText {
     match error {
-        crate::git::CloneError::Failed(said) => crate::status_text![
-            "Couldn't clone ",
-            n(address),
-            format!(
-                ": {}. Nothing was added to the workspace.",
-                said.trim_end_matches('.')
-            )
-        ],
+        crate::git::CloneError::Failed(said) => {
+            let failed = crate::command_output::CommandFailed::new(
+                crate::prose::Prose::new()
+                    .text("Couldn't clone ")
+                    .name(address),
+                dest,
+                said,
+            );
+            failed.log_whole();
+            StatusText::keeping_output(|| {
+                failed
+                    .status(&str::to_string)
+                    .text(". Nothing was added to the workspace.")
+                    .into()
+            })
+        }
         crate::git::CloneError::Stalled(after) => crate::status_text![
             "Stopped cloning ",
             n(address),
@@ -1595,6 +1607,51 @@ mod tests {
                 "ghe.corp.example:8443".to_string(),
             ],
         }
+    }
+
+    /// A clone git refuses is told like every other failed git command: git's
+    /// advice and prefixes gone, the reason cut, and dux.log holding all of it.
+    #[test]
+    fn a_failed_clone_is_told_tidied_and_cut_with_the_whole_output_in_the_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp
+            .path()
+            .join("m".repeat(200))
+            .join("n".repeat(200))
+            .join("repo");
+        let dest = tmp.path().join("dest");
+        let address = missing.to_string_lossy().into_owned();
+        let error = crate::git::clone_repository_with_env(
+            &address,
+            &dest,
+            std::time::Duration::from_secs(60),
+            &crate::git::CloneProcesses::default(),
+            crate::git::StartedBy::User,
+            &[],
+        )
+        .expect_err("there is no repository there");
+
+        let (shown, lines) = crate::logger::capture_for_test(|| {
+            clone_failure("the remote", &dest, &error)
+                .message()
+                .to_string()
+        });
+
+        assert!(shown.starts_with("Couldn't clone the remote: "), "{shown}");
+        assert!(!shown.contains("fatal:"), "{shown}");
+        assert!(
+            shown.ends_with("(the full output is in dux.log). Nothing was added to the workspace."),
+            "{shown}"
+        );
+        assert!(
+            shown.chars().count() < crate::command_output::STATUS_OUTPUT_CHARS * 2,
+            "{shown}"
+        );
+        let logged: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains(&format!("{}' does not exist", missing.display())))
+            .collect();
+        assert_eq!(logged.len(), 1, "{lines:#?}");
     }
 
     #[test]
@@ -1875,6 +1932,37 @@ mod tests {
         let claim = claim_destination(&users).expect("an empty folder is used as is");
         claim.release_unused();
         assert!(users.is_dir(), "a folder dux did not make was removed");
+    }
+
+    /// A clone git refuses writes git's output to dux.log once, with its line
+    /// breaks as line breaks and not as escapes.
+    #[test]
+    fn a_failed_clone_job_writes_git_output_to_the_log_once_and_readably() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let job = CloneJob {
+            status_op_id: "op".to_string(),
+            url: root.join("no-such-remote").to_string_lossy().into_owned(),
+            destination: root.join("dest"),
+            agent_name: "agent".to_string(),
+            stall: std::time::Duration::from_secs(60),
+            processes: crate::git::CloneProcesses::default(),
+            pull_request: None,
+            repository_key: None,
+            mode: CloneMode::Clone,
+            git_env: Vec::new(),
+        };
+
+        let (outcome, lines) = crate::logger::capture_for_test(|| clone_and_inspect(&job));
+
+        assert!(matches!(outcome, Err(CloneOutcome::Failed(_))));
+        let with_output: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("no-such-remote"))
+            .filter(|line| line.contains("does not exist"))
+            .collect();
+        assert_eq!(with_output.len(), 1, "{lines:#?}");
+        assert!(!with_output[0].contains("\\n"), "{}", with_output[0]);
     }
 
     /// A clone of a repository git cannot read the history of (its default

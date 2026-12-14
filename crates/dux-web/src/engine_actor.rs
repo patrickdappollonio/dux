@@ -4041,13 +4041,9 @@ impl StatusEmitter {
         if tone != StatusTone::Busy
             && let Some(key) = status.key.as_deref()
         {
-            self.operations.finish_by_key(
-                key,
-                tone,
-                &status.message,
-                status.segments.as_deref(),
-                Instant::now(),
-            );
+            let (message, segments) = status.for_record();
+            self.operations
+                .finish_by_key(key, tone, &message, segments.as_deref(), Instant::now());
             self.attachments.finish_key(key);
         }
     }
@@ -4194,6 +4190,7 @@ impl StatusEmitter {
                 // A quiet status never reaches the controller, so nothing it
                 // hands back here can be one.
                 quiet_on: QuietSurfaces::LOUD,
+                uncut: None,
             });
         }
     }

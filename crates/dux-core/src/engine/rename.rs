@@ -75,13 +75,18 @@ pub enum BranchPushed {
     NotPushed,
 }
 
-fn branch_rename_failed(old_branch: &str, new_branch: &str, err: &str) -> StatusText {
+fn branch_rename_failed(
+    old_branch: &str,
+    new_branch: &str,
+    why: impl Into<StatusText>,
+) -> StatusText {
     crate::status_text![
         "Could not rename git branch ",
         q(old_branch),
         " to ",
         q(new_branch),
-        format!(", so the agent's name was put back: {err}")
+        ", so the agent's name was put back: ",
+        why.into()
     ]
 }
 
@@ -220,8 +225,12 @@ impl Engine {
                 "."
             ])
         })
-        .on_failure(move |e: &String| {
-            Final::error(branch_rename_failed(&failure_old, &failure_new, e))
+        .on_failure(move |error: &anyhow::Error| {
+            Final::error(branch_rename_failed(
+                &failure_old,
+                &failure_new,
+                crate::git::failure_reason_chain(error),
+            ))
         });
         let op_key = op.key().to_string();
         let pending = self.begin_status_op(&op).with_scope(scope.clone());
@@ -243,7 +252,7 @@ impl Engine {
                     session_id: panic_sid,
                     status: ResolvedFinal::error(
                         op_key,
-                        branch_rename_failed(&panic_old, &panic_new, &reason),
+                        branch_rename_failed(&panic_old, &panic_new, reason.clone()),
                     )
                     .with_scope(panic_scope),
                     new_branch: panic_new,
@@ -253,9 +262,9 @@ impl Engine {
             },
             move |tx| {
                 let result =
-                    crate::git::rename_branch(Path::new(&worktree_path), &old_branch, &new_branch)
-                        .map_err(|e| format!("{e:#}"));
+                    crate::git::rename_branch(Path::new(&worktree_path), &old_branch, &new_branch);
                 let status = op.resolve(&result).with_scope(scope);
+                let result = result.map_err(|e| format!("{e:#}"));
                 let _ = tx.send(WorkerEvent::BranchRenameCompleted {
                     session_id: job_sid,
                     new_branch,
@@ -458,6 +467,25 @@ mod tests {
         assert_eq!(engine.sessions[0].branch_name(), stored[0].branch_name());
         assert_eq!(engine.sessions[0].title, stored[0].title);
         assert!(!engine.is_in_flight(&InFlightKey::BranchRename("s1".into())));
+    }
+
+    /// git's refusal reaches the final as one sentence: its `fatal:` prefix
+    /// gone and one full stop at the end.
+    #[test]
+    fn a_branch_rename_git_refuses_says_why_without_git_s_prefix() {
+        let (mut engine, _tmp) = engine_with_a_repository();
+        engine
+            .rename_agent("s1", "taken", crate::engine::BranchRename::AlsoTheBranch)
+            .expect("the rename starts");
+
+        let fin = only_status(&rename_lands(&mut engine));
+
+        assert_eq!(fin.tone, StatusTone::Error, "{}", fin.message);
+        assert_eq!(
+            fin.message,
+            "Could not rename git branch \"old-name\" to \"taken\", so the agent's name was put \
+             back: git branch rename failed: a branch named 'taken' already exists."
+        );
     }
 
     /// A branch rename git refused puts the old name back, and when dux cannot

@@ -425,11 +425,15 @@ fn incoming_entries(checkout: &Path, target: &str) -> Result<IncomingChanges> {
         .output()
         .with_context(|| format!("failed to run git in {}", checkout.display()))?;
     if !output.status.success() {
-        return Err(anyhow!(
-            "dux could not work out what the move would change in {}: {}",
-            crate::home_path::shorten_home(checkout),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(crate::command_output::CommandFailed::new(
+            format!(
+                "dux could not work out what the move would change in {}",
+                crate::home_path::shorten_home(checkout)
+            ),
+            checkout,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
     Ok(match head {
         Some(_) => parse_raw_diff(&output.stdout),

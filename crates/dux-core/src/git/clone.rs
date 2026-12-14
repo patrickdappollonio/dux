@@ -195,7 +195,7 @@ impl SignInRefusal {
     }
 
     /// What the refusal means and what lets git sign in without asking.
-    fn meaning(self) -> &'static str {
+    pub(crate) fn meaning(self) -> &'static str {
         match self {
             Self::HostKeyChanged => {
                 "The key origin's host presented is not the one ssh has on record for it, \
@@ -454,8 +454,8 @@ impl StderrTail {
         }
     }
 
-    /// What git said about why it failed: its lines without the progress
-    /// ones, any user and token in an address removed.
+    /// What git said about why it failed: its lines, one to a line, without the
+    /// progress ones, any user and token in an address removed.
     fn failure(&self, status: std::process::ExitStatus) -> String {
         let text = String::from_utf8_lossy(&self.0);
         let lines: Vec<&str> = text
@@ -471,7 +471,7 @@ impl StderrTail {
         if lines.is_empty() {
             return format!("git clone exited with {status}");
         }
-        crate::clone_project::redact_remote_userinfo(&lines.join(" "))
+        crate::clone_project::redact_remote_userinfo(&lines.join("\n"))
     }
 }
 

@@ -1690,11 +1690,12 @@ impl crate::engine::Engine {
                 provisional.to_string()
             };
             if let Some(settled) = settled {
+                let (message, segments) = settled.for_record();
                 self.operations.finish_by_key(
                     &key,
                     StatusTone::from_wire(&settled.tone),
-                    &settled.message,
-                    settled.segments.as_deref(),
+                    &message,
+                    segments.as_deref(),
                     now,
                 );
             }
@@ -1705,11 +1706,12 @@ impl crate::engine::Engine {
                     if stamp_key && status.key.is_none() {
                         status.key = Some(provisional.to_string());
                     }
+                    let (message, segments) = status.for_record();
                     self.operations.finish(
                         provisional,
                         StatusTone::from_wire(&status.tone),
-                        &status.message,
-                        status.segments.as_deref(),
+                        &message,
+                        segments.as_deref(),
                         now,
                     );
                 }

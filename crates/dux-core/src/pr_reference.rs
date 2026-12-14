@@ -215,7 +215,7 @@ pub fn look_up_clone_offer(
         );
         (metadata, default_branch.join().ok().and_then(Result::ok))
     });
-    let metadata = metadata?;
+    let metadata = metadata.map_err(|said| said.message().to_string())?;
     // A default branch `gh` cannot name is asked again once the project exists.
     let review_copy = crate::agent_job::clone_review_copy_outlook(
         &metadata.head_ref_name,

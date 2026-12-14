@@ -533,6 +533,9 @@ struct Inner {
     state: Mutex<State>,
     /// Notified whenever a hold is released or a removal finishes.
     changed: Condvar,
+    /// What each folder's last failed check said, so a check that fails the same
+    /// way every round reaches dux.log once.
+    failed_checks: Mutex<crate::command_output::RepeatedFailures<PathBuf>>,
 }
 
 /// The registry. `Clone` shares it.
@@ -680,6 +683,29 @@ impl WorktreeOps {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records that checking `folder` failed and said `said`; answers `false`
+    /// when that is what the last check of it said too.
+    pub(crate) fn note_failed_check(&self, folder: &Path, said: &str) -> bool {
+        let key = path_key(folder);
+        let mut failed = self
+            .inner
+            .failed_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A worktree that no longer exists has nothing left to be remembered about.
+        failed.forget_gone_except(&key, |other| !other.exists());
+        failed.failed(key, said)
+    }
+
+    /// Records that checking `folder` worked.
+    pub(crate) fn note_good_check(&self, folder: &Path) {
+        self.inner
+            .failed_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recovered(&path_key(folder));
     }
 
     /// Register an operation on `path` for as long as the returned guard lives.
@@ -1593,6 +1619,29 @@ mod tests {
             ops.claim_for_destructive(&outer).is_err(),
             "an editor delete/move of a folder around a worktree being removed was cleared to run \
              at the same time as that removal"
+        );
+    }
+
+    /// A worktree that fails its check and is then removed is not remembered:
+    /// a folder made at the same path fails as a new failure.
+    #[test]
+    fn a_failed_check_of_a_removed_worktree_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let other = dir.path().join("other");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let ops = WorktreeOps::new();
+        assert!(ops.note_failed_check(&gone, "git said no"));
+        assert!(!ops.note_failed_check(&gone, "git said no"));
+
+        std::fs::remove_dir(&gone).unwrap();
+        assert!(ops.note_failed_check(&other, "git said no"));
+        std::fs::create_dir(&gone).unwrap();
+
+        assert!(
+            ops.note_failed_check(&gone, "git said no"),
+            "nothing is remembered about the removed worktree"
         );
     }
 }

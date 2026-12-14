@@ -290,7 +290,7 @@ fn worktree_file_refused_answer(
 
 fn untyped_worktree_failure_response(err: &anyhow::Error, path: &str, doing: &str) -> Response {
     if path.is_empty() {
-        dux_core::logger::error(&format!("could not {doing}: {err:#}"));
+        dux_core::logger::error(&dux_core::format_whole!("could not {doing}: {err:#}"));
         Answer::new(
             Reason::Failed,
             format!(
@@ -300,7 +300,9 @@ fn untyped_worktree_failure_response(err: &anyhow::Error, path: &str, doing: &st
         )
         .into_response()
     } else {
-        dux_core::logger::error(&format!("could not {doing} {path}: {err:#}"));
+        dux_core::logger::error(&dux_core::format_whole!(
+            "could not {doing} {path}: {err:#}"
+        ));
         Answer::prose(
             Reason::Failed,
             Prose::new()

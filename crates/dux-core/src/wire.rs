@@ -1196,6 +1196,10 @@ pub struct WireStatus {
         skip_serializing_if = "QuietSurfaces::shows_on_web"
     )]
     pub quiet_on: QuietSurfaces,
+    /// See [`StatusText::uncut`]: what an operation record keeps in place of
+    /// the shown sentence. It stays in this process.
+    #[serde(skip)]
+    pub uncut: Option<Box<crate::prose::Prose>>,
 }
 
 /// The wire projection of [`QuietSurfaces`]: the web half alone, as the `quiet` boolean the
@@ -1270,6 +1274,7 @@ impl WireStatus {
     pub fn new(tone: impl Into<String>, message: impl Into<StatusText>) -> Self {
         let message = message.into();
         let ask = message.ask().cloned();
+        let uncut = message.uncut().cloned().map(Box::new);
         let (message, segments) = message.into_parts();
         Self {
             tone: tone.into(),
@@ -1280,6 +1285,7 @@ impl WireStatus {
             scope: StatusScope::All,
             sticky: false,
             quiet_on: QuietSurfaces::LOUD,
+            uncut,
         }
     }
 
@@ -1289,18 +1295,15 @@ impl WireStatus {
         tone: impl Into<String>,
         message: impl Into<StatusText>,
     ) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: tone.into(),
-            message,
-            segments,
-            ask,
-            key: Some(key.into()),
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
+        Self::new(tone, message).with_key(key)
+    }
+
+    /// What an operation record keeps of this status: the sentence with the
+    /// command output it cut kept whole, else the sentence shown.
+    pub fn for_record(&self) -> (String, Option<Vec<ProseSegment>>) {
+        match &self.uncut {
+            Some(uncut) => (uncut.plain(), Some(uncut.segments().to_vec())),
+            None => (self.message.clone(), self.segments.clone()),
         }
     }
 
@@ -1346,6 +1349,7 @@ impl WireStatus {
             scope: self.scope,
             sticky: self.sticky,
             quiet_on: self.quiet_on,
+            uncut: self.uncut,
         }
     }
 
@@ -1363,6 +1367,7 @@ impl WireStatus {
             // Carried rather than reset: an engine status both surfaces render
             // makes its own per-surface decision, and this is the web half of it.
             quiet_on: update.quiet_on,
+            uncut: update.uncut.clone(),
         }
     }
 }
@@ -5330,11 +5335,12 @@ impl Engine {
                     ask,
                     sticky,
                     quiet_on,
+                    uncut,
                 } => WebFollowupStatuses {
                     statuses: vec![{
                         let s =
                             WireStatus::new(tone.as_wire(), StatusText::from_parts(text, segments));
-                        let s = WireStatus { ask, ..s };
+                        let s = WireStatus { ask, uncut, ..s };
                         let s = if sticky { s.sticky() } else { s };
                         // The outcome decided its own per-surface answer; this
                         // path carries the web half rather than re-deciding it.
