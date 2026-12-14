@@ -23,6 +23,9 @@ const sent: { url: string; method: string; body: unknown }[] = []
 let refuseStopsNaming: unknown[] = []
 // The stop requests still to be refused as `423 driven`, with this sentence.
 let refuseStopsDriven: string | null = null
+// Whether the stop and keep requests are refused as `409 changed` for a worktree,
+// as dux answers an answer to a question settled since it was asked.
+let refuseAsSettled = false
 // What the server answers when asked whether the question still stands;
 // `no-project` answers that dux does not know the project.
 let standing: "stands" | "settled" | "unknown" | "no-project" = "stands"
@@ -60,6 +63,22 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         headers: { "content-type": "application/json" },
       })
     }
+    if (refuseAsSettled && !u.includes("standing")) {
+      return new Response(
+        JSON.stringify({
+          error: "changed",
+          message: "Nothing was changed: the question about the worktree at /w/agent was settled.",
+        }),
+        {
+          status: 409,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-reason": "changed",
+            "x-dux-subject": "worktree",
+          },
+        },
+      )
+    }
     if (u.includes("stop-programs") && refuseStopsDriven !== null) {
       const message = refuseStopsDriven
       refuseStopsDriven = null
@@ -94,6 +113,7 @@ beforeEach(() => {
   sent.length = 0
   refuseStopsNaming = []
   refuseStopsDriven = null
+  refuseAsSettled = false
   standing = "stands"
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} })
@@ -244,6 +264,41 @@ describe("the question about programs in a kept worktree", () => {
       "/api/v1/projects/p1/worktrees/stop-programs?force_connected=lost-1",
     )
     expect(mod.getSnapshot().stopProgramsBusy).toBe(true)
+  })
+
+  it("Keep names the question it answers", async () => {
+    const mod = await loadStore()
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.keepStopProgramsWorktree()
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toEqual({
+      url: "/api/v1/projects/p1/worktrees/keep",
+      method: "POST",
+      body: { asked: { run: "r1", turn: 5 }, folder: "/w/agent" },
+    })
+    expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
+  })
+
+  it("a stop refused because its question was settled closes the dialog and says why", async () => {
+    const mod = await loadStore()
+    refuseAsSettled = true
+    mod.askStopPrograms({ target: ask.target, question })
+    const answer = await mod.stopProgramsAndDeleteWorktree(null)
+    expect(answer).toMatchObject({ kind: "gone" })
+    expect(answer.kind === "gone" ? answer.message : null).toContain("was settled")
+    expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
+    expect(mod.getSnapshot().stopProgramsBusy).toBe(false)
+  })
+
+  it("a keep refused because its question was settled says why as a status", async () => {
+    const mod = await loadStore()
+    refuseAsSettled = true
+    mod.askStopPrograms({ target: ask.target, question })
+    mod.keepStopProgramsWorktree()
+    await vi.waitFor(() => expect(toast.warning).toHaveBeenCalled())
+    expect(JSON.stringify(toast.warning.mock.calls[0])).toContain("was settled")
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(mod.getSnapshot().stopProgramsAsk).toBeNull()
   })
 
   it("a refusal that is not about attached devices keeps the question open and says why", async () => {

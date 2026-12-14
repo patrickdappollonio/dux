@@ -7479,9 +7479,18 @@ export function keepStopProgramsWorktree(): void {
   const ask = state.stopProgramsAsk
   if (ask === null) return
   closeStopPrograms()
-  projectsApi
-    .keepWorktree(ask.target.project_id, ask.target.folder)
-    .catch((e: unknown) => notifyError(errorNotice(e, "Could not keep the worktree.")))
+  const { asked, project_id, folder } = ask.target
+  projectsApi.keepWorktree(project_id, asked, folder).catch((e: unknown) => {
+    // The dialog is already closed; a settled question is news, not a failure.
+    if (answersSettledQuestion(e)) notifyWarning(errorNotice(e, "Could not keep the worktree."))
+    else notifyError(errorNotice(e, "Could not keep the worktree."))
+  })
+}
+
+/** Whether dux refused an answer because the question it answers was settled
+ * since it was asked. */
+function answersSettledQuestion(e: unknown): boolean {
+  return e instanceof ReplyError && e.reason === "changed" && e.subject === "worktree"
 }
 
 /** Stops exactly the programs the question named and deletes the worktree.
@@ -7510,6 +7519,12 @@ export function stopProgramsAndDeleteWorktree(
         const answer = refusedChange(e, "stop the programs in the worktree", {
           project: projectNamed(project_id),
         })
+        // A question settled since it was asked has nothing left to answer:
+        // the dialog closes and the sentence is raised as a status.
+        if (answersSettledQuestion(e)) {
+          if (state.stopProgramsAsk === ask) closeStopPrograms()
+          return { kind: "gone", message: confirmSentence(e, "stop the programs in the worktree") }
+        }
         if (state.stopProgramsAsk === ask) {
           // A target dux no longer knows closes the question; any other
           // refusal leaves it open for the dialog to show.

@@ -220,7 +220,7 @@ pub fn question(target: StopProgramsTarget) -> StatusText {
 
 /// Which questions about the programs in a worktree are settled, so no
 /// surface keeps asking them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Settled {
     /// The question about this worktree: it was answered, or the worktree is
     /// being removed.
@@ -231,11 +231,6 @@ pub enum Settled {
 }
 
 impl Settled {
-    /// Whether this settles the question whose answer acts on `target`.
-    pub fn settles(&self, target: &StopProgramsTarget) -> bool {
-        self.settles_question_of(&target.project_id, &target.folder)
-    }
-
     /// Whether this settles the question about the worktree at `folder` of
     /// project `project_id`.
     pub fn settles_question_of(&self, project_id: &str, folder: &str) -> bool {

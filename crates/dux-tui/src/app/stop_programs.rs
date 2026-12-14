@@ -27,6 +27,14 @@ impl App {
         if !matches!(self.prompt, PromptState::None) {
             return;
         }
+        // The settle that closes it may have been heard first.
+        if self
+            .heard_stop_programs_settles
+            .values()
+            .any(|settle| settle.closes(&ask.target))
+        {
+            return;
+        }
         self.prompt = PromptState::StopPrograms(Box::new(StopProgramsPrompt {
             ask,
             focus: ConfirmFocus::Cancel,
@@ -39,6 +47,14 @@ impl App {
     /// its project left dux: the dialog asking it closes, unless it is waiting
     /// for the stop it started itself or was asked after that settle.
     pub(super) fn stop_programs_settled(&mut self, settle: &dux_core::folder_programs::Settle) {
+        let newest = self
+            .heard_stop_programs_settles
+            .get(&settle.settled)
+            .is_none_or(|known| known.turn < settle.turn);
+        if newest {
+            self.heard_stop_programs_settles
+                .insert(settle.settled.clone(), settle.clone());
+        }
         if let PromptState::StopPrograms(prompt) = &self.prompt
             && prompt.stopping.is_none()
             && settle.closes(&prompt.ask.target)
@@ -96,8 +112,18 @@ impl App {
         let target = prompt.ask.target.clone();
         let mut asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Cancel {
-            let kept = self.engine.keep_worktree_with_programs(&target.folder);
-            self.apply_reaction(dux_core::engine::EventReaction::Status(kept));
+            match self.engine.keep_worktree_with_programs(
+                &target.asked,
+                &target.project_id,
+                &target.folder,
+            ) {
+                Ok(kept) => {
+                    self.apply_reaction(dux_core::engine::EventReaction::Status(kept));
+                }
+                Err(error) => {
+                    self.set_error(dux_core::status_text::StatusText::from_error(&error));
+                }
+            }
             return false;
         }
         match self.guarded_by(&asked, |app| {
@@ -266,6 +292,52 @@ mod tests {
             earlier,
         ));
         assert!(matches!(app.prompt, PromptState::StopPrograms(_)));
+    }
+
+    /// The settle of a question can reach this surface before the question
+    /// does, because the question's place in the order is drawn on the removal
+    /// worker; the question then never opens, and one asked after it does.
+    #[test]
+    fn a_settle_heard_before_its_question_closes_it_before_it_opens() {
+        let mut app = test_app(default_bindings());
+        let question = ask();
+        app.apply_reaction(dux_core::engine::EventReaction::StopProgramsSettled(
+            settle(dux_core::folder_programs::Settled::Worktree(
+                "/w/agent".to_string(),
+            )),
+        ));
+        app.ask_stop_programs(question);
+        assert!(matches!(app.prompt, PromptState::None));
+
+        app.ask_stop_programs(ask());
+        assert!(
+            matches!(app.prompt, PromptState::StopPrograms(_)),
+            "a question asked after that settle opens"
+        );
+    }
+
+    /// An answer to a question settled since it was asked, Keep or Stop,
+    /// closes the dialog and the status line says why.
+    #[test]
+    fn an_answer_to_a_settled_question_closes_the_dialog_with_the_sentence() {
+        for answer in [ConfirmAnswer::Cancel, ConfirmAnswer::Confirm] {
+            let mut app = test_app(default_bindings());
+            let question = ask();
+            // Another screen keeps it.
+            app.engine
+                .keep_worktree_with_programs(&question.target.asked, "p-missing", "/w/agent")
+                .expect("a standing question can be kept");
+            app.ask_stop_programs(question);
+            app.resolve_stop_programs(answer);
+            assert!(matches!(app.prompt, PromptState::None), "{answer:?}");
+            assert!(
+                app.status
+                    .text()
+                    .contains("the question about the worktree at /w/agent was settled"),
+                "{answer:?}: {}",
+                app.status.text()
+            );
+        }
     }
 
     /// The question settled on another surface, or its worktree being

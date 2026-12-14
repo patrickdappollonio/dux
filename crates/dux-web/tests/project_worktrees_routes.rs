@@ -813,7 +813,10 @@ async fn keeping_a_gone_worktree_tells_the_truth_and_settles_the_question_everyw
             "http://{}/api/v1/projects/p1/worktrees/keep",
             f.addr
         ))
-        .json(&serde_json::json!({ "folder": folder }))
+        .json(&serde_json::json!({
+            "asked": { "run": "another-run", "turn": 1 },
+            "folder": folder,
+        }))
         .send()
         .await
         .expect("keep");
@@ -914,7 +917,7 @@ async fn a_question_asked_after_a_settle_stands_until_a_later_one_settles_it() {
             "http://{}/api/v1/projects/p1/worktrees/keep",
             f.addr
         ))
-        .json(&serde_json::json!({ "folder": folder }))
+        .json(&serde_json::json!({ "asked": asked, "folder": folder }))
         .send()
         .await
         .expect("keep");
@@ -974,6 +977,73 @@ async fn a_question_asked_after_a_settle_stands_until_a_later_one_settles_it() {
     );
 }
 
+/// Both answers to a question settled since it was asked, Stop and Keep, are
+/// refused as `changed`; the refused Keep settles nothing, so a question asked
+/// after that settle still stands.
+#[tokio::test]
+async fn answers_to_a_settled_question_are_refused_and_a_refused_keep_settles_nothing() {
+    let f = boot_with(None, ProjectTerminal::StandingInFree).await;
+    let client = reqwest::Client::new();
+    let keep = format!("http://{}/api/v1/projects/p1/worktrees/keep", f.addr);
+    let question = question_about_free(&f).await;
+    let target = question["ask"]["target"].clone();
+    let asked = target["asked"].clone();
+    let folder = target["folder"].as_str().expect("the folder").to_string();
+    let turn = asked["turn"].as_u64().expect("a turn");
+
+    let kept = client
+        .post(&keep)
+        .json(&serde_json::json!({ "asked": asked, "folder": folder }))
+        .send()
+        .await
+        .expect("keep");
+    assert_eq!(kept.status().as_u16(), 200);
+
+    let newer = serde_json::json!({ "run": asked["run"], "turn": turn + 1_000_000 });
+    let stop = client
+        .post(format!(
+            "http://{}/api/v1/projects/p1/worktrees/stop-programs",
+            f.addr
+        ))
+        .json(&serde_json::json!({
+            "asked": asked,
+            "folder": folder,
+            "delete_branch": target["delete_branch"],
+            "programs": target["programs"],
+        }))
+        .send()
+        .await
+        .expect("stop");
+    let late_keep = client
+        .post(&keep)
+        .json(&serde_json::json!({ "asked": asked, "folder": folder }))
+        .send()
+        .await
+        .expect("keep the settled question");
+    for refused in [stop, late_keep] {
+        assert_eq!(refused.status().as_u16(), 409);
+        assert_eq!(
+            refused
+                .headers()
+                .get("x-dux-reason")
+                .and_then(|value| value.to_str().ok()),
+            Some("changed")
+        );
+        assert_eq!(
+            refused
+                .headers()
+                .get("x-dux-subject")
+                .and_then(|value| value.to_str().ok()),
+            Some("worktree")
+        );
+    }
+    assert_eq!(
+        standing(f.addr, "p1", &folder, &newer).await,
+        (200, serde_json::json!({ "standing": "stands" })),
+        "the refused keep settled a newer question"
+    );
+}
+
 /// The standing route answers like its neighbours: an unknown project is a
 /// 404 naming the project, and an overlong folder is refused.
 #[tokio::test]
@@ -985,6 +1055,13 @@ async fn the_standing_route_refuses_what_its_neighbours_refuse() {
     assert_eq!(body["error"], "unknown", "{body}");
     let long = format!("/{}", "a".repeat(5000));
     let (status, body) = standing(f.addr, "p1", &long, &asked).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid", "{body}");
+    let (status, body) = standing(f.addr, "p1", "", &asked).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid", "{body}");
+    let long_run = serde_json::json!({ "run": "r".repeat(5000), "turn": 1 });
+    let (status, body) = standing(f.addr, "p1", "/w/agent", &long_run).await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"], "invalid", "{body}");
 }

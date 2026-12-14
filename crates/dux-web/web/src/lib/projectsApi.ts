@@ -231,9 +231,9 @@ export const projectsApi = {
       undefined,
       { read: true },
     ).then((reply) => reply.standing),
-  // 200 once the keep is under way; its busy and its final, which says what became of the worktree, ride the status stream.
-  keepWorktree: (id: string, folder: string) =>
-    request<void>("POST", `${projectUrl(id)}/worktrees/keep`, { folder }),
+  // 200 once the keep is under way, 409 `changed` when the question `asked` was settled since; its busy and its final, which says what became of the worktree, ride the status stream.
+  keepWorktree: (id: string, asked: QuestionId, folder: string) =>
+    request<void>("POST", `${projectUrl(id)}/worktrees/keep`, { asked, folder }),
   // 200 when removed; non-2xx with x-dux-done when partly made, else a structured refusal or failure.
   deleteLeftoverFolder: (id: string, path: string, deleteBranches: string[]) =>
     request<DeleteLeftoverFolderReply>(

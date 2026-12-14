@@ -25,6 +25,8 @@ use crate::server::AppState;
 /// Upper bound on the `?path=` query value before any filesystem touch (matches
 /// the bound used by the directory browser).
 const MAX_PATH_LEN: usize = 4096;
+/// The longest `run` the standing route takes; dux's own run names are far shorter.
+const MAX_RUN_LEN: usize = 128;
 
 /// The project read routes.
 pub fn routes() -> Router<AppState> {
@@ -680,6 +682,21 @@ async fn stop_programs_question_standing(
     if !id_within_bound(&id) {
         return unknown_project();
     }
+    if query.folder.is_empty() {
+        return Answer::new(Reason::Invalid, "Specify the worktree folder.")
+            .field("folder")
+            .into_response();
+    }
+    if query.run.chars().count() > MAX_RUN_LEN {
+        return Answer::new(
+            Reason::Invalid,
+            format!(
+                "That run is longer than {MAX_RUN_LEN} characters. Check the run and try again."
+            ),
+        )
+        .field("run")
+        .into_response();
+    }
     if query.folder.chars().count() > MAX_PATH_LEN {
         return Answer::new(
             Reason::Invalid,
@@ -708,11 +725,15 @@ async fn stop_programs_question_standing(
 
 #[derive(Deserialize)]
 struct KeepWorktreeBody {
+    /// The question being answered, as its `asked` names it.
+    asked: dux_core::folder_programs::QuestionId,
     folder: String,
 }
 
 /// `POST /api/v1/projects/:id/worktrees/keep`: keep a worktree kept for the
-/// programs in it. Nothing is stopped or deleted; the status says so.
+/// programs in it, naming the question by `asked`. Nothing is stopped or
+/// deleted; the status says so. A question settled since it was asked is
+/// refused as `changed` and settles nothing.
 async fn keep_worktree_with_programs(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -736,6 +757,8 @@ async fn keep_worktree_with_programs(
         .engine
         .apply_wire_scoped(
             dux_core::wire::WireCommand::KeepWorktreeWithPrograms {
+                asked: body.asked,
+                project_id: id,
                 folder: body.folder,
             },
             crate::rest_common::scope_from_headers(&headers, &state.connections),

@@ -643,9 +643,10 @@ When it cannot finish cleanly:
   dux about its own question when it reconnects or comes back from the back/forward cache:
   a question settled meanwhile closes, and when dux can no longer tell (it restarted, or
   too many questions were settled since), the dialog closes and says so, and removing the
-  worktree from the manager asks again. **Stop and delete** from a dialog whose question
-  was already settled is refused and stops nothing. A screen opened afterwards does not ask
-  it again. A program that
+  worktree from the manager asks again. **Stop and delete** or **Keep the worktree**
+  from a dialog whose question was already settled is refused: nothing is stopped, deleted
+  or settled, a question asked since stays open, and the dialog closes with a status that
+  says so. A screen that hears the settle before the question never opens it. A program that
   survives even the forced stop keeps the worktree, and dux names it so you can stop it
   yourself.
 - **Something dux cannot see writes into it.** A server another program launched in that

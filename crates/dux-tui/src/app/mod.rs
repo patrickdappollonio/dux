@@ -646,6 +646,10 @@ pub(crate) struct App {
     /// What was on the status line when the palette last opened.
     pub(crate) palette_opened_over: PaletteOpenedOver,
     pub(crate) prompt: PromptState,
+    /// The newest settle heard for each worktree and project, so a question
+    /// that reaches this surface after the settle that closes it never opens.
+    pub(crate) heard_stop_programs_settles:
+        HashMap<dux_core::folder_programs::Settled, dux_core::folder_programs::Settle>,
     pub(crate) input_target: InputTarget,
     pub(crate) session_surface: SessionSurface,
     pub(crate) clipboard: Clipboard,
@@ -5376,6 +5380,7 @@ impl App {
             palette_hint_gen: None,
             palette_opened_over: PaletteOpenedOver::NotRecorded,
             prompt: PromptState::None,
+            heard_stop_programs_settles: HashMap::new(),
             input_target: InputTarget::None,
             session_surface: SessionSurface::Agent,
             clipboard: Clipboard::new(),

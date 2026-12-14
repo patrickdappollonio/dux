@@ -453,6 +453,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         palette_hint_gen: None,
         palette_opened_over: super::PaletteOpenedOver::NotRecorded,
         prompt: PromptState::None,
+        heard_stop_programs_settles: std::collections::HashMap::new(),
         input_target: InputTarget::None,
         session_surface: crate::model::SessionSurface::Agent,
         clipboard: Clipboard::new(),

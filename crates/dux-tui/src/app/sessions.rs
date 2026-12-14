@@ -7225,6 +7225,7 @@ mod tests {
             )
             .with_live_keys(app_live_status_keys),
             prompt: PromptState::None,
+            heard_stop_programs_settles: std::collections::HashMap::new(),
             input_target: InputTarget::None,
             session_surface: crate::model::SessionSurface::Agent,
             clipboard: Clipboard::new(),

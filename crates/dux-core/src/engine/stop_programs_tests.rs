@@ -533,7 +533,9 @@ fn keeping_settles_the_question_and_tells_the_truth_about_a_gone_worktree() {
     let (mut engine, tmp) = test_engine();
     let gone = tmp.path().join("gone-worktree");
     let folder = gone.to_string_lossy().into_owned();
-    let busy = engine.keep_worktree_with_programs(&folder);
+    let busy = engine
+        .keep_worktree_with_programs(&crate::folder_programs::QuestionId::next(), "p1", &folder)
+        .expect("a question nothing settled can be kept");
     let key = busy.key.expect("keyed");
     let mut settled = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -642,7 +644,13 @@ fn a_stop_that_cannot_tell_what_stands_there_says_so_in_one_sentence() {
 fn keeping_a_worktree_that_is_still_there_says_so_and_stops_nothing() {
     let (mut engine, _tmp, worktree, terminal_id, pid) =
         kept_worktree_with_a_terminal("exec sleep 60");
-    let busy = engine.keep_worktree_with_programs(&worktree.to_string_lossy());
+    let busy = engine
+        .keep_worktree_with_programs(
+            &crate::folder_programs::QuestionId::next(),
+            "p1",
+            &worktree.to_string_lossy(),
+        )
+        .expect("a question nothing settled can be kept");
     let ended = final_text(final_of(&mut engine, &busy.key.expect("keyed")));
     let still_running = alive(pid);
     if let Some(terminal) = engine.companion_terminals.remove(&terminal_id) {
@@ -820,7 +828,9 @@ fn a_stop_answering_a_settled_question_is_refused_and_stops_nothing() {
         delete_branch: false,
         programs: named_in(&engine, &worktree),
     };
-    engine.keep_worktree_with_programs(&folder);
+    engine
+        .keep_worktree_with_programs(&target.asked, "p1", &folder)
+        .expect("the question stands, so it can be kept");
 
     let refused = engine.stop_programs_and_delete_worktree(target);
     std::thread::sleep(Duration::from_millis(200));
@@ -837,4 +847,38 @@ fn a_stop_answering_a_settled_question_is_refused_and_stops_nothing() {
     );
     assert!(still_running, "the refused stop signalled the program");
     assert!(worktree.exists(), "the refused stop deleted the worktree");
+}
+
+/// A Keep pressed on a dialog whose question was settled since is refused and
+/// settles nothing: a question asked after that settle, about the same
+/// worktree, stays open.
+#[test]
+fn a_keep_answering_a_settled_question_leaves_a_newer_question_open() {
+    use crate::folder_programs::{QuestionId, Settled, Standing};
+    let (mut engine, _tmp) = test_engine();
+    let folder = "/w/agent";
+    let old = QuestionId::next();
+    engine.settle_stop_programs(Settled::Worktree(folder.to_string()));
+    let newer = QuestionId::next();
+
+    let refused = engine
+        .keep_worktree_with_programs(&old, "p1", folder)
+        .expect_err("the old question was settled");
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Nothing was changed: the question about the worktree at /w/agent"),
+        "{refused}"
+    );
+    let reasoned = crate::answer::reason_of(&refused);
+    assert_eq!(reasoned.reason, crate::answer::Reason::Changed);
+    assert_eq!(reasoned.subject, Some(crate::answer::Subject::Worktree));
+    assert_eq!(
+        engine
+            .removal_coordination
+            .settled_programs
+            .standing(&newer, "p1", folder),
+        Standing::Stands,
+        "the refused keep settled the newer question"
+    );
 }

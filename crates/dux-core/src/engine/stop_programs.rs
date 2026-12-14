@@ -38,20 +38,13 @@ impl Engine {
             BranchRemoval::Keep
         };
         // Before the admission, which settles the question itself.
-        if self.removal_coordination.settled_programs.standing(
+        self.refuse_settled(
             &target.asked,
             &target.project_id,
             &target.folder,
-        ) == crate::folder_programs::Standing::Settled
-        {
-            return Err(refusal(crate::status_text![
-                "Nothing was stopped or deleted: the question about the worktree at ",
-                n(shown.clone()),
-                " was settled after it was asked, by an answer on another screen or by the \
-                 worktree or its project leaving dux. Open the worktree manager to see what is \
-                 there now."
-            ]));
-        }
+            &shown,
+            "Nothing was stopped or deleted",
+        )?;
         let ticket = match self.admit_manager_removal(&target.project_id, &folder, branch) {
             None => {
                 return Err(refusal(crate::status_text![
@@ -95,14 +88,26 @@ impl Engine {
         }
     }
 
-    /// The person chose to keep the worktree: nothing is stopped or deleted,
-    /// every surface closes the question, and a keyed busy ends on a final
-    /// that says the worktree was kept, or that it is already gone.
-    pub fn keep_worktree_with_programs(&mut self, folder: &str) -> StatusUpdate {
+    /// The person chose to keep the worktree that question `asked` is about:
+    /// nothing is stopped or deleted, every surface closes the question, and a
+    /// keyed busy ends on a final that says the worktree was kept, or that it
+    /// is already gone.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a question settled after it was asked, and settles nothing: a
+    /// question asked since stays open.
+    pub fn keep_worktree_with_programs(
+        &mut self,
+        asked: &crate::folder_programs::QuestionId,
+        project_id: &str,
+        folder: &str,
+    ) -> anyhow::Result<StatusUpdate> {
+        let shown = crate::home_path::shorten_home(Path::new(folder));
+        self.refuse_settled(asked, project_id, folder, &shown, "Nothing was changed")?;
         self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
             folder.to_string(),
         ));
-        let shown = crate::home_path::shorten_home(Path::new(folder));
         let kept_folder = folder.to_string();
         let gone_shown = shown.clone();
         let op = status_op(crate::status_text![
@@ -120,12 +125,43 @@ impl Engine {
         });
         let folder = PathBuf::from(folder);
         match self.spawn_status_op(op, move || if folder.exists() { Ok(()) } else { Err(()) }) {
-            EventReaction::Status(update) => update,
+            EventReaction::Status(update) => Ok(update),
             other => {
                 crate::logger::warn(&format!("keeping a worktree answered {other:?}"));
-                StatusUpdate::error("dux could not start keeping the worktree.")
+                Err(anyhow::anyhow!("dux could not start keeping the worktree."))
             }
         }
+    }
+
+    /// Refuse an answer to question `asked` when a settle after it closed it,
+    /// opening the sentence with `nothing_done`.
+    fn refuse_settled(
+        &self,
+        asked: &crate::folder_programs::QuestionId,
+        project_id: &str,
+        folder: &str,
+        shown: &str,
+        nothing_done: &str,
+    ) -> anyhow::Result<()> {
+        if self
+            .removal_coordination
+            .settled_programs
+            .standing(asked, project_id, folder)
+            != crate::folder_programs::Standing::Settled
+        {
+            return Ok(());
+        }
+        let mut refused = crate::answer::Refused::status(crate::status_text![
+            nothing_done,
+            ": the question about the worktree at ",
+            n(shown.to_string()),
+            " was settled after it was asked, by an answer on another screen or by the \
+             worktree or its project leaving dux. Open the worktree manager to see what is \
+             there now."
+        ]);
+        refused.reason = crate::answer::Reason::Changed;
+        refused.subject = Some(crate::answer::Subject::Worktree);
+        Err(refused.into())
     }
 
     /// Tell every surface the questions `settled` names are settled, so none

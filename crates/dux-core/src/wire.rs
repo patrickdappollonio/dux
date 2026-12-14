@@ -296,6 +296,10 @@ pub enum WireCommand {
     /// Answer a worktree kept for the programs in it by keeping it: nothing is
     /// stopped or deleted, and the status says so.
     KeepWorktreeWithPrograms {
+        /// The question this answers, as its ask named it.
+        asked: crate::folder_programs::QuestionId,
+        /// The project the worktree belongs to.
+        project_id: String,
         /// The worktree, as the question's ask named it.
         folder: String,
     },
@@ -2927,8 +2931,12 @@ impl Engine {
                     WireStatus::from_update(&update),
                 )))
             }
-            WireCommand::KeepWorktreeWithPrograms { folder } => {
-                let update = self.keep_worktree_with_programs(&folder);
+            WireCommand::KeepWorktreeWithPrograms {
+                asked,
+                project_id,
+                folder,
+            } => {
+                let update = self.keep_worktree_with_programs(&asked, &project_id, &folder)?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     WireStatus::from_update(&update),
                 )))
