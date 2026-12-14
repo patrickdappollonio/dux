@@ -13,6 +13,7 @@ export function SimpleTooltip({
   content,
   children,
   side = "top",
+  anchor,
   delay = 300,
   open,
   onOpenChange,
@@ -22,6 +23,8 @@ export function SimpleTooltip({
   children: React.ReactElement
   side?: React.ComponentProps<typeof TooltipContent>["side"]
   delay?: number
+  /** What the popup is placed against, when that is not the trigger. */
+  anchor?: React.ComponentProps<typeof TooltipContent>["anchor"]
   /** Controlled open state when a caller vetoes or forces the popup. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -44,7 +47,7 @@ export function SimpleTooltip({
         }}
       >
         <TooltipTrigger render={children} />
-        <TooltipContent side={side}>{content}</TooltipContent>
+        <TooltipContent side={side} anchor={anchor}>{content}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   )

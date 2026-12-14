@@ -49,6 +49,19 @@ async function check(H, dev, what) {
   H.expect(/Keep the worktree/.test(JSON.stringify(focus)), `on ${what} the question should open with focus on Keep the worktree; focus is on ${JSON.stringify(focus)}`)
   const sentence = await dev.page.evaluate(() => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].at(-1).textContent)
   H.expect(/sleep \(pid \d+/.test(sentence) && /Terminal 1/.test(sentence), `on ${what} the question should name the program (sleep) and the terminal it runs under; it reads "${sentence.replace(/\s+/g, " ").trim()}"`)
+  // A name drawn as a chip is followed by its closing parenthesis with nothing between: no space in
+  // the text, and the parenthesis starts where the chip's box ends.
+  const paren = await dev.page.evaluate(() => {
+    const dialog = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].at(-1)
+    const chip = [...dialog.querySelectorAll('[data-slot="inline-code"]')].find((c) => c.nextSibling instanceof Text && c.nextSibling.data.startsWith(")"))
+    if (!chip) return null
+    const range = document.createRange()
+    range.setStart(chip.nextSibling, 0)
+    range.setEnd(chip.nextSibling, 1)
+    return { gap: range.getBoundingClientRect().left - chip.getBoundingClientRect().right }
+  })
+  H.expect(paren !== null, `on ${what} the question should have a chip directly followed by a closing parenthesis; it reads "${sentence.replace(/\s+/g, " ").trim()}"`)
+  H.expect(paren.gap < 2, `on ${what} the closing parenthesis should touch the chip before it; there is ${paren.gap}px between them`)
   await H.press(dev, { name: "^Keep the worktree$", selector: "button", within: H.DIALOG })
   await H.waitForDialogGone(dev, "^Stop the program in this worktree\\?$", "the stop-programs question")
   H.expect(worktreeExists(H), `on ${what} Keep the worktree should leave ${WORKTREE} in place; it is gone`)

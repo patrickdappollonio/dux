@@ -29,18 +29,40 @@ async function checkMenu(H, dev, where) {
   H.expect(installed.warning === null, `in ${where} ${INSTALLED}, which is installed, should carry no warning icon; it has one reading "${installed.warning}"`)
 
   // Pointed at, the icon opens the sentence with the way to install it.
-  await H.hover(dev, { name: "not installed", selector: '[role="menuitem"] [role="img"]' })
-  const tip = await H.until(
-    () =>
-      dev.page.evaluate(() => {
-        const t = [...document.querySelectorAll('[role="tooltip"],[data-slot="tooltip-content"]')].find(
-          (el) => el.getBoundingClientRect().height > 0,
-        )
-        return t ? t.textContent.replace(/\s+/g, " ").trim() : null
-      }),
-    `the warning's tooltip to open on ${MISSING}'s icon in ${where}`,
-  )
-  H.expect(/Install it with/.test(tip), `the tooltip on ${MISSING}'s icon in ${where} should say how to install it; it reads "${tip}"`)
+  // The last warning icon in the menu has rows above it, which a tooltip drawn above the icon would cover.
+  await H.hover(dev, { name: "not installed", selector: '[role="menuitem"] [role="img"]', last: true })
+  const measure = () =>
+    dev.page.evaluate(() => {
+      const t = [...document.querySelectorAll('[role="tooltip"],[data-slot="tooltip-content"]')].find(
+        (el) => el.getBoundingClientRect().height > 0,
+      )
+      if (!t) return null
+      const box = t.getBoundingClientRect()
+      const line = parseFloat(getComputedStyle(t).lineHeight) || 16
+      return {
+        text: t.textContent.replace(/\s+/g, " ").trim(),
+        width: box.width,
+        lines: Math.round(box.height / line),
+        inside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+        // The menu rows the tooltip lies over; its own row may be one.
+        rowsCovered: [...document.querySelectorAll('[role="menuitem"]')].filter((row) => {
+          const r = row.getBoundingClientRect()
+          return r.height > 0 && r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top
+        }).length,
+        flexed: getComputedStyle(t).display.includes("flex"),
+      }
+    })
+  await H.until(measure, `the warning's tooltip to open on a warning icon in ${where}`)
+  // Its place settles as it opens, so it is measured once it has.
+  await H.frames(dev.page, 12)
+  const tip = await measure()
+  H.expect(/Install it with/.test(tip.text), `the tooltip on a warning icon in ${where} should say how to install it; it reads "${tip.text}"`)
+  // One flowing sentence: a few words to a line, so about three or four lines, not a column of
+  // two-word lines beside its own chips.
+  H.expect(!tip.flexed, `the tooltip on a warning icon in ${where} should flow as text, not lay its chips and words out as flex items; it reads "${tip.text}"`)
+  H.expect(tip.width >= 200 && tip.lines <= 5, `the tooltip on a warning icon in ${where} should be a comfortable width (200px or more, five lines or fewer); it is ${Math.round(tip.width)}px wide and ${tip.lines} lines tall`)
+  H.expect(tip.rowsCovered <= 1, `the tooltip on the last warning icon in ${where} should lie beside the menu, over no more than its own row; it covers ${tip.rowsCovered} rows`)
+  H.expect(tip.inside, `the tooltip on a warning icon in ${where} should stay inside the window`)
 }
 
 module.exports = {

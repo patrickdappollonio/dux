@@ -42,7 +42,8 @@ export function ProviderWarningIcon({
   )
 }
 
-/** The icon inside a control: a press on it opens the sentence and goes no further. */
+/** The icon inside a control: a press on it opens the sentence and goes no further. The
+ * sentence opens beside the menu row the icon is in, so it lies over no other row. */
 function WithinIcon({ label, sentence }: { label: string; sentence: ReactNode }) {
   const [open, setOpen] = useState(false)
   const icon = useRef<HTMLSpanElement | null>(null)
@@ -55,7 +56,13 @@ function WithinIcon({ label, sentence }: { label: string; sentence: ReactNode })
     return () => document.removeEventListener("pointerdown", close)
   }, [open])
   return (
-    <SimpleTooltip content={sentence} open={open} onOpenChange={setOpen}>
+    <SimpleTooltip
+      content={sentence}
+      side="right"
+      anchor={() => icon.current?.closest('[role="menuitem"],[role="option"]') ?? icon.current}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <span
         ref={icon}
         role="img"
