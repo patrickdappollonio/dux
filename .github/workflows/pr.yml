@@ -201,7 +201,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
       - name: Run clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --keep-going --all-targets --all-features -- -D warnings
 
       # Same reason as the Linux test job: the plain-folder adoption test
       # commits under whatever identity git can see.
