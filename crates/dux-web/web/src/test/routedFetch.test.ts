@@ -20,3 +20,10 @@ it("hands a request outside the route to the fallback the test gave it", async (
 
   expect(await (await fetch("/api/v1/bootstrap")).text()).toBe("rest")
 })
+
+it("hands a routed request nothing was queued for to the fallback", async () => {
+  const rest = vi.fn(async () => new Response("rest", { status: 200 }))
+  stubRoutedFetch((url) => url.includes("/git/"), rest)
+
+  expect(await (await fetch("/api/v1/sessions/s1/git/stage")).text()).toBe("rest")
+})

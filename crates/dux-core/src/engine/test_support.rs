@@ -514,6 +514,33 @@ pub(crate) fn settle_agent_create(engine: &mut Engine) {
     panic!("the agent create never finished");
 }
 
+/// Waits, when it drops, for an agent's startup command to end. The run writes
+/// its log into the engine's directory, so a test that is still holding the
+/// guard when it fails ends the run before the directory is removed. It gives up
+/// after ten seconds, because a drop that panics during a panic aborts the run.
+pub(crate) struct StartupRunEnded {
+    registry: crate::process_sessions::AgentProcessRegistry,
+    agent_id: &'static str,
+}
+
+impl StartupRunEnded {
+    pub(crate) fn new(engine: &Engine, agent_id: &'static str) -> Self {
+        Self {
+            registry: engine.process_registry.clone(),
+            agent_id,
+        }
+    }
+}
+
+impl Drop for StartupRunEnded {
+    fn drop(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.registry.startup_running(self.agent_id) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 /// The next worker event within `timeout`, passing over the settling of
 /// questions about programs in a worktree that a project leaving dux sends.
 pub(crate) fn next_worker_event(

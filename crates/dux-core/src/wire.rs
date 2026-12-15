@@ -6290,12 +6290,17 @@ mod tests {
                 .err()
                 .map(|err| err.to_string())
         };
-        let empty = refusal(&mut engine, "  ").expect("an empty name is refused");
-        assert!(empty.contains("needs a name"), "{empty}");
-        let invalid = refusal(&mut engine, "has space").expect("an invalid name is refused");
-        assert!(invalid.contains("Invalid agent name"), "{invalid}");
-        assert_eq!(refusal(&mut engine, "brave-otter"), None);
+        let empty = refusal(&mut engine, "  ");
+        let invalid = refusal(&mut engine, "has space");
+        let accepted = refusal(&mut engine, "brave-otter");
+        // The accepted name starts a create that makes its folder on a worker
+        // thread: it ends before any assertion can fail and leave it running.
         crate::engine::test_support::settle_agent_create(&mut engine);
+        let empty = empty.expect("an empty name is refused");
+        assert!(empty.contains("needs a name"), "{empty}");
+        let invalid = invalid.expect("an invalid name is refused");
+        assert!(invalid.contains("Invalid agent name"), "{invalid}");
+        assert_eq!(accepted, None);
     }
 
     /// An agent recorded at the folder a new one would get keeps that name,
@@ -7395,6 +7400,9 @@ mod tests {
         engine
             .apply_wire(rerun.clone())
             .expect("the first run starts");
+        // A run writes its log into the engine's directory, which is removed
+        // when the test ends, so the test waits for the runs even when it fails.
+        let _runs_ended = crate::engine::test_support::StartupRunEnded::new(&engine, "s1");
         let err = engine
             .apply_wire(rerun.clone())
             .map(|_| ())
@@ -7408,16 +7416,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         engine.apply_wire(rerun).expect("a later run starts");
-        // The run writes its log into the engine's directory, which is removed
-        // when the test ends.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while engine.process_registry.startup_running("s1") {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the later run never ended"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
     }
 
     /// A rerun whose environment cannot be resolved is refused before

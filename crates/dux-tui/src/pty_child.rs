@@ -13,6 +13,9 @@ const CHILD_DIR_ENV: &str = "DUX_PTY_CHILD_DIR";
 /// loaded machine is slow to start.
 const CHILD_LIMIT: Duration = Duration::from_secs(60);
 
+/// How long a dropped parent waits for its child to end by itself.
+const DROP_GRACE: Duration = Duration::from_secs(10);
+
 /// The directory the parent gave this child, or `None` when the test is
 /// running as itself rather than as a child.
 pub(crate) fn child_dir() -> Option<PathBuf> {
@@ -59,8 +62,9 @@ impl PtyChild {
         );
         let client = PtyClient::spawn("sh", &["-c".to_string(), command], dir.path(), 24, 80, 100)
             .expect("spawn the child test");
-        wait_for_file(&dir.path().join("ready"), CHILD_LIMIT);
-        Self { dir, client }
+        let child = Self { dir, client };
+        wait_for_file(&child.dir.path().join("ready"), CHILD_LIMIT);
+        child
     }
 
     pub(crate) fn type_bytes(&self, bytes: &[u8]) {
@@ -85,6 +89,20 @@ impl PtyChild {
             self.client.try_wait().is_some()
         });
         report
+    }
+}
+
+impl Drop for PtyChild {
+    /// A parent test that fails before `finish` still lets the child end the
+    /// way it does on success: killed, it would never drop its app, and the
+    /// scratch directory that app holds would stay in the temporary directory.
+    /// A child that does not exit within the grace is killed by the client.
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.dir.path().join("done"), b"");
+        let deadline = Instant::now() + DROP_GRACE;
+        while self.client.try_wait().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

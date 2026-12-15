@@ -4865,21 +4865,22 @@ mod tests {
             app.status.text().contains("Attaching to existing branch")
         });
         let names = status_chip_names(&app, "existing-branch create busy");
+        let busy = app.status.text();
+        // The create makes its working copy under the app's scratch directory on a
+        // worker thread, so the assertions wait for the create to end: one that
+        // fails first would leave it running into the removed directory.
+        drain_worker_events_until(&mut app, "the create to end", |app| {
+            !app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent)
+        });
         assert!(
             names.contains(&"feature".to_string()),
-            "the branch must be a chip: {}",
-            app.status.text()
+            "the branch must be a chip: {busy}"
         );
         assert!(
             names.contains(&"demo".to_string()),
-            "the project must be a chip: {}",
-            app.status.text()
+            "the project must be a chip: {busy}"
         );
-        // The create makes its working copy under the app's scratch directory on a
-        // worker thread, so the test ends only once the create has reported.
-        drain_worker_events_until(&mut app, "the create to report", |app| {
-            !app.status.text().contains("Attaching to existing branch")
-        });
     }
 
     // ══════════════════════════════════════════════════════════════════════

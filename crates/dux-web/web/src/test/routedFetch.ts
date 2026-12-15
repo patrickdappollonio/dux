@@ -12,10 +12,11 @@ const offline: FetchLike = () => Promise.reject(new Error("offline test"))
  * same global fetch, so a reply queued with `mockResolvedValueOnce` on a bare
  * stub goes to whichever request asks first, and a background one can take it
  * from the request the test queued it for. Every other request goes to `rest`
- * and fails as offline unless the test gives it an answer.
+ * and fails as offline unless the test gives it an answer. A routed request
+ * with nothing queued goes to `rest` too.
  */
 export function stubRoutedFetch(routed: (url: string) => boolean, rest: FetchLike = offline) {
-  const queue = vi.fn()
+  const queue = vi.fn((input: unknown, init?: unknown) => rest(input, init))
   vi.stubGlobal("fetch", (input: unknown, init?: unknown) =>
     routed(String(input)) ? queue(input, init) : rest(input, init),
   )

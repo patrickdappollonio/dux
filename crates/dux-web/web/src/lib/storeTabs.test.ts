@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Bootstrap } from "./bootstrapApi"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 // Exercises the store's agent-tab lifecycle wiring (mirrors storeTerminals.test.ts):
 // addTab POSTs the nested endpoint and focuses the returned tab; closeTab retargets
@@ -664,15 +665,14 @@ describe("store agent-tab lifecycle", () => {
   it("a refused reorder drops the overlay and says so", async () => {
     seedTabs("t1", ["t1", "t2", "t3"])
     const mod = await loadStore()
-    const realFetch = fetchMock.getMockImplementation()
-    fetchMock.mockImplementationOnce(async () => {
+    const reorder = stubRoutedFetch((url) => url.endsWith("/tabs/reorder"), fetchMock)
+    reorder.mockImplementationOnce(async () => {
       throw new Error("The agent's tabs changed while you were moving one; try again.")
     })
     mod.reorderTabs("s1", ["t3", "t1", "t2"])
     await vi.waitFor(() => {
       expect(mod.getSnapshot().pendingTabOrder).toEqual({})
     })
-    if (realFetch) fetchMock.mockImplementation(realFetch)
   })
 
   it("closing the focused tab lands beside it in the order on screen while a drag is unconfirmed", async () => {
