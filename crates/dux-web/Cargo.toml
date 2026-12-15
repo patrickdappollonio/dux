@@ -5,8 +5,10 @@ rust-version.workspace = true
 edition = "2024"
 
 [features]
-# Gates the test-only response-contract layer in `build_app`; enabled only as a
-# dev-dependency so production builds exclude it.
+# Gates what the integration tests in `tests/` need from this crate beyond its
+# public API: the response-contract layer in `build_app`, the request counter on
+# the control socket, and the `test_engine` module that starts and stops the
+# engine thread. Enabled only as a dev-dependency so production builds exclude it.
 test-support = ["dux-core/test-support"]
 
 [dependencies]
