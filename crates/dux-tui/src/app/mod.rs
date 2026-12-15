@@ -6249,30 +6249,10 @@ impl App {
     /// SIGTERM every running agent and terminal PTY and wait up to `shutdown_timeout_seconds`,
     /// after the terminal is restored; a second SIGINT/SIGTERM cuts the wait short.
     fn shutdown_agents_gracefully(&mut self) {
-        // A clone runs in a session of its own; quitting must stop it even
-        // with no agent to wait for.
-        self.engine.stop_clones();
-        let agents = self.engine.providers.len();
-        let terminals = self.engine.companion_terminals.len();
-        if agents + terminals == 0 {
-            return;
-        }
         let grace = dux_core::config::shutdown_grace(self.engine.config.shutdown_timeout_seconds);
-        crate::line_to_stderr(format_args!(
-            "{}",
-            dux_core::engine::format_shutdown_start(agents, terminals, grace)
-        ));
-        // Consume the signal that may have triggered this quit, then watch for a
-        // fresh one during the wait.
-        self.shutdown_flag
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let report = self
-            .engine
-            .shutdown_ptys_interruptible(grace, Some(&self.shutdown_flag));
-        crate::line_to_stderr(format_args!(
-            "{}",
-            dux_core::engine::format_shutdown_result(&report)
-        ));
+        wind_down_for_quit(&mut self.engine, grace, &self.shutdown_flag, |line| {
+            crate::line_to_stderr(format_args!("{line}"));
+        });
     }
 
     fn should_poll_raw_input(&self) -> bool {
@@ -9821,6 +9801,32 @@ fn install_terminal_restore_panic_hook() {
     });
 }
 
+/// Stops every agent, terminal and clone and finishes the worktree removals of
+/// deleted agents, saying each step through `say`. The flag is cleared first so
+/// the signal that triggered the quit is not taken for a second one; a second
+/// interrupt then cuts both waits short.
+fn wind_down_for_quit(
+    engine: &mut dux_core::engine::Engine,
+    grace: std::time::Duration,
+    abort: &AtomicBool,
+    mut say: impl FnMut(&str),
+) {
+    engine.stop_clones();
+    let agents = engine.providers.len();
+    let terminals = engine.companion_terminals.len();
+    abort.store(false, Ordering::SeqCst);
+    if agents + terminals > 0 {
+        say(&dux_core::engine::format_shutdown_start(
+            agents, terminals, grace,
+        ));
+        let report = engine.shutdown_children_waiting(grace, Some(abort), || {});
+        say(&dux_core::engine::format_shutdown_result(&report));
+    }
+    // The removals of deleted agents are finished with or without children to
+    // stop; the wait says so, so a quit that lingers is never silent.
+    engine.finish_pending_worktree_removals(Some(abort), || {}, |note| say(note.text()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12889,6 +12895,115 @@ leading_branch = "main"
             .find(|s| s.id == "session-1")
             .unwrap();
         assert_eq!(session.status, SessionStatus::Detached);
+    }
+
+    /// Winds the app's engine down for a quit with a removal worker that outlasts
+    /// the children's stop, returning every line the quit said.
+    fn quit_lines_over_a_slow_removal(
+        app: &mut App,
+        removal: std::time::Duration,
+        abort_after: Option<std::time::Duration>,
+    ) -> (Vec<String>, std::time::Duration) {
+        app.engine
+            .removal_workers
+            .push(std::thread::spawn(move || std::thread::sleep(removal)));
+        let flag = Arc::clone(&app.shutdown_flag);
+        if let Some(after) = abort_after {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        let mut lines = Vec::new();
+        let started = std::time::Instant::now();
+        wind_down_for_quit(
+            &mut app.engine,
+            std::time::Duration::from_secs(10),
+            &app.shutdown_flag,
+            |line| lines.push(line.to_string()),
+        );
+        (lines, started.elapsed())
+    }
+
+    fn says_it_waits_for_removals(lines: &[String]) -> bool {
+        lines
+            .iter()
+            .any(|line| line.contains("worktree removal") && line.contains("before quitting"))
+    }
+
+    /// A quit with no agent or terminal running still finishes the worktree
+    /// removals of deleted agents, and says it is waiting for them.
+    #[test]
+    fn a_quit_with_nothing_running_waits_for_the_removals_and_says_so() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+
+        let (lines, elapsed) =
+            quit_lines_over_a_slow_removal(&mut app, std::time::Duration::from_millis(600), None);
+
+        assert!(says_it_waits_for_removals(&lines), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains("Finished every")),
+            "no sentence for the finished removals: {lines:?}"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_millis(500),
+            "the quit returned after {elapsed:?}, before the removal finished"
+        );
+        assert!(
+            app.engine
+                .removal_workers
+                .iter()
+                .all(std::thread::JoinHandle::is_finished),
+            "a removal was still running after the quit"
+        );
+    }
+
+    /// With a terminal running the wait for the removals comes after the result
+    /// line of the children.
+    #[test]
+    fn a_quit_with_a_terminal_says_the_removal_wait_after_the_children_result() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        app.engine.config.terminal.command = "sh".to_string();
+        app.engine.config.terminal.args = vec!["-c".to_string(), "exec sleep 120".to_string()];
+        app.engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal to wind down");
+
+        let (lines, _) =
+            quit_lines_over_a_slow_removal(&mut app, std::time::Duration::from_millis(600), None);
+
+        let wait_at = lines
+            .iter()
+            .position(|line| line.contains("before quitting"))
+            .unwrap_or_else(|| panic!("no wait sentence in {lines:?}"));
+        let result_at = lines
+            .iter()
+            .position(|line| line.contains("exited"))
+            .unwrap_or_else(|| panic!("no result line in {lines:?}"));
+        assert!(result_at < wait_at, "{lines:?}");
+    }
+
+    /// A second interrupt during the wait for the removals cuts it short and the
+    /// quit says that removals are left for the next start.
+    #[test]
+    fn a_second_interrupt_cuts_the_removal_wait_short() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+
+        let (lines, elapsed) = quit_lines_over_a_slow_removal(
+            &mut app,
+            std::time::Duration::from_secs(8),
+            Some(std::time::Duration::from_millis(300)),
+        );
+
+        assert!(says_it_waits_for_removals(&lines), "{lines:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(4),
+            "the interrupt did not cut the wait short: {elapsed:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("unfinished")),
+            "no sentence for the unfinished removals: {lines:?}"
+        );
     }
 
     #[test]
