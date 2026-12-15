@@ -74,6 +74,16 @@ fn removals_of(count: usize) -> String {
     crate::text::count_of_with(count, "worktree removal", "worktree removals")
 }
 
+/// The longest a quit takes to wind down at a `grace` of the children and of a
+/// delete's own processes: the children's grace and the settle after killing what
+/// is left, the wait for the processes of deleted agents on top of that, and
+/// then git's removal of the worktrees. A caller that waits for a quit bounds the
+/// wait by this and not by a number of its own.
+pub fn quit_wind_down_bound(grace: Duration) -> Duration {
+    let processes = grace + crate::process_sessions::KILL_SETTLE;
+    processes * 3 + QUIT_GIT_WAIT
+}
+
 impl Engine {
     /// The projects as `(name, path)` pairs, the shape the removal and checkout
     /// guards ask their occupancy questions in.

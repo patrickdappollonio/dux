@@ -10,7 +10,8 @@
 //! names the leftover path on stderr, so a leak is visible rather than silent.
 //!
 //! A worker a test can stop is stopped through [`ScratchDir::stop_before_removal`],
-//! before the first removal attempt.
+//! before the first removal attempt. A stop that fails does not keep the other
+//! stops or the removal from running; the drop then fails the test with what it said.
 //!
 //! Use it for the shared fixtures that boot an engine or spawn workers against a
 //! directory; a plain `tempfile::tempdir()` is fine where nothing outlives the
@@ -26,8 +27,9 @@ pub(crate) const REMOVAL_WINDOW: Duration = Duration::from_secs(2);
 /// The pause between attempts, long enough for a writer to finish a file.
 const RETRY_PAUSE: Duration = Duration::from_millis(25);
 
-/// What stops a worker that writes into a scratch directory.
-type Stop = Box<dyn FnOnce() + Send>;
+/// What stops a worker that writes into a scratch directory: `Err` says why it
+/// could not.
+type Stop = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 /// One scratch directory, removed with retries when it drops.
 pub struct ScratchDir {
@@ -66,12 +68,15 @@ impl ScratchDir {
     }
 
     /// Run `stop` when this directory drops, before its first removal attempt,
-    /// also while a test unwinds, so `stop` must not panic. Last registered runs first.
+    /// also while a test unwinds. Last registered runs first. A stop that returns
+    /// `Err` or panics does not keep the others or the removal from running; the
+    /// drop then fails the test with its message, unless the test is already
+    /// unwinding, when the message goes to stderr.
     ///
     /// # Panics
     ///
     /// Never: the list of stops is only locked here and in the drop.
-    pub fn stop_before_removal(&self, stop: impl FnOnce() + Send + 'static) {
+    pub fn stop_before_removal(&self, stop: impl FnOnce() -> Result<(), String> + Send + 'static) {
         self.stops
             .lock()
             .expect("the stops are never held across a panic")
@@ -79,17 +84,50 @@ impl ScratchDir {
     }
 
     /// Run the registered stops, then hand the directory over to the caller's
-    /// removal: `TempDir`'s own single, silent attempt must not run.
-    fn finish(&mut self) -> Option<PathBuf> {
+    /// removal: `TempDir`'s own single, silent attempt must not run. Answers the
+    /// directory and what the stops that failed said.
+    fn finish(&mut self) -> (Option<PathBuf>, Vec<String>) {
         let stops = std::mem::take(
             self.stops
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        for stop in stops.into_iter().rev() {
-            stop();
-        }
-        self.dir.take().map(tempfile::TempDir::keep)
+        let failures = stops
+            .into_iter()
+            .rev()
+            .filter_map(
+                |stop| match std::panic::catch_unwind(std::panic::AssertUnwindSafe(stop)) {
+                    Ok(Ok(())) => None,
+                    Ok(Err(message)) => Some(message),
+                    Err(payload) => Some(panic_message(payload.as_ref())),
+                },
+            )
+            .collect();
+        (self.dir.take().map(tempfile::TempDir::keep), failures)
+    }
+}
+
+/// What a panic said, for a stop that panicked instead of returning `Err`.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
+        .unwrap_or_else(|| "a stop panicked".to_string())
+}
+
+/// Fails the test that owned the directories when a stop failed: a panic after the
+/// removal, which would abort the process if the test were already unwinding, so
+/// then the message goes to stderr.
+fn fail_for(failures: &[String]) {
+    if failures.is_empty() {
+        return;
+    }
+    let message = failures.join("\n");
+    if std::thread::panicking() {
+        let _ = writeln!(std::io::stderr().lock(), "{message}");
+    } else {
+        panic!("{message}");
     }
 }
 
@@ -110,9 +148,11 @@ impl From<tempfile::TempDir> for ScratchDir {
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        if let Some(path) = self.finish() {
+        let (path, failures) = self.finish();
+        if let Some(path) = path {
             remove_all_by(vec![path], Instant::now() + REMOVAL_WINDOW);
         }
+        fail_for(&failures);
     }
 }
 
@@ -144,8 +184,15 @@ impl<D: Into<ScratchDir>> From<D> for ScratchDirs {
 
 impl Drop for ScratchDirs {
     fn drop(&mut self) {
-        let paths = self.0.iter_mut().filter_map(ScratchDir::finish).collect();
+        let mut paths = Vec::new();
+        let mut failures = Vec::new();
+        for dir in &mut self.0 {
+            let (path, failed) = dir.finish();
+            paths.extend(path);
+            failures.extend(failed);
+        }
         remove_all_by(paths, Instant::now() + REMOVAL_WINDOW);
+        fail_for(&failures);
     }
 }
 
@@ -226,6 +273,7 @@ mod tests {
         let stop_path = path.clone();
         guard.stop_before_removal(move || {
             let _ = seen_tx.send(stop_path.exists());
+            Ok(())
         });
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _guard = guard;
@@ -238,6 +286,57 @@ mod tests {
             "the stop must run while the directory still exists"
         );
         assert!(!path.exists(), "the directory is removed after the stop");
+    }
+
+    /// A stop that fails does not keep the other stops from running or the
+    /// directory from being removed, and the test still fails with its message.
+    #[test]
+    fn a_failing_stop_leaves_the_others_run_the_folder_removed_and_the_test_failing() {
+        let guard = ScratchDir::new();
+        let path = guard.path().to_path_buf();
+        let (ran_tx, ran_rx) = mpsc::channel();
+        guard.stop_before_removal(move || {
+            let _ = ran_tx.send("the stop registered first");
+            Ok(())
+        });
+        guard.stop_before_removal(|| Err("the stop registered last failed".to_string()));
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(guard)));
+
+        let payload = outcome.expect_err("a failed stop fails the test");
+        let message = panic_message(payload.as_ref());
+        assert!(
+            message.contains("the stop registered last failed"),
+            "{message}"
+        );
+        assert_eq!(ran_rx.try_recv(), Ok("the stop registered first"));
+        assert!(!path.exists(), "the directory outlived its failed stop");
+    }
+
+    /// A stop that panics is treated as one that failed, and a failed stop of a
+    /// test that is already unwinding does not abort the process with a second panic.
+    #[test]
+    fn a_panicking_stop_fails_the_test_and_an_unwinding_test_keeps_its_own_message() {
+        let guard = ScratchDir::new();
+        let path = guard.path().to_path_buf();
+        guard.stop_before_removal(|| panic!("the stop panicked"));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(guard)));
+        let message = panic_message(
+            outcome
+                .expect_err("a panicking stop fails the test")
+                .as_ref(),
+        );
+        assert!(message.contains("the stop panicked"), "{message}");
+        assert!(!path.exists());
+
+        let guard = ScratchDir::new();
+        guard.stop_before_removal(|| Err("the stop failed".to_string()));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("the test failed first");
+        }));
+        let message = panic_message(outcome.expect_err("the test panicked").as_ref());
+        assert_eq!(message, "the test failed first");
     }
 
     /// A directory nothing can remove (a read-only subdirectory holding a file)

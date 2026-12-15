@@ -3,7 +3,6 @@
 //! and, under `test-support`, for the integration tests in `tests/`, so both
 //! start and stop engines the same way.
 
-use std::io::Write as _;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,13 +15,31 @@ use crate::engine_actor::{EngineHandle, spawn_engine_thread_with_tick};
 /// 50 ms production tick.
 pub const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
 
-/// How long a stop waits for the engine to wind down and its thread to end. The
-/// wind-down finishes the worktree removals a delete started, which on a loaded
-/// machine takes seconds; a wedged engine is told apart by this bound.
-const STOP_BOUND: Duration = Duration::from_secs(60);
+/// How long a stop waits for the engine's thread to end once the engine has
+/// answered its shutdown, which is all that is left of the wind-down by then.
+const END_BOUND: Duration = Duration::from_secs(30);
 
 /// How often a stop looks whether the engine's thread has ended.
 const JOIN_POLL: Duration = Duration::from_millis(10);
+
+/// How long a stop waits for the engine to answer its shutdown. The engine answers
+/// after it has wound down, which includes the worktree removals a delete started
+/// and the longest the quit lets that take, at the grace a config starts with; a
+/// healthy stop answers at once, so only a wedged engine waits this long.
+fn answer_bound() -> Duration {
+    let grace = dux_core::config::shutdown_grace(
+        dux_core::config::ServerConfig::default().shutdown_timeout_seconds,
+    );
+    dux_core::engine::quit_wind_down_bound(grace)
+}
+
+/// The two waits of a stop: for the engine's answer to its shutdown, and then for
+/// its thread to end.
+#[derive(Clone, Copy)]
+pub(crate) struct StopBounds {
+    pub(crate) answer: Duration,
+    pub(crate) end: Duration,
+}
 
 /// Start `engine` on its own thread, shut down and joined when `scratch` drops,
 /// before the directory's removal starts, also when the test panics.
@@ -36,60 +53,75 @@ pub fn spawn_test_engine(engine: Engine, scratch: &ScratchDir) -> EngineHandle {
 /// Tie an engine thread a test started itself to `scratch`, as
 /// [`spawn_test_engine`] does for the one it starts.
 ///
-/// # Panics
-///
-/// The stop panics, naming what happened, when the engine does not shut down
-/// and end its thread within a bound, unless the test is already unwinding.
+/// The test fails, naming what happened, when the engine does not shut down and
+/// end its thread within a bound; the scratch directory says so after its removal.
 pub fn tie_engine_to(scratch: &ScratchDir, handle: &EngineHandle, join: JoinHandle<()>) {
     let to_stop = handle.clone();
     scratch.stop_before_removal(move || {
-        let Err(failure) = stop_engine(&to_stop, join, STOP_BOUND) else {
-            return;
+        let bounds = StopBounds {
+            answer: answer_bound(),
+            end: END_BOUND,
         };
-        // A panic while the test already unwinds would abort the process.
-        if std::thread::panicking() {
-            let _ = writeln!(std::io::stderr().lock(), "{failure}");
-        } else {
-            panic!("{failure}");
-        }
+        stop_engine(&to_stop, join, bounds)
     });
 }
 
-/// Shut the engine down and wait for its thread to end, all within `bound`.
+/// Shut the engine down and wait for its thread to end, each within its bound.
 /// The engine's wind-down finishes the worktree removals a delete started, so
 /// none outlives the directory the caller removes next.
 pub(crate) fn stop_engine(
     handle: &EngineHandle,
     join: JoinHandle<()>,
-    bound: Duration,
+    bounds: StopBounds,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + bound;
+    stop_engine_on(handle, join, bounds, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+    })
+}
+
+/// [`stop_engine`] on the runtime `build_runtime` makes.
+fn stop_engine_on(
+    handle: &EngineHandle,
+    join: JoinHandle<()>,
+    bounds: StopBounds,
+    build_runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send,
+) -> Result<(), String> {
     // The drop that calls this may run on a thread inside the test's runtime,
     // which refuses to block on a future; a thread of its own is outside it.
-    let asked = std::thread::scope(|scope| {
+    let asked: Result<Result<(), String>, String> = std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                    .map_err(|err| {
-                        format!("could not build a runtime to shut the test engine down: {err}")
-                    })?;
-                runtime
-                    .block_on(async { tokio::time::timeout(bound, handle.shutdown()).await })
-                    .map_err(|_| {
-                        format!("the test engine did not answer a shutdown within {bound:?}")
+                let runtime = build_runtime().map_err(|err| {
+                    format!("could not build a runtime to shut the test engine down: {err}")
+                })?;
+                Ok(runtime
+                    .block_on(async {
+                        tokio::time::timeout(bounds.answer, handle.shutdown()).await
                     })
+                    .map_err(|_| {
+                        format!(
+                            "the test engine did not answer a shutdown within {:?}",
+                            bounds.answer
+                        )
+                    }))
             })
             .join()
-            .unwrap_or_else(|_| Err("the thread that shuts the test engine down panicked".into()))
+            .unwrap_or_else(|_| {
+                Err("the thread that shuts the test engine down panicked".to_string())
+            })
     });
+    // Without a shutdown asked there is nothing to wait for the end of.
+    let asked = asked?;
+    let deadline = Instant::now() + bounds.end;
     while !join.is_finished() && Instant::now() < deadline {
         std::thread::sleep(JOIN_POLL);
     }
     if !join.is_finished() {
         return asked.and(Err(format!(
-            "the test engine's thread did not end within {bound:?} of its shutdown"
+            "the test engine's thread did not end within {:?} of its shutdown",
+            bounds.end
         )));
     }
     // A thread that panicked has ended all the same.
@@ -115,15 +147,22 @@ mod tests {
         let scratch = ScratchDir::new();
         let (handle, _ends) = handle_nobody_answers(&scratch);
         let ended = std::thread::spawn(|| {});
+        let bounds = StopBounds {
+            answer: SHORT,
+            end: SHORT,
+        };
 
         let started = Instant::now();
-        let failure = stop_engine(&handle, ended, SHORT).expect_err("a shutdown nobody answers");
+        let failure = stop_engine(&handle, ended, bounds).expect_err("a shutdown nobody answers");
 
         assert!(failure.contains("did not answer a shutdown"), "{failure}");
         assert!(started.elapsed() < Duration::from_secs(10), "{failure}");
     }
 
-    /// An engine thread that outlives its shutdown fails the stop in time, saying so.
+    /// An engine thread that outlives its shutdown fails the stop in time, saying
+    /// so. The engine answers within a bound far longer than the wait for its
+    /// thread, so a loaded machine that is slow to answer cannot turn this into
+    /// the other failure.
     #[test]
     fn a_stop_whose_thread_never_ends_fails_within_its_bound() {
         let scratch = ScratchDir::new();
@@ -133,15 +172,50 @@ mod tests {
         let wedged = std::thread::spawn(move || {
             let _ = held.recv();
         });
+        let bounds = StopBounds {
+            answer: Duration::from_secs(120),
+            end: SHORT,
+        };
 
         let started = Instant::now();
-        let failure = stop_engine(&handle, wedged, SHORT).expect_err("a thread that never ends");
+        let failure = stop_engine(&handle, wedged, bounds).expect_err("a thread that never ends");
         let elapsed = started.elapsed();
 
         drop(release);
         real.join().expect("the real engine thread ended");
         assert!(failure.contains("thread did not end"), "{failure}");
-        assert!(elapsed < Duration::from_secs(10), "{failure}");
+        assert!(
+            elapsed < Duration::from_secs(120),
+            "{failure} after {elapsed:?}"
+        );
+    }
+
+    /// A runtime that cannot be built fails the stop at once, saying so, instead
+    /// of waiting out a thread nobody asked to end.
+    #[test]
+    fn a_stop_whose_runtime_cannot_be_built_fails_at_once() {
+        let scratch = ScratchDir::new();
+        let (handle, _ends) = handle_nobody_answers(&scratch);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let wedged = std::thread::spawn(move || {
+            let _ = held.recv();
+        });
+        let bounds = StopBounds {
+            answer: Duration::from_secs(120),
+            end: Duration::from_secs(120),
+        };
+
+        let started = Instant::now();
+        let failure = stop_engine_on(&handle, wedged, bounds, || {
+            Err(std::io::Error::other("no threads left"))
+        })
+        .expect_err("a runtime that cannot be built");
+        let elapsed = started.elapsed();
+
+        drop(release);
+        assert!(failure.contains("could not build a runtime"), "{failure}");
+        assert!(failure.contains("no threads left"), "{failure}");
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     }
 
     /// A removal worker a delete started has finished by the time the scratch
@@ -173,6 +247,11 @@ mod tests {
         let engine = crate::test_support::unstarted_test_engine(scratch.path());
         let (handle, join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
 
-        assert_eq!(stop_engine(&handle, join, STOP_BOUND), Ok(()));
+        let bounds = StopBounds {
+            answer: answer_bound(),
+            end: END_BOUND,
+        };
+
+        assert_eq!(stop_engine(&handle, join, bounds), Ok(()));
     }
 }
