@@ -61,7 +61,7 @@ async fn serve(
     dux_core::test_provider::defuse_config(&mut engine.config);
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let handle = spawn_test_engine(engine, &tmp);
+    let handle = spawn_test_engine(engine, tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),

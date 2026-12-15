@@ -9615,8 +9615,7 @@ mod tests {
             }
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let handle = crate::test_support::spawn_test_engine(engine, tmp);
-        handle
+        crate::test_support::spawn_test_engine(engine, tmp)
     }
 
     /// Subscribing to TWO fine topics in one `apply_events_frame` call causes
