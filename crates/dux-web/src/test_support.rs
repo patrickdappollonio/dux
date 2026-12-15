@@ -4,13 +4,13 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::Duration;
 
 use axum::Router;
 use dux_core::test_scratch::ScratchDir;
 
 use crate::engine_actor::EngineHandle;
 use crate::server;
+pub(crate) use crate::test_engine::{spawn_test_engine, tie_engine_to};
 
 /// [`crate::bootstrap::bootstrap_engine`] for tests: providers, terminals and the
 /// `gh` probe point at stand-ins, so no test execs the developer's real CLI, shell or `gh`.
@@ -33,48 +33,6 @@ pub(crate) fn test_paths(root: &Path) -> dux_core::config::DuxPaths {
         lock_path: root.join("dux.lock"),
         socket_path: root.join("dux.sock"),
     }
-}
-
-/// Engine loop tick for web tests, so sequential requests do not each wait the
-/// 50 ms production tick.
-pub(crate) const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
-
-/// Start `engine` on its own thread, shut down and joined when `scratch` drops,
-/// before the directory's removal starts, also when the test panics.
-pub(crate) fn spawn_test_engine(
-    engine: dux_core::engine::Engine,
-    scratch: &ScratchDir,
-) -> EngineHandle {
-    let (handle, join) =
-        crate::engine_actor::spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
-    tie_engine_to(scratch, &handle, join);
-    handle
-}
-
-/// Tie an engine thread a test started itself to `scratch`, as
-/// [`spawn_test_engine`] does for the one it starts.
-pub(crate) fn tie_engine_to(
-    scratch: &ScratchDir,
-    handle: &EngineHandle,
-    join: std::thread::JoinHandle<()>,
-) {
-    let to_stop = handle.clone();
-    scratch.stop_before_removal(move || stop_engine(&to_stop, join));
-}
-
-/// Shut the engine down and wait for its thread to end.
-fn stop_engine(handle: &EngineHandle, join: std::thread::JoinHandle<()>) {
-    // The drop that calls this may run on a thread inside the test's runtime,
-    // which refuses to block on a future; a thread of its own is outside it.
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build() {
-                runtime.block_on(handle.shutdown());
-            }
-        });
-    });
-    // A thread that panicked has ended all the same.
-    let _ = join.join();
 }
 
 /// A minimal headless engine handle rooted at `tmp`; routing-only tests never

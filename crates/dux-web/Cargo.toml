@@ -7,7 +7,7 @@ edition = "2024"
 [features]
 # Gates the test-only response-contract layer in `build_app`; enabled only as a
 # dev-dependency so production builds exclude it.
-test-support = []
+test-support = ["dux-core/test-support"]
 
 [dependencies]
 dux-core.workspace = true

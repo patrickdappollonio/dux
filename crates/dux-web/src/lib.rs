@@ -68,6 +68,11 @@ pub mod terminal_actions;
 pub mod web_assets;
 pub mod workspace_routes;
 
+/// The engine thread tests run against and its stop, shared with the integration
+/// tests in `tests/`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_engine;
+
 /// Crate-wide test helpers shared by the per-module route test suites (a single
 /// headless engine handle + a plain router builder), so each REST route module
 /// can exercise its handlers without duplicating the bootstrap recipe.
