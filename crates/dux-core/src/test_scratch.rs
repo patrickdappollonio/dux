@@ -9,9 +9,8 @@
 //! guarantee: a worker still writing after it closes wins, and the guard then
 //! names the leftover path on stderr, so a leak is visible rather than silent.
 //!
-//! A test that starts a worker it can stop registers the stop with
-//! [`ScratchDir::stop_before_removal`], so the worker has ended before the
-//! first removal attempt, whether the test passes or panics part-way.
+//! A worker a test can stop is stopped through [`ScratchDir::stop_before_removal`],
+//! before the first removal attempt.
 //!
 //! Use it for the shared fixtures that boot an engine or spawn workers against a
 //! directory; a plain `tempfile::tempdir()` is fine where nothing outlives the
@@ -67,9 +66,7 @@ impl ScratchDir {
     }
 
     /// Run `stop` when this directory drops, before its first removal attempt,
-    /// so a worker writing into the directory has ended by then. Stops run last
-    /// registered first, also while the test unwinds from a panic, so one must
-    /// not panic.
+    /// also while a test unwinds, so `stop` must not panic. Last registered runs first.
     ///
     /// # Panics
     ///

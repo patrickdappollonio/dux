@@ -2706,9 +2706,8 @@ mod tests {
             assert_eq!(record["state"], "running", "{uri}: {record}");
             assert_eq!(operation.as_deref(), record["id"].as_str(), "{uri}");
             if kind == "agent.startup_rerun" {
-                // Let the startup command end and wait for the log it writes in
-                // a folder of its own, so no worker is left to create that
-                // folder after the scratch directory is gone.
+                // Let the startup command end and wait for its log, so its
+                // worker does not create the log folder after the removal.
                 std::fs::write(tmp.path().join("startup-gate"), "").unwrap();
                 let logs = tmp.path().join("startup-command-logs/p1/s1");
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

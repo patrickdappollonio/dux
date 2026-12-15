@@ -246,9 +246,8 @@ async fn keeping_the_folder_dux_created_keeps_it() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(gone, "the agent is deleted");
-    // The worker that lets go of the folder removes its marker file after the
-    // agent is gone; the test ends only once that has happened, so the worker
-    // is not still at the folder when the fixture's directory is removed.
+    // A worker removes the marker file after the agent is gone; wait for it so
+    // it is not still at the folder when the scratch directory is removed.
     let marker = fx.made.join(dux_core::agent_folders::MARKER_FILE_NAME);
     eventually("the folder's marker file being removed", || {
         !marker.exists()

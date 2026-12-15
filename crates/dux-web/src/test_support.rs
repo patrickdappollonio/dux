@@ -39,10 +39,8 @@ pub(crate) fn test_paths(root: &Path) -> dux_core::config::DuxPaths {
 /// 50 ms production tick.
 pub(crate) const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
 
-/// Start `engine` on its own thread and tie that thread to `scratch`: when the
-/// directory drops, whether the test passed or panicked, the engine is shut down
-/// and its thread joined before the directory's removal starts, so nothing the
-/// engine does can write into a directory that is being removed.
+/// Start `engine` on its own thread, shut down and joined when `scratch` drops,
+/// before the directory's removal starts, also when the test panics.
 pub(crate) fn spawn_test_engine(
     engine: dux_core::engine::Engine,
     scratch: &ScratchDir,
