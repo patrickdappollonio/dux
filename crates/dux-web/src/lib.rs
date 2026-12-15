@@ -2909,7 +2909,8 @@ fn flip_outcome(exit: ServerExit, serve_error: Option<anyhow::Error>) -> Result<
 
 /// SIGTERM the children, wait out the grace unless a forced quit cuts it short,
 /// then kill what is left; log through `console` and `status`. `None` when there
-/// was nothing to wind down.
+/// was nothing to wind down. Either way the worktree removals a delete started
+/// are finished before it returns.
 pub(crate) fn wind_down_children(
     engine: &mut Engine,
     console: &Console,
@@ -2921,6 +2922,8 @@ pub(crate) fn wind_down_children(
     let agents = engine.providers.len();
     let terminals = engine.companion_terminals.len();
     if agents + terminals == 0 {
+        // No children to report on, but the removals of deleted agents still run.
+        engine.shutdown_ptys_waiting(grace, Some(&quit.requested), on_wait);
         return None;
     }
     quit.start();
@@ -4183,6 +4186,40 @@ mod tests {
             lines[2].starts_with("12:00:00 \u{26a0} 0 agents and 0 terminals exited"),
             "{}",
             lines[2]
+        );
+    }
+
+    /// A quit with no agent or terminal running still finishes the worktree
+    /// removals a delete started, as it does when something is running.
+    #[test]
+    fn a_wind_down_with_nothing_running_finishes_the_removals_in_flight() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_finished = std::sync::Arc::clone(&finished);
+        engine.removal_workers.push(std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            worker_finished.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let (console, _sink) =
+            crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+
+        let report = super::wind_down_children(
+            &mut engine,
+            &console,
+            std::time::Duration::from_secs(5),
+            &quit,
+            |_| {},
+            || {},
+        );
+
+        assert!(report.is_none(), "nothing was running to report on");
+        assert!(
+            finished.load(std::sync::atomic::Ordering::SeqCst),
+            "the wind-down returned while a worktree removal was still running"
         );
     }
 
