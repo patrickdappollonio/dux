@@ -99,7 +99,8 @@ agent streams its work and the sidebar marks the agent as typing.
 >   [Configuration](/docs/configuration#keybindings).
 > - **Send Tab to the agent.** Tab has its own switch, `[ui] tab_reaches_agent`, because it
 >   moves between panes rather than typing. Turn it on and Tab and Shift-Tab go to the
->   agent, with `Ctrl-o` and `Ctrl-y` moving between panes instead.
+>   agent, and the pane-focus bindings move between panes instead. The help overlay
+>   names their keys; `[keys]` changes them.
 > - **See what dux receives.** The `input-debugging` palette command shows exactly what
 >   dux gets for each keypress: the key it reads and the bytes your terminal sent for it.
 >   Two chords that show the same key and the same bytes are two dux cannot tell apart,
