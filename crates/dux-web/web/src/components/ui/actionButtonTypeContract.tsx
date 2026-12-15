@@ -19,7 +19,9 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">Open the docs</ActionButton>
       {/* @ts-expect-error a link in text always has an address */}
       <ActionButton purpose="link" linkIn="text">Open the notes</ActionButton>
+      {/* @ts-expect-error a standalone link has an address; an action with none is a button */}
       <ActionButton purpose="link" linkIn="standalone" icon={BookOpen}>Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" icon={BookOpen}>Open the docs</ActionButton>
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" newTab>Open the docs</ActionButton>
       {/* @ts-expect-error a link in text is a plain anchor, never button-sized */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" size="lg">Open the docs</ActionButton>
@@ -28,27 +30,15 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" size="lg" disabled>Open the docs</ActionButton>
       {/* @ts-expect-error nor stretch across a cell */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" width="fill">Open the docs</ActionButton>
-      <ActionButton purpose="link" linkIn="standalone" width="fill">Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" width="fill">Open the docs</ActionButton>
       {/* @ts-expect-error nor does it load: it is words in a sentence */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" loading>Open the docs</ActionButton>
-      <ActionButton purpose="link" linkIn="standalone" loading>Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" loading>Open the docs</ActionButton>
       <ActionButton purpose="danger" icon={X} iconOnly loading={false}>Delete</ActionButton>
       {/* @ts-expect-error a new tab is a named choice, never a raw target */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
       {/* @ts-expect-error a new tab needs an address to open */}
       <ActionButton purpose="link" linkIn="standalone" newTab>Open the docs</ActionButton>
-      {/* @ts-expect-error without an address the link is a button, so an anchor-only attribute is ignored */}
-      <ActionButton purpose="link" linkIn="standalone" download>Open the notes</ActionButton>
-      {/* @ts-expect-error media is anchor-only too */}
-      <ActionButton purpose="link" linkIn="standalone" media="print">Open the notes</ActionButton>
-      {/* @ts-expect-error as is hrefLang */}
-      <ActionButton purpose="link" linkIn="standalone" hrefLang="en">Open the notes</ActionButton>
-      {/* @ts-expect-error as is ping */}
-      <ActionButton purpose="link" linkIn="standalone" ping="/track">Open the notes</ActionButton>
-      {/* @ts-expect-error as is referrerPolicy */}
-      <ActionButton purpose="link" linkIn="standalone" referrerPolicy="no-referrer">Open the notes</ActionButton>
-      {/* @ts-expect-error as is the MIME type */}
-      <ActionButton purpose="link" linkIn="standalone" type="text/html">Open the notes</ActionButton>
       {/* @ts-expect-error a link says whether it sits in text or alone */}
       <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
       {/* @ts-expect-error the placement is one of the named kinds */}
@@ -104,7 +94,7 @@ export function ActionButtonTypeContract() {
       {/* @ts-expect-error the words fold in a named place, never a class */}
       <ActionButton purpose="standard" icon={Plus} foldWords="max-md:sr-only">Fit</ActionButton>
       {/* @ts-expect-error a link never stays pressed */}
-      <ActionButton purpose="link" linkIn="standalone" pressed>Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" pressed>Open the docs</ActionButton>
       {/* @ts-expect-error nor does a button that goes to an address */}
       <ActionButton purpose="standard" href="https://example.com" pressed>Open</ActionButton>
       {/* @ts-expect-error words that fold away on a phone leave their icon behind */}

@@ -25,6 +25,7 @@ import {
   FIELD_TEXT_SIZE,
   modalPresentation,
 } from "./layout"
+import { DIALOG_ACTION_PURPOSE } from "./dialogAction"
 import { ModalDoors, ModalFooter, type SafeButton } from "./ModalFooter"
 import { RowReasonContext } from "./rowReason"
 import type { ModalAction, ModalCloseReason, ModalProps, ModalRow, ModalSearch } from "./types"
@@ -475,9 +476,8 @@ function ModalParts(
         }
       >
         {back ? (
-          // Quieter than the modal's actions: it navigates. The wrapper pulls
-          // its chevron back to the title's edge.
-          <div className={cover ? "-ml-2 shrink-0" : "-mt-1 -ml-2 self-start"}>
+          // The wrapper pulls the icon-only chevron back to the title's edge.
+          <div className={cover ? "-ml-2 shrink-0" : "self-start"}>
             {cover ? (
               <ActionButton
                 ref={frame?.backRef}
@@ -494,8 +494,7 @@ function ModalParts(
             ) : (
               <ActionButton
                 ref={frame?.backRef}
-                purpose="quiet"
-                quietIn="toolbar"
+                purpose={DIALOG_ACTION_PURPOSE}
                 icon={ChevronLeft}
                 aria-label={`Back to ${back.label}`}
                 disabled={busy || back.disabled === true}

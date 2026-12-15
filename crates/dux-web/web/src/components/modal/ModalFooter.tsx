@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef } from "react"
-import type { CSSProperties, MouseEvent, ReactNode, Ref, RefObject } from "react"
+import type { MouseEvent, ReactNode, Ref, RefObject } from "react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { ActionButton as FamilyButton, type ButtonPurpose } from "@/components/ui/action-button"
 import { cn } from "@/lib/utils"
 
+import { DIALOG_ACTION_PURPOSE } from "./dialogAction"
 import { COVER_BOTTOM_INSET } from "./layout"
 import type { ModalAction, ModalDoor, ModalLeadingAction, ModalTone } from "./types"
 
@@ -276,50 +277,32 @@ export function ModalDoors({
   phone: boolean
   cover: boolean
 }) {
-  // Phones stack doors full-width with no gap: each row is at least 40px tall,
-  // so touching rows each keep the touch floor, as menu items do.
-  const ruled = !phone && doors.length > 1
-  const columns: CSSProperties | undefined =
-    ruled && doors.length > 2
-      ? { gridTemplateColumns: doors.map(() => "minmax(0,1fr)").join(" auto ") }
-      : undefined
+  // Outlined doors sit a gap apart, so an imprecise press cannot hit the
+  // neighbour; a phone gives each a row of its own.
   return (
     <div
       data-slot="modal-footer"
-      style={columns}
       className={cn(
-        "grid shrink-0 border-t px-2 pt-2",
-        phone ? "gap-0" : "gap-3",
-        doors.length === 1 || phone
-          ? "grid-cols-1"
-          : doors.length === 2 && "grid-cols-[1fr_auto_1fr]",
-        cover ? COVER_BOTTOM_INSET : "pb-2",
+        "grid shrink-0 gap-2 border-t px-4 pt-3",
+        phone || doors.length === 1 ? "grid-cols-1" : "grid-cols-2",
+        cover ? COVER_BOTTOM_INSET : "pb-4",
       )}
     >
-      {doors.flatMap((door, index) => [
-        index > 0 && ruled ? (
-          <div
-            key={`rule-${index}`}
-            data-slot="footer-divider"
-            aria-hidden="true"
-            className="w-px self-stretch bg-border"
-          />
-        ) : null,
-        <DoorButton key={index} door={door} phone={phone} />,
-      ])}
+      {doors.map((door, index) => (
+        <DoorButton key={index} door={door} phone={phone} />
+      ))}
     </div>
   )
 }
 
-// A door leaves the list for another place, but it reads and acts as a button:
-// a quiet one that fills its cell, its icon and words at the left edge.
+// A door leaves the list for another place, so it is a button like any other
+// action of the dialog: its icon and words at the left edge of the cell.
 function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
   const reason = door.disabledReason ?? null
   return (
     <ExplainedWhenDisabled disabled={reason !== null} hint={reason} className="min-w-0">
       <FamilyButton
-        purpose="quiet"
-        quietIn="list"
+        purpose={DIALOG_ACTION_PURPOSE}
         size="lg"
         // A phone gives each door a row of its own, where a long label wraps.
         width={phone ? "rowWrap" : "row"}

@@ -5,7 +5,7 @@ import { AgentNameInput, RandomizeNameCheckbox } from "@/components/AgentNameFie
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
-import { Modal, type ModalButtonAction, useModalLifetime } from "@/components/modal"
+import { DIALOG_ACTION_PURPOSE, Modal, type ModalButtonAction, useModalLifetime } from "@/components/modal"
 import { ProjectShortcutList } from "@/components/ProjectShortcutList"
 import { ProviderSelect } from "@/components/ProviderSelect"
 import { ActionButton } from "@/components/ui/action-button"
@@ -227,8 +227,7 @@ function useNewFolderStep(
         {/* It leads to another step of the dialog, alone under the form. */}
         <div className="self-start">
           <ActionButton
-            purpose="link"
-            linkIn="standalone"
+            purpose={DIALOG_ACTION_PURPOSE}
             icon={FolderOpen}
             disabled={wait.pending}
             onClick={() => {

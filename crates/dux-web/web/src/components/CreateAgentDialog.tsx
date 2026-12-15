@@ -3,7 +3,7 @@ import {
   AgentNameInput,
   RandomizeNameCheckbox,
 } from "@/components/AgentNameFields"
-import { Modal, useHeldWhileClosed } from "@/components/modal"
+import { DIALOG_ACTION_PURPOSE, Modal, useHeldWhileClosed } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { StartsProviderNote } from "@/components/ProviderWarningIcon"
@@ -237,7 +237,7 @@ function PrReferenceFields({
       {dialog.showProjectPicker && (
         <div className="flex justify-start">
           {/* It leads to the project picker, alone under the form. */}
-          <ActionButton purpose="link" linkIn="standalone" onClick={() => chooseExistingProject(value)}>
+          <ActionButton purpose={DIALOG_ACTION_PURPOSE} onClick={() => chooseExistingProject(value)}>
             or choose an existing project
           </ActionButton>
         </div>

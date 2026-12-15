@@ -30,7 +30,7 @@ import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ErrorLine } from "@/components/ErrorLine"
 import { listDetailDragId, useSessionState } from "@/components/listDetailState"
 import { MatchHighlight } from "@/components/MatchHighlight"
-import { Modal, type ModalCloseReason, type ModalLeadingAction } from "@/components/modal"
+import { DIALOG_ACTION_PURPOSE, Modal, type ModalCloseReason, type ModalLeadingAction } from "@/components/modal"
 import { isTextEntry } from "@/components/modal/focus"
 import { SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
@@ -761,8 +761,7 @@ export function ListDetailDialog<
           {problemOnScreen ? null : (
             // It goes to the entry with the problem, on its own beside the sentence.
             <ActionButton
-              purpose="link"
-              linkIn="standalone"
+              purpose={DIALOG_ACTION_PURPOSE}
               size="xs"
               disabled={locked}
               onClick={() => showProblem(problem.key)}

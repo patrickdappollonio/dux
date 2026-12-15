@@ -140,7 +140,7 @@ function NoIcon({ purpose, loading }: { purpose: ButtonPurpose; loading: boolean
   const { words } = SAMPLE[purpose]
   if (purpose === "link") {
     return (
-      <ActionButton purpose="link" linkIn="standalone" loading={loading}>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" loading={loading}>
         {words}
       </ActionButton>
     )
@@ -205,16 +205,13 @@ export function ButtonGallery() {
                 now.
               </p>
               <p className="mt-2 text-sm">
-                On a row of its own, outside any sentence, with an address and as one that does something:
+                On a row of its own, outside any sentence, with an address:
               </p>
               <div data-link-standalone className="mt-1 flex flex-col items-start gap-1">
                 <div>
                   <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">
                     Open the docs on its own
                   </ActionButton>
-                </div>
-                <div>
-                  <ActionButton purpose="link" linkIn="standalone">Do something on its own</ActionButton>
                 </div>
               </div>
             </>

@@ -765,7 +765,7 @@ describe("ListDetailDialog Save, unsaved count, notices and discard", () => {
     expect(onSave).toHaveBeenCalledWith("claude")
   })
 
-  it("jumps to an off-screen problem entry via its link button and focuses its primary field", async () => {
+  it("jumps to an off-screen problem entry via its button and focuses its primary field", async () => {
     render(
       <ToolHarness
         changes={1}
@@ -782,8 +782,9 @@ describe("ListDetailDialog Save, unsaved count, notices and discard", () => {
     expect(problemLine.textContent).toBe("Tool aider needs a command.")
     expect(within(problemLine).getByText("aider").getAttribute("data-slot")).toBe("inline-code")
     const show = screen.getByRole("button", { name: "Show the tool" })
-    // A standing-alone link: underlined in the link colour at rest.
-    expect(show.className.split(" ")).toEqual(expect.arrayContaining(["underline", "text-primary"]))
+    // It leads on within the dialog, so it is an outlined button, never a link.
+    expect(show.className.split(" ")).not.toContain("underline")
+    expect(show.className.split(" ")).toContain("border-border")
     await click(show)
     await settle()
 

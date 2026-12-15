@@ -47,7 +47,6 @@ const DRAWS_WITH_BASE: Record<string, string> = {
 
 /** Each native `<button>` that may stand, by file and a text its opening tag holds. */
 const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = [
-  { file: "components/ui/action-button.tsx", contains: 'data-slot="button"', what: "the family itself: a standalone link without an address" },
   { file: "components/ui/emptyTypeContract.tsx", contains: "<button />", what: "a type contract, never rendered" },
   { file: "components/ui/emptyTypeContract.tsx", contains: "<button />", what: "a type contract, never rendered" },
   { file: "components/ui/formGroupTypeContract.tsx", contains: "{...field}", what: "a type contract, never rendered" },

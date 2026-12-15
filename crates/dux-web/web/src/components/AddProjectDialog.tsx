@@ -14,7 +14,7 @@ import type { Notice as NoticeText } from "@/lib/notify"
 
 import { LoadingSentence } from "@/components/Spinner"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
-import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { DIALOG_ACTION_PURPOSE, Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ActionButton } from "@/components/ui/action-button"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -138,7 +138,7 @@ function NewFolderControl({
         >
           Create
         </ActionButton>
-        <ActionButton purpose="quiet" quietIn="controlStrip" size="sm" onClick={reset}>
+        <ActionButton purpose={DIALOG_ACTION_PURPOSE} size="sm" onClick={reset}>
           Cancel
         </ActionButton>
       </div>

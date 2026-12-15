@@ -543,21 +543,12 @@ describe("NewAgentPickerDialog", () => {
       }
     })
 
-    it("divides the two actions with a thin rule that is no click target", () => {
+    it("sets the two actions a gap apart, as outlined buttons", () => {
       seed("new")
       render(<NewAgentPickerDialog />)
-      const dividers = footer().querySelectorAll('[data-slot="footer-divider"]')
-      expect(dividers).toHaveLength(1)
-      const divider = dividers[0] as HTMLElement
-      // Between the two doors. Each door sits in its disabled-hint wrapper.
-      expect(divider.previousElementSibling).toBe(footerButtons()[0].parentElement)
-      expect(divider.nextElementSibling).toBe(footerButtons()[1].parentElement)
-      expect(divider.getAttribute("aria-hidden")).toBe("true")
-      expect(divider.tagName.toLowerCase()).not.toBe("button")
-      expect(divider.classList.contains("w-px")).toBe(true)
-      expect(divider.classList.contains("bg-border")).toBe(true)
-      // The row's gap sits on both sides of the rule.
-      expect(footer().classList.contains("gap-3")).toBe(true)
+      expect(footer().querySelector('[data-slot="footer-divider"]')).toBeNull()
+      expect(footer().classList.contains("gap-2")).toBe(true)
+      for (const button of footerButtons()) expect(button.className).toContain("border-border")
     })
 
     // jsdom cannot paint a focus ring, so the shared Button's ring classes are
@@ -571,12 +562,6 @@ describe("NewAgentPickerDialog", () => {
         expect(button.className).toContain("focus-visible:ring-ring/50")
         expect(button.className).toContain("focus-visible:border-ring")
       }
-    })
-
-    it("draws no divider when the footer has a single action", () => {
-      seed("from_pr")
-      render(<NewAgentPickerDialog />)
-      expect(document.querySelector('[data-slot="footer-divider"]')).toBeNull()
     })
 
     it("disables the create doors with the shared reason when the workspace read fails while open", async () => {

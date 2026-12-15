@@ -5,7 +5,7 @@ import {
   RandomizeNameCheckbox,
 } from "@/components/AgentNameFields"
 import { ErrorLine } from "@/components/ErrorLine"
-import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { DIALOG_ACTION_PURPOSE, Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ActionButton } from "@/components/ui/action-button"
 import { FormGroup } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
@@ -162,7 +162,7 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
       {pr?.hasProjects && (
         <div className="flex justify-start">
           {/* It leads to the project picker, alone under the form. */}
-          <ActionButton purpose="link" linkIn="standalone" onClick={chooseExistingProjectForClone}>
+          <ActionButton purpose={DIALOG_ACTION_PURPOSE} onClick={chooseExistingProjectForClone}>
             Choose an existing project
           </ActionButton>
         </div>

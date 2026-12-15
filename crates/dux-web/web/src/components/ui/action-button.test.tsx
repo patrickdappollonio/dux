@@ -30,7 +30,7 @@ describe("ActionButton", () => {
   it.each(BUTTON_PURPOSES)("owns its cursor as a %s button: a hand when it can be pressed, never when it cannot", (purpose) => {
     const draw = (state: "ready" | "disabled" | "loading") =>
       purpose === "link" ? (
-        <ActionButton purpose="link" linkIn="standalone" disabled={state === "disabled"} loading={state === "loading"}>
+        <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" disabled={state === "disabled"} loading={state === "loading"}>
           {state}
         </ActionButton>
       ) : purpose === "quiet" ? (
@@ -49,10 +49,11 @@ describe("ActionButton", () => {
         {draw("loading")}
       </>,
     )
-    const cursors = (name: string) => tokens(screen.getByRole("button", { name })).filter((t) => t.includes("cursor-"))
+    const role = purpose === "link" ? "link" : "button"
+    const cursors = (name: string) => tokens(screen.getByRole(role, { name })).filter((t) => t.includes("cursor-"))
     expect(cursors("ready")).toContain("cursor-pointer")
     for (const name of ["disabled", "loading"]) {
-      const button = screen.getByRole("button", { name })
+      const button = screen.getByRole(role, { name })
       const off = cursors(name).filter((t) => !t.endsWith("cursor-pointer"))
       expect(off.some((t) => t === "cursor-not-allowed" || (button.matches("[aria-disabled]") && t === "aria-disabled:cursor-not-allowed") || (button.matches(":disabled") && t === "disabled:cursor-not-allowed")), `${purpose} ${name}: ${off.join(" ")}`).toBe(true)
       expect(off.filter((t) => t.endsWith("!")), name).toEqual([])
@@ -61,7 +62,7 @@ describe("ActionButton", () => {
     const appWide = css.split("\n").find((line) => /\{\s*cursor:\s*pointer;\s*\}/.test(line)) ?? ""
     const left = /:not\((.*)\)\s*\{/.exec(appWide)?.[1] ?? ":not(*)"
     for (const name of ["ready", "disabled", "loading"]) {
-      expect(screen.getByRole("button", { name }).matches(left), `${purpose} ${name} is left out of ${appWide}`).toBe(true)
+      expect(screen.getByRole(role, { name }).matches(left), `${purpose} ${name} is left out of ${appWide}`).toBe(true)
     }
   })
 
@@ -96,7 +97,7 @@ describe("ActionButton", () => {
     const press = vi.fn()
     render(
       purpose === "link" ? (
-        <ActionButton purpose="link" linkIn="standalone" icon={Trash2} onClick={press}>
+        <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" icon={Trash2} onClick={press}>
           Remove the folder
         </ActionButton>
       ) : (
@@ -105,7 +106,7 @@ describe("ActionButton", () => {
         </ActionButton>
       ),
     )
-    const button = screen.getByRole("button", { name: "Remove the folder" })
+    const button = screen.getByRole(purpose === "link" ? "link" : "button", { name: "Remove the folder" })
     expect(button.textContent).toBe("Remove the folder")
     fireEvent.click(button)
     expect(press).toHaveBeenCalledTimes(1)
@@ -133,7 +134,7 @@ describe("ActionButton", () => {
     expect(press).not.toHaveBeenCalled()
   })
 
-  it("is a real link when the link purpose has an address, and a button without one", () => {
+  it("is a real link, drawn as an anchor with its address", () => {
     render(
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs">
         Open the docs
@@ -142,20 +143,17 @@ describe("ActionButton", () => {
     const link = screen.getByRole("link", { name: "Open the docs" })
     expect(link.tagName).toBe("A")
     expect(link.getAttribute("href")).toBe("https://example.com/docs")
-    cleanup()
-    render(<ActionButton purpose="link" linkIn="standalone">Open the docs</ActionButton>)
-    expect(screen.getByRole("button", { name: "Open the docs" }).tagName).toBe("BUTTON")
   })
 
-  it("runs a standalone link's key and auxiliary-click handlers when it has no address", () => {
+  it("runs a standalone link's key and auxiliary-click handlers", () => {
     const key = vi.fn()
     const aux = vi.fn()
     render(
-      <ActionButton purpose="link" linkIn="standalone" onKeyDown={key} onAuxClick={aux}>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" onKeyDown={key} onAuxClick={aux}>
         Do something
       </ActionButton>,
     )
-    const button = screen.getByRole("button", { name: "Do something" })
+    const button = screen.getByRole("link", { name: "Do something" })
     fireEvent.keyDown(button, { key: "Enter" })
     button.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))
     expect(key).toHaveBeenCalledTimes(1)
@@ -315,12 +313,12 @@ describe("ActionButton", () => {
     for (const purpose of BUTTON_PURPOSES) {
       render(
         purpose === "link" ? (
-          <ActionButton purpose="link" linkIn="standalone">Go</ActionButton>
+          <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">Go</ActionButton>
         ) : (
           <ActionButton purpose={purpose}>Go</ActionButton>
         ),
       )
-      const underlined = atRest(screen.getByRole("button", { name: "Go" })).includes("underline")
+      const underlined = atRest(screen.getByRole(purpose === "link" ? "link" : "button", { name: "Go" })).includes("underline")
       expect(underlined, purpose).toBe(purpose === "link")
       cleanup()
     }
@@ -333,7 +331,7 @@ describe("ActionButton", () => {
       for (const size of BUTTON_SIZES) {
         render(
           purpose === "link" ? (
-            <ActionButton purpose="link" linkIn="standalone" size={size}>
+            <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" size={size}>
               Words
             </ActionButton>
           ) : (
@@ -347,7 +345,7 @@ describe("ActionButton", () => {
             </>
           ),
         )
-        const classes = (name: string) => tokens(screen.getByRole("button", { name }))
+        const classes = (name: string) => tokens(screen.getByRole(purpose === "link" && name === "Words" ? "link" : "button", { name }))
         if (size === "xl") {
           // 40px everywhere: a finger's size already, so it never grows.
           expect(classes("Words"), `${purpose} ${size}`).toContain("h-10")
@@ -379,19 +377,14 @@ describe("ActionButton", () => {
         { purpose, iconOnly: false },
         { purpose, iconOnly: true },
       ]),
-      { purpose: "link", iconOnly: false },
       { purpose: "link", iconOnly: false, href: "https://example.com/docs" },
     ]
     const label = (k: Kind, size: string) => `${k.purpose}${k.iconOnly ? " icon" : ""}${k.href ? " address" : ""} ${size}`
     function draw(k: Kind, size: (typeof BUTTON_SIZES)[number], loading: boolean | undefined, withIcon: boolean, onClick = () => {}) {
       const icon = withIcon || k.iconOnly ? Trash2 : undefined
       if (k.purpose === "link") {
-        return k.href ? (
-          <ActionButton purpose="link" linkIn="standalone" href={k.href} size={size} icon={icon} loading={loading} onClick={onClick}>
-            Save
-          </ActionButton>
-        ) : (
-          <ActionButton purpose="link" linkIn="standalone" size={size} icon={icon} loading={loading} onClick={onClick}>
+        return (
+          <ActionButton purpose="link" linkIn="standalone" href={k.href ?? "https://example.com/docs"} size={size} icon={icon} loading={loading} onClick={onClick}>
             Save
           </ActionButton>
         )

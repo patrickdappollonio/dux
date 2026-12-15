@@ -171,8 +171,9 @@ describe("CreateAgentDialog", () => {
       "That repository is not open.",
     )
     const choose = screen.getByRole("button", { name: "or choose an existing project" })
-    // A standing-alone link: underlined in the link colour at rest.
-    expect(choose.className.split(" ")).toEqual(expect.arrayContaining(["underline", "text-primary"]))
+    // It leads on within the dialog, so it is an outlined button, never a link.
+    expect(choose.className.split(" ")).not.toContain("underline")
+    expect(choose.className.split(" ")).toContain("border-border")
   })
 
   it("names its one box for a screen reader and reads the branch rules with it", async () => {

@@ -305,20 +305,6 @@ type LinkInText = AnchorPassed &
 type LinkWithAddress = AnchorPassed &
   Shared &
   LinkBase & { linkIn: "standalone"; href: string; newTab?: boolean; disabled?: boolean; width?: ButtonWidth }
-// Without an address a link only stands alone, as a button, so anchor-only attributes would be ignored.
-type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
-  linkIn: "standalone"
-  width?: ButtonWidth
-  href?: undefined
-  newTab?: undefined
-  download?: undefined
-  hrefLang?: undefined
-  media?: undefined
-  ping?: undefined
-  referrerPolicy?: undefined
-  type?: undefined
-  disabled?: boolean
-}
 // An icon-only button says its words to a screen reader only.
 type IconOnly = {
   width?: undefined
@@ -336,7 +322,7 @@ type IconOnly = {
 } & Toggle
 
 type ButtonProps = (Passed & Shared & (QuietWords | OtherWords | IconOnly)) | AddressWords
-type LinkProps = LinkInText | LinkWithAddress | LinkWithoutAddress
+type LinkProps = LinkInText | LinkWithAddress
 
 export type ActionButtonProps = ButtonProps | LinkProps
 
@@ -498,36 +484,6 @@ function LinkAction({
   const block = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault()
     event.stopPropagation()
-  }
-  if (href === undefined) {
-    return (
-      <button
-        {...(anchor as unknown as ComponentProps<"button">)}
-        type="button"
-        data-slot="button"
-        className={className}
-        disabled={disabled}
-        aria-disabled={inert || undefined}
-        aria-busy={busy || undefined}
-        onClick={(event) => {
-          if (busy) {
-            block(event)
-            return
-          }
-          ;(onClick as ComponentProps<"button">["onClick"])?.(event)
-        }}
-        onAuxClick={onAuxClick as ComponentProps<"button">["onAuxClick"]}
-        onKeyDown={(event) => {
-          if (busy && (event.key === "Enter" || event.key === " ")) {
-            block(event)
-            return
-          }
-          ;(onKeyDown as ComponentProps<"button">["onKeyDown"])?.(event)
-        }}
-      >
-        {content}
-      </button>
-    )
   }
   return (
     <a

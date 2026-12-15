@@ -1,4 +1,5 @@
 export { Modal } from "./Modal"
+export { DIALOG_ACTION_PURPOSE } from "./dialogAction"
 export { ModalGroupHeading } from "./ModalGroupHeading"
 export { useHeldWhileClosed, useModalLifetime } from "./useModalLifetime"
 export type {

@@ -1,6 +1,7 @@
 // The New agent picker's footer actions, which leave the list for another
-// place, are drawn as buttons with an icon (never as underlined links), at the
-// height a finger needs on a phone, each wholly inside the footer.
+// place, are outlined buttons with an icon (never underlined links or plain
+// words), a gap apart, at the height a finger needs on a phone, each wholly
+// inside the footer.
 const DOORS = ["Add a new project…", "Add standalone agent…"]
 
 async function doorsOf(page) {
@@ -19,8 +20,13 @@ async function doorsOf(page) {
         found: true,
         tag: el.tagName.toLowerCase(),
         underlined: /underline/.test(style.textDecorationLine),
+        border: parseFloat(style.borderTopWidth),
         icon: Boolean(el.querySelector("svg")),
         height: r.height,
+        top: r.top,
+        bottom: r.bottom,
+        left: r.left,
+        right: r.right,
         inside: r.top >= f.top - 0.5 && r.bottom <= f.bottom + 0.5 && r.left >= f.left - 0.5 && r.right <= f.right + 0.5,
       }
     })
@@ -37,17 +43,21 @@ async function check(H, dev, what, minHeight) {
   }, `the picker's footer to show ${DOORS.join(" and ")} on ${what}`)
   for (const d of doors) {
     H.expect(d.tag === "button" && !d.underlined, `on ${what} "${d.name}" should be a button without an underline; it is a ${d.tag}${d.underlined ? ", underlined" : ""}`)
+    H.expect(d.border >= 1, `on ${what} the button "${d.name}" should be outlined like Cancel; its border is ${d.border}px`)
     H.expect(d.icon, `on ${what} the button "${d.name}" should carry an icon; it has none`)
     H.expect(d.height >= minHeight, `on ${what} the button "${d.name}" should be at least ${minHeight}px tall; it is ${Math.round(d.height)}px`)
     H.expect(d.inside, `on ${what} the button "${d.name}" should lie inside the picker's footer; it sticks out`)
   }
+  const [a, b] = doors
+  const gap = Math.max(b.top - a.bottom, b.left - a.right)
+  H.expect(gap >= 6, `on ${what} the two doors should be at least 6px apart so a press cannot hit the wrong one; they are ${Math.round(gap)}px apart`)
   await dev.page.keyboard.press("Escape")
   await H.waitForNoDialog(dev, `the picker on Escape on ${what}`)
 }
 
 module.exports = {
   protects:
-    "The New agent picker's footer actions, Add a new project… and Add standalone agent…, are buttons with an icon rather than underlined links, at least 32px tall on a computer and 40px on a phone, and lie inside the footer.",
+    "The New agent picker's footer actions, Add a new project… and Add standalone agent…, are outlined buttons with an icon, a gap apart, never underlined links or plain words, at least 32px tall on a computer and 40px on a phone, and lie inside the footer.",
   async run(ctx, H) {
     await check(H, await H.device(ctx, "computer"), "a computer", 32)
     await check(H, await H.device(ctx, "phone"), "a phone", 40)

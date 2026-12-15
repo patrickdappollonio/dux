@@ -757,7 +757,7 @@ describe("the footer", () => {
           historyEntry={false}
           doors={[{ label: "Add a project…", icon: FolderPlus, onSelect: () => {} }]}
         />,
-        <ActionButton purpose="quiet" quietIn="list" size="lg" width="row" icon={FolderPlus}>
+        <ActionButton purpose="standard" size="lg" width="row" icon={FolderPlus}>
           Add a project…
         </ActionButton>,
       ],
@@ -875,7 +875,6 @@ describe("the footer", () => {
       />,
     )
     expect(footer()!.className).toContain("grid-cols-1")
-    expect(footer()!.querySelector('[data-slot="footer-divider"]')).toBeNull()
     expect(button("Add an agent…").className).toContain("min-h-10")
   })
 
@@ -914,8 +913,8 @@ describe("the footer", () => {
     }
   })
 
-  // A door leaves the list, but it is a button: no underline, at rest or on hover.
-  it("draws a door as a button, never underlined", () => {
+  // A door leaves the list, but it is a button: outlined, no underline, at rest or on hover.
+  it("draws a door as an outlined button, never underlined", () => {
     at(COMPUTER)
     render(
       <Modal
@@ -931,6 +930,7 @@ describe("the footer", () => {
     expect(found).not.toContain("underline")
     expect(found.some((token) => token.includes("hover:underline"))).toBe(false)
     expect(found).not.toContain("text-primary")
+    expect(found).toContain("border-border")
   })
 
   it("says why a disabled action is disabled", async () => {
