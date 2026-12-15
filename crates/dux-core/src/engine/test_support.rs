@@ -487,6 +487,33 @@ pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
     panic!("the removal never reported");
 }
 
+/// Process worker events until the agent a create request started has launched
+/// or failed. A create runs on a worker thread that makes the agent's folder, so
+/// a test that returns while it runs lets the scratch directory be removed under
+/// it, and the folder is made again afterwards.
+pub(crate) fn settle_agent_create(engine: &mut Engine) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+        else {
+            continue;
+        };
+        let done = matches!(
+            event,
+            crate::worker::WorkerEvent::AgentLaunchReady(_)
+                | crate::worker::WorkerEvent::AgentLaunchFailed(_)
+                | crate::worker::WorkerEvent::CreateAgentFailed { .. }
+        );
+        engine.process_worker_event(event);
+        if done {
+            return;
+        }
+    }
+    panic!("the agent create never finished");
+}
+
 /// The next worker event within `timeout`, passing over the settling of
 /// questions about programs in a worktree that a project leaving dux sends.
 pub(crate) fn next_worker_event(

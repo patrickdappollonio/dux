@@ -6295,6 +6295,7 @@ mod tests {
         let invalid = refusal(&mut engine, "has space").expect("an invalid name is refused");
         assert!(invalid.contains("Invalid agent name"), "{invalid}");
         assert_eq!(refusal(&mut engine, "brave-otter"), None);
+        crate::engine::test_support::settle_agent_create(&mut engine);
     }
 
     /// An agent recorded at the folder a new one would get keeps that name,
@@ -7407,6 +7408,16 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         engine.apply_wire(rerun).expect("a later run starts");
+        // The run writes its log into the engine's directory, which is removed
+        // when the test ends.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while engine.process_registry.startup_running("s1") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the later run never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// A rerun whose environment cannot be resolved is refused before

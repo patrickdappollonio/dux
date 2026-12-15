@@ -39,6 +39,7 @@ import { expansionsFor, resetExpansionsForTests, toggleFolder } from "@/lib/chan
 import { folderKey } from "@/lib/changesTree"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 installBootStubsAndMatchMedia()
 const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
@@ -343,13 +344,8 @@ describe("the single discard dialog", () => {
     // 1) 423 driven (plain sentence): wait while busy, then stay open with dux's sentence, no toast.
     let releaseDriven: (resp: Response) => void = () => {}
     discard.mockImplementationOnce(realGit.git.discard)
-    const fetchMock = vi.fn(async (input: unknown) => {
+    const otherFetch = vi.fn(async (input: unknown) => {
       const url = String(input)
-      if (url.startsWith("/api/v1/sessions/s1/git/discard")) {
-        return new Promise<Response>((resolve) => {
-          releaseDriven = resolve
-        })
-      }
       if (url.startsWith("/api/v1/sessions/s1/git/refresh-changes")) {
         return new Response("", { status: 200 })
       }
@@ -361,7 +357,16 @@ describe("the single discard dialog", () => {
       }
       throw new Error(`unexpected fetch: ${url}`)
     })
-    vi.stubGlobal("fetch", fetchMock)
+    const fetchMock = stubRoutedFetch(
+      (url) => url.startsWith("/api/v1/sessions/s1/git/discard"),
+      otherFetch,
+    )
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseDriven = resolve
+        }),
+    )
 
     openOn("node_modules")
     const deleteBtn = screen.getByRole("button", { name: "Delete" })
@@ -454,7 +459,7 @@ describe("the single discard dialog", () => {
     expect(notifyWarning).not.toHaveBeenCalled()
     await vi.waitFor(() =>
       expect(
-        fetchMock.mock.calls.some(([url]) =>
+        otherFetch.mock.calls.some(([url]) =>
           String(url).startsWith("/api/v1/sessions/s1/git/refresh-changes"),
         ),
       ).toBe(true),

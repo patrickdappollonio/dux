@@ -4875,6 +4875,11 @@ mod tests {
             "the project must be a chip: {}",
             app.status.text()
         );
+        // The create makes its working copy under the app's scratch directory on a
+        // worker thread, so the test ends only once the create has reported.
+        drain_worker_events_until(&mut app, "the create to report", |app| {
+            !app.status.text().contains("Attaching to existing branch")
+        });
     }
 
     // ══════════════════════════════════════════════════════════════════════

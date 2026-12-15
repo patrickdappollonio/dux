@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { chip, type Prose } from "@/lib/prose"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 import { duxAnswer } from "@/test/duxAnswer"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 // The commit dialog closes on its commit's answer only while it is still the
 // dialog the commit was sent from, with the box unchanged.
@@ -182,8 +183,7 @@ describe("CommitDialog: structured refusals and failures", () => {
 
   it("shows 400 invalid/message at the message box, 409 in-the-way as try-again, 422 refused with chips, 500 failed hook output readable, and never loses the draft", async () => {
     const { closeCommit } = await import("@/lib/store")
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubRoutedFetch((url) => url.includes("/git/commit"))
 
     act(() => openCommit("agent-err"))
     render(<CommitDialog />)

@@ -343,7 +343,9 @@ mod tests {
     fn open_with_child(app: &mut App) -> PathBuf {
         app.open_standalone_agent_browser();
         finish_ui_jobs(app);
-        let dir = tempfile::tempdir().expect("tempdir").keep();
+        let scratch = dux_core::test_scratch::ScratchDir::new();
+        let dir = scratch.path().to_path_buf();
+        app.test_scratch_dirs.push(scratch);
         let child = dir.join("child");
         std::fs::create_dir_all(&child).expect("mkdir");
         if let PromptState::BrowseProjects {

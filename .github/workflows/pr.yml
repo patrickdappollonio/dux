@@ -100,8 +100,19 @@ jobs:
         run: |
           git config --global user.name "dux ci"
           git config --global user.email "ci@getdux.app"
+      # The tests run with a temporary folder of their own, which must be empty
+      # when they end: a test that leaves files behind fails here. The build
+      # runs first, outside it, so only the tests' own files are counted.
       - name: Run tests
-        run: cargo test
+        run: |
+          cargo test --no-run
+          test_tmp="$RUNNER_TEMP/dux-test-tmp"
+          rm -rf "$test_tmp"
+          mkdir -p "$test_tmp"
+          status=0
+          TMPDIR="$test_tmp" cargo test || status=$?
+          tools/check-test-tmp-empty.sh "$test_tmp" || status=$?
+          exit "$status"
 
   web-lint:
     name: Web lint
@@ -261,12 +272,21 @@ jobs:
             grep ptmx "$diag/kernel.txt" | tail -n 5
           )
 
+          # The tests run with a temporary folder of their own, which must be
+          # empty when they end. The build runs first, outside it, so only the
+          # tests' own files are counted.
+          cargo test --no-run
+          test_tmp="$RUNNER_TEMP/dux-test-tmp"
+          rm -rf "$test_tmp"
+          mkdir -p "$test_tmp"
+
           sample > /dev/null 2>&1 &
           sampler=$!
           status=0
-          cargo test || status=$?
+          TMPDIR="$test_tmp" cargo test || status=$?
           pkill -P "$sampler" > /dev/null 2>&1 || true
           kill "$sampler" > /dev/null 2>&1 || true
           wait "$sampler" > /dev/null 2>&1 || true
           summary || true
+          tools/check-test-tmp-empty.sh "$test_tmp" || status=$?
           exit "$status"

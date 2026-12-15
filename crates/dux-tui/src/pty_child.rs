@@ -73,11 +73,18 @@ impl PtyChild {
     }
 
     /// Tell the child to finish and return what it wrote to `<dir>/result`.
-    pub(crate) fn finish(self) -> String {
+    pub(crate) fn finish(mut self) -> String {
         std::fs::write(self.dir.path().join("done"), b"").expect("done marker");
         let result = self.dir.path().join("result");
         wait_for_file(&result, CHILD_LIMIT);
-        std::fs::read_to_string(result).expect("result")
+        let report = std::fs::read_to_string(result).expect("result");
+        // The child writes its result before it drops its app, and dropping
+        // the client ends the child: waiting for it to exit lets the app remove
+        // its scratch directory first.
+        wait_until(CHILD_LIMIT, "the child test to exit", || {
+            self.client.try_wait().is_some()
+        });
+        report
     }
 }
 

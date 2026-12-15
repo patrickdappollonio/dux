@@ -27,6 +27,13 @@ module.exports = {
     await takeOver(page)
     await clearToasts(page)
 
+    // The pane guard runs before the menu opens and is kept out of the replay
+    // (`once`). It takes a screenshot, a screenshot makes the page fire a resize
+    // event, and a base-ui menu can close on one; asked again with the menu open
+    // it closed the menu now and then, and the scene refused with no menu open.
+    await expectNoCover(page)
+    await expectPanePainted(page, { once: true })
+
     // Select the first tab (claude) so Change provider lists codex, copilot,
     // fake (robot), grok and opencode with their own icons while claude sits
     // on the active tab pill and on refactor-cache's sidebar row.
@@ -52,7 +59,6 @@ module.exports = {
     await clearToasts(page)
 
     await expectNoCover(page)
-    await expectPanePainted(page)
     await expectRows(page, SIDEBAR_ORDER)
     await expectMenuOpen(page, "copilot")
     await expectVisible(page, '[data-provider-mark="claude"]', "the Claude mark")
