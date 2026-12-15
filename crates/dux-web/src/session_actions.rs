@@ -2706,12 +2706,20 @@ mod tests {
             assert_eq!(record["state"], "running", "{uri}: {record}");
             assert_eq!(operation.as_deref(), record["id"].as_str(), "{uri}");
             if kind == "agent.startup_rerun" {
-                // Let the startup command end and wait for its log, so its
-                // worker does not create the log folder after the removal.
+                // Let the startup command end and wait for the log it writes
+                // last, so its worker is done before the removal.
                 std::fs::write(tmp.path().join("startup-gate"), "").unwrap();
                 let logs = tmp.path().join("startup-command-logs/p1/s1");
+                let finished = || {
+                    std::fs::read_dir(&logs).is_ok_and(|entries| {
+                        entries.flatten().any(|entry| {
+                            std::fs::read_to_string(entry.path())
+                                .is_ok_and(|log| log.contains("exit_code ="))
+                        })
+                    })
+                };
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-                while !std::fs::read_dir(&logs).is_ok_and(|mut entries| entries.next().is_some()) {
+                while !finished() {
                     assert!(
                         std::time::Instant::now() < deadline,
                         "the startup command never wrote its log"
