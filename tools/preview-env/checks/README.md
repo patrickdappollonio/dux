@@ -146,6 +146,7 @@ once the workspace is seeded.
 | `dialog-problem-jump` | computer | In the Macros and Providers dialogs, the jump to the entry with a problem (Show the macro, Show the provider) is an outlined button with no underline. |
 | `new-agent-diverged-pill` | computer | In a project whose leading branch and origin's copy have each moved on and whose checkout has uncommitted changes, New agent shows a warning pill saying the agent starts from the local branch behind origin while Copy uncommitted changes is ticked, and none once it is unticked. |
 | `stop-programs-dialog` | computer, phone | Deleting a worktree no agent holds while a program dux started stands in it asks to stop the program and delete the worktree, on a computer and on a phone, names the program, opens with Keep the worktree focused, and keeping leaves the worktree where it was. |
+| `dialog-editor-buttons` | computer, computer width under a finger | The code editor opened as a dialog draws its status bar's Copy path, encoding, language and Open local editor buttons and the changed-on-disk banner's Keep mine as outlined buttons with no underline, at the dialog buttons' height, on a computer and under a finger. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses

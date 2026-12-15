@@ -5,7 +5,9 @@ import { LanguagePickerList } from "@/components/LanguagePickerList"
 import { UnsavedDot } from "@/components/UnsavedDot"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { StartTruncatedText } from "@/components/StartTruncatedText"
-import { ActionButton } from "@/components/ui/action-button"
+import { DIALOG_ACTION_PURPOSE } from "@/components/modal/dialogAction"
+import { ActionButton, purposeLook } from "@/components/ui/action-button"
+import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -76,8 +78,9 @@ function useEditorCursorStatus(
 }
 
 // Under 40px tall with a fine pointer because its neighbours (dirty dot and
-// read-only label) are inert text; coarse pointers get the 40px floor.
-function PathCopyButton({ path }: { path: string }) {
+// read-only label) are inert text; coarse pointers get the 40px floor. In the
+// dialog it is an outlined button like the controls beside it.
+function PathCopyButton({ path, inDialog }: { path: string; inDialog: boolean }) {
   function copy(): void {
     void copyToClipboard(path).then((ok) => {
       if (ok) notifySuccess(prose`Copied ${chip(path)} to the clipboard.`)
@@ -86,6 +89,26 @@ function PathCopyButton({ path }: { path: string }) {
           prose`Couldn't copy ${chip(path)}: the browser refused the clipboard.`,
         )
     })
+  }
+  if (inDialog) {
+    const look = purposeLook(DIALOG_ACTION_PURPOSE, "md", false)
+    return (
+      <SimpleTooltip content="Copy path">
+        <Button
+          type="button"
+          onClick={copy}
+          aria-label={`Copy path ${path}`}
+          variant={look.variant}
+          size={look.size}
+          className={cn(look.className, "min-w-0 shrink justify-start")}
+        >
+          <StartTruncatedText
+            text={path}
+            className="min-w-0 font-mono text-foreground"
+          />
+        </Button>
+      </SimpleTooltip>
+    )
   }
   return (
     <SimpleTooltip content="Copy path">
@@ -106,9 +129,18 @@ function PathCopyButton({ path }: { path: string }) {
 
 const DESKTOP_ONLY = "max-md:hidden"
 
+// The bar's own menu buttons: quiet in the page, outlined at the dialog
+// buttons' size in the dialog.
+function barButtonLook(inDialog: boolean) {
+  return inDialog
+    ? ({ purpose: DIALOG_ACTION_PURPOSE, size: "md" } as const)
+    : ({ purpose: "quiet", quietIn: "controlStrip", size: "xs" } as const)
+}
+
 export function EditorStatusBar({
   plan,
   editor,
+  inDialog = false,
   languageLabel,
   languagePicker,
   encodingItems = null,
@@ -116,6 +148,8 @@ export function EditorStatusBar({
 }: {
   plan: StatusBarPlan
   editor: StatusBarEditor | null
+  // The editor opened as a dialog: the bar's controls are outlined buttons.
+  inDialog?: boolean
   languageLabel: string
   languagePicker: {
     choices: readonly LanguageChoice[]
@@ -146,11 +180,17 @@ export function EditorStatusBar({
   return (
     // Fixed height prevents layout shift as bar items appear and disappear. At
     // phone width and under a finger its controls are a finger tall, so the bar
-    // is that and its 1px top border.
-    <div className="flex h-6.5 shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground max-md:h-10.25 pointer-coarse:h-10.25">
+    // is that and its 1px top border; in the dialog they are a dialog button
+    // tall, 32px on a computer.
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground max-md:h-10.25 pointer-coarse:h-10.25",
+        inDialog ? "h-8.25" : "h-6.5",
+      )}
+    >
       {plan.path !== null && (
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <PathCopyButton path={plan.path} />
+          <PathCopyButton path={plan.path} inDialog={inDialog} />
           {plan.dirty && (
             <UnsavedDot />
           )}
@@ -212,9 +252,7 @@ export function EditorStatusBar({
                 <DropdownMenuTrigger
                   render={
                     <ActionButton
-                      purpose="quiet"
-                      quietIn="controlStrip"
-                      size="xs"
+                      {...barButtonLook(inDialog)}
                       icon={FileType}
                       opensMenu
                       aria-label={`File encoding: ${plan.encoding}`}
@@ -239,9 +277,7 @@ export function EditorStatusBar({
                 <PopoverTrigger
                   render={
                     <ActionButton
-                      purpose="quiet"
-                      quietIn="controlStrip"
-                      size="xs"
+                      {...barButtonLook(inDialog)}
                       icon={Code2}
                       opensMenu
                       aria-label={`Syntax language: ${languageLabel}`}
@@ -278,9 +314,7 @@ export function EditorStatusBar({
                 <DropdownMenuTrigger
                   render={
                     <ActionButton
-                      purpose="quiet"
-                      quietIn="controlStrip"
-                      size="xs"
+                      {...barButtonLook(inDialog)}
                       icon={Laptop}
                       opensMenu
                       loading={localEditor.opening}

@@ -12,6 +12,8 @@ interface FileDiskBannerProps {
   onDismiss: () => void
   onCloseTab: () => void
   busy?: boolean
+  // The editor opened as a dialog: its dismiss is an outlined button there.
+  inDialog?: boolean
 }
 
 // In-pane notice when the file on disk diverges from the buffer; renders nothing for "fresh".
@@ -23,6 +25,7 @@ export function FileDiskBanner({
   onDismiss,
   onCloseTab,
   busy = false,
+  inDialog = false,
 }: FileDiskBannerProps) {
   if (state === "fresh") return null
   const deleted = state === "deleted"
@@ -31,7 +34,7 @@ export function FileDiskBanner({
     deleted
       ? { label: "Close tab", onSelect: onCloseTab, icon: X }
       : { label: "Reload from disk", onSelect: onReload, icon: RotateCw, disabled: busy },
-    { label: deleted ? "Keep it open" : "Keep mine", onSelect: onDismiss, look: "quiet" },
+    { label: deleted ? "Keep it open" : "Keep mine", onSelect: onDismiss, look: inDialog ? "dialog" : "quiet" },
   ]
   return (
     <Notice shape="strip" tone="warning" icon={deleted ? Trash2 : CircleAlert} actions={actions}>

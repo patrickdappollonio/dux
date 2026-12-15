@@ -1805,6 +1805,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                 !isBufferStale(activeBuffer, activeTab.path) && (
                   <FileDiskBanner
                     busy={fileBusy}
+                    inDialog={!standalone}
                     state={activeBuffer?.diskState ?? "fresh"}
                     path={activeTab.path}
                     dirty={dirty}
@@ -1874,6 +1875,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         <EditorStatusBar
           plan={statusPlan}
           editor={codeEditor}
+          inDialog={!standalone}
           languageLabel={activeLanguageLabel}
           languagePicker={languagePicker}
           encodingItems={encodingMenuItems()}
