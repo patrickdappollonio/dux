@@ -1291,7 +1291,7 @@ async fn walk_live_engine_routes(order: WalkOrder) -> Vec<String> {
 
     let tmp_sock = dux_core::test_scratch::ScratchDir::new();
     let sock_engine = seeded_engine_for_walk(tmp_sock.path());
-    let sock_handle = spawn_test_engine(sock_engine, &tmp);
+    let sock_handle = spawn_test_engine(sock_engine, &tmp_sock);
     let (sock_app, sock_raw) =
         build_app_and_routes(sock_handle, Router::<AppState>::new(), test_params());
     let mut sock_routes = discover_routes(&sock_raw).await;
