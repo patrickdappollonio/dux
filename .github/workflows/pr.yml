@@ -106,9 +106,9 @@ jobs:
       - name: Run tests
         run: |
           cargo test --no-run
-          test_tmp="$RUNNER_TEMP/dux-test-tmp"
-          rm -rf "$test_tmp"
-          mkdir -p "$test_tmp"
+          # Outside $HOME: dux writes paths under the home folder as ~/..., which
+          # the tests do not expect, and $RUNNER_TEMP is inside it.
+          test_tmp="$(mktemp -d /tmp/dux-test-tmp.XXXXXX)"
           status=0
           TMPDIR="$test_tmp" cargo test || status=$?
           tools/check-test-tmp-empty.sh "$test_tmp" || status=$?
@@ -276,9 +276,9 @@ jobs:
           # empty when they end. The build runs first, outside it, so only the
           # tests' own files are counted.
           cargo test --no-run
-          test_tmp="$RUNNER_TEMP/dux-test-tmp"
-          rm -rf "$test_tmp"
-          mkdir -p "$test_tmp"
+          # Outside $HOME: dux writes paths under the home folder as ~/..., which
+          # the tests do not expect, and $RUNNER_TEMP is inside it.
+          test_tmp="$(mktemp -d /tmp/dux-test-tmp.XXXXXX)"
 
           sample > /dev/null 2>&1 &
           sampler=$!
