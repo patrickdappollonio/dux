@@ -1837,7 +1837,7 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::super::components::button::BUTTON_GAP;
-    use super::super::components::shared_button_width;
+    use super::super::components::{BUTTON_HEIGHT, shared_button_width};
     use super::super::modal::tests::every_prompt;
     use super::super::modal::{ModalFamily, modal_spec};
     use super::super::test_support::*;
@@ -1847,6 +1847,8 @@ mod tests {
 
     /// The smallest terminal dux is expected to be usable in.
     const SMALL: (u16, u16) = (80, 24);
+    /// Between the smallest and the roomiest.
+    const MEDIUM: (u16, u16) = (100, 30);
     /// Tall and wide enough that nothing a confirm dialog says is ever cut.
     const ROOMY: (u16, u16) = (200, 80);
 
@@ -2287,6 +2289,192 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// Every dialog that is not a Confirm dialog: the registry's own fixtures
+    /// plus the states of the dialogs whose layout differs from their fixture.
+    fn other_dialogs(app: &App) -> Vec<(&'static str, PromptState)> {
+        let mut dialogs: Vec<(&'static str, PromptState)> = every_prompt(app)
+            .into_iter()
+            .filter(|(_, prompt)| {
+                modal_spec(prompt).is_some_and(|spec| spec.family != ModalFamily::Confirm)
+            })
+            .collect();
+        dialogs.push((
+            "NameStandaloneAgent(new folder)",
+            PromptState::NameStandaloneAgent {
+                folder: crate::app::StandaloneFolder::New,
+                input: TextInput::new(),
+                randomize_name: false,
+                randomized_name: None,
+                focus: crate::app::NameStandaloneAgentFocus::Input,
+            },
+        ));
+        dialogs.push((
+            "PullRequestInput(no project)",
+            PromptState::PullRequestInput {
+                focus: crate::app::PullRequestInputFocus::Input,
+                project: None,
+                input: TextInput::new(),
+            },
+        ));
+        for error in [None, Some("The folder check stopped unexpectedly.")] {
+            dialogs.push((
+                "CloneProject(pull request, projects to choose)",
+                PromptState::CloneProject {
+                    address: TextInput::new(),
+                    destination: TextInput::with_text("/srv/mine".to_string()),
+                    destination_edited: true,
+                    start_folder: std::path::PathBuf::from("/srv/mine"),
+                    agent_name: TextInput::new(),
+                    randomize_name: false,
+                    randomized_name: None,
+                    focus: CloneProjectFocus::Destination,
+                    pull_request: Some(Box::new(crate::app::PullRequestClone {
+                        offer: dux_core::pr_reference::PullRequestCloneFacts {
+                            address: "github.com/acme/widget.git".to_string(),
+                            host: "github.com".to_string(),
+                            owner_repo: "acme/widget".to_string(),
+                            number: 3,
+                            title: "Add the auth check".to_string(),
+                            state: "OPEN".to_string(),
+                            head_branch: "fix-auth".to_string(),
+                            head_oid: None,
+                            review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                        },
+                        reference: "acme/widget#3".to_string(),
+                        incomplete_summary: None,
+                        has_projects: true,
+                        folder: crate::app::PrFolder::Free,
+                        review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                        review_copy_agreed: false,
+                        checked_review: None,
+                        edits: 0,
+                        checking: false,
+                        check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                        error: error.map(|text| text.to_string().into()),
+                    })),
+                },
+            ));
+        }
+        dialogs
+    }
+
+    /// Every dialog that is not a Confirm dialog paints a frame that sits on an
+    /// 80x24 terminal, with each button whole inside it, and on a short
+    /// terminal (60x16 and 40x12) paints no button outside its own frame.
+    #[test]
+    fn every_other_dialog_fits_80x24_and_draws_no_button_outside_its_frame_on_a_short_screen() {
+        use super::super::components::button::DRAWN;
+
+        let mut app = test_app(default_bindings());
+        let mut failures = Vec::new();
+        for (name, prompt) in other_dialogs(&app) {
+            for size in [SMALL, (60, 16), (40, 12)] {
+                DRAWN.with_borrow_mut(Vec::clear);
+                let buf = render_at(&mut app, prompt.clone(), size);
+                let Some(modal) = app.overlay_layout.frame.get() else {
+                    failures.push(format!("{name} at {size:?}: recorded no dialog frame"));
+                    continue;
+                };
+                let screen_area = Rect::new(0, 0, size.0, size.1);
+                if modal.intersection(screen_area) != modal {
+                    failures.push(format!(
+                        "{name} at {size:?}: frame {modal:?} leaves the screen"
+                    ));
+                }
+                for button in DRAWN.with_borrow(Clone::clone) {
+                    if button.is_empty() || button == modal {
+                        continue;
+                    }
+                    let inside = button.intersection(modal) == button;
+                    let whole = size != SMALL
+                        || button.height < BUTTON_HEIGHT
+                        || (buf[(button.x, button.y)].symbol() == "╭"
+                            && buf[(button.right() - 1, button.bottom() - 1)].symbol() == "╯");
+                    if !inside || !whole {
+                        failures.push(format!(
+                            "{name} at {size:?}: button {button:?} is not whole inside {modal:?}\n{}",
+                            screen(&buf)
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    }
+
+    /// Every button in every dialog has a blank row above it and one below it,
+    /// or the dialog's border there when that border carries no text. A row of
+    /// buttons side by side is one button, and a dialog that records no frame
+    /// fails rather than going unchecked.
+    #[test]
+    fn every_dialogs_buttons_have_a_blank_row_above_and_below() {
+        use super::super::components::button::DRAWN;
+
+        let mut app = test_app(default_bindings());
+        let mut dialogs = other_dialogs(&app);
+        dialogs.extend(confirm_dialogs(&app));
+        let mut failures = Vec::new();
+        for (name, prompt) in dialogs {
+            for size in [SMALL, MEDIUM, ROOMY] {
+                DRAWN.with_borrow_mut(Vec::clear);
+                let welcome = matches!(prompt, PromptState::FirstLoad(_));
+                let buf = render_at(&mut app, prompt.clone(), size);
+                let Some(modal) = app.overlay_layout.frame.get() else {
+                    failures.push(format!("{name} at {size:?}: recorded no dialog frame"));
+                    continue;
+                };
+                let buttons: Vec<Rect> = DRAWN.with_borrow(|drawn| {
+                    drawn
+                        .iter()
+                        .copied()
+                        .filter(|rect| {
+                            !rect.is_empty() && rect.intersection(modal) == *rect && *rect != modal
+                        })
+                        .collect()
+                });
+                // A border row is blank only when it is all rule: a hint or a
+                // title in it is text.
+                let blank = |y: u16, from: u16, to: u16| {
+                    if y < modal.y || y >= modal.bottom() {
+                        return false;
+                    }
+                    let text = row_text(&buf, y, from, to);
+                    if y == modal.y || y == modal.bottom() - 1 {
+                        text.chars().all(|c| c == '─' || c == ' ')
+                    } else {
+                        text.trim().is_empty()
+                    }
+                };
+                for button in &buttons {
+                    // Buttons side by side are one: read the rows across the
+                    // whole inside of the dialog. The welcome screen keeps its
+                    // art and rule beside the prose, so it reads from its
+                    // leftmost button to the right edge instead.
+                    let from = if welcome {
+                        buttons
+                            .iter()
+                            .filter(|other| other.y == button.y)
+                            .map(|other| other.x)
+                            .min()
+                            .unwrap_or(button.x)
+                    } else {
+                        modal.x + 1
+                    };
+                    let to = modal.right() - 1;
+                    if !blank(button.y.wrapping_sub(1), from, to)
+                        || !blank(button.bottom(), from, to)
+                    {
+                        failures.push(format!(
+                            "{name} at {size:?}: button {button:?} has no blank row above or below it\n{}",
+                            screen(&buf)
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     }
 
     /// A Confirm dialog whose body cannot fit the terminal scrolls it the way

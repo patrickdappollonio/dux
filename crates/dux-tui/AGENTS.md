@@ -13,6 +13,7 @@
 - Shared pieces live in `src/app/components/` and `src/app/modal.rs` (modal chrome, pane card, focus ring, key ladder, click routing, hint bar, `name_chip`, text input); reuse them and never write a second copy.
 - A frame is drawn only when something it renders changed or an animation frame advanced: a new source of change calls `mark_frame_dirty` where it mutates, and a new animation joins the redraw gate at its own frame interval.
 - The embedded PTY's caret is the host terminal's hardware cursor, never a painted cell, because IME composition popups anchor to it.
+- A button in a dialog has at least one blank row above it and one below it.
 
 ## Keys
 
