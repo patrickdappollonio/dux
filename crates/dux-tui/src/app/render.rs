@@ -326,6 +326,10 @@ pub(super) fn fill_blank(buf: &mut ratatui::buffer::Buffer, area: Rect, style: S
     }
 }
 
+/// The fewest rows Startup Command Logs keeps for its lists before it leaves
+/// the Close button out: a list's two borders and one row.
+const STARTUP_LOGS_MIN_BODY_ROWS: u16 = 3;
+
 /// The review-copy checkbox's label on the pull request clone form.
 const PR_REVIEW_COPY_LABEL: &str = "Create a review copy";
 
@@ -9372,7 +9376,7 @@ impl App {
         let body_height = usize_to_u16_wrapping(body_lines.len());
         let area = self.centered_modal_exact(
             dialog_width,
-            2 + body_height + 1 + BUTTON_HEIGHT,
+            2 + body_height + 1 + BUTTON_HEIGHT + 1,
             frame.area(),
         );
         self.clear_overlay_area(frame, area);
@@ -9391,7 +9395,7 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(body_height),
-                Constraint::Length(1 + BUTTON_HEIGHT),
+                Constraint::Length(1 + BUTTON_HEIGHT + 1),
             ])
             .areas(inner);
         Paragraph::new(body_lines).render(body_area, frame.buffer_mut());
@@ -9706,7 +9710,7 @@ impl App {
         let body_height = wrapped_rows(&body_lines, inner_width);
         let area = self.centered_modal_exact(
             dialog_width,
-            2 + body_height + 1 + BUTTON_HEIGHT,
+            2 + body_height + 1 + BUTTON_HEIGHT + 1,
             frame.area(),
         );
         self.clear_overlay_area(frame, area);
@@ -9726,7 +9730,7 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(body_height),
-                Constraint::Length(1 + BUTTON_HEIGHT),
+                Constraint::Length(1 + BUTTON_HEIGHT + 1),
             ])
             .areas(inner);
 
@@ -12479,9 +12483,16 @@ impl App {
             .border_style(Style::default().fg(self.theme.overlay_border));
         let inner = block.inner(area);
         block.render(area, frame.buffer_mut());
+        // A blank row, the button, and a blank row above the border. The body
+        // gives way to them; a screen too short for both leaves the button out.
+        let button_rows = 1 + BUTTON_HEIGHT + 1;
+        let show_close = inner.height >= button_rows + STARTUP_LOGS_MIN_BODY_ROWS;
         let [content_area, button_area] = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(6), Constraint::Length(1 + BUTTON_HEIGHT)])
+            .constraints([
+                Constraint::Min(0),
+                Constraint::Length(if show_close { button_rows } else { 0 }),
+            ])
             .areas(inner);
         let [left_area, _, body_area] = Layout::default()
             .direction(Direction::Horizontal)
@@ -12526,25 +12537,16 @@ impl App {
         let close_focused = prompt.focus == StartupCommandLogFocus::Close;
         let body_inner = self.render_startup_log_output(frame, body_area);
 
-        let close_width = 16;
-        let close_area = Rect {
-            x: button_area.x + button_area.width.saturating_sub(close_width) / 2,
-            y: button_area.y + 1,
-            width: close_width.min(button_area.width),
-            height: 3,
+        let close_area = if show_close {
+            let resting = if close_focused {
+                ButtonState::Focused
+            } else {
+                ButtonState::Normal
+            };
+            self.render_startup_logs_close(frame, button_area, resting)
+        } else {
+            Rect::default()
         };
-        Button::new("Close")
-            .kind(ButtonKind::Confirm)
-            .state(button_state_for(
-                ButtonPressedTarget::StartupCommandLogsClose,
-                self.pressed_button,
-                if close_focused {
-                    ButtonState::Focused
-                } else {
-                    ButtonState::Normal
-                },
-            ))
-            .render(frame, close_area, &self.theme);
         self.overlay_layout.active = OverlayMouseLayout::StartupCommandLogs {
             input: filter_input_rect,
             list: list.list,
@@ -12553,6 +12555,38 @@ impl App {
             offset: list.offset,
             close_button: close_area,
         };
+        // A button this frame did not draw cannot keep keyboard focus.
+        if !show_close
+            && let PromptState::StartupCommandLogs(prompt) = &mut self.prompt
+            && prompt.focus == StartupCommandLogFocus::Close
+        {
+            prompt.focus = StartupCommandLogFocus::List;
+        }
+    }
+
+    /// The Close button, centred one row below the top of `button_area`.
+    fn render_startup_logs_close(
+        &self,
+        frame: &mut Frame<'_>,
+        button_area: Rect,
+        resting: ButtonState,
+    ) -> Rect {
+        let close_width = 16;
+        let close_area = Rect {
+            x: button_area.x + button_area.width.saturating_sub(close_width) / 2,
+            y: button_area.y + 1,
+            width: close_width.min(button_area.width),
+            height: BUTTON_HEIGHT,
+        };
+        Button::new("Close")
+            .kind(ButtonKind::Confirm)
+            .state(button_state_for(
+                ButtonPressedTarget::StartupCommandLogsClose,
+                self.pressed_button,
+                resting,
+            ))
+            .render(frame, close_area, &self.theme);
+        close_area
     }
 
     fn startup_logs_footer(&self, width: u16) -> Line<'static> {
@@ -12786,13 +12820,14 @@ impl App {
         } else {
             (None, popup)
         };
-        let [list_area, legend_area, _, buttons_area] = Layout::default()
+        let [list_area, legend_area, _, buttons_area, _] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(6),
                 Constraint::Length(2),
                 Constraint::Length(1),
-                Constraint::Length(3),
+                Constraint::Length(BUTTON_HEIGHT),
+                Constraint::Length(1),
             ])
             .areas(body_area);
 

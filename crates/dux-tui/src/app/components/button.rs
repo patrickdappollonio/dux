@@ -215,6 +215,13 @@ thread_local! {
     pub(crate) static DRAWN: std::cell::RefCell<Vec<Rect>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Note that a button was drawn into `area`, for a button that is not drawn by
+/// [`Button`].
+#[cfg(test)]
+pub(crate) fn record_drawn(area: Rect) {
+    DRAWN.with_borrow_mut(|drawn| drawn.push(area));
+}
+
 /// Builder-style button widget: owns a label and its focus/intent state and
 /// renders itself given a theme; [`button_width_for`] sizes it and
 /// [`shared_button_width`] squares a row.
@@ -249,7 +256,7 @@ impl<'a> Button<'a> {
     /// not clip or wrap.
     pub(crate) fn render(self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         #[cfg(test)]
-        DRAWN.with_borrow_mut(|drawn| drawn.push(area));
+        record_drawn(area);
         let (border_color, fg) = match self.state {
             ButtonState::Focused => match self.kind {
                 ButtonKind::Confirm => (theme.button_confirm_border, theme.button_active_fg),

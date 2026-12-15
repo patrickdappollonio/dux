@@ -526,8 +526,9 @@ pub(crate) fn button_row(
 }
 
 /// Rows the modal spends on chrome: the border ring, the blank at the content
-/// pane's end, the button rule and row, and breathing space.
-const CHROME_ROWS: u16 = 6;
+/// pane's end, the button rule, a blank row above and below the button row, and
+/// breathing space.
+const CHROME_ROWS: u16 = 8;
 
 /// Rows the body wants, and what sets the modal's height: the duck floors it but
 /// must not decide it, or both screens open already scrolled.
@@ -619,10 +620,12 @@ pub(crate) fn render_modal(
         inner
     };
 
-    let [content, sep, buttons] = Layout::default()
+    let [content, sep, _, buttons, _] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(4),
+            Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
@@ -654,6 +657,11 @@ pub(crate) fn render_modal(
     Paragraph::new(line).render(buttons, frame.buffer_mut());
 
     let [primary_button, secondary_button] = button_rects(buttons, labels);
+    #[cfg(test)]
+    {
+        super::components::button::record_drawn(primary_button);
+        super::components::button::record_drawn(secondary_button);
+    }
     FirstLoadRender {
         primary_button,
         secondary_button,
@@ -1225,8 +1233,9 @@ mod tests {
         assert_eq!(roomy.height, MIN_BODY_ROWS + CHROME_ROWS);
 
         // The prose pane is what the extra rows are FOR: body rows are the
-        // modal minus the border ring, the button rule and the button row.
-        let prose_rows = roomy.height - 2 - 1 - 1;
+        // modal minus the border ring, the button rule, the button row and the
+        // blank row on each side of it.
+        let prose_rows = roomy.height - 2 - 1 - 1 - 2;
         assert!(
             prose_rows >= duck_rows,
             "prose pane {prose_rows} is shorter than the duck it sits beside"
