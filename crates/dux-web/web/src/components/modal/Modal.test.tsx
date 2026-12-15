@@ -1040,6 +1040,7 @@ describe("the footer", () => {
   })
 
   it("lays out any number of doors, and a toolbar outside the part that scrolls", () => {
+    at(COMPUTER)
     const door = (label: string) => ({ label, icon: FolderPlus, onSelect: () => {} })
     render(
       <Modal
@@ -1059,6 +1060,8 @@ describe("the footer", () => {
       "Two…",
       "Three…",
     ])
+    // Three doors share one row on a computer; none is left alone on a second.
+    expect(footer()!.className).toContain("grid-cols-3")
     const body = document.querySelector('[data-slot="modal-body"]')!
     expect(body.contains(screen.getByText("row"))).toBe(true)
     expect(body.contains(screen.getByText("Sort"))).toBe(false)
@@ -1078,7 +1081,25 @@ describe("the footer", () => {
         backRef={back}
       />,
     )
-    expect(back.current).toBe(screen.getByRole("button", { name: "Back to all things" }))
+    expect(back.current).toBe(screen.getByRole("button", { name: "all things" }))
+  })
+
+  // The Back with words shows the place it goes to, and is named by those words.
+  it("draws a Back with words as an outlined button named by its words", () => {
+    at(COMPUTER)
+    render(
+      <Modal
+        kind="picker"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        back={{ label: "all things", onSelect: () => {} }}
+      />,
+    )
+    const back = screen.getByRole("button", { name: "all things" })
+    expect(back.textContent).toBe("all things")
+    expect(back.className.split(/\s+/)).toContain("border-border")
   })
 
   it("hands the caller its safe button", () => {
@@ -1572,7 +1593,7 @@ describe("a busy modal", () => {
         submit={{ label: "Save", tone: "primary", onSelect: pressed }}
       />,
     )
-    for (const name of ["Back to Start", "Save"]) {
+    for (const name of ["Start", "Save"]) {
       const control = screen.getByRole("button", { name }) as HTMLButtonElement
       fireEvent.click(control)
       expect(control.disabled, name).toBe(false)

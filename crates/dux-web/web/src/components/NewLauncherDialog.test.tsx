@@ -232,7 +232,7 @@ describe("NewLauncherDialog agent step", () => {
     fireEvent.change(search, { target: { value: "login" } })
     const marked = () => document.querySelectorAll("[data-active]").length
     expect(marked()).toBe(1)
-    act(() => screen.getByRole("button", { name: "Back to New…" }).focus())
+    act(() => screen.getByRole("button", { name: "New…" }).focus())
     expect(marked()).toBe(0)
   })
 
@@ -252,7 +252,7 @@ describe("NewLauncherDialog agent step", () => {
   it("opens the terminal for the picked agent, and Back returns to the list", () => {
     render(<NewLauncherDialog />)
     fireEvent.click(row("New terminal for an agent"))
-    fireEvent.click(screen.getByRole("button", { name: "Back to New…" }))
+    fireEvent.click(screen.getByRole("button", { name: "New…" }))
     expect(screen.getByText("Start something new")).toBeTruthy()
     fireEvent.click(row("New terminal for an agent"))
     fireEvent.click(screen.getByText("design-notes").closest("button")!)

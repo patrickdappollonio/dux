@@ -3,7 +3,7 @@
 // needs on a phone; only a link inside a sentence or one that leaves dux is
 // underlined.
 const OPENERS = [
-  { menu: "^New standalone agent", dialog: "^New standalone agent$", action: "Use an existing folder or project…", icon: true, back: { name: "Back to New standalone agent", dialog: "^Use an existing folder or project$" } },
+  { menu: "^New standalone agent", dialog: "^New standalone agent$", action: "Use an existing folder or project…", icon: true, back: { name: "New standalone agent", dialog: "^Use an existing folder or project$" } },
   { menu: "^New agent from PR", dialog: "^New agent from PR$", action: "or choose an existing project", icon: false },
 ]
 

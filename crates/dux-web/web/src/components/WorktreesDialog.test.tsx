@@ -689,12 +689,12 @@ describe("WorktreesDialog", () => {
   it("offers Back only when the user drilled in from the project picker", () => {
     seed([entry()])
     render(<WorktreesDialog />)
-    expect(screen.queryByRole("button", { name: "Back to Projects" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Projects" })).toBeNull()
     cleanup()
 
     seed([entry()], { attachWorktreeFromPicker: true } as Partial<DuxState>)
     render(<WorktreesDialog />)
-    fireEvent.click(screen.getByRole("button", { name: "Back to Projects" }))
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }))
     // Back returns to the project list; Cancel (still present) closes the lot.
     expect(openNewAgentPicker).toHaveBeenCalledWith("from_worktree")
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy()

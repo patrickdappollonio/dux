@@ -520,7 +520,9 @@ describe("CloneProjectDialog for a pull request", () => {
       "dux could not check every project (1 has an address dux could not read)",
     )
     const choose = screen.getByRole("button", { name: "Choose an existing project" })
-    // It leads on within the dialog, so it is an outlined button, never a link.
+    // It leads on within the dialog, so it is an outlined button, never a link. A
+    // browser check cannot reach it: it shows only for a pull request link, which
+    // dux looks up through `gh`, and the preview has none.
     expect(choose.className.split(" ")).not.toContain("underline")
     expect(choose.className.split(" ")).toContain("border-border")
   })

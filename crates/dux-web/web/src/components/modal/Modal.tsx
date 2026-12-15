@@ -476,7 +476,8 @@ function ModalParts(
         }
       >
         {back ? (
-          // The wrapper pulls the icon-only chevron back to the title's edge.
+          // A cover's icon-only chevron is pulled back to the title row's edge; a
+          // card's Back, with words, sits on its own line above the title.
           <div className={cover ? "-ml-2 shrink-0" : "self-start"}>
             {cover ? (
               <ActionButton
@@ -496,7 +497,6 @@ function ModalParts(
                 ref={frame?.backRef}
                 purpose={DIALOG_ACTION_PURPOSE}
                 icon={ChevronLeft}
-                aria-label={`Back to ${back.label}`}
                 disabled={busy || back.disabled === true}
                 focusableWhenDisabled
                 onClick={back.onSelect}

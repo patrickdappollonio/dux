@@ -266,6 +266,15 @@ export function ModalFooter({
   )
 }
 
+const DOOR_COLUMNS = { 1: "grid-cols-1", 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4" } as const
+
+// A phone gives each door a row; a computer fills rows of two to four, the
+// narrowest that leaves no door alone on the last row.
+function doorColumns(count: number, phone: boolean): keyof typeof DOOR_COLUMNS {
+  if (phone || count === 1) return 1
+  return ([2, 3, 4] as const).find((columns) => count % columns !== 1) ?? 2
+}
+
 /** A picker's footer. Its doors leave the list for another place in the app
  * rather than pick from it. */
 export function ModalDoors({
@@ -284,7 +293,7 @@ export function ModalDoors({
       data-slot="modal-footer"
       className={cn(
         "grid shrink-0 gap-2 border-t px-4 pt-3",
-        phone || doors.length === 1 ? "grid-cols-1" : "grid-cols-2",
+        DOOR_COLUMNS[doorColumns(doors.length, phone)],
         cover ? COVER_BOTTOM_INSET : "pb-4",
       )}
     >

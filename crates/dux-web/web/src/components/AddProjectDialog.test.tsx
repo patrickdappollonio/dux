@@ -374,6 +374,19 @@ describe("AddProjectDialog picker", () => {
   })
 })
 
+describe("AddProjectDialog new-folder step", () => {
+  it("draws the step's Cancel as an outlined button", () => {
+    seed()
+    render(<AddProjectDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /new folder/i }))
+    // The nearest ancestor of the folder name's box that holds a Cancel is its own toolbar.
+    let bar: HTMLElement | null = screen.getByPlaceholderText("Folder name")
+    while (bar && within(bar).queryAllByRole("button", { name: "Cancel" }).length === 0) bar = bar.parentElement
+    const cancel = within(bar!).getByRole("button", { name: "Cancel" })
+    expect(cancel.className.split(/\s+/)).toContain("border-border")
+  })
+})
+
 describe("AddProjectDialog non-default branch", () => {
   const onFeature = (path: string) => ({
     path,

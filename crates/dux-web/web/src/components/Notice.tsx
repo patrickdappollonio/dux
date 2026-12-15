@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react"
 import { X } from "lucide-react"
 import { type ComponentProps, type ReactNode, type Ref, useId } from "react"
 
+import { DIALOG_ACTION_PURPOSE } from "@/components/modal/dialogAction"
 import { ActionButton, type ButtonPurpose } from "@/components/ui/action-button"
 import { cn } from "@/lib/utils"
 
@@ -60,8 +61,9 @@ const PLACEMENT: Record<NoticePlacement, string> = { "under-card-header": "-mt-4
 export interface NoticeAction {
   label: string
   onSelect: () => void
-  // "quiet" for secondary dismiss, "danger" for destructive actions.
-  look?: "default" | "quiet" | "danger"
+  // "quiet" for secondary dismiss, "danger" for destructive actions, "dialog" for an
+  // action that stands alone in a dialog, drawn as DIALOG_ACTION_PURPOSE says.
+  look?: "default" | "quiet" | "danger" | "dialog"
   icon?: LucideIcon
   disabled?: boolean
   // The button family's wait: a spinner, no press, and the focus kept.
@@ -71,7 +73,11 @@ export interface NoticeAction {
   testId?: string
 }
 
-const PURPOSE = { default: "standard", danger: "danger" } as const satisfies Record<
+const PURPOSE = {
+  default: "standard",
+  danger: "danger",
+  dialog: DIALOG_ACTION_PURPOSE,
+} as const satisfies Record<
   Exclude<NonNullable<NoticeAction["look"]>, "quiet">,
   ButtonPurpose
 >

@@ -1019,8 +1019,8 @@ about it (the terminal UI names the provider there in every case). See [When a p
 
 ### Using a folder you already have
 
-Below the name box, **Use an existing folder or project…** (a button under the field in
-the terminal UI) opens the folder browser instead. In the browser its **Back** returns to
+Below the name box, **Use an existing folder or project…**, a button under the field,
+opens the folder browser instead. In the browser its **Back** returns to
 the name box. Any folder is accepted: it does not have to be a git repository, and dux
 initializes nothing in it.
 

@@ -1072,6 +1072,8 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     const icon = screen.getByRole("alert").querySelector("svg")
     expect(icon?.getAttribute("class")).toContain("lucide-circle-alert")
     expect(icon?.getAttribute("aria-hidden")).toBe("true")
+    // It stands alone in the dialog, so it is an outlined button like the others.
+    expect(screen.getByRole("button", { name: "Set edits aside" }).className.split(/\s+/)).toContain("border-border")
     await click(screen.getByRole("button", { name: "Set edits aside" }))
     expect(setAsideProvidersDraftMock).toHaveBeenCalledTimes(1)
     expect(setAsideProvidersDraftMock.mock.calls[0][1]).toBe(1)

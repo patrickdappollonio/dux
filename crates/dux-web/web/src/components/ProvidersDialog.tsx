@@ -258,7 +258,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           ? [
               {
                 label: "Set edits aside",
-                look: "default" as const,
+                look: "dialog" as const,
                 disabled: locked,
                 onSelect: () => {
                   const snapshot = currentEdit(controller.current?.activeKey() ?? activeKey)
