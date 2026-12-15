@@ -4262,19 +4262,33 @@ mod tests {
         status_lines: Vec<String>,
         waits: usize,
         quit_started: bool,
+        elapsed: std::time::Duration,
     }
 
-    /// Winds `engine` down with a removal worker that outlasts the children's stop,
+    /// Winds `engine` down with a removal worker that runs for `removal`,
     /// recording the console, the status and the turns the wait gave its caller.
-    fn wind_down_over_a_slow_removal(engine: &mut dux_core::engine::Engine) -> RemovalWaitRun {
-        engine.removal_workers.push(std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(800));
-        }));
+    /// A second interrupt arrives after `interrupt_after` when that is given.
+    fn wind_down_over_a_removal(
+        engine: &mut dux_core::engine::Engine,
+        removal: std::time::Duration,
+        interrupt_after: Option<std::time::Duration>,
+    ) -> RemovalWaitRun {
+        engine
+            .removal_workers
+            .push(std::thread::spawn(move || std::thread::sleep(removal)));
         let ring = dux_core::activity::ActivityRing::new(100);
         let console = crate::console::Console::test_ring_capture(ring.clone());
         let quit = std::sync::Arc::new(super::QuitForce::default());
+        if let Some(after) = interrupt_after {
+            let (console, quit) = (console.clone(), std::sync::Arc::clone(&quit));
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                quit.request(&console);
+            });
+        }
         let mut status_lines = Vec::new();
         let mut waits = 0;
+        let started = std::time::Instant::now();
         super::wind_down_children(
             engine,
             &console,
@@ -4283,6 +4297,8 @@ mod tests {
             |line| status_lines.push(line.to_string()),
             || waits += 1,
         );
+        let elapsed = started.elapsed();
+        console.flush();
         RemovalWaitRun {
             console_lines: ring
                 .snapshot()
@@ -4293,7 +4309,13 @@ mod tests {
             status_lines,
             waits,
             quit_started: quit.is_started(),
+            elapsed,
         }
+    }
+
+    /// A removal that outlasts the children's stop.
+    fn wind_down_over_a_slow_removal(engine: &mut dux_core::engine::Engine) -> RemovalWaitRun {
+        wind_down_over_a_removal(engine, std::time::Duration::from_millis(800), None)
     }
 
     fn says_it_waits_for_removals(lines: &[String]) -> bool {
@@ -4370,6 +4392,48 @@ mod tests {
             run.waits
         );
         assert!(run.quit_started);
+    }
+
+    /// A second interrupt during the wait for the removals cuts it short, and the
+    /// wind-down ends with the sentence that says removals are left for the next
+    /// start.
+    #[test]
+    fn a_second_interrupt_cuts_the_removal_wait_short() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+
+        let run = wind_down_over_a_removal(
+            &mut engine,
+            std::time::Duration::from_secs(8),
+            Some(std::time::Duration::from_millis(300)),
+        );
+
+        assert!(
+            says_it_waits_for_removals(&run.status_lines),
+            "{:?}",
+            run.status_lines
+        );
+        assert!(
+            run.elapsed < std::time::Duration::from_secs(4),
+            "the interrupt did not cut the wait short: {:?}",
+            run.elapsed
+        );
+        assert!(
+            run.status_lines
+                .last()
+                .is_some_and(|line| line.contains("unfinished")),
+            "the status does not end with the unfinished sentence: {:?}",
+            run.status_lines
+        );
+        assert!(
+            run.console_lines
+                .last()
+                .is_some_and(|line| line.contains("unfinished")),
+            "the console does not end with the unfinished sentence: {:?}",
+            run.console_lines
+        );
     }
 
     /// In the flip a forced quit wins over a serve that also failed: the process
@@ -6979,12 +7043,13 @@ mod auth_warning_mode_tests {
         let engine = engine_in(tmp.path());
         let (console, sink) =
             crate::console::Console::test_capture(crate::console::Coloring::Plain);
+        let grace = crate::test_support::shutdown_grace_of(&engine);
         let (handle, join) = engine_actor::spawn_engine_thread_with_console(
             engine,
             console,
             Arc::new(QuitForce::default()),
         );
-        crate::test_support::tie_engine_to(&tmp, &handle, join);
+        crate::test_support::tie_engine_to(&tmp, &handle, join, grace);
         std::fs::write(
             tmp.path().join("config.toml"),
             "[server]\ncontrol_socket = \"/run/user/1000/dux.sock\"\n",

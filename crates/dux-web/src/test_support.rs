@@ -10,7 +10,7 @@ use dux_core::test_scratch::ScratchDir;
 
 use crate::engine_actor::EngineHandle;
 use crate::server;
-pub(crate) use crate::test_engine::{spawn_test_engine, tie_engine_to};
+pub(crate) use crate::test_engine::{shutdown_grace_of, spawn_test_engine, tie_engine_to};
 
 /// [`crate::bootstrap::bootstrap_engine`] for tests: providers, terminals and the
 /// `gh` probe point at stand-ins, so no test execs the developer's real CLI, shell or `gh`.

@@ -12803,8 +12803,9 @@ mod tests {
     async fn spawn_engine_thread_with_tick_shortens_request_round_trips() {
         let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let grace = crate::test_support::shutdown_grace_of(&engine);
         let (handle, join) = spawn_engine_thread_with_tick(engine, Duration::from_millis(2));
-        crate::test_support::tie_engine_to(&tmp, &handle, join);
+        crate::test_support::tie_engine_to(&tmp, &handle, join, grace);
         // Warm up the thread so thread-start latency is excluded from the loop check.
         let _ = handle.session_worktree("s1".to_string()).await;
 

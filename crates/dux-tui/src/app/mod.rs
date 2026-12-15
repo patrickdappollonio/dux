@@ -9811,7 +9811,6 @@ fn wind_down_for_quit(
     abort: &AtomicBool,
     mut say: impl FnMut(&str),
 ) {
-    engine.stop_clones();
     let agents = engine.providers.len();
     let terminals = engine.companion_terminals.len();
     abort.store(false, Ordering::SeqCst);
@@ -9819,8 +9818,11 @@ fn wind_down_for_quit(
         say(&dux_core::engine::format_shutdown_start(
             agents, terminals, grace,
         ));
+        // Stops the clones too.
         let report = engine.shutdown_children_waiting(grace, Some(abort), || {});
         say(&dux_core::engine::format_shutdown_result(&report));
+    } else {
+        engine.stop_clones();
     }
     // The removals of deleted agents are finished with or without children to
     // stop; the wait says so, so a quit that lingers is never silent.

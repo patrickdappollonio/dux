@@ -339,6 +339,47 @@ mod tests {
         assert_eq!(message, "the test failed first");
     }
 
+    /// Held together, a failing stop on one folder does not keep the stops of the
+    /// others from running or any folder from being removed, and the test fails
+    /// with the message.
+    #[test]
+    fn a_failing_stop_in_a_group_leaves_the_others_run_every_folder_removed_and_the_test_failing() {
+        let first = ScratchDir::new();
+        let failing = ScratchDir::new();
+        let last = ScratchDir::new();
+        let paths = [
+            first.path().to_path_buf(),
+            failing.path().to_path_buf(),
+            last.path().to_path_buf(),
+        ];
+        let (ran_tx, ran_rx) = mpsc::channel();
+        for (name, dir) in [("first", &first), ("last", &last)] {
+            let ran_tx = ran_tx.clone();
+            dir.stop_before_removal(move || {
+                let _ = ran_tx.send(name);
+                Ok(())
+            });
+        }
+        failing.stop_before_removal(|| Err("the middle folder's stop failed".to_string()));
+        let mut dirs = ScratchDirs::new();
+        dirs.push(first);
+        dirs.push(failing);
+        dirs.push(last);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(dirs)));
+
+        let message = panic_message(outcome.expect_err("a failed stop fails the test").as_ref());
+        assert!(
+            message.contains("the middle folder's stop failed"),
+            "{message}"
+        );
+        let ran: Vec<_> = ran_rx.try_iter().collect();
+        assert_eq!(ran, ["first", "last"]);
+        for path in &paths {
+            assert!(!path.exists(), "{} outlived the group", path.display());
+        }
+    }
+
     /// A directory nothing can remove (a read-only subdirectory holding a file)
     /// is the worst case for the window. Several of them held together must
     /// cost ONE window, not one each.

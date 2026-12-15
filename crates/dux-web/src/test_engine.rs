@@ -22,15 +22,19 @@ const END_BOUND: Duration = Duration::from_secs(30);
 /// How often a stop looks whether the engine's thread has ended.
 const JOIN_POLL: Duration = Duration::from_millis(10);
 
-/// How long a stop waits for the engine to answer its shutdown. The engine answers
-/// after it has wound down, which includes the worktree removals a delete started
-/// and the longest the quit lets that take, at the grace a config starts with; a
-/// healthy stop answers at once, so only a wedged engine waits this long.
-fn answer_bound() -> Duration {
-    let grace = dux_core::config::shutdown_grace(
-        dux_core::config::ServerConfig::default().shutdown_timeout_seconds,
-    );
-    dux_core::engine::quit_wind_down_bound(grace)
+/// The shutdown grace `engine` winds down at, the one its actor reads from the
+/// `[server]` table, so a stop is bounded by what this engine does.
+pub fn shutdown_grace_of(engine: &Engine) -> Duration {
+    dux_core::config::shutdown_grace(engine.config.server.shutdown_timeout_seconds)
+}
+
+/// How long a stop waits for the engine to answer its shutdown at `grace`. The
+/// engine answers after it has wound down, which includes the worktree removals a
+/// delete started and the longest the quit lets that take, then the flush of the
+/// focused tab's writes; a healthy stop answers at once, so only a wedged engine
+/// waits this long.
+fn answer_bound(grace: Duration) -> Duration {
+    dux_core::engine::quit_wind_down_bound(grace) + dux_core::engine::FOCUSED_TAB_FLUSH_BOUND
 }
 
 /// The two waits of a stop: for the engine's answer to its shutdown, and then for
@@ -45,8 +49,9 @@ pub(crate) struct StopBounds {
 /// before the directory's removal starts, also when the test panics.
 /// `scratch` must be the directory the engine's data lives in.
 pub fn spawn_test_engine(engine: Engine, scratch: &ScratchDir) -> EngineHandle {
+    let grace = shutdown_grace_of(&engine);
     let (handle, join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
-    tie_engine_to(scratch, &handle, join);
+    tie_engine_to(scratch, &handle, join, grace);
     handle
 }
 
@@ -55,11 +60,16 @@ pub fn spawn_test_engine(engine: Engine, scratch: &ScratchDir) -> EngineHandle {
 ///
 /// The test fails, naming what happened, when the engine does not shut down and
 /// end its thread within a bound; the scratch directory says so after its removal.
-pub fn tie_engine_to(scratch: &ScratchDir, handle: &EngineHandle, join: JoinHandle<()>) {
+pub fn tie_engine_to(
+    scratch: &ScratchDir,
+    handle: &EngineHandle,
+    join: JoinHandle<()>,
+    grace: Duration,
+) {
     let to_stop = handle.clone();
     scratch.stop_before_removal(move || {
         let bounds = StopBounds {
-            answer: answer_bound(),
+            answer: answer_bound(grace),
             end: END_BOUND,
         };
         stop_engine(&to_stop, join, bounds)
@@ -245,10 +255,11 @@ mod tests {
     fn a_stop_of_a_healthy_engine_succeeds() {
         let scratch = ScratchDir::new();
         let engine = crate::test_support::unstarted_test_engine(scratch.path());
+        let grace = shutdown_grace_of(&engine);
         let (handle, join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
 
         let bounds = StopBounds {
-            answer: answer_bound(),
+            answer: answer_bound(grace),
             end: END_BOUND,
         };
 
