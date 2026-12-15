@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Bootstrap } from "./bootstrapApi"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 // Sonner is mocked so the toast policy is assertable: a successful bar write
 // must raise NO toast of any kind (the bar visibly moving is the feedback,
@@ -98,6 +99,12 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
+
+// The accessory bar's write is the one settings request a test queues a reply
+// for; see `stubRoutedFetch`.
+function queueSettingsReply() {
+  return stubRoutedFetch((url) => url.includes("/api/v1/config/settings"), fetchMock)
+}
 
 beforeEach(() => {
   bootstrapBody = makeBootstrap(true)
@@ -238,7 +245,7 @@ describe("terminal-keys bar visibility", () => {
   it("a failed bar write still toasts the error (a silent rollback is a silent failure)", async () => {
     const mod = await loadStore()
     toastMock.error.mockClear()
-    fetchMock.mockImplementationOnce(
+    queueSettingsReply().mockImplementationOnce(
       async () =>
         ({
           ok: false,
@@ -260,7 +267,7 @@ describe("terminal-keys bar visibility", () => {
 
   it("rolls the optimistic override back and resolves false when the PATCH fails", async () => {
     const mod = await loadStore()
-    fetchMock.mockImplementationOnce(
+    queueSettingsReply().mockImplementationOnce(
       async () =>
         ({
           ok: false,
@@ -283,7 +290,7 @@ describe("terminal-keys bar visibility", () => {
     // user already corrected.
     const mod = await loadStore()
     let rejectFirst!: (e: Error) => void
-    fetchMock.mockImplementationOnce(
+    queueSettingsReply().mockImplementationOnce(
       () =>
         new Promise((_, reject) => {
           rejectFirst = reject
@@ -301,7 +308,7 @@ describe("terminal-keys bar visibility", () => {
   it("rolls a failed restore back to hidden", async () => {
     const mod = await loadStore()
     await mod.setAccessoryBarVisibility(false)
-    fetchMock.mockImplementationOnce(
+    queueSettingsReply().mockImplementationOnce(
       async () =>
         ({
           ok: false,

@@ -27,6 +27,7 @@ vi.mock("sonner", () => {
 import { toast } from "sonner"
 import { type Prose, proseText } from "./prose"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 // The confirmations the browser raises itself, read as their plain spelling,
 // with the id one names when it takes another's place. The real raisers still
@@ -1584,7 +1585,8 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     const mod = await loadStore()
     await conflictOn(mod)
     let answer: ((resp: Response) => void) | null = null
-    fetchMock.mockImplementationOnce(
+    const create = stubRoutedFetch((url) => url === "/api/v1/sessions", fetchMock)
+    create.mockImplementationOnce(
       () => new Promise<Response>((resolve) => (answer = resolve)),
     )
     const created = mod.confirmCreateWithExistingBranch()

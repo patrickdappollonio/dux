@@ -15,6 +15,7 @@ import type { ChangesSlice, DuxState } from "@/lib/store"
 import type { ChangedFileView } from "@/lib/types"
 import { chip, proseText, type Prose } from "@/lib/prose"
 import { duxAnswer } from "@/test/duxAnswer"
+import { stubRoutedFetch } from "@/test/routedFetch"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
@@ -365,8 +366,7 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     const prevDiscardPlainMany = discardPlainMany.getMockImplementation()
     discardPlainMany.mockImplementation((id, paths) => realGit.git.discardPlainMany(id, paths))
     const prevFetch = globalThis.fetch
-    const fetchStub = vi.fn()
-    vi.stubGlobal("fetch", fetchStub)
+    const fetchStub = stubRoutedFetch((url) => url.includes("/changes/discard"))
     reconcileChanges.mockClear()
     notifyWarning.mockClear()
     notifyError.mockClear()

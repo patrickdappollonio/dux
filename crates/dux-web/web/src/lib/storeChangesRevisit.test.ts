@@ -7,6 +7,7 @@ import "./store"
 
 import type { ChangedFileView } from "./types"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 interface Recorded {
   url: string
@@ -253,7 +254,8 @@ describe("changes refresh on page return", () => {
     const hold = new Promise<void>((resolve) => {
       release = resolve
     })
-    fetchMock.mockImplementationOnce(async (url: string, init?: { method?: string }) => {
+    const refresh = stubRoutedFetch((url) => url.includes("/git/refresh-changes"), fetchMock)
+    refresh.mockImplementationOnce(async (url: string, init?: { method?: string }) => {
       calls.push({ url: String(url), method: init?.method ?? "GET" })
       await hold
       return { ok: true, status: 200, text: async () => "" } as unknown as Response
@@ -391,7 +393,8 @@ describe("changes refresh on page return", () => {
 
   it("self-heals an error slice on return even if no event arrives", async () => {
     const mod = await loadStore()
-    fetchMock.mockImplementationOnce(async (url: string, init?: { method?: string }) => {
+    const changesGet = stubRoutedFetch((url) => url.includes("/changes"), fetchMock)
+    changesGet.mockImplementationOnce(async (url: string, init?: { method?: string }) => {
       calls.push({ url: String(url), method: init?.method ?? "GET" })
       return {
         ok: false,

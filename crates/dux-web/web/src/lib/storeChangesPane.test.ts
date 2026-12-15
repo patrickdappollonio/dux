@@ -9,6 +9,7 @@ import "./store"
 
 import type { Bootstrap } from "./bootstrapApi"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 // Mirror the store test harness: the module reads location/localStorage,
 // registers listeners, and fires a bootstrap fetch on import.
@@ -184,7 +185,8 @@ describe("Changes-pane visibility", () => {
     await expect(mod.setChangesPaneVisibility(false)).resolves.toEqual({ kind: "done" })
     expect(mod.getSnapshot().changesPaneOverride).toBe(false)
 
-    fetchMock.mockImplementationOnce(
+    const visibility = stubRoutedFetch((url) => url.includes("/api/v1/ui/changes-pane"), fetchMock)
+    visibility.mockImplementationOnce(
       async () =>
         ({
           ok: false,
@@ -204,7 +206,11 @@ describe("Changes-pane visibility", () => {
       mod.setInstanceIdentity({ title: "prod dux", favicon: "blue" }),
     ).resolves.toEqual({ kind: "done" })
 
-    fetchMock.mockImplementationOnce(
+    const identity = stubRoutedFetch(
+      (url) => url.includes("/api/v1/config/instance-identity"),
+      fetchMock,
+    )
+    identity.mockImplementationOnce(
       async () =>
         ({
           ok: false,

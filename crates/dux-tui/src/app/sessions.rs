@@ -12468,8 +12468,7 @@ mod tests {
             app.engine.session_store.load_projects().unwrap().is_empty(),
             "the project record is gone"
         );
-        // The removal runs on a worker once the agent has exited.
-        drain_until(&mut app, "the worktree removal", |_| !worktree.exists());
+        wait_for_the_worktree_removal(&mut app, &worktree);
     }
 
     #[test]
@@ -12544,8 +12543,7 @@ mod tests {
             app.engine.projects.is_empty()
         });
         assert!(app.engine.projects.is_empty(), "Delete runs the cascade");
-        // The removal runs on a worker once the agent has exited.
-        drain_until(&mut app, "the worktree removal", |_| !worktree.exists());
+        wait_for_the_worktree_removal(&mut app, &worktree);
     }
 
     /// A second real agent in the first project, created the way the palette
@@ -13140,6 +13138,18 @@ mod tests {
         }
     }
 
+    /// Wait for the removal of an agent's worktree to end. It runs on a worker
+    /// once the agent has exited: the folder goes first and the worker then
+    /// deletes the agent's branch in the project's repository, so a test that
+    /// ends at the folder lets its scratch directory be removed under the
+    /// worker. The engine drops the agent from `pending_deletions` when the
+    /// worker reports, and it has put it there before the folder can go.
+    fn wait_for_the_worktree_removal(app: &mut App, worktree: &Path) {
+        drain_until(app, "the worktree removal", |app| {
+            !worktree.exists() && app.engine.pending_deletions.is_empty()
+        });
+    }
+
     /// Create an agent in the only project the way the new-agent flow does and
     /// return its worktree once it exists on disk.
     fn create_agent_worktree(app: &mut App) -> PathBuf {
@@ -13727,8 +13737,7 @@ mod tests {
             app.engine.projects.is_empty()
         });
         assert!(app.engine.projects.is_empty(), "the project is gone");
-        // The removal runs on a worker once the agent has exited.
-        drain_until(&mut app, "the worktree removal", |_| !worktree.exists());
+        wait_for_the_worktree_removal(&mut app, &worktree);
     }
 
     /// Every row of a project's action list runs its own flow, and runs it for

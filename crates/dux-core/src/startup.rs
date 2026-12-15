@@ -2151,7 +2151,28 @@ mod left_running_job_tests {
     /// (a dev server, say).
     #[test]
     fn a_left_running_job_survives_dux_quitting() {
+        /// Ends the job the helper left running, on a panic too: the job loops
+        /// forever and keeps writing into the folder that is being removed.
+        struct EndJob(PathBuf);
+        impl Drop for EndJob {
+            fn drop(&mut self) {
+                let Some(job) = fs::read_to_string(&self.0)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<i32>().ok())
+                    .and_then(rustix::process::Pid::from_raw)
+                else {
+                    return;
+                };
+                if let Ok(group) = rustix::process::getpgid(Some(job)) {
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                }
+                let _ = rustix::process::kill_process(job, rustix::process::Signal::KILL);
+            }
+        }
+
         let tmp = tempfile::tempdir().unwrap();
+        let _end_job = EndJob(tmp.path().join("job.pid"));
         let exe = std::env::current_exe().unwrap();
         let status = std::process::Command::new(exe)
             .args([

@@ -9,6 +9,7 @@ import "./store"
 import { chip } from "./prose"
 import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { stubRoutedFetch } from "@/test/routedFetch"
 
 // The Changes pane's "Refresh changes" action. The important property is that it
 // FORCES a recompute server-side before it re-reads: the plain `refreshChanges()`
@@ -181,7 +182,11 @@ describe("forceRefreshChanges", () => {
     })
     calls = []
     toastSuccess.mockClear()
-    fetchMock.mockImplementationOnce(async (url: string) => {
+    const queue = stubRoutedFetch(
+      (url) => url.includes("/git/refresh-changes") || url.includes("/changes"),
+      fetchMock,
+    )
+    queue.mockImplementationOnce(async (url: string) => {
       calls.push({ url: String(url), method: "POST" })
       return {
         ok: true,
@@ -189,7 +194,7 @@ describe("forceRefreshChanges", () => {
         text: async () => "",
       } as unknown as Response
     })
-    fetchMock.mockImplementationOnce(async (url: string) => {
+    queue.mockImplementationOnce(async (url: string) => {
       calls.push({ url: String(url), method: "GET" })
       return okJson({
         rev: 8,

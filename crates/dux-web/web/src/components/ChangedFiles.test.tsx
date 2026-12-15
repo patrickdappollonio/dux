@@ -17,6 +17,7 @@ import type * as React from "react"
 import type { ChangesSlice, DuxState } from "@/lib/store"
 import { HOVER_REVEAL, REVEAL_ROW } from "@/lib/hoverReveal"
 import { duxAnswer } from "@/test/duxAnswer"
+import { stubRoutedFetch } from "@/test/routedFetch"
 import { stubMatchMedia, type MatchMediaStub } from "@/test/matchMedia"
 import { menuLayout, separatorProblems } from "@/test/menuLayout"
 
@@ -198,18 +199,9 @@ function loadedChanges(): ChangesSlice {
   }
 }
 
-// The real store keeps loading and probing auth in the background on its own
-// timers, through the same global fetch. Only requests to dux's git routes
-// reach the returned stub; every other one fails as offline, so a background
-// request cannot take a reply queued for the change under test.
+// Only requests to dux's git routes reach the returned stub; see `stubRoutedFetch`.
 function stubGitFetch() {
-  const gitFetch = vi.fn()
-  vi.stubGlobal("fetch", (input: unknown, init?: unknown) =>
-    String(input).includes("/git/")
-      ? gitFetch(input, init)
-      : Promise.reject(new Error("offline test")),
-  )
-  return gitFetch
+  return stubRoutedFetch((url) => url.includes("/git/"))
 }
 
 async function openActionsMenu() {
