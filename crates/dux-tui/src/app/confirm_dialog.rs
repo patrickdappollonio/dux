@@ -2289,6 +2289,108 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    /// Every button in every dialog has a blank row above it and one below it,
+    /// or the dialog's border there. A row of buttons side by side is one
+    /// button: the rows are read across the whole inside of the dialog.
+    #[test]
+    fn every_dialogs_buttons_have_a_blank_row_above_and_below() {
+        use super::super::components::button::DRAWN;
+
+        let mut app = test_app(default_bindings());
+        let mut dialogs = every_prompt(&app);
+        dialogs.extend(confirm_dialogs(&app));
+        dialogs.push((
+            "NameStandaloneAgent(new folder)",
+            PromptState::NameStandaloneAgent {
+                folder: crate::app::StandaloneFolder::New,
+                input: TextInput::new(),
+                randomize_name: false,
+                randomized_name: None,
+                focus: crate::app::NameStandaloneAgentFocus::Input,
+            },
+        ));
+        dialogs.push((
+            "PullRequestInput(no project)",
+            PromptState::PullRequestInput {
+                focus: crate::app::PullRequestInputFocus::Input,
+                project: None,
+                input: TextInput::new(),
+            },
+        ));
+        for error in [None, Some("The folder check stopped unexpectedly.")] {
+            dialogs.push((
+                "CloneProject(pull request, projects to choose)",
+                PromptState::CloneProject {
+                    address: TextInput::new(),
+                    destination: TextInput::with_text("/srv/mine".to_string()),
+                    destination_edited: true,
+                    start_folder: std::path::PathBuf::from("/srv/mine"),
+                    agent_name: TextInput::new(),
+                    randomize_name: false,
+                    randomized_name: None,
+                    focus: CloneProjectFocus::Destination,
+                    pull_request: Some(Box::new(crate::app::PullRequestClone {
+                        offer: dux_core::pr_reference::PullRequestCloneFacts {
+                            address: "github.com/acme/widget.git".to_string(),
+                            host: "github.com".to_string(),
+                            owner_repo: "acme/widget".to_string(),
+                            number: 3,
+                            title: "Add the auth check".to_string(),
+                            state: "OPEN".to_string(),
+                            head_branch: "fix-auth".to_string(),
+                            head_oid: None,
+                            review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                        },
+                        reference: "acme/widget#3".to_string(),
+                        incomplete_summary: None,
+                        has_projects: true,
+                        folder: crate::app::PrFolder::Free,
+                        review_copy: dux_core::status_text::ReviewCopyOutlook::NotNeeded,
+                        review_copy_agreed: false,
+                        checked_review: None,
+                        edits: 0,
+                        checking: false,
+                        check_purpose: crate::app::pr_clone::PrFolderCheck::Open,
+                        error: error.map(|text| text.to_string().into()),
+                    })),
+                },
+            ));
+        }
+        let mut failures = Vec::new();
+        for (name, prompt) in dialogs {
+            for size in [SMALL, ROOMY] {
+                DRAWN.with_borrow_mut(Vec::clear);
+                let buf = render_at(&mut app, prompt.clone(), size);
+                let Some(modal) = app.overlay_layout.frame.get() else {
+                    continue;
+                };
+                let buttons: Vec<Rect> = DRAWN.with_borrow(|drawn| {
+                    drawn
+                        .iter()
+                        .copied()
+                        .filter(|rect| rect.intersection(modal) == *rect && *rect != modal)
+                        .collect()
+                });
+                let blank = |y: u16| {
+                    y <= modal.y
+                        || y >= modal.bottom() - 1
+                        || row_text(&buf, y, modal.x + 1, modal.right() - 1)
+                            .trim()
+                            .is_empty()
+                };
+                for button in buttons {
+                    if !blank(button.y.saturating_sub(1)) || !blank(button.bottom()) {
+                        failures.push(format!(
+                            "{name} at {size:?}: button {button:?} has no blank row above or below it\n{}",
+                            screen(&buf)
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    }
+
     /// A Confirm dialog whose body cannot fit the terminal scrolls it the way
     /// the welcome and "What's new" screens scroll theirs: the rows that fit,
     /// a direction marker in the right border column, and the buttons still

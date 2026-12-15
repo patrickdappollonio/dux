@@ -357,7 +357,8 @@ impl PrCloneLayout {
     /// Drop the offer's opening prose, then the title-and-branch line, then the
     /// blank gaps between the controls, then the fields' top and bottom
     /// borders: on a terminal too short for the whole form the fields' input
-    /// rows, the buttons and the folder check's answer keep their rows.
+    /// rows, the buttons and the folder check's answer keep their rows. The
+    /// gaps go first, among them the blank row below the choose button.
     fn fit(&mut self, available: u16) {
         if self.height() <= available {
             return;
@@ -376,6 +377,9 @@ impl PrCloneLayout {
         for row in [4, 9, 11, 15] {
             self.rows[row] = 0;
         }
+        // The button's blank row below it gives way after the gaps; its row
+        // above and the button itself stay.
+        self.rows[13] = self.rows[13].min(1 + BUTTON_HEIGHT);
         if self.height() <= available {
             return;
         }
@@ -1652,12 +1656,12 @@ fn wrapped_rows(lines: &[Line<'_>], width: u16) -> u16 {
 }
 
 /// The macro editor's popup size: tall enough for a usable body field once the name
-/// field, selector, spacer, buttons and hint row have taken their rows.
+/// field, selector, spacers, buttons and hint row have taken their rows.
 pub(crate) const MACRO_EDIT_POPUP: (u16, u16) = (66, 24);
 
 /// The macro editor's vertical layout, the one source of truth for the renderer and
 /// `macro_edit_text_inner_area`, so the text wrap width cannot drift.
-fn macro_edit_rows(popup: Rect) -> [Rect; 9] {
+fn macro_edit_rows(popup: Rect) -> [Rect; 10] {
     let outer_inner = Block::bordered().inner(popup);
     Layout::default()
         .direction(Direction::Vertical)
@@ -1670,6 +1674,7 @@ fn macro_edit_rows(popup: Rect) -> [Rect; 9] {
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(3),
+            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(outer_inner)
@@ -9365,7 +9370,11 @@ impl App {
         }
         let body_lines = wrap_indented_lines(&body_lines, usize::from(inner_width));
         let body_height = usize_to_u16_wrapping(body_lines.len());
-        let area = self.centered_modal_exact(dialog_width, 2 + body_height + 3, frame.area());
+        let area = self.centered_modal_exact(
+            dialog_width,
+            2 + body_height + 1 + BUTTON_HEIGHT,
+            frame.area(),
+        );
         self.clear_overlay_area(frame, area);
 
         let close_key = self.bindings.label_for(Action::CloseOverlay);
@@ -9380,14 +9389,17 @@ impl App {
         outer.render(area, frame.buffer_mut());
         let [body_area, buttons_area] = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(body_height), Constraint::Length(3)])
+            .constraints([
+                Constraint::Length(body_height),
+                Constraint::Length(1 + BUTTON_HEIGHT),
+            ])
             .areas(inner);
         Paragraph::new(body_lines).render(body_area, frame.buffer_mut());
 
         let btn_width = shared_button_width(&["Close"]);
         let close_area = Rect {
             x: buttons_area.x + buttons_area.width.saturating_sub(btn_width) / 2,
-            y: buttons_area.y,
+            y: buttons_area.y + 1,
             width: btn_width,
             height: 3,
         };
@@ -9618,7 +9630,7 @@ impl App {
             "Add Project Failed",
             dialog_width,
             &body_lines,
-            3,
+            1 + BUTTON_HEIGHT,
             *scroll,
         );
         self.last_error_dialog_height = dialog.body.height;
@@ -9628,7 +9640,7 @@ impl App {
         let btn_width = shared_button_width(&["OK"]);
         let ok_area = Rect {
             x: buttons_area.x + buttons_area.width.saturating_sub(btn_width) / 2,
-            y: buttons_area.y,
+            y: buttons_area.y + 1,
             width: btn_width,
             height: 3,
         };
@@ -9692,7 +9704,11 @@ impl App {
             }
         }
         let body_height = wrapped_rows(&body_lines, inner_width);
-        let area = self.centered_modal_exact(dialog_width, 2 + body_height + 3, frame.area());
+        let area = self.centered_modal_exact(
+            dialog_width,
+            2 + body_height + 1 + BUTTON_HEIGHT,
+            frame.area(),
+        );
         self.clear_overlay_area(frame, area);
 
         let close_key = self.bindings.label_for(Action::CloseOverlay);
@@ -9708,7 +9724,10 @@ impl App {
 
         let [body_area, buttons_area] = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(body_height), Constraint::Length(3)])
+            .constraints([
+                Constraint::Length(body_height),
+                Constraint::Length(1 + BUTTON_HEIGHT),
+            ])
             .areas(inner);
 
         render_wrapped_body(&body_lines, body_area, frame.buffer_mut());
@@ -9716,7 +9735,7 @@ impl App {
         let btn_width = shared_button_width(&["Close"]);
         let close_area = Rect {
             x: buttons_area.x + buttons_area.width.saturating_sub(btn_width) / 2,
-            y: buttons_area.y,
+            y: buttons_area.y + 1,
             width: btn_width,
             height: 3,
         };
@@ -11453,7 +11472,7 @@ impl App {
         let question_gap = u16::from(question_height > 0);
         let box_gap = u16::from(has_box);
         let choose_height = if form.has_projects {
-            1 + BUTTON_HEIGHT
+            1 + BUTTON_HEIGHT + 1
         } else {
             0
         };
@@ -11478,7 +11497,7 @@ impl App {
             question_height,        // 10 question
             box_gap,                // 11 gap
             review_checkbox_height, // 12 box
-            choose_height,          // 13 gap and button
+            choose_height,          // 13 gap, button and gap
             status_height,          // 14 form error or checking
             1,                      // 15 gap
             1,                      // 16 hints
@@ -11501,6 +11520,16 @@ impl App {
     ) -> Rect {
         let choose_label = PR_CHOOSE_EXISTING_LABEL;
         let width = button_width_for(choose_label).min(area.width);
+        // The row's last line is the blank one below the button, until the form
+        // is squeezed.
+        let area = Rect {
+            height: if area.height > 1 + BUTTON_HEIGHT {
+                area.height - 1
+            } else {
+                area.height
+            },
+            ..area
+        };
         let height = BUTTON_HEIGHT.min(area.height);
         let button = Rect {
             x: area.x + area.width.saturating_sub(width) / 2,
@@ -11713,9 +11742,9 @@ impl App {
         };
         self.render_dim_overlay(frame);
         // The reference-first shape carries a secondary action under the
-        // field, so it needs four more rows than the project-first one.
+        // field, so it needs five more rows than the project-first one.
         let has_project = project.is_some();
-        let height = if has_project { 8 } else { 12 };
+        let height = if has_project { 8 } else { 13 };
         let area = self.centered_modal_exact(64, height, frame.area());
         self.clear_overlay_area(frame, area);
 
@@ -11728,7 +11757,7 @@ impl App {
             .constraints([
                 Constraint::Length(2),
                 Constraint::Length(3),
-                Constraint::Length(if has_project { 0 } else { 4 }),
+                Constraint::Length(if has_project { 0 } else { 5 }),
                 Constraint::Min(1),
             ])
             .areas(inner);
@@ -11746,8 +11775,8 @@ impl App {
             FocusState::of(*focus, PullRequestInputFocus::Input),
         );
 
-        // The secondary action and its misclick-safe blank row, offered only when
-        // no project is chosen.
+        // The secondary action between a blank row above and one below, offered
+        // only when no project is chosen.
         let mut choose_button = None;
         if !has_project && action_area.height >= 4 {
             // The same words the inline refusal of a bare number uses,
@@ -12002,7 +12031,8 @@ impl App {
         } else {
             0
         };
-        let action_height = if new_folder { 4 } else { 0 };
+        // A blank row, the button, and a blank row between it and the hints.
+        let action_height = if new_folder { 1 + BUTTON_HEIGHT + 1 } else { 0 };
         let height = above_height
             .saturating_add(3)
             .saturating_add(below_height)
@@ -12162,9 +12192,9 @@ impl App {
         );
         let is_global_env = matches!(&self.prompt, PromptState::ConfigureGlobalEnv { .. });
         self.render_dim_overlay(frame);
-        // Reserve a blank row plus three button rows for misclick safety and the
+        // Reserve a blank row above and below the three button rows, and the
         // full-text field's controls. Width must fit the complete key footer.
-        let area = self.centered_modal_exact(84, if is_env { 22 } else { 20 }, frame.area());
+        let area = self.centered_modal_exact(84, if is_env { 23 } else { 21 }, frame.area());
         self.clear_overlay_area(frame, area);
         let outer = self.themed_overlay_block(if is_global_env {
             "Configure Global Environment"
@@ -12175,13 +12205,14 @@ impl App {
         });
         let inner = outer.inner(area);
         outer.render(area, frame.buffer_mut());
-        let [label_area, input_area, _, buttons_area, hint_area] = Layout::default()
+        let [label_area, input_area, _, buttons_area, _, hint_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(2),
                 Constraint::Min(3),
                 Constraint::Length(1),
                 Constraint::Length(3),
+                Constraint::Length(1),
                 Constraint::Length(1),
             ])
             .areas(inner);
@@ -12450,7 +12481,7 @@ impl App {
         block.render(area, frame.buffer_mut());
         let [content_area, button_area] = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(6), Constraint::Length(3)])
+            .constraints([Constraint::Min(6), Constraint::Length(1 + BUTTON_HEIGHT)])
             .areas(inner);
         let [left_area, _, body_area] = Layout::default()
             .direction(Direction::Horizontal)
@@ -12498,7 +12529,7 @@ impl App {
         let close_width = 16;
         let close_area = Rect {
             x: button_area.x + button_area.width.saturating_sub(close_width) / 2,
-            y: button_area.y,
+            y: button_area.y + 1,
             width: close_width.min(button_area.width),
             height: 3,
         };
@@ -12755,11 +12786,12 @@ impl App {
         } else {
             (None, popup)
         };
-        let [list_area, legend_area, buttons_area] = Layout::default()
+        let [list_area, legend_area, _, buttons_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(6),
                 Constraint::Length(2),
+                Constraint::Length(1),
                 Constraint::Length(3),
             ])
             .areas(body_area);
@@ -14267,6 +14299,7 @@ impl App {
             surface_area,
             _,
             buttons_area,
+            _,
             hint_area,
         ] = macro_edit_rows(popup);
 
@@ -23999,10 +24032,10 @@ mod tests {
     #[test]
     fn macro_edit_text_inner_area_accounts_for_borders_and_chrome() {
         // The body no longer owns the whole modal: it shares it with the name
-        // field above and the selector, spacer, buttons, and hint row below.
+        // field above and the selector, spacers, buttons, and hint row below.
         assert_eq!(
             macro_edit_text_inner_area(macro_edit_popup()),
-            Rect::new(2, 7, 62, 8)
+            Rect::new(2, 7, 62, 7)
         );
     }
 
@@ -24018,11 +24051,11 @@ mod tests {
 
         sync_macro_text_input_layout(&mut input, macro_edit_popup());
 
-        assert_eq!(input.visible_lines().len(), 8);
-        assert_eq!(input.scroll_offset(), 12);
+        assert_eq!(input.visible_lines().len(), 7);
+        assert_eq!(input.scroll_offset(), 13);
         assert_eq!(
             input.visible_lines().first().map(String::as_str),
-            Some("line 12")
+            Some("line 13")
         );
         assert_eq!(
             input.visible_lines().last().map(String::as_str),
