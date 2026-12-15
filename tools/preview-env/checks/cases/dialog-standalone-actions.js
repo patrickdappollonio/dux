@@ -16,7 +16,7 @@ async function actionOf(page, name) {
     return {
       tag: el.tagName.toLowerCase(),
       underlined: /underline/.test(style.textDecorationLine),
-      border: parseFloat(style.borderTopWidth),
+      outlined: window.__checkBorderVisible(el),
       icon: Boolean(el.querySelector("svg")),
       height: el.getBoundingClientRect().height,
     }
@@ -31,8 +31,8 @@ async function check(H, dev, what, minHeight) {
     await H.waitForDialog(dev, o.dialog)
     const found = await H.until(() => actionOf(dev.page, o.action), `"${o.action}" to show in its dialog on ${what}`)
     H.expect(
-      found.tag === "button" && !found.underlined && found.border >= 1,
-      `on ${what} "${o.action}" should be an outlined button with no underline; it is a ${found.tag}, ${found.underlined ? "underlined" : "not underlined"}, with a ${found.border}px border`,
+      found.tag === "button" && !found.underlined && found.outlined,
+      `on ${what} "${o.action}" should be an outlined button with no underline; it is a ${found.tag}, ${found.underlined ? "underlined" : "not underlined"}, with ${found.outlined ? "a drawn" : "no drawn"} border`,
     )
     H.expect(found.icon === o.icon, `on ${what} "${o.action}" should ${o.icon ? "" : "not "}carry an icon`)
     H.expect(found.height >= minHeight, `on ${what} "${o.action}" should be at least ${minHeight}px tall; it is ${Math.round(found.height)}px`)
@@ -42,8 +42,8 @@ async function check(H, dev, what, minHeight) {
       await H.waitForDialog(dev, o.back.dialog)
       const back = await H.until(() => actionOf(dev.page, o.back.name), `the Back button "${o.back.name}" to show on ${what}`)
       H.expect(
-        back.tag === "button" && !back.underlined && back.border >= 1,
-        `on ${what} the Back button "${o.back.name}" should be an outlined button with no underline; it is a ${back.tag}, ${back.underlined ? "underlined" : "not underlined"}, with a ${back.border}px border`,
+        back.tag === "button" && !back.underlined && back.outlined,
+        `on ${what} the Back button "${o.back.name}" should be an outlined button with no underline; it is a ${back.tag}, ${back.underlined ? "underlined" : "not underlined"}, with ${back.outlined ? "a drawn" : "no drawn"} border`,
       )
       await H.press(dev, { name: o.back.name, selector: "button", within: H.DIALOG })
       await H.waitForDialog(dev, o.dialog)

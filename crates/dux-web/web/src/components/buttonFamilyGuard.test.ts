@@ -36,8 +36,6 @@ const DRAWS_WITH_BASE: Record<string, string> = {
     "the shared ⋯ menu trigger: its purpose and size come from the family, and each placement owns its box",
   "components/BannerButton.tsx":
     "a banner strip's shared icon control: its purpose and size come from the family, and the strip owns the squared box it shares with its ⋯",
-  "components/EditorStatusBar.tsx":
-    "the editor status bar's path control in the dialog: its purpose and size come from the family, and its words are a path that ends in an ellipsis at the start, which a string label cannot be",
   "components/TabStrip.tsx":
     "the tab strip's shared button, its + and its arrows: its purpose and size come from the family, and the strip owns the box and tone its controls share",
   "components/PaneActionCluster.tsx": "the floating button set: the action cluster in the phone's flap and the theater pill",

@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react"
 import type { ComponentProps, ComponentType, ReactNode } from "react"
 
 import { Spinner, type RingSize } from "@/components/Spinner"
+import { StartTruncatedText } from "@/components/StartTruncatedText"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -119,6 +120,7 @@ const WIDTH = {
   row: ROW,
   rowWrap: cn(ROW, "h-auto py-1 leading-tight whitespace-normal", AT_LEAST_FINGER),
   shrink: "min-w-0 shrink",
+  shrinkStart: "min-w-0 shrink justify-start",
 } as const satisfies Record<ButtonWidth, string>
 
 // Folded away on a phone, the words leave the icon in the middle of a finger's
@@ -132,8 +134,13 @@ const FOLD = {
   narrowListHeader: { words: "@max-[15rem]/list-header:sr-only", button: "" },
 } as const satisfies Record<FoldWords, { words: string; button: string }>
 
+const PATH_WORDS = "font-mono text-foreground"
+
 // A row's words are an item of their own, so a label too long can shrink.
-function words(children: string, width: ButtonWidth): ReactNode {
+function words(children: string, width: ButtonWidth, wordsAre?: WordsAre): ReactNode {
+  if (width === "shrinkStart") {
+    return <StartTruncatedText text={children} className={wordsAre === "path" ? PATH_WORDS : undefined} />
+  }
   if (width === "row" || width === "shrink") return <span className="min-w-0 truncate">{children}</span>
   if (width === "rowWrap") return <span className="min-w-0">{children}</span>
   return children
@@ -219,8 +226,14 @@ type Shared = {
  *   list's rows are; a label too long ends in an ellipsis.
  * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall.
  * - `shrink`: as wide as its words while there is room; in a crowded row it
- *   gives way, its words ending in an ellipsis. */
-export type ButtonWidth = "fit" | "fill" | "stretch" | "row" | "rowWrap" | "shrink"
+ *   gives way, its words ending in an ellipsis.
+ * - `shrinkStart`: as `shrink`, with its words at the left edge and cut at
+ *   their start, so a path keeps its tail. */
+export type ButtonWidth = "fit" | "fill" | "stretch" | "row" | "rowWrap" | "shrink" | "shrinkStart"
+
+/** What the words of a button are.
+ * - `path`: a file path, drawn in the monospace face. */
+export type WordsAre = "path"
 
 /** A list's whole row: the button is as tall as the row, in pixels, and
  * `indentRem` is the padding before its icon, or its words when it has none,
@@ -246,6 +259,7 @@ type WordsBase = {
   iconOnly?: false
   icon?: ButtonIcon
   linkIn?: undefined
+  wordsAre?: WordsAre
   /** It opens a menu of choices, so it ends in a down chevron; `working` puts
    * a spinner in the chevron's place while an action from that menu runs, the
    * button still pressable so the menu stays reachable. */
@@ -319,6 +333,7 @@ type IconOnly = {
   quietIn?: undefined
   linkIn?: undefined
   foldWords?: undefined
+  wordsAre?: undefined
 } & Toggle
 
 type ButtonProps = (Passed & Shared & (QuietWords | OtherWords | IconOnly)) | AddressWords
@@ -343,6 +358,7 @@ export function ActionButton(props: ActionButtonProps) {
     opensMenu = false,
     pressed,
     foldWords,
+    wordsAre,
     href: _href,
     newTab: _newTab,
     children,
@@ -375,7 +391,7 @@ export function ActionButton(props: ActionButtonProps) {
       {iconOnly ? null : foldWords ? (
         <span className={FOLD[foldWords].words}>{children}</span>
       ) : (
-        words(children, listRow ? "row" : width)
+        words(children, listRow ? "row" : width, wordsAre)
       )}
       {opensMenu === "working" ? (
         <span data-icon="inline-end" className="contents">

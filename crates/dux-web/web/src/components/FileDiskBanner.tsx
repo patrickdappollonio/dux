@@ -30,11 +30,12 @@ export function FileDiskBanner({
   if (state === "fresh") return null
   const deleted = state === "deleted"
   const paused = state === "paused"
+  const size = inDialog ? ("dialog" as const) : undefined
   const actions: NoticeAction[] = [
     deleted
-      ? { label: "Close tab", onSelect: onCloseTab, icon: X }
-      : { label: "Reload from disk", onSelect: onReload, icon: RotateCw, disabled: busy },
-    { label: deleted ? "Keep it open" : "Keep mine", onSelect: onDismiss, look: inDialog ? "dialog" : "quiet" },
+      ? { label: "Close tab", onSelect: onCloseTab, icon: X, size }
+      : { label: "Reload from disk", onSelect: onReload, icon: RotateCw, disabled: busy, size },
+    { label: deleted ? "Keep it open" : "Keep mine", onSelect: onDismiss, look: inDialog ? "dialog" : "quiet", size },
   ]
   return (
     <Notice shape="strip" tone="warning" icon={deleted ? Trash2 : CircleAlert} actions={actions}>

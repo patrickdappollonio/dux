@@ -64,6 +64,9 @@ export interface NoticeAction {
   // "quiet" for secondary dismiss, "danger" for destructive actions, "dialog" for an
   // action that stands alone in a dialog, drawn as DIALOG_ACTION_PURPOSE says.
   look?: "default" | "quiet" | "danger" | "dialog"
+  // A strip's or banner's actions are `sm`; `dialog` names the dialog buttons'
+  // `md`, for the actions of a strip inside a dialog, so the pair stays even.
+  size?: "dialog"
   icon?: LucideIcon
   disabled?: boolean
   // The button family's wait: a spinner, no press, and the focus kept.
@@ -130,7 +133,7 @@ export function Notice({
   const buttons = actions?.map((a, index) => {
     const shared = {
       ref: a.buttonRef,
-      size: strip || banner ? "sm" : "md",
+      size: a.size === "dialog" || !(strip || banner) ? "md" : "sm",
       icon: a.icon,
       disabled: a.disabled,
       loading: a.loading,

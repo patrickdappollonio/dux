@@ -21,6 +21,7 @@ vi.mock("@/lib/notify", () => ({
 }))
 
 import { EditorStatusBar, type StatusBarEditor } from "./EditorStatusBar"
+import { FileDiskBanner } from "./FileDiskBanner"
 import type { StatusBarPlan } from "@/lib/editorStatus"
 
 if (!Element.prototype.getAnimations) {
@@ -359,5 +360,91 @@ describe("the editor status bar", () => {
         .getByRole("button", { name: /syntax language/i })
         .closest(".max-md\\:hidden"),
     ).not.toBeNull()
+  })
+})
+
+// jsdom draws no layout, so the classes are what can be pinned: `border-border`
+// is the outlined look (a quiet button has a transparent border, so a border
+// width cannot tell them apart), and `h-8` is the dialog buttons' 32px.
+const classesOf = (el: Element) => Array.from(el.classList)
+const OUTLINED_AT_DIALOG_HEIGHT = ["border-border", "h-8"]
+
+describe("the editor's controls by where it opens", () => {
+  afterEach(cleanup)
+
+  function bar(inDialog: boolean) {
+    render(
+      <EditorStatusBar
+        plan={{ ...FULL, encoding: "UTF-8" }}
+        editor={null}
+        inDialog={inDialog}
+        languageLabel="Rust"
+        languagePicker={{ choices: [], current: undefined, onPick: () => {} }}
+        localEditor={{ items: null, opening: false }}
+      />,
+    )
+    return [
+      screen.getByRole("button", { name: /^Copy path / }),
+      screen.getByRole("button", { name: /^File encoding: / }),
+      screen.getByRole("button", { name: /^Syntax language: / }),
+      screen.getByRole("button", { name: "Open local editor" }),
+    ]
+  }
+
+  it("draws the status bar's controls as outlined dialog buttons in the dialog", () => {
+    for (const button of bar(true)) {
+      expect(classesOf(button), button.getAttribute("aria-label") ?? "").toEqual(
+        expect.arrayContaining(OUTLINED_AT_DIALOG_HEIGHT),
+      )
+    }
+  })
+
+  it("keeps the dialog's Copy path words cut at the start and in the monospace face", () => {
+    const [copy] = bar(true)
+    expect(classesOf(copy)).toEqual(expect.arrayContaining(["min-w-0", "shrink", "justify-start"]))
+    const words = copy.querySelector("[data-truncate=start]")
+    expect(words).not.toBeNull()
+    expect(classesOf(words as Element)).toContain("font-mono")
+  })
+
+  it("keeps the full-page editor's controls quiet", () => {
+    for (const button of bar(false)) {
+      const classes = classesOf(button)
+      expect(classes, button.getAttribute("aria-label") ?? "").not.toContain("border-border")
+      expect(classes).not.toContain("h-8")
+    }
+  })
+
+  it("draws both changed-on-disk actions as outlined dialog buttons in the dialog, and quiet or small outside it", () => {
+    for (const state of ["changed", "deleted"] as const) {
+      for (const inDialog of [true, false]) {
+        render(
+          <FileDiskBanner
+            state={state}
+            path="a.ts"
+            dirty
+            inDialog={inDialog}
+            onReload={() => {}}
+            onDismiss={() => {}}
+            onCloseTab={() => {}}
+          />,
+        )
+        const names = state === "deleted" ? ["Close tab", "Keep it open"] : ["Reload from disk", "Keep mine"]
+        for (const name of names) {
+          const classes = classesOf(screen.getByRole("button", { name }))
+          const where = `${name} (${state}, ${inDialog ? "dialog" : "full page"})`
+          if (inDialog) {
+            expect(classes, where).toEqual(expect.arrayContaining(OUTLINED_AT_DIALOG_HEIGHT))
+          } else {
+            expect(classes, where).toContain("h-7")
+            expect(classes, where).not.toContain("h-8")
+          }
+        }
+        if (!inDialog) {
+          expect(classesOf(screen.getByRole("button", { name: names[1] })), "the dismiss is quiet outside the dialog").not.toContain("border-border")
+        }
+        cleanup()
+      }
+    }
   })
 })

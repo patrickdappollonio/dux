@@ -20,7 +20,7 @@ async function doorsOf(page) {
         found: true,
         tag: el.tagName.toLowerCase(),
         underlined: /underline/.test(style.textDecorationLine),
-        border: parseFloat(style.borderTopWidth),
+        outlined: window.__checkBorderVisible(el),
         icon: Boolean(el.querySelector("svg")),
         height: r.height,
         top: r.top,
@@ -43,7 +43,7 @@ async function check(H, dev, what, minHeight) {
   }, `the picker's footer to show ${DOORS.join(" and ")} on ${what}`)
   for (const d of doors) {
     H.expect(d.tag === "button" && !d.underlined, `on ${what} "${d.name}" should be a button without an underline; it is a ${d.tag}${d.underlined ? ", underlined" : ""}`)
-    H.expect(d.border >= 1, `on ${what} the button "${d.name}" should be outlined like Cancel; its border is ${d.border}px`)
+    H.expect(d.outlined, `on ${what} the button "${d.name}" should be outlined like Cancel; its border is not drawn (transparent or none)`)
     H.expect(d.icon, `on ${what} the button "${d.name}" should carry an icon; it has none`)
     H.expect(d.height >= minHeight, `on ${what} the button "${d.name}" should be at least ${minHeight}px tall; it is ${Math.round(d.height)}px`)
     H.expect(d.inside, `on ${what} the button "${d.name}" should lie inside the picker's footer; it sticks out`)

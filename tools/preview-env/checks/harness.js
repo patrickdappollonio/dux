@@ -319,6 +319,20 @@ function installNameOf() {
     const said = el.getAttribute("aria-label") || by || el.textContent || el.getAttribute("placeholder") || ""
     return said.replace(/\s+/g, " ").trim()
   }
+  // Whether an element draws a border: a style other than none, a width, and a
+  // colour that is not fully transparent. Every family button carries a
+  // transparent 1px border from its base class, so the width alone cannot tell
+  // an outlined button from a quiet one.
+  window.__checkBorderVisible = (el) => {
+    const style = getComputedStyle(el)
+    if (style.borderTopStyle === "none" || !(parseFloat(style.borderTopWidth) > 0)) return false
+    const color = style.borderTopColor
+    const slash = color.match(/\/\s*([\d.]+)(%?)\s*\)\s*$/)
+    if (slash) return parseFloat(slash[1]) / (slash[2] ? 100 : 1) > 0
+    const parts = color.match(/^rgba\((.*)\)$/)
+    if (parts) return parseFloat(parts[1].split(",")[3]) > 0
+    return color !== "transparent"
+  }
   window.__checkMarks = {}
 }
 

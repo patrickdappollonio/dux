@@ -1013,9 +1013,11 @@ async function paneProblem(page, floor) {
     })
     return `there is no terminal on this page for the pane guard to read (${seen})`
   }
+  // Without captureBeyondViewport a screenshot does not grow the page, which
+  // would fire a window resize and close an open menu.
   // Wrapped rather than used as handed over: puppeteer answers with a plain
   // Uint8Array, which has none of Buffer's readers.
-  const image = decodePng(Buffer.from(await page.screenshot({ clip: rect })))
+  const image = decodePng(Buffer.from(await page.screenshot({ clip: rect, captureBeyondViewport: false })))
   const { ratio, colors } = inkRatio(image)
   if (ratio >= floor) return null
   return `the terminal is blank: ${(ratio * 100).toFixed(3)}% of its pixels differ from the background (${colors} colours), under the ${(floor * 100).toFixed(3)}% floor`

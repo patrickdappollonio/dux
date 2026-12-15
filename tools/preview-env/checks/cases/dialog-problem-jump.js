@@ -39,7 +39,7 @@ async function jumpOf(page, name) {
     return {
       tag: el.tagName.toLowerCase(),
       underlined: /underline/.test(style.textDecorationLine),
-      border: parseFloat(style.borderTopWidth),
+      outlined: window.__checkBorderVisible(el),
     }
   }, name)
 }
@@ -63,8 +63,8 @@ module.exports = {
       await dev.page.mouse.click(at.x, at.y)
       const found = await H.until(() => jumpOf(dev.page, d.jump), `"${d.jump}" to show in ${d.title}`)
       H.expect(
-        found.tag === "button" && !found.underlined && found.border >= 1,
-        `in ${d.title} "${d.jump}" should be an outlined button with no underline; it is a ${found.tag}, ${found.underlined ? "underlined" : "not underlined"}, with a ${found.border}px border`,
+        found.tag === "button" && !found.underlined && found.outlined,
+        `in ${d.title} "${d.jump}" should be an outlined button with no underline; it is a ${found.tag}, ${found.underlined ? "underlined" : "not underlined"}, with ${found.outlined ? "a drawn" : "no drawn"} border`,
       )
     }
   },

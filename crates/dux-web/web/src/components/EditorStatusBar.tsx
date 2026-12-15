@@ -6,8 +6,7 @@ import { UnsavedDot } from "@/components/UnsavedDot"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { StartTruncatedText } from "@/components/StartTruncatedText"
 import { DIALOG_ACTION_PURPOSE } from "@/components/modal/dialogAction"
-import { ActionButton, purposeLook } from "@/components/ui/action-button"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -91,22 +90,18 @@ function PathCopyButton({ path, inDialog }: { path: string; inDialog: boolean })
     })
   }
   if (inDialog) {
-    const look = purposeLook(DIALOG_ACTION_PURPOSE, "md", false)
     return (
       <SimpleTooltip content="Copy path">
-        <Button
-          type="button"
+        <ActionButton
+          purpose={DIALOG_ACTION_PURPOSE}
+          size="md"
+          width="shrinkStart"
+          wordsAre="path"
           onClick={copy}
           aria-label={`Copy path ${path}`}
-          variant={look.variant}
-          size={look.size}
-          className={cn(look.className, "min-w-0 shrink justify-start")}
         >
-          <StartTruncatedText
-            text={path}
-            className="min-w-0 font-mono text-foreground"
-          />
-        </Button>
+          {path}
+        </ActionButton>
       </SimpleTooltip>
     )
   }
