@@ -179,6 +179,8 @@ that offer to start a stopped tab or agent, including the screen of a stopped ag
 in the status line when a tab is added with no picker because only one provider is
 configured.
 
+![The provider chooser beside an agent's new-tab button, with an exclamation icon beside a provider whose command is not installed and its tooltip naming the command and the install hint.](/screens/provider-not-installed.png)
+
 It is a warning only. The provider stays selectable, and launching it fails the way it
 always has, with the install hint. A provider whose command is found shows nothing extra.
 
