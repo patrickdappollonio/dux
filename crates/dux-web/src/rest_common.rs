@@ -2077,7 +2077,7 @@ mod tests {
             store.create_session(&agent).unwrap();
         }
         let engine = crate::test_support::unstarted_test_engine(&root);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let owners = handle.pty_input_owners();
         owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
         owners.claim_for_resize(

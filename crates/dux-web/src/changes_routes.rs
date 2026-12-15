@@ -568,12 +568,13 @@ mod tests {
     }
 
     async fn boot_plain_folder_router(
-        root: &std::path::Path,
-    ) -> (Router, std::path::PathBuf, std::thread::JoinHandle<()>) {
+        tmp: &dux_core::test_scratch::ScratchDir,
+    ) -> (Router, std::path::PathBuf) {
         use axum::body::Body;
         use axum::http::Request;
         use tower::ServiceExt as _;
 
+        let root = tmp.path();
         let config_dir = root.join("config");
         let paths = dux_core::config::DuxPaths {
             root: config_dir.clone(),
@@ -611,10 +612,7 @@ mod tests {
 
         let mut engine = crate::bootstrap::bootstrap_engine(&paths).expect("bootstrap");
         dux_core::test_provider::defuse_config(&mut engine.config);
-        let (handle, join) = crate::engine_actor::spawn_engine_thread_with_tick(
-            engine,
-            std::time::Duration::from_millis(5),
-        );
+        let handle = crate::test_support::spawn_test_engine(engine, tmp);
         let app = crate::server::build_app(
             handle,
             Router::<AppState>::new(),
@@ -644,7 +642,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "probe never settled");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        (app, made.path, join)
+        (app, made.path)
     }
 
     #[tokio::test]
@@ -654,7 +652,7 @@ mod tests {
         use tower::ServiceExt as _;
 
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let (app, made_path, _join) = boot_plain_folder_router(tmp.path()).await;
+        let (app, made_path) = boot_plain_folder_router(&tmp).await;
         let outside = tmp.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         let entry = made_path.join("entry");

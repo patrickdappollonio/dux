@@ -1490,7 +1490,7 @@ mod tests {
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
         let config = engine.paths.config_path.clone();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
         let keyed = || {
@@ -1549,7 +1549,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         for uri in ["/api/v1/projects", "/api/v1/projects?operation=1"] {
             let mut request = post_add(&path);
@@ -1764,7 +1764,7 @@ mod tests {
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let keyed = || {
             let mut request = post_add_with_initial_commit(&path);
@@ -2269,7 +2269,7 @@ mod tests {
         let handle = {
             let sent = std::sync::Arc::clone(&sent);
             passing_through(
-                crate::test_support::test_engine_handle(tmp.path()),
+                crate::test_support::test_engine_handle(&tmp),
                 move |request| match request {
                     EngineRequest::ApplyWire(..) => {
                         sent.fetch_add(1, Ordering::SeqCst);
@@ -2380,7 +2380,7 @@ mod tests {
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let operations = handle.operations().clone();
         let pruning = std::sync::Arc::new(AtomicBool::new(true));
         let pruner = {
@@ -3419,7 +3419,7 @@ mod tests {
         )
         .unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (tmp, crate::server::router(handle))
     }
 
@@ -3580,7 +3580,7 @@ mod tests {
         drop(store);
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         setup(&mut engine);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (tmp, crate::server::router(handle))
     }
 
@@ -3894,7 +3894,7 @@ mod tests {
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let repo = dux_core::test_scratch::ScratchDir::new();

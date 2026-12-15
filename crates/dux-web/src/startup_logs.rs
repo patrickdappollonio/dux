@@ -568,7 +568,7 @@ mod tests {
             .sessions
             .push(crate::test_support::sample_agent("s1"));
         let paths = engine.paths.clone();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         for uri in [
@@ -711,7 +711,7 @@ mod tests {
             dux_core::model::FolderWorkspace::chosen(tmp.path().to_string_lossy().into_owned()),
         );
         engine.sessions.push(standalone);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let (status, _headers, body) =

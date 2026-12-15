@@ -4141,7 +4141,7 @@ mod tests {
     #[tokio::test]
     async fn project_patch_rejects_unconfigured_provider_up_front() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = router(handle);
 
         let bad = patch_project_provider(&app, "frobnicate").await;
@@ -4173,7 +4173,7 @@ mod tests {
     async fn project_patch_unconfigured_provider_names_the_other_fields_not_tried() {
         use dux_core::answer::Reason;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = router(seeded_engine_handle(tmp.path()));
+        let app = router(seeded_engine_handle(&tmp));
 
         let reply = patch_as_a_program(
             app,
@@ -4228,7 +4228,7 @@ mod tests {
     #[tokio::test]
     async fn project_patch_answers_once_the_field_is_written() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = router(seeded_engine_handle(tmp.path()));
+        let app = router(seeded_engine_handle(&tmp));
 
         let (status, message) = patch_project_p1(app, r#"{"startup_command":"make setup"}"#).await;
 
@@ -4246,7 +4246,7 @@ mod tests {
     #[tokio::test]
     async fn project_patch_reports_a_field_whose_write_failed() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         rusqlite::Connection::open(tmp.path().join("sessions.sqlite3"))
             .unwrap()
             .execute_batch(
@@ -4287,7 +4287,7 @@ mod tests {
     #[tokio::test]
     async fn project_patch_tells_a_half_saved_field_apart() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let config = tmp.path().join("config.toml");
         let _ = std::fs::remove_file(&config);
         std::fs::create_dir(&config).unwrap();
@@ -4327,7 +4327,7 @@ mod tests {
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let mut reloads = handle.subscribe_config_reloads();
         let config = tmp.path().join("config.toml");
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
@@ -4409,7 +4409,7 @@ mod tests {
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let config = tmp.path().join("config.toml");
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
         let reply = send_as_a_program(router(handle), "DELETE", "/api/v1/projects/p1", "").await;
@@ -4435,7 +4435,7 @@ mod tests {
         engine
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let config = tmp.path().join("config.toml");
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
         let app = router(handle);
@@ -4500,7 +4500,7 @@ mod tests {
     async fn project_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::SaveProjectSetting(
                 dux_core::wire::WireCommand::UpdateProjectStartupCommand { .. },
                 ..,
@@ -4538,7 +4538,7 @@ mod tests {
         use crate::engine_actor::{Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
         // The project lookup is the one request the engine takes.
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+        let handle = passing_through(seeded_engine_handle(&tmp), |_| Pass::ForwardThenClose);
 
         let reply = patch_as_a_program(
             router(handle),
@@ -4570,9 +4570,9 @@ mod tests {
     async fn routes_answer_a_lost_engine_request_with_its_reason() {
         use crate::engine_actor::{Pass, passing_through};
         let never_dir = dux_core::test_scratch::ScratchDir::new();
-        let never_answers = passing_through(seeded_engine_handle(never_dir.path()), |_| Pass::Drop);
+        let never_answers = passing_through(seeded_engine_handle(&never_dir), |_| Pass::Drop);
         let closed_dir = dux_core::test_scratch::ScratchDir::new();
-        let closed = passing_through(seeded_engine_handle(closed_dir.path()), |_| {
+        let closed = passing_through(seeded_engine_handle(&closed_dir), |_| {
             Pass::ForwardThenClose
         });
         assert!(closed.spine().await.is_ok(), "the one request it takes");
@@ -4782,7 +4782,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         // A provider save is never answered; the project lookup of a pull is
         // the last request the engine takes, so the pull itself is never sent.
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(dux_core::wire::WireCommand::SaveProviders { .. }, ..) => {
                 Pass::Drop
             }
@@ -4884,7 +4884,7 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         use dux_core::answer::Reason;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(
                 dux_core::wire::WireCommand::ChangeAgentProvider { .. },
                 ..,
@@ -4923,7 +4923,7 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         use dux_core::answer::Reason;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
                 Pass::ForwardThenClose
             }
@@ -4961,7 +4961,7 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         use dux_core::pty_owners::{ResizeIntent, RowKey};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let owners = handle.pty_input_owners();
         let handle = passing_through(handle, move |request| {
             if let EngineRequest::ApplyWire(
@@ -5031,7 +5031,7 @@ mod tests {
     async fn followed_rename_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
                 Pass::Drop
             }
@@ -5068,7 +5068,7 @@ mod tests {
     async fn followed_rename_never_handed_to_the_engine_is_not_sent() {
         use crate::engine_actor::{Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+        let handle = passing_through(seeded_engine_handle(&tmp), |_| Pass::ForwardThenClose);
 
         let reply = patch_as_a_program(
             router(handle),
@@ -5098,7 +5098,7 @@ mod tests {
     #[tokio::test]
     async fn followed_title_only_rename_answers_202_with_its_record() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = router(seeded_engine_handle(tmp.path()));
+        let app = router(seeded_engine_handle(&tmp));
 
         let reply = patch_as_a_program(
             app,
@@ -5135,7 +5135,7 @@ mod tests {
     async fn followed_multi_field_branch_rename_stopping_at_title_says_what_was_applied() {
         use dux_core::answer::Reason;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = router(seeded_engine_handle(tmp.path()));
+        let app = router(seeded_engine_handle(&tmp));
 
         let reply = patch_as_a_program(
             app,
@@ -5171,7 +5171,7 @@ mod tests {
     async fn project_pull_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(dux_core::wire::WireCommand::PullProject { .. }, ..) => {
                 Pass::Drop
             }
@@ -5196,7 +5196,7 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
         // The project lookup is the last request the engine takes.
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::Spine(_) => Pass::ForwardThenClose,
             _ => Pass::Forward,
         });
@@ -5219,7 +5219,7 @@ mod tests {
     async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(
                 dux_core::wire::WireCommand::ChangeAgentTabProvider { .. },
                 ..,
@@ -5248,7 +5248,7 @@ mod tests {
     async fn provider_save_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::ApplyWire(dux_core::wire::WireCommand::SaveProviders { .. }, ..) => {
                 Pass::Drop
             }
@@ -5279,7 +5279,7 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
         // The provider list read first is the last request the engine takes.
-        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+        let handle = passing_through(seeded_engine_handle(&tmp), |request| match request {
             EngineRequest::Providers(_) => Pass::ForwardThenClose,
             _ => Pass::Forward,
         });
@@ -5354,7 +5354,7 @@ mod tests {
     #[tokio::test]
     async fn session_patch_rejects_unconfigured_provider_up_front() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = router(handle);
 
         // Resolvable session `s1`, unconfigured provider → rejected up front (400),
@@ -5405,7 +5405,7 @@ mod tests {
     async fn session_patch_unconfigured_provider_names_the_other_fields_not_tried() {
         use dux_core::answer::Reason;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = router(seeded_engine_handle(tmp.path()));
+        let app = router(seeded_engine_handle(&tmp));
 
         let reply = patch_as_a_program(
             app,
@@ -5439,7 +5439,7 @@ mod tests {
     async fn session_patch_unconfigured_provider_phrases_every_combination_of_other_fields() {
         use dux_core::answer::Reason;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = router(seeded_engine_handle(tmp.path()));
+        let app = router(seeded_engine_handle(&tmp));
 
         let cases = [
             (
@@ -5486,7 +5486,7 @@ mod tests {
     #[tokio::test]
     async fn nested_git_unknown_session_is_404() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -5511,7 +5511,7 @@ mod tests {
     #[tokio::test]
     async fn nested_git_stage_resolves_known_session() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let status = oneshot_status(
@@ -5539,7 +5539,7 @@ mod tests {
     async fn a_raw_read_waits_for_a_tree_list_permit() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         std::fs::write(tmp.path().join("logo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let slot: Arc<std::sync::Mutex<Option<AppState>>> = Arc::default();
         let captured = Arc::clone(&slot);
         let probe = Router::new().route(
@@ -5589,7 +5589,7 @@ mod tests {
     #[tokio::test]
     async fn nested_git_oversized_id_is_404() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let huge = "x".repeat(crate::rest_common::MAX_ID_LEN + 1);
@@ -5608,7 +5608,7 @@ mod tests {
     #[tokio::test]
     async fn nested_file_unknown_session_is_404() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -5633,7 +5633,7 @@ mod tests {
     #[tokio::test]
     async fn nested_file_read_resolves_known_session() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -5682,7 +5682,7 @@ mod tests {
         for i in 0..4000 {
             std::fs::write(tmp.path().join(format!("f{i}.txt")), "x").unwrap();
         }
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = build_app(
             handle,
             Router::new(),
@@ -5718,7 +5718,7 @@ mod tests {
     #[tokio::test]
     async fn nested_file_oversized_id_is_404() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let huge = "x".repeat(crate::rest_common::MAX_ID_LEN + 1);
@@ -5736,9 +5736,10 @@ mod tests {
     /// session (`s1`), so the spine reads return non-empty bodies. The git/worktree
     /// paths need not exist: the spine projection reads in-memory engine state, not
     /// the filesystem.
-    fn seeded_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        let (handle, _join) = crate::test_support::spawn_test_engine(seeded_engine(tmp));
-        handle
+    fn seeded_engine_handle(
+        tmp: &dux_core::test_scratch::ScratchDir,
+    ) -> crate::engine_actor::EngineHandle {
+        crate::test_support::spawn_test_engine(seeded_engine(tmp.path()), tmp)
     }
 
     /// The engine [`seeded_engine_handle`] runs, before an actor owns it.
@@ -5799,7 +5800,7 @@ mod tests {
     #[tokio::test]
     async fn spine_route_returns_projects_sessions_and_sidebar() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -5829,7 +5830,7 @@ mod tests {
     #[tokio::test]
     async fn session_route_is_200_for_known_and_404_for_unknown() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let known = app
@@ -5891,7 +5892,7 @@ mod tests {
     #[tokio::test]
     async fn removed_project_git_routes_are_gone() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         // A path under /api/v1/git that was never a route hits the fallback.
@@ -5941,7 +5942,7 @@ mod tests {
     #[tokio::test]
     async fn session_actions_unknown_session_is_404() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let cases: &[(&str, &str, Option<&str>)] = &[
@@ -5966,7 +5967,7 @@ mod tests {
     #[tokio::test]
     async fn project_actions_unknown_project_is_404() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let cases: &[(&str, &str, Option<&str>)] = &[
@@ -6000,7 +6001,7 @@ mod tests {
     #[tokio::test]
     async fn create_routes_reject_bad_input() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         // Malformed discriminator → 400.
@@ -6045,7 +6046,7 @@ mod tests {
     #[tokio::test]
     async fn nested_git_and_file_routes_reach_handlers() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         assert_eq!(
@@ -6117,7 +6118,7 @@ mod tests {
     #[tokio::test]
     async fn reorder_segment_does_not_collide_with_id() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         // `/reorder-global` is its own route, not `:id`. The seeded workspace has
@@ -6720,7 +6721,7 @@ mod tests {
     #[tokio::test]
     async fn access_log_emits_request_lines_and_skips_healthz() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let (console, sink) = Console::test_capture(crate::console::Coloring::Plain);
         let params = RouterParams::plain_http().with_console(console, AccessLog::On);
         let app = build_app(handle, Router::new(), params);
@@ -6816,7 +6817,7 @@ mod tests {
     #[tokio::test]
     async fn access_log_toggle_off_emits_nothing() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let (console, sink) = Console::test_capture(crate::console::Coloring::Plain);
         // access_log = false.
         let params = RouterParams::plain_http().with_console(console, AccessLog::Off);
@@ -6844,7 +6845,7 @@ mod tests {
     #[tokio::test]
     async fn a_reloaded_access_log_toggle_takes_effect_on_the_next_request() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let limits = handle.live_limits();
         let (console, sink) = Console::test_capture(crate::console::Coloring::Plain);
         let params = RouterParams::plain_http().with_console(console, AccessLog::Off);
@@ -6886,7 +6887,7 @@ mod tests {
     #[tokio::test]
     async fn access_log_noop_console_emits_nothing() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         // The default plain_http params carry a no-op console; force access_log on
         // to prove the console-activity gate (not just the toggle) suppresses it.
         let params = RouterParams {
@@ -7754,7 +7755,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let removal = engine.worktree_ops().announce_removal(&folder);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = router(handle.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -7979,7 +7980,7 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_route_returns_expected_fields() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -8057,7 +8058,7 @@ mod tests {
     #[tokio::test]
     async fn real_config_reload_emits_config_changed_on_the_bus() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let mut bus_rx = bus.subscribe();
         let _h =
@@ -8092,7 +8093,7 @@ mod tests {
     #[tokio::test]
     async fn dux_reloads_after_its_own_config_write_by_asking_the_engine() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let mut reloads = handle.subscribe_config_reloads();
         let mut statuses = handle.subscribe_status();
         let config_path = tmp.path().join("config.toml");
@@ -8140,7 +8141,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_config_reload_emits_no_config_changed() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let mut reloads = handle.subscribe_config_reloads();
         let mut statuses = handle.subscribe_status();
         assert!(!tmp.path().join("config.toml").exists());
@@ -8173,7 +8174,7 @@ mod tests {
     #[tokio::test]
     async fn macro_save_emits_config_changed_on_the_bus() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let mut bus_rx = bus.subscribe();
         let _h =
@@ -8205,7 +8206,7 @@ mod tests {
     #[tokio::test]
     async fn global_env_save_emits_config_changed_on_the_bus() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let mut bus_rx = bus.subscribe();
         let _h =
@@ -8232,7 +8233,7 @@ mod tests {
     #[tokio::test]
     async fn host_guard_rejects_unknown_host_and_allows_localhost() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(
             handle,
             Router::new(),
@@ -8288,7 +8289,7 @@ mod tests {
         // the whole stack (not just the allowlist) has to answer differently on
         // the same app instance.
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let literals = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let app = build_app(
             handle,
@@ -8348,7 +8349,7 @@ mod tests {
     #[tokio::test]
     async fn host_guard_serves_this_machines_own_magicdns_name_and_follows_a_rename() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let literals = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let own_name =
             crate::host_guard::LiveHostNames::new(&["demo-box.old-tailnet.ts.net".to_string()]);
@@ -8411,7 +8412,7 @@ mod tests {
     #[tokio::test]
     async fn a_mutation_relayed_by_tailscale_serve_passes_the_host_guard_and_the_origin_check() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let own_name =
             crate::host_guard::LiveHostNames::new(&["demo-box.example.ts.net".to_string()]);
         let app = build_app(
@@ -8459,7 +8460,7 @@ mod tests {
     #[tokio::test]
     async fn a_reloaded_allowed_hosts_list_applies_to_the_running_router() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let limits = handle.live_limits();
         let app = build_app(
             handle,
@@ -8499,7 +8500,7 @@ mod tests {
     #[tokio::test]
     async fn host_guard_serves_a_tailnet_host_while_only_loopback_is_bound() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(
             handle,
             Router::new(),
@@ -8553,7 +8554,7 @@ mod tests {
     #[tokio::test]
     async fn cross_origin_post_mutation_is_403() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -8599,7 +8600,7 @@ mod tests {
     #[tokio::test]
     async fn post_with_null_origin_is_403() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         // No host guard needed -- the Origin check fires independently.
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
@@ -8641,7 +8642,7 @@ mod tests {
     #[tokio::test]
     async fn post_with_no_origin_reaches_handler() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
         let resp = app
@@ -8891,7 +8892,7 @@ mod tests {
     #[tokio::test]
     async fn the_per_agent_tab_quota_holds_a_slot_for_an_open_socket_and_frees_it_after() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let (tab, _) = handle
             .create_agent_tab("s1".to_string(), None, None)
             .await
@@ -8987,7 +8988,7 @@ mod tests {
 
         // Unknown agent, project, terminal and tab -> 404 unknown with its subject.
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let seeded_addr = serve_on_tcp(router(handle)).await;
         let long = "x".repeat(crate::rest_common::MAX_ID_LEN + 1);
         for (path, subject) in [
@@ -9007,7 +9008,7 @@ mod tests {
 
         // At-capacity caps (global connection cap and per-agent tab quota) -> 503 at-capacity + Retry-After.
         let cap_tmp = dux_core::test_scratch::ScratchDir::new();
-        let cap_handle = seeded_engine_handle(cap_tmp.path());
+        let cap_handle = seeded_engine_handle(&cap_tmp);
         let (extra_tab_id, _) = cap_handle
             .create_agent_tab("s1".to_string(), None, None)
             .await
@@ -9047,7 +9048,7 @@ mod tests {
 
         // Stopped engine -> 503 not-sent on every PTY WebSocket upgrade.
         let closed_tmp = dux_core::test_scratch::ScratchDir::new();
-        let closed = passing_through(seeded_engine_handle(closed_tmp.path()), |_| {
+        let closed = passing_through(seeded_engine_handle(&closed_tmp), |_| {
             Pass::ForwardThenClose
         });
         assert!(closed.spine().await.is_ok(), "closes after one request");
@@ -9090,7 +9091,7 @@ mod tests {
     #[tokio::test]
     async fn every_rejected_ws_upgrade_answers_400_invalid() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let addr = serve_on_tcp(router(handle)).await;
 
         let all_routes = [
@@ -9152,7 +9153,7 @@ mod tests {
 
         // Sign-in layer's close_upgrade answers 400 invalid for every rejected upgrade.
         let blocked_tmp = dux_core::test_scratch::ScratchDir::new();
-        let blocked_handle = seeded_engine_handle(blocked_tmp.path());
+        let blocked_handle = seeded_engine_handle(&blocked_tmp);
         blocked_handle.live_limits().auth().store(
             &dux_core::config::ServerAuthConfig {
                 blocked_addresses: vec!["127.0.0.1".to_string()],
@@ -9191,7 +9192,7 @@ mod tests {
     #[tokio::test]
     async fn subscribe_emits_catchup_with_current_rev() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         // Seed the cache so peek_rev("s1") == Some(42).
         let changes = ChangesService::new(handle.clone(), Arc::clone(&bus));
@@ -9239,7 +9240,7 @@ mod tests {
     #[tokio::test]
     async fn a_lagged_connection_is_caught_up_with_the_workspace_document() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let changes = ChangesService::new(handle.clone(), Arc::clone(&bus));
         let doc = WorkspaceDoc {
@@ -9292,7 +9293,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_newly_held_coarse_topic_asks_for_a_workspace_replay() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let mut subscribed = std::collections::HashSet::new();
 
@@ -9330,7 +9331,7 @@ mod tests {
     #[tokio::test]
     async fn an_oversized_subscribe_batch_still_applies_unsubscribes() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let topic = event_bus::changes_topic("s1");
         let mut subscribed = std::collections::HashSet::from([topic.clone()]);
@@ -9357,7 +9358,7 @@ mod tests {
     #[tokio::test]
     async fn an_unsubscribe_makes_room_before_the_connection_cap_is_checked() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let removed = "topic-0".to_string();
         let mut subscribed: std::collections::HashSet<String> = (0..MAX_EVENT_TOPICS_PER_CONN)
@@ -9382,7 +9383,7 @@ mod tests {
     #[tokio::test]
     async fn fine_topic_subscriptions_are_validated_and_idempotent() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let valid = event_bus::changes_topic("s1");
         let unknown = event_bus::changes_topic("missing");
@@ -9417,7 +9418,7 @@ mod tests {
     #[test]
     fn a_subscription_the_engine_did_not_confirm_is_kept_and_logged() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -9493,7 +9494,7 @@ mod tests {
     #[tokio::test]
     async fn an_overlong_topic_does_not_block_a_later_valid_topic() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         let overlong = "x".repeat(MAX_TOPIC_LEN + 1);
         let mut subscribed = std::collections::HashSet::new();
@@ -9520,7 +9521,7 @@ mod tests {
     #[tokio::test]
     async fn subscribe_cold_cache_emits_revless_catchup() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle(tmp.path());
+        let handle = seeded_engine_handle(&tmp);
         let bus = Arc::new(EventBus::new());
         // No seed: the cache is empty, so peek_rev returns None.
         let changes = ChangesService::new(handle.clone(), Arc::clone(&bus));
@@ -9561,12 +9562,12 @@ mod tests {
 
     /// Build an engine handle with TWO sessions (s1 and s2) for multi-topic tests.
     fn seeded_engine_handle_two_sessions(
-        tmp: &std::path::Path,
+        tmp: &dux_core::test_scratch::ScratchDir,
     ) -> crate::engine_actor::EngineHandle {
         use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
-        let root = tmp.to_path_buf();
+        let root = tmp.path().to_path_buf();
         let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
@@ -9614,7 +9615,7 @@ mod tests {
             }
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, tmp);
         handle
     }
 
@@ -9624,7 +9625,7 @@ mod tests {
     #[tokio::test]
     async fn subscribe_two_topics_emits_two_catchup_frames() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = seeded_engine_handle_two_sessions(tmp.path());
+        let handle = seeded_engine_handle_two_sessions(&tmp);
         let bus = Arc::new(EventBus::new());
         let changes = ChangesService::new(handle.clone(), Arc::clone(&bus));
         // Seed two sessions with distinct revs.

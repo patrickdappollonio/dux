@@ -461,7 +461,7 @@ mod tests {
         let paths = crate::test_support::test_paths(cfg_root.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &cfg_root);
         let app = crate::server::router(handle);
 
         let resp = ASSERT_OFF_EVENT_LOOP
@@ -562,7 +562,7 @@ mod tests {
             workspace.worktree_path = worktree.to_string_lossy().into_owned();
         }
         engine.sessions.push(managed);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         let resp = crate::server::router(handle)
             .oneshot(
@@ -947,10 +947,9 @@ mod tests {
     async fn project_shortcuts_with_a_stopped_engine_answers_503_not_sent() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let engine = crate::test_support::unstarted_test_engine(tmp.path());
-        let (handle, join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle.clone());
         handle.shutdown().await;
-        let _ = join.join();
 
         let resp = app
             .oneshot(
@@ -976,7 +975,7 @@ mod tests {
         let dir = dux_core::test_scratch::ScratchDir::new();
         let parent = dir.path().to_string_lossy().to_string();
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let handle = crate::test_support::test_engine_handle(&tmp);
         let app = crate::server::build_app(
             handle,
             axum::Router::new(),

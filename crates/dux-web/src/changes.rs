@@ -1467,7 +1467,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (handle, Arc::new(EventBus::new()), tmp, wt)
     }
 
@@ -1504,7 +1504,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (handle, Arc::new(EventBus::new()), tmp)
     }
 
@@ -2242,7 +2242,7 @@ mod tests {
             seed_plain_folder_session(&store, "made", &folder);
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         runtime.block_on(async {
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline
@@ -2416,7 +2416,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         assert!(!handle.has_active_processes(), "test requires idle engine");
 
         // Wait for startup's one-shot folder probe on `sa1` to settle to `no_repo`.
@@ -2580,7 +2580,7 @@ mod tests {
             seed_plain_folder_session(&store, "unwatched", &unwatched_folder);
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if folder_repo_status_wire(&handle, "watched").await.as_deref() == Some("no_repo")
@@ -2668,7 +2668,7 @@ mod tests {
             seed_plain_folder_session(&store, "made", &folder);
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if folder_repo_status_wire(&handle, "made").await.as_deref() == Some("no_repo") {

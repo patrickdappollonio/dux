@@ -18,12 +18,11 @@ use axum::Router;
 use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 
 #[path = "support/git.rs"]
 mod git_support;
@@ -166,7 +165,7 @@ async fn boot_with(removal_wait_seconds: Option<u16>, terminal: ProjectTerminal)
         ];
         engine.config.stop_programs_wait_seconds = 1;
     }
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let worktree_ops = handle.worktree_ops().clone();
     let app = build_app(
         handle,
@@ -1624,7 +1623,7 @@ async fn occupied_worktree_and_leftover_deletes_return_occupant_and_folder_chips
     let (wt, leftover, paths) = seed_occupied_worktree_and_leftover(tmp.path());
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),

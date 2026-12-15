@@ -1516,6 +1516,7 @@ mod tests {
     }
 
     fn app_with_project(
+        scratch: &dux_core::test_scratch::ScratchDir,
         state_root: &Path,
         project_id: &str,
         project_name: &str,
@@ -1537,7 +1538,7 @@ mod tests {
             path_missing: false,
             created_at: None,
         });
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, scratch);
         crate::server::router(handle)
     }
 
@@ -1546,7 +1547,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let not_a_repo = tmp.path().join("plain");
         std::fs::create_dir_all(&not_a_repo).unwrap();
-        let app = app_with_project(&tmp.path().join("state"), "p1", "alpha", &not_a_repo);
+        let app = app_with_project(&tmp, &tmp.path().join("state"), "p1", "alpha", &not_a_repo);
 
         let (status, headers, body) = get_answer(app, "/api/v1/projects/p1/worktrees").await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
@@ -1576,7 +1577,7 @@ mod tests {
     async fn branches_answers_unknown_refused_missing_folder_and_failed_git() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let missing = tmp.path().join("gone");
-        let app = app_with_project(&tmp.path().join("state1"), "p1", "alpha", &missing);
+        let app = app_with_project(&tmp, &tmp.path().join("state1"), "p1", "alpha", &missing);
 
         let (status, headers, body) =
             get_answer(app.clone(), "/api/v1/projects/nope/branches").await;
@@ -1612,7 +1613,7 @@ mod tests {
 
         let not_a_repo = tmp.path().join("plain");
         std::fs::create_dir_all(&not_a_repo).unwrap();
-        let app2 = app_with_project(&tmp.path().join("state2"), "p2", "beta", &not_a_repo);
+        let app2 = app_with_project(&tmp, &tmp.path().join("state2"), "p2", "beta", &not_a_repo);
         let (status, headers, body) = get_answer(app2, "/api/v1/projects/p2/branches").await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(
@@ -1693,7 +1694,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let dir = tmp.path().join("repo");
         std::fs::create_dir_all(&dir).unwrap();
-        let app2 = app_with_project(&tmp.path().join("state"), "p1", "alpha", &dir);
+        let app2 = app_with_project(&tmp, &tmp.path().join("state"), "p1", "alpha", &dir);
         let (status, headers, body) = post(
             app2,
             "/api/v1/projects/p1/leftover-folders/delete",

@@ -1273,7 +1273,7 @@ enum WalkOrder {
 async fn walk_live_engine_routes(order: WalkOrder) -> Vec<String> {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
     let (app, raw_routes) = build_app_and_routes(handle, Router::<AppState>::new(), test_params());
     let mut routes = discover_routes(&raw_routes).await;
     if order == WalkOrder::Reversed {
@@ -1291,7 +1291,7 @@ async fn walk_live_engine_routes(order: WalkOrder) -> Vec<String> {
 
     let tmp_sock = dux_core::test_scratch::ScratchDir::new();
     let sock_engine = seeded_engine_for_walk(tmp_sock.path());
-    let (sock_handle, _sock_join) = spawn_test_engine(sock_engine);
+    let sock_handle = spawn_test_engine(sock_engine, &tmp);
     let (sock_app, sock_raw) =
         build_app_and_routes(sock_handle, Router::<AppState>::new(), test_params());
     let mut sock_routes = discover_routes(&sock_raw).await;
@@ -1339,7 +1339,7 @@ async fn walk_live_engine_routes(order: WalkOrder) -> Vec<String> {
 async fn walk_stopped_engine_routes(order: WalkOrder) -> Vec<String> {
     let tmp_stopped = dux_core::test_scratch::ScratchDir::new();
     let stopped_engine = seeded_engine_for_walk(tmp_stopped.path());
-    let (stopped_handle, join) = spawn_test_engine(stopped_engine);
+    let stopped_handle = spawn_test_engine(stopped_engine, &tmp_stopped);
     let (stopped_app, stopped_raw) = build_app_and_routes(
         stopped_handle.clone(),
         Router::<AppState>::new(),
@@ -1350,7 +1350,6 @@ async fn walk_stopped_engine_routes(order: WalkOrder) -> Vec<String> {
         stopped_routes.reverse();
     }
     stopped_handle.shutdown().await;
-    let _ = join.join();
 
     let mut violations = walk_routes(
         &stopped_app,
@@ -1401,7 +1400,7 @@ async fn every_route_answers_within_the_scheme_for_unknown_ids_and_a_stopped_eng
 async fn a_route_added_without_the_scheme_fails_the_walk() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
 
     let extra = Router::<AppState>::new()
         .route(
@@ -1470,7 +1469,7 @@ async fn a_json_body_route_answering_bare_after_reading_fails_and_scheme_passes(
 
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
 
     let extra = Router::<AppState>::new()
         .route(
@@ -2157,7 +2156,7 @@ fn getter(r: &Response) -> StatusCode { r.status() }
 async fn walk_failure_messages_name_the_route_and_say_what_to_do() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
 
     let extra = Router::<AppState>::new()
         .route(
@@ -2234,7 +2233,7 @@ async fn walk_sends_requests_in_the_given_order_and_passes_reversed() {
 
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
     let extra = Router::<AppState>::new()
         .route(
             "/api/v1/probe-order",
@@ -2300,7 +2299,7 @@ async fn walk_sends_requests_in_the_given_order_and_passes_reversed() {
 async fn build_app_contract_layer_panics_on_status_reason_mismatch() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
     let extra = Router::<AppState>::new().route(
         "/api/v1/probe-bad-status",
         get(|| async {
@@ -2326,7 +2325,7 @@ async fn build_app_contract_layer_panics_on_status_reason_mismatch() {
 async fn build_app_contract_layer_panics_on_bare_202() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let engine = seeded_engine_for_walk(tmp.path());
-    let (handle, _join) = spawn_test_engine(engine);
+    let handle = spawn_test_engine(engine, &tmp);
     let extra = Router::<AppState>::new().route(
         "/api/v1/probe-bare-202",
         post(|| async { (StatusCode::ACCEPTED, "accepted").into_response() }),

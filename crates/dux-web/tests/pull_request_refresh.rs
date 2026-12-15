@@ -15,13 +15,12 @@ use dux_core::gh::probe_test_support::stand_in_gh;
 use dux_core::model::{AgentPr, GhStatus, PrInfo, PrPrefs, PrState};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 use futures_util::StreamExt;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::router;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
@@ -116,7 +115,7 @@ async fn boot_with(state: PrState) -> (SocketAddr, dux_core::test_scratch::Scrat
     engine.gh_status = GhStatus::Available;
     engine.set_github_host_policy(GithubHostPolicy::Hosts([HOST.to_string()].into()));
     engine.seed_pull_requests_from_store();
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let addr = serve_on_loopback(router(handle)).await;
     (addr, tmp)
 }

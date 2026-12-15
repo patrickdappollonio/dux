@@ -12,12 +12,11 @@ use std::time::Duration;
 use dux_core::config::{ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::router;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde_json::json;
@@ -124,7 +123,7 @@ async fn boot_with_terminal(
     }
     engine.config.terminal.command = command.to_string();
     engine.config.terminal.args = args.iter().map(|arg| (*arg).to_string()).collect();
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let addr = serve_on_loopback(app).await;
     (addr, tmp)
@@ -2382,7 +2381,7 @@ async fn boot_for_the_repair_commands() -> (
             ..Default::default()
         },
     );
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -2573,7 +2572,7 @@ async fn editor_delete_and_rename_judge_a_link_at_its_own_path() {
     );
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -2761,7 +2760,7 @@ async fn git_discard_refuses_targets_landing_in_a_driven_nested_agent() {
             ..Default::default()
         },
     );
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let addr = serve_on_loopback(app).await;
 

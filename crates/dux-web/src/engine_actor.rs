@@ -6453,9 +6453,9 @@ mod tests {
     /// nor not saved: it is the third outcome.
     #[tokio::test]
     async fn a_project_save_the_engine_never_answers_is_told_apart() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let handle = passing_through(handle, |_| Pass::Drop);
 
         let answer = handle
@@ -8197,9 +8197,9 @@ mod tests {
     /// question would 404 the agent's own tab.
     #[tokio::test]
     async fn the_per_tab_routes_still_recognise_a_promoted_slot() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = engine_with_a_promoted_codex_slot(&paths);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         assert_eq!(
             handle.slot_tab_id("s1".to_string()).await,
@@ -8216,7 +8216,7 @@ mod tests {
 
     #[tokio::test]
     async fn apply_wire_toggle_reflects_in_spine_and_emits_sessions_change() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
             store
@@ -8229,7 +8229,7 @@ mod tests {
                 .unwrap();
         }
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // Subscribe to spine changes BEFORE the mutation so we observe the loop's
         // fingerprint detection fire `SpineChange::Sessions`.
@@ -8282,7 +8282,7 @@ mod tests {
         // back. It stops being replayable on `FINAL_REPLAY_WINDOW`, which the
         // controller and emitter tests pin with a controlled clock rather than
         // by making this one wait thirty seconds.
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
             store
@@ -8295,7 +8295,7 @@ mod tests {
                 .unwrap();
         }
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // Subscribe to the LIVE broadcast before issuing the command: the
         // broadcast is now the ONLY delivery path for a final, so a regression
@@ -8360,7 +8360,7 @@ mod tests {
         engine
             .create_companion_terminal("s1", 24, 80)
             .expect("create companion terminal");
-        let (handle, join) = crate::test_support::spawn_test_engine(engine);
+        let (handle, join) = spawn_engine_thread_with_tick(engine, Duration::from_millis(5));
 
         // Shutdown should ack quickly: cat exits on SIGTERM well inside the grace
         // window, so the configured shutdown_timeout_seconds is never reached.
@@ -10576,13 +10576,13 @@ mod tests {
     async fn note_viewed_request_clears_attention_for_a_known_tab() {
         // The web "user is looking at it" ping must route through the actor to the
         // core `note_agent_viewed_if_known`, clearing a flagged tab's attention.
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         seed_session(&paths, "s1");
         let mut engine = bootstrap_engine(&paths).expect("bootstrap");
         // The agent is flagged for attention before anyone opens it.
         let slot = engine.sessions[0].slot_tab_id().to_string();
         engine.needs_attention.insert(TabId::new(slot.clone()));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // It starts flagged in the spine projection.
         let spine = handle.spine().await.expect("spine");
@@ -10761,13 +10761,13 @@ mod tests {
 
     #[tokio::test]
     async fn raw_save_persists_to_disk_but_does_not_apply_until_reload() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let dir_a = dux_core::test_scratch::ScratchDir::new();
         let dir_b = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // Baseline: the live config resolves to dir A.
         assert_eq!(
@@ -10817,9 +10817,9 @@ mod tests {
     /// reading what the guard reads.
     #[tokio::test]
     async fn a_config_reload_hands_allowed_hosts_to_the_running_guard() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let guard_set = handle.live_limits().allowed_hosts();
 
         std::fs::write(
@@ -10848,9 +10848,9 @@ mod tests {
     /// written over the disk edits from a memory that never saw them.
     #[tokio::test]
     async fn a_settings_change_is_refused_while_an_unadoptable_disk_edit_waits() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         save_raw(&handle, "[ui]\nleft_width_pct = 25\n".to_string())
             .await
             .expect("raw save");
@@ -10874,9 +10874,9 @@ mod tests {
     /// running config's (here, none).
     #[tokio::test]
     async fn recovering_the_config_keeps_the_files_server_auth() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let hash = dux_core::auth::hash_password(&dux_core::auth::Password::new(
             "set on disk after dux started".to_string(),
         ))
@@ -10902,14 +10902,14 @@ mod tests {
     /// the running config (its password included) stays.
     #[tokio::test]
     async fn a_reload_of_a_deleted_config_keeps_the_running_config() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(
             &paths.config_path,
             "[server]\nallowed_hosts = [\"before.example.com\"]\n",
         )
         .expect("seed config");
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let guard_set = handle.live_limits().allowed_hosts();
         handle
             .apply_wire(WireCommand::ReloadConfig {})
@@ -10945,14 +10945,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_reload_with_an_unreadable_server_auth_keeps_the_running_config() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(
             &paths.config_path,
             "[server]\nallowed_hosts = [\"before.example.com\"]\n",
         )
         .expect("seed config");
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let guard_set = handle.live_limits().allowed_hosts();
         handle
             .apply_wire(WireCommand::ReloadConfig {})
@@ -11023,9 +11023,9 @@ mod tests {
     /// refusal must not send anyone to restart for a list a reload applies.
     #[tokio::test]
     async fn the_web_editor_refuses_an_allowed_hosts_edit_and_names_reload_not_restart() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let refusal = save_raw(
             &handle,
             "[server]\nallowed_hosts = [\"box.example.com\"]\n".to_string(),
@@ -11049,13 +11049,13 @@ mod tests {
 
     #[tokio::test]
     async fn config_static_mutation_after_a_raw_save_does_not_clobber_it() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let dir_a = dux_core::test_scratch::ScratchDir::new();
         let dir_b = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // Save dir B (persist-only; memory still on dir A).
         let new_body = format!(
@@ -11100,13 +11100,13 @@ mod tests {
     /// over it, and neither wait keeps the engine loop from answering.
     #[tokio::test(flavor = "multi_thread")]
     async fn config_static_mutation_behind_an_unanswered_raw_save_waits_for_it() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let dir_a = dux_core::test_scratch::ScratchDir::new();
         let dir_b = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let opened = handle.read_raw_config().await.expect("read");
 
         // Another writer holds the lock, so the save cannot be answered until
@@ -11185,12 +11185,12 @@ mod tests {
     /// once the save lands, as a change arriving after that save is.
     #[tokio::test(flavor = "multi_thread")]
     async fn config_static_mutation_behind_an_unanswered_raw_save_dux_refuses_is_refused() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let dir_a = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let opened = handle.read_raw_config().await.expect("read");
 
         let held = dux_core::config_write::ConfigFileLock::acquire(&paths.config_path)
@@ -11269,11 +11269,11 @@ mod tests {
     /// the next settings change takes the saved file on first.
     #[tokio::test]
     async fn a_raw_save_back_to_the_loaded_text_is_taken_on_by_the_next_change() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let loaded = "[ui]\ncopy_on_select = true\n";
         std::fs::write(&paths.config_path, loaded).unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         handle
             .apply_wire(WireCommand::SetSettings(dux_core::wire::SettingsPatch {
@@ -12225,10 +12225,10 @@ mod tests {
     /// what memory changed.
     #[tokio::test]
     async fn a_config_written_by_hand_after_a_start_without_one_survives_a_save() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let _ = std::fs::remove_file(&paths.config_path);
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 31\n").unwrap();
         let mut env = std::collections::BTreeMap::new();
         env.insert("API".to_string(), "k".to_string());
@@ -12246,9 +12246,9 @@ mod tests {
     /// `[server.auth]` into the auth layer too, as every reload path does.
     #[tokio::test]
     async fn a_command_adopting_the_disk_file_also_adopts_its_server_auth() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let opened = handle.read_raw_config().await.expect("read");
         let live = handle.live_limits().auth();
         assert_eq!(
@@ -12295,9 +12295,9 @@ mod tests {
     /// `dux server` taking the file on.
     #[tokio::test]
     async fn a_file_the_serving_surface_refuses_is_never_adopted_by_a_command() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let randomized = || async {
             handle
                 .bootstrap()
@@ -12383,10 +12383,10 @@ mod tests {
     /// moved, so the save is refused as a conflict and nothing is written.
     #[tokio::test]
     async fn raw_editor_save_keeps_a_password_set_meanwhile() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let opened = handle.read_raw_config().await.expect("read");
         dux_core::config_keys::set_password(
             &paths.config_path,
@@ -12414,10 +12414,10 @@ mod tests {
     /// A ban appended while the editor was open is kept the same way.
     #[tokio::test]
     async fn a_raw_save_never_undoes_a_ban_appended_meanwhile() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let opened = handle.read_raw_config().await.expect("read");
         dux_core::config_keys::append_blocked_address(
             &paths.config_path,
@@ -12456,11 +12456,11 @@ mod tests {
     /// must not keep the loop from answering, which every request goes through.
     #[tokio::test(flavor = "multi_thread")]
     async fn reading_the_raw_config_does_not_stop_the_engine_loop() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let dir = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir.path());
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // A pipe in the config file's place: opening it for reading waits for
         // a writer that is not there yet.
@@ -12492,11 +12492,11 @@ mod tests {
     /// waits for it, then is read afresh.
     #[tokio::test(flavor = "multi_thread")]
     async fn raw_config_reads_against_a_disk_that_does_not_answer_wait_on_one_read() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let dir = dux_core::test_scratch::ScratchDir::new();
         write_start_dir_config(&paths, dir.path());
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // A pipe in the config file's place: each open for reading waits for
         // a writer's open.
@@ -12683,10 +12683,10 @@ mod tests {
     /// terminal goes through that loop.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_raw_save_waiting_for_the_lock_does_not_stop_the_engine_loop() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let opened = handle.read_raw_config().await.expect("read");
 
         // Another writer holds the lock the save then waits for.
@@ -12718,14 +12718,14 @@ mod tests {
     /// into `host = "0.0.0.0"` is the host changing, and is refused.
     #[tokio::test]
     async fn a_raw_save_cannot_change_the_host_through_a_deprecated_bind() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(
             &paths.config_path,
             "[server]\nhost = \"127.0.0.1\"\nport = 3890\n",
         )
         .unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let before = std::fs::read_to_string(&paths.config_path).unwrap();
         let saved = save_raw(&handle, "[server]\nbind = \"0.0.0.0:3890\"\n").await;
         match saved {
@@ -12763,10 +12763,10 @@ mod tests {
     /// is its only client, and it always has one.
     #[tokio::test]
     async fn a_raw_save_with_no_token_is_refused() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let saved = handle
             .write_raw_config("[ui]\nleft_width_pct = 25\n".to_string(), None)
             .await;
@@ -12782,9 +12782,9 @@ mod tests {
     /// written meanwhile is a conflict too.
     #[tokio::test]
     async fn a_raw_save_over_a_file_that_appeared_meanwhile_is_a_conflict() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let _ = std::fs::remove_file(&paths.config_path);
         let opened = handle.read_raw_config().await.expect("read");
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 31\n").unwrap();
@@ -12801,9 +12801,10 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_engine_thread_with_tick_shortens_request_round_trips() {
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread_with_tick(engine, Duration::from_millis(2));
+        let (handle, join) = spawn_engine_thread_with_tick(engine, Duration::from_millis(2));
+        crate::test_support::tie_engine_to(&tmp, &handle, join);
         // Warm up the thread so thread-start latency is excluded from the loop check.
         let _ = handle.session_worktree("s1".to_string()).await;
 

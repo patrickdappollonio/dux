@@ -2493,7 +2493,7 @@ mod tests {
     #[tokio::test]
     async fn the_look_answers_engine_unavailable_when_the_engine_is_gone() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let handle = crate::test_support::test_engine_handle(&tmp);
         let router = crate::server::router(handle.clone());
         handle.shutdown().await;
         let resp = router
@@ -2547,7 +2547,7 @@ mod tests {
             engine.folder_repo_status("s1"),
             dux_core::git::FolderRepoStatus::Missing
         );
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         // The engine looked at a missing folder at boot, so a folder it now finds
         // is a verdict it has not recorded yet.
         std::fs::create_dir_all(root.join("s1-worktree")).unwrap();
@@ -2666,6 +2666,9 @@ mod tests {
             engine
                 .providers
                 .insert(dux_core::ids::TabId::new("s1-slot"), running);
+            // The tab ignores the stop signal; the test's own shutdown must not
+            // wait out the default grace for it.
+            engine.config.server.shutdown_timeout_seconds = 1;
             engine.projects.push(dux_core::model::Project {
                 id: "p1".to_string(),
                 name: "p1".to_string(),
@@ -2674,7 +2677,10 @@ mod tests {
                 default_provider: dux_core::model::ProviderKind::new("claude"),
                 leading_branch: Some("main".to_string()),
                 auto_reopen_agents: None,
-                startup_command: Some("sleep 30".to_string()),
+                startup_command: Some(format!(
+                    "until [ -e '{}' ]; do sleep 0.05; done",
+                    dir.join("startup-gate").display()
+                )),
                 env: std::collections::BTreeMap::default(),
                 current_branch: "main".to_string(),
                 branch_status: dux_core::model::ProjectBranchStatus::Leading,
@@ -2699,6 +2705,21 @@ mod tests {
             assert_eq!(record["kind"], kind, "{uri}: {record}");
             assert_eq!(record["state"], "running", "{uri}: {record}");
             assert_eq!(operation.as_deref(), record["id"].as_str(), "{uri}");
+            if kind == "agent.startup_rerun" {
+                // Let the startup command end and wait for the log it writes in
+                // a folder of its own, so no worker is left to create that
+                // folder after the scratch directory is gone.
+                std::fs::write(tmp.path().join("startup-gate"), "").unwrap();
+                let logs = tmp.path().join("startup-command-logs/p1/s1");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !std::fs::read_dir(&logs).is_ok_and(|mut entries| entries.next().is_some()) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the startup command never wrote its log"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            }
             drop(tmp);
         }
     }
@@ -2956,12 +2977,12 @@ mod tests {
     /// The router over an engine where a followed stop holds `s1`, a followed
     /// delete holds `ghost` (already off the list), and a phone that drove
     /// `s2` lost its connection while looking at its tab.
-    fn held_and_attached_agents_app(tmp: &std::path::Path) -> axum::Router {
+    fn held_and_attached_agents_app(tmp: &dux_core::test_scratch::ScratchDir) -> axum::Router {
         use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
         use dux_core::engine::InFlightKey;
         use dux_core::operations::{Hold, OperationKind};
 
-        let mut engine = crate::test_support::unstarted_test_engine(tmp);
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine
             .sessions
             .push(crate::test_support::sample_agent("s1"));
@@ -3004,7 +3025,7 @@ mod tests {
             std::time::Instant::now(),
             std::time::Duration::from_secs(300),
         );
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, tmp);
         crate::server::router(handle)
     }
 
@@ -3026,7 +3047,7 @@ mod tests {
         engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
             dux_core::ids::TabId::new("s2-slot"),
         ));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         assert_each_answers(
             &app,
@@ -3099,7 +3120,7 @@ mod tests {
     #[tokio::test]
     async fn a_change_to_an_agent_another_change_holds_is_a_409_naming_it() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = held_and_attached_agents_app(tmp.path());
+        let app = held_and_attached_agents_app(&tmp);
         assert_each_answers(
             &app,
             &[
@@ -3170,7 +3191,7 @@ mod tests {
     #[tokio::test]
     async fn a_change_that_would_end_an_attached_terminal_is_a_409_listing_who() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = held_and_attached_agents_app(tmp.path());
+        let app = held_and_attached_agents_app(&tmp);
         assert_each_answers(
             &app,
             &[
@@ -3296,7 +3317,7 @@ mod tests {
             std::time::Instant::now(),
             std::time::Duration::from_secs(300),
         );
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         for (body, status, says) in [
@@ -3343,7 +3364,7 @@ mod tests {
         engine
             .sessions
             .push(crate::test_support::sample_agent("s2"));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let operations = handle.operations().clone();
         let app = crate::server::router(handle);
 
@@ -3434,7 +3455,7 @@ mod tests {
         existing_branch: &str,
     ) -> (dux_core::test_scratch::ScratchDir, axum::Router, String) {
         let (tmp, engine) = engine_with_project_and_branch(existing_branch);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (tmp, crate::server::router(handle), "p1".to_string())
     }
 
@@ -3607,7 +3628,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let _removal = engine.worktree_ops().announce_removal(&folder);
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let response = post_create(
@@ -3657,7 +3678,7 @@ mod tests {
                 )],
             )
             .expect("the delete holds the agent");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let response = app
@@ -3699,7 +3720,7 @@ mod tests {
             .worktree_ops()
             .claim_for_destructive(&folder)
             .expect("nothing else holds the folder");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let response = post_create(
@@ -3731,7 +3752,7 @@ mod tests {
     /// way, before any worktree listing, as the engine refuses it.
     #[tokio::test]
     async fn an_adopt_into_a_project_being_removed_is_in_the_way_first() {
-        let (_tmp, engine) = engine_with_project_and_branch("other");
+        let (tmp, engine) = engine_with_project_and_branch("other");
         engine.open_operation("op-rm", dux_core::operations::OperationKind::ProjectRemove);
         engine
             .operations
@@ -3743,7 +3764,7 @@ mod tests {
                 )],
             )
             .expect("the removal holds the project");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let response = post_create(
@@ -3966,13 +3987,13 @@ mod tests {
     /// reads the operation in the body.
     #[tokio::test]
     async fn a_create_refused_for_another_create_names_its_operation() {
-        let (_tmp, mut engine) = engine_with_project_and_branch("feature-x");
+        let (tmp, mut engine) = engine_with_project_and_branch("feature-x");
         engine.mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
         // An older create-kind record (a pull-request lookup, say) does not own the guard.
         engine.open_operation("op-older", dux_core::operations::OperationKind::AgentCreate);
         engine.open_operation("op-first", dux_core::operations::OperationKind::AgentCreate);
         engine.operations.set_create_guard("op-first");
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let body = serde_json::json!({ "kind": "new", "project_id": "p1", "name": "fresh" });
         let sentence = "An agent is already being created or forked.";
@@ -4010,14 +4031,14 @@ mod tests {
     /// refusal is the bare sentence, naming no operation.
     #[tokio::test]
     async fn a_followed_create_refused_with_no_create_record_names_no_operation() {
-        let (_tmp, mut engine) = engine_with_project_and_branch("feature-x");
+        let (tmp, mut engine) = engine_with_project_and_branch("feature-x");
         engine.mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
         // An open create-kind record that does not own the guard is not named.
         engine.open_operation(
             "op-lookup",
             dux_core::operations::OperationKind::AgentCreate,
         );
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let body = serde_json::json!({ "kind": "new", "project_id": "p1", "name": "fresh" });
 
@@ -4118,7 +4139,7 @@ mod tests {
         drop(store);
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         prepare(&mut engine, tmp.path());
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (tmp, handle)
     }
 
@@ -4381,7 +4402,7 @@ mod tests {
         engine.gh_probe.program =
             dux_core::gh::probe_test_support::stand_in_gh_serving(tmp.path(), &["github.com"])
                 .into();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (tmp, crate::server::router(handle))
     }
 
@@ -4547,7 +4568,7 @@ mod tests {
         engine.set_github_host_policy(dux_core::gh::GithubHostPolicy::Hosts(
             ["github.com".to_string()].into(),
         ));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         (tmp, crate::server::router(handle))
     }
 
@@ -5259,7 +5280,7 @@ mod tests {
         engine
             .sessions
             .push(crate::test_support::sample_agent("s1"));
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let (status, headers, body) =
@@ -5302,23 +5323,23 @@ mod tests {
     }
 
     fn gh_app(
-        tmp: &std::path::Path,
+        tmp: &dux_core::test_scratch::ScratchDir,
         integration: dux_core::engine::GithubIntegration,
         status: dux_core::model::GhStatus,
         script: Option<&str>,
     ) -> axum::Router {
-        let mut engine = crate::test_support::unstarted_test_engine(tmp);
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine.github_integration_enabled =
             integration == dux_core::engine::GithubIntegration::Enabled;
         engine.gh_status = status;
         if let Some(body) = script {
             use std::os::unix::fs::PermissionsExt;
-            let bin = tmp.join("fake-gh");
+            let bin = tmp.path().join("fake-gh");
             std::fs::write(&bin, body).unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
             engine.gh_probe.program = bin.into_os_string();
         }
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, tmp);
         crate::server::router(handle)
     }
 
@@ -5368,7 +5389,7 @@ mod tests {
 
         let tmp_off = dux_core::test_scratch::ScratchDir::new();
         assert_pr_lookup_gate(
-            gh_app(tmp_off.path(), Disabled, GhStatus::NotInstalled, None),
+            gh_app(&tmp_off, Disabled, GhStatus::NotInstalled, None),
             StatusCode::UNPROCESSABLE_ENTITY,
             "refused",
             "GitHub integration",
@@ -5378,7 +5399,7 @@ mod tests {
 
         let tmp_missing = dux_core::test_scratch::ScratchDir::new();
         assert_pr_lookup_gate(
-            gh_app(tmp_missing.path(), Enabled, GhStatus::NotInstalled, None),
+            gh_app(&tmp_missing, Enabled, GhStatus::NotInstalled, None),
             StatusCode::UNPROCESSABLE_ENTITY,
             "refused",
             "Install",
@@ -5389,7 +5410,7 @@ mod tests {
         let tmp_unauth = dux_core::test_scratch::ScratchDir::new();
         assert_pr_lookup_gate(
             gh_app(
-                tmp_unauth.path(),
+                &tmp_unauth,
                 Enabled,
                 GhStatus::NotAuthenticated,
                 Some("#!/bin/sh\necho 'You are not logged into any GitHub hosts.' >&2\nexit 1\n"),
@@ -5404,7 +5425,7 @@ mod tests {
         let tmp_unreach = dux_core::test_scratch::ScratchDir::new();
         assert_pr_lookup_gate(
             gh_app(
-                tmp_unreach.path(),
+                &tmp_unreach,
                 Enabled,
                 GhStatus::Unreachable,
                 Some("#!/bin/sh\necho 'HTTP 503 Service Unavailable' >&2\nexit 1\n"),

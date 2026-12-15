@@ -44,7 +44,8 @@ fn agent(
 /// and `a1`'s tabs stored out of id order, serving on its control socket.
 /// Its `[ui] agent_sort` is a word the engine does not know, which both the
 /// listing and the engine read as `active`.
-fn serve(tmp: &Path) -> (axum::Router, PathBuf) {
+fn serve(scratch: &dux_core::test_scratch::ScratchDir) -> (axum::Router, PathBuf) {
+    let tmp = scratch.path();
     let now = chrono::Utc::now();
     for dir in ["p1", "p2", "a1", "a2"] {
         std::fs::create_dir_all(tmp.join(dir)).unwrap();
@@ -88,7 +89,7 @@ fn serve(tmp: &Path) -> (axum::Router, PathBuf) {
         dux_core::control_socket::open(&mut engine.single_instance_lock, &tmp.join("ctl.sock"));
     assert_eq!(warning, None);
     let listener = crate::control_socket::listener_of(&engine).expect("a control socket");
-    let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+    let handle = crate::test_support::spawn_test_engine(engine, scratch);
     let app = crate::server::router(handle);
     crate::control_socket::spawn_control_leg(app.clone(), listener, std::future::pending())
         .unwrap();
@@ -151,7 +152,7 @@ async fn command_line<T: Send + 'static>(
 #[tokio::test(flavor = "multi_thread")]
 async fn each_ordering_command_moves_its_row_through_the_real_routes() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
-    let (app, lock) = serve(tmp.path());
+    let (app, lock) = serve(&tmp);
 
     let (moved, again) = command_line(&lock, |client| {
         let planned =

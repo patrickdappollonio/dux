@@ -282,7 +282,7 @@ mod tests {
     #[tokio::test]
     async fn the_connections_route_lists_what_the_registry_holds() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let handle = crate::test_support::test_engine_handle(&tmp);
         let attachments = handle.attachments().clone();
         attachments.register(
             "e1",
@@ -325,7 +325,7 @@ mod tests {
 
     /// A router whose console writes the server log under `tmp`, as every way
     /// of serving does, and the engine behind it.
-    fn app_logging(tmp: &std::path::Path) -> axum::Router {
+    fn app_logging(tmp: &dux_core::test_scratch::ScratchDir) -> axum::Router {
         let handle = crate::test_support::test_engine_handle(tmp);
         let log = dux_core::logger::open_server_log(
             &dux_core::config::ServerConfig::default(),
@@ -371,7 +371,7 @@ mod tests {
     #[tokio::test]
     async fn the_log_route_answers_the_last_lines_or_those_after_a_cursor() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = app_logging(tmp.path());
+        let app = app_logging(&tmp);
 
         let (status, body) = get_json(app.clone(), "/api/v1/server/log").await;
         assert_eq!(status, StatusCode::OK);
@@ -431,7 +431,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         // A dux with no server log of its own says so.
         let quiet = dux_core::test_scratch::ScratchDir::new();
-        let silent = crate::server::router(crate::test_support::test_engine_handle(quiet.path()));
+        let silent = crate::server::router(crate::test_support::test_engine_handle(&quiet));
         let (status, headers, body) = get_answer(silent, "/api/v1/server/log").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(
@@ -453,7 +453,7 @@ mod tests {
             "{body}"
         );
 
-        let app = app_logging(tmp.path());
+        let app = app_logging(&tmp);
         let log = tmp.path().join("server.log");
         let secret = tmp.path().join("secret.txt");
         std::fs::write(&secret, "secret line\n").unwrap();
@@ -491,7 +491,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_log_query_and_unreadable_log_answer_by_scheme() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = app_logging(tmp.path());
+        let app = app_logging(&tmp);
 
         let (status, headers, body) =
             get_answer(app.clone(), "/api/v1/server/log?lines=nope").await;
@@ -530,7 +530,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let log = tmp.path().join("server.log");
         std::fs::write(&log, "one\ntwo\nthree\n").unwrap();
-        let app = app_logging(tmp.path());
+        let app = app_logging(&tmp);
 
         let resp = app
             .clone()
@@ -591,7 +591,7 @@ mod tests {
         let _turn = TURNS.lock().await;
         let before = open_follows();
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let app = app_logging(tmp.path());
+        let app = app_logging(&tmp);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {

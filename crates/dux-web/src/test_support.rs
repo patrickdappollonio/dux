@@ -39,27 +39,60 @@ pub(crate) fn test_paths(root: &Path) -> dux_core::config::DuxPaths {
 /// 50 ms production tick.
 pub(crate) const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
 
+/// Start `engine` on its own thread and tie that thread to `scratch`: when the
+/// directory drops, whether the test passed or panicked, the engine is shut down
+/// and its thread joined before the directory's removal starts, so nothing the
+/// engine does can write into a directory that is being removed.
 pub(crate) fn spawn_test_engine(
     engine: dux_core::engine::Engine,
-) -> (EngineHandle, std::thread::JoinHandle<()>) {
-    crate::engine_actor::spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK)
+    scratch: &ScratchDir,
+) -> EngineHandle {
+    let (handle, join) =
+        crate::engine_actor::spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    tie_engine_to(scratch, &handle, join);
+    handle
+}
+
+/// Tie an engine thread a test started itself to `scratch`, as
+/// [`spawn_test_engine`] does for the one it starts.
+pub(crate) fn tie_engine_to(
+    scratch: &ScratchDir,
+    handle: &EngineHandle,
+    join: std::thread::JoinHandle<()>,
+) {
+    let to_stop = handle.clone();
+    scratch.stop_before_removal(move || stop_engine(&to_stop, join));
+}
+
+/// Shut the engine down and wait for its thread to end.
+fn stop_engine(handle: &EngineHandle, join: std::thread::JoinHandle<()>) {
+    // The drop that calls this may run on a thread inside the test's runtime,
+    // which refuses to block on a future; a thread of its own is outside it.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build() {
+                runtime.block_on(handle.shutdown());
+            }
+        });
+    });
+    // A thread that panicked has ended all the same.
+    let _ = join.join();
 }
 
 /// A minimal headless engine handle rooted at `tmp`; routing-only tests never
 /// drive a real agent through it.
-pub(crate) fn test_engine_handle(tmp: &Path) -> EngineHandle {
-    let paths = test_paths(tmp);
+pub(crate) fn test_engine_handle(tmp: &ScratchDir) -> EngineHandle {
+    let paths = test_paths(tmp.path());
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-    let (handle, _join) = spawn_test_engine(engine);
-    handle
+    spawn_test_engine(engine, tmp)
 }
 
 /// An engine-backed router over a fresh scratch dir; keep the returned
 /// `ScratchDir` alive for the test's duration.
 pub(crate) fn router_no_auth() -> (ScratchDir, Router) {
     let tmp = ScratchDir::new();
-    let router = server::router(test_engine_handle(tmp.path()));
+    let router = server::router(test_engine_handle(&tmp));
     (tmp, router)
 }
 
@@ -67,7 +100,7 @@ pub(crate) fn router_no_auth() -> (ScratchDir, Router) {
 /// HTTP and WebSocket requests; keep the returned `ScratchDir` alive.
 pub(crate) async fn boot_plain_test_server() -> (ScratchDir, SocketAddr) {
     let tmp = ScratchDir::new();
-    let app = server::router(test_engine_handle(tmp.path()));
+    let app = server::router(test_engine_handle(&tmp));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

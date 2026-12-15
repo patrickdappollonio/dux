@@ -351,7 +351,7 @@ mod tests {
     async fn a_transient_release_notes_failure_answers_unavailable_without_raw_error() {
         use tower::ServiceExt as _;
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let engine = crate::test_support::test_engine_handle(tmp.path());
+        let engine = crate::test_support::test_engine_handle(&tmp);
         let app = crate::server::build_app(
             engine,
             axum::Router::new(),

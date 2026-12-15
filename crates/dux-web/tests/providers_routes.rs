@@ -14,12 +14,11 @@ use dux_core::model::{
 };
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::router;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -144,7 +143,7 @@ fn harness_with(
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap engine");
     tweak_engine(&mut engine);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     TestHarness {
         app,

@@ -9,12 +9,17 @@
 //! guarantee: a worker still writing after it closes wins, and the guard then
 //! names the leftover path on stderr, so a leak is visible rather than silent.
 //!
+//! A test that starts a worker it can stop registers the stop with
+//! [`ScratchDir::stop_before_removal`], so the worker has ended before the
+//! first removal attempt, whether the test passes or panics part-way.
+//!
 //! Use it for the shared fixtures that boot an engine or spawn workers against a
 //! directory; a plain `tempfile::tempdir()` is fine where nothing outlives the
 //! test's own statements.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How long a drop keeps trying before it gives up and reports the leak.
@@ -22,9 +27,22 @@ pub(crate) const REMOVAL_WINDOW: Duration = Duration::from_secs(2);
 /// The pause between attempts, long enough for a writer to finish a file.
 const RETRY_PAUSE: Duration = Duration::from_millis(25);
 
+/// What stops a worker that writes into a scratch directory.
+type Stop = Box<dyn FnOnce() + Send>;
+
 /// One scratch directory, removed with retries when it drops.
-#[derive(Debug)]
-pub struct ScratchDir(Option<tempfile::TempDir>);
+pub struct ScratchDir {
+    dir: Option<tempfile::TempDir>,
+    stops: Mutex<Vec<Stop>>,
+}
+
+impl std::fmt::Debug for ScratchDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScratchDir")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
 
 impl ScratchDir {
     /// A fresh directory in the system temp directory.
@@ -42,16 +60,39 @@ impl ScratchDir {
     ///
     /// Never: a live scratch directory always holds its directory.
     pub fn path(&self) -> &Path {
-        self.0
+        self.dir
             .as_ref()
             .expect("a live scratch dir always holds its directory")
             .path()
     }
 
-    /// Hand the directory over to the caller's removal: `TempDir`'s own single,
-    /// silent attempt must not run.
-    fn take_path(&mut self) -> Option<PathBuf> {
-        self.0.take().map(tempfile::TempDir::keep)
+    /// Run `stop` when this directory drops, before its first removal attempt,
+    /// so a worker writing into the directory has ended by then. Stops run last
+    /// registered first, also while the test unwinds from a panic, so one must
+    /// not panic.
+    ///
+    /// # Panics
+    ///
+    /// Never: the list of stops is only locked here and in the drop.
+    pub fn stop_before_removal(&self, stop: impl FnOnce() + Send + 'static) {
+        self.stops
+            .lock()
+            .expect("the stops are never held across a panic")
+            .push(Box::new(stop));
+    }
+
+    /// Run the registered stops, then hand the directory over to the caller's
+    /// removal: `TempDir`'s own single, silent attempt must not run.
+    fn finish(&mut self) -> Option<PathBuf> {
+        let stops = std::mem::take(
+            self.stops
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for stop in stops.into_iter().rev() {
+            stop();
+        }
+        self.dir.take().map(tempfile::TempDir::keep)
     }
 }
 
@@ -63,13 +104,16 @@ impl Default for ScratchDir {
 
 impl From<tempfile::TempDir> for ScratchDir {
     fn from(dir: tempfile::TempDir) -> Self {
-        Self(Some(dir))
+        Self {
+            dir: Some(dir),
+            stops: Mutex::new(Vec::new()),
+        }
     }
 }
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        if let Some(path) = self.take_path() {
+        if let Some(path) = self.finish() {
             remove_all_by(vec![path], Instant::now() + REMOVAL_WINDOW);
         }
     }
@@ -103,11 +147,7 @@ impl<D: Into<ScratchDir>> From<D> for ScratchDirs {
 
 impl Drop for ScratchDirs {
     fn drop(&mut self) {
-        let paths = self
-            .0
-            .iter_mut()
-            .filter_map(ScratchDir::take_path)
-            .collect();
+        let paths = self.0.iter_mut().filter_map(ScratchDir::finish).collect();
         remove_all_by(paths, Instant::now() + REMOVAL_WINDOW);
     }
 }
@@ -177,6 +217,30 @@ mod tests {
             "the scratch directory {} outlived its guard",
             path.display()
         );
+    }
+
+    /// A stop registered for a directory has finished before the first removal
+    /// attempt, and still runs when the test unwinds from a panic.
+    #[test]
+    fn a_stop_runs_before_the_directory_is_removed_even_when_the_test_panics() {
+        let guard = ScratchDir::new();
+        let path = guard.path().to_path_buf();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let stop_path = path.clone();
+        guard.stop_before_removal(move || {
+            let _ = seen_tx.send(stop_path.exists());
+        });
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("the test fails part-way");
+        }));
+        assert!(unwound.is_err(), "the closure must panic");
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(true),
+            "the stop must run while the directory still exists"
+        );
+        assert!(!path.exists(), "the directory is removed after the stop");
     }
 
     /// A directory nothing can remove (a read-only subdirectory holding a file)

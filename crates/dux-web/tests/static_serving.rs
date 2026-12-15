@@ -59,13 +59,12 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_core::config::DuxPaths;
 use dux_web::server::router;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 use tower::ServiceExt;
 #[path = "support/paths.rs"]
 mod paths;
@@ -168,10 +167,10 @@ fn assert_is_spa_shell(html: &str, what: &str) {
 
 #[tokio::test]
 async fn serves_embedded_index_at_root() {
-    let (_tmp, paths) = temp_paths();
+    let (tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let resp = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -189,7 +188,7 @@ fn test_router() -> (dux_core::test_scratch::ScratchDir, axum::Router) {
     let (tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     (tmp, router(handle))
 }
 
@@ -933,10 +932,10 @@ async fn live_server_serves_the_built_page_and_accepts_a_websocket() {
 
     require_real_ui_build!("live_server_serves_the_built_page_and_accepts_a_websocket");
 
-    let (_tmp, paths) = temp_paths();
+    let (tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1032,8 +1031,7 @@ async fn integration_suite_router_checks_answer_contract() {
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     let mut engine = dux_web::bootstrap::bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) =
-        dux_web::engine_actor::spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let probe = axum::Router::<dux_web::server::AppState>::new().route(
         "/api/v1/probe-unreasoned",
         axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "no reason").into_response() }),

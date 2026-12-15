@@ -239,7 +239,7 @@ mod tests {
     #[tokio::test]
     async fn get_resources_returns_dux_and_total_rows() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let router = crate::server::router(test_engine_handle(tmp.path()));
+        let router = crate::server::router(test_engine_handle(&tmp));
 
         let resp = router
             .oneshot(
@@ -272,7 +272,7 @@ mod tests {
     #[tokio::test]
     async fn get_resources_503_when_engine_gone() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let router = crate::server::router(handle.clone());
         // Stop the actor loop: the handle's round-trip now fails, which must read
         // as "engine unavailable" rather than an empty resource list.
@@ -297,7 +297,7 @@ mod tests {
     #[tokio::test]
     async fn get_resources_answers_503_when_engine_stops_even_with_cached_sample() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = test_engine_handle(tmp.path());
+        let handle = test_engine_handle(&tmp);
         let router = crate::server::router(handle.clone());
 
         let warm = router
@@ -360,14 +360,13 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let drop_next = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&drop_next);
-        let handle =
-            crate::engine_actor::passing_through(test_engine_handle(tmp.path()), move |_| {
-                if flag.load(Ordering::SeqCst) {
-                    crate::engine_actor::Pass::Drop
-                } else {
-                    crate::engine_actor::Pass::Forward
-                }
-            });
+        let handle = crate::engine_actor::passing_through(test_engine_handle(&tmp), move |_| {
+            if flag.load(Ordering::SeqCst) {
+                crate::engine_actor::Pass::Drop
+            } else {
+                crate::engine_actor::Pass::Forward
+            }
+        });
         let router = crate::server::router(handle);
 
         let warm = router
@@ -403,7 +402,7 @@ mod tests {
     #[tokio::test]
     async fn a_sample_that_failed_with_the_engine_answering_is_a_failure_not_an_unsent_request() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let svc = ResourceService::new(test_engine_handle(tmp.path()));
+        let svc = ResourceService::new(test_engine_handle(&tmp));
         svc.walk_panics.store(true, Ordering::SeqCst);
 
         let resp = resources_response(&svc).await;
@@ -425,7 +424,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_resource_requests_collapse_to_one_collection() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let svc = ResourceService::new(test_engine_handle(tmp.path()));
+        let svc = ResourceService::new(test_engine_handle(&tmp));
 
         // Many browsers hitting a cold cache at once must not each walk the
         // process table.
@@ -447,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn resource_cache_serves_within_ttl() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let svc = ResourceService::new(test_engine_handle(tmp.path()));
+        let svc = ResourceService::new(test_engine_handle(&tmp));
 
         assert!(svc.get().await.is_ok());
         let after_first = svc.collect_count();
@@ -466,7 +465,7 @@ mod tests {
     #[tokio::test]
     async fn resource_sample_walks_again_once_the_ttl_expires() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let svc = ResourceService::new(test_engine_handle(tmp.path()));
+        let svc = ResourceService::new(test_engine_handle(&tmp));
 
         assert!(svc.get().await.is_ok());
         assert_eq!(svc.collect_count(), 1);

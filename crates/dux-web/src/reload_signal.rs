@@ -74,9 +74,9 @@ mod tests {
     #[tokio::test]
     async fn a_sigusr1_reloads_the_engine_and_the_task_ends_with_the_serve() {
         dux_core::reload_signal::install().expect("install the flag handler");
-        let (_tmp, paths) = temp_paths();
+        let (tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_test_engine(engine);
+        let handle = spawn_test_engine(engine, &tmp);
         let guard_set = handle.live_limits().allowed_hosts();
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(reload_on_signal(handle.clone(), stop_rx));

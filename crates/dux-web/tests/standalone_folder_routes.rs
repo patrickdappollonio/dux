@@ -15,12 +15,11 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
@@ -94,7 +93,7 @@ async fn boot() -> Fixture {
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -247,6 +246,14 @@ async fn keeping_the_folder_dux_created_keeps_it() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(gone, "the agent is deleted");
+    // The worker that lets go of the folder removes its marker file after the
+    // agent is gone; the test ends only once that has happened, so the worker
+    // is not still at the folder when the fixture's directory is removed.
+    let marker = fx.made.join(dux_core::agent_folders::MARKER_FILE_NAME);
+    eventually("the folder's marker file being removed", || {
+        !marker.exists()
+    })
+    .await;
     assert!(fx.made.join("b.md").exists());
 }
 

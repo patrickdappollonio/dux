@@ -13,14 +13,13 @@ use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::changes::{PollTimings, with_poll_timings};
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 use dux_web::server::{RouterParams, build_app};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 const TEST_POLL_TIMINGS: PollTimings = PollTimings {
     active: Duration::from_millis(40),
     idle: Duration::from_millis(200),
@@ -146,7 +145,7 @@ async fn boot_with_timings(
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = with_poll_timings(timings, || {
         build_app(handle, axum::Router::new(), RouterParams::plain_http())
     });

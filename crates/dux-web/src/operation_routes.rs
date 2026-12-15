@@ -151,7 +151,7 @@ mod tests {
     #[tokio::test]
     async fn a_found_operation_answers_200_in_every_state() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let handle = crate::test_support::test_engine_handle(&tmp);
         let app = crate::server::router(handle.clone());
         let operations = handle.operations().clone();
         let now = Instant::now();
@@ -196,7 +196,7 @@ mod tests {
     #[tokio::test]
     async fn a_wait_answers_when_the_record_ends_and_a_short_wait_answers_it_running() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let handle = crate::test_support::test_engine_handle(&tmp);
         let app = crate::server::router(handle.clone());
         let operations = handle.operations().clone();
         operations.open("op-w", OperationKind::TabClose, POLICY, Instant::now());

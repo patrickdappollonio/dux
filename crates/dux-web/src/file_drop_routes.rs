@@ -792,7 +792,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::build_app(
             handle,
             Router::<AppState>::new(),
@@ -837,7 +837,6 @@ mod tests {
     /// invalidation generation and the engine handle's refresh tally).
     struct DropWorld {
         _tmp: dux_core::test_scratch::ScratchDir,
-        _join: std::thread::JoinHandle<()>,
         root: std::path::PathBuf,
         wt: std::path::PathBuf,
         handle: crate::engine_actor::EngineHandle,
@@ -941,7 +940,7 @@ mod tests {
         // the machine's own terminal setting happens to be.
         engine.config.terminal.command = "/bin/sh".to_string();
         engine.config.terminal.args = vec![];
-        let (handle, join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
 
         // The router owns its state, so a probe route hands a clone back out.
         let slot: std::sync::Arc<std::sync::Mutex<Option<AppState>>> = std::sync::Arc::default();
@@ -977,7 +976,6 @@ mod tests {
 
         DropWorld {
             _tmp: tmp,
-            _join: join,
             root,
             wt,
             handle,
@@ -1765,7 +1763,7 @@ mod tests {
         // the machine's own terminal setting happens to be.
         engine.config.terminal.command = "/bin/sh".to_string();
         engine.config.terminal.args = vec![];
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::build_app(
             handle.clone(),
             Router::<AppState>::new(),

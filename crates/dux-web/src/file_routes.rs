@@ -2479,7 +2479,7 @@ mod tests {
                     .unwrap();
             }
             let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-            let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+            let handle = crate::test_support::spawn_test_engine(engine, &tmp);
             let app = crate::server::build_app(wrap(handle), axum::Router::new(), params);
             (tmp, wt, app)
         }
@@ -2623,7 +2623,7 @@ mod tests {
             };
             let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
             let ops = engine.worktree_ops().clone();
-            let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+            let handle = crate::test_support::spawn_test_engine(engine, &tmp);
             (tmp, wt, crate::server::router(handle), ops)
         }
 

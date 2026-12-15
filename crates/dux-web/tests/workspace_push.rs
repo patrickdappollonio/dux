@@ -15,12 +15,11 @@ use std::time::Duration;
 use dux_core::config::{ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::router;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 #[path = "support/serve.rs"]
@@ -94,7 +93,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     );
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let addr = serve_on_loopback(app).await;
     (addr, tmp)

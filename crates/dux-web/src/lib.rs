@@ -5086,7 +5086,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "localhost", StatusCode::OK).await;
         tokio::time::sleep(FAST_LOOK * 10).await;
         assert_eq!(
@@ -5100,7 +5100,7 @@ mod live_tailscale_mode_tests {
             "with no password the name stays withdrawn while any Funnel is on"
         );
         let guarded_tmp = dux_core::test_scratch::ScratchDir::new();
-        let guarded = router_with_password(&h, guarded_tmp.path());
+        let guarded = router_with_password(&h, &guarded_tmp);
         assert_eq!(
             status_for(&guarded, "box.tail.ts.net").await,
             StatusCode::OK,
@@ -5126,8 +5126,8 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let guarded = router_with_password(&h, tmp.path());
-        let open = router_over(&h, open_tmp.path());
+        let guarded = router_with_password(&h, &tmp);
+        let open = router_over(&h, &open_tmp);
         until_this_machine(&guarded, StatusCode::UNAUTHORIZED).await;
         assert_eq!(
             from_this_machine(&open).await,
@@ -5169,7 +5169,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let guarded = router_with_password(&h, tmp.path());
+        let guarded = router_with_password(&h, &tmp);
         until_this_machine(&guarded, StatusCode::UNAUTHORIZED).await;
         *slot.lock().unwrap() = Ok(named("box.tail.ts.net", &[]));
         until_this_machine(&guarded, StatusCode::OK).await;
@@ -5216,7 +5216,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_with_password(&h, tmp.path());
+        let app = router_with_password(&h, &tmp);
         assert_eq!(from_this_machine(&app).await, StatusCode::UNAUTHORIZED);
         assert_eq!(status_for(&app, "localhost").await, StatusCode::OK);
         answer.send(Ok(named("box.tail.ts.net", &[]))).unwrap();
@@ -5247,7 +5247,7 @@ mod live_tailscale_mode_tests {
                 Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
                 identify,
             );
-            let app = router_with_password(&h, tmp.path());
+            let app = router_with_password(&h, &tmp);
             until_this_machine(&app, StatusCode::OK).await;
             h.finish().await;
         }
@@ -5266,7 +5266,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_with_password(&h, tmp.path());
+        let app = router_with_password(&h, &tmp);
         tokio::time::sleep(FAST_LOOK * 10).await;
         assert_eq!(from_this_machine(&app).await, StatusCode::UNAUTHORIZED);
         *slot.lock().unwrap() = Ok(named("box.tail.ts.net", &[]));
@@ -5290,7 +5290,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_with_password(&h, tmp.path());
+        let app = router_with_password(&h, &tmp);
         // The name is held once the first look lands.
         until_status(&app, "box.tail.ts.net", StatusCode::OK).await;
         assert_eq!(from_this_machine(&app).await, StatusCode::UNAUTHORIZED);
@@ -5311,7 +5311,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_with_password(&h, tmp.path());
+        let app = router_with_password(&h, &tmp);
         // Checking until the first look lands, then known clear.
         until_this_machine(&app, StatusCode::OK).await;
         assert_eq!(
@@ -5334,7 +5334,7 @@ mod live_tailscale_mode_tests {
             identify,
             Console::capture(ring.clone()),
         );
-        let app = router_with_password(&h, tmp.path());
+        let app = router_with_password(&h, &tmp);
         // Wait for the Funnel verdict itself, not just a refusal (a refusal is
         // also what the checking state answers before the first look lands).
         let deadline = tokio::time::Instant::now() + WAIT;
@@ -5381,7 +5381,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_with_password(&h, tmp.path());
+        let app = router_with_password(&h, &tmp);
         let deadline = tokio::time::Instant::now() + WAIT;
         while h.control.exposure().funnel() != crate::exposure::FunnelState::Funnel {
             assert!(
@@ -5416,7 +5416,7 @@ mod live_tailscale_mode_tests {
             identify,
             Duration::from_secs(3600),
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "box.tail.ts.net", StatusCode::OK).await;
         *slot.lock().unwrap() = Err(TailscaleUnavailable::CommandFailed);
         h.control.set_mode(TailscaleMode::Yes).await;
@@ -5485,7 +5485,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "box.tail.ts.net", StatusCode::OK).await;
 
         // `yes` looks for the ADDRESS once, but the name's Funnel state is
@@ -5510,7 +5510,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "box.tail.ts.net", StatusCode::OK).await;
         *slot.lock().unwrap() = Ok(funnelled_elsewhere("box.tail.ts.net"));
         until_status(&app, "box.tail.ts.net", StatusCode::FORBIDDEN).await;
@@ -5529,11 +5529,11 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "box.tail.ts.net", StatusCode::OK).await;
 
         let guarded_tmp = dux_core::test_scratch::ScratchDir::new();
-        let guarded = router_with_password(&h, guarded_tmp.path());
+        let guarded = router_with_password(&h, &guarded_tmp);
         until_this_machine(&guarded, StatusCode::OK).await;
 
         // A look that fails after one succeeded leaves the Funnel state unknown:
@@ -5564,7 +5564,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         // Give the watcher a few looks before asserting the refusal holds.
         tokio::time::sleep(FAST_LOOK * 10).await;
         assert_eq!(
@@ -5590,7 +5590,7 @@ mod live_tailscale_mode_tests {
 
     /// The real router, built the way both serve paths build it, wired to the
     /// harness's live cells.
-    fn router_over(h: &Harness, tmp: &std::path::Path) -> axum::Router {
+    fn router_over(h: &Harness, tmp: &dux_core::test_scratch::ScratchDir) -> axum::Router {
         crate::server::build_app(
             crate::test_support::test_engine_handle(tmp),
             axum::Router::new(),
@@ -5619,7 +5619,7 @@ mod live_tailscale_mode_tests {
     }
 
     /// [`router_over`], with a password set.
-    fn router_with_password(h: &Harness, tmp: &std::path::Path) -> axum::Router {
+    fn router_with_password(h: &Harness, tmp: &dux_core::test_scratch::ScratchDir) -> axum::Router {
         let handle = crate::test_support::test_engine_handle(tmp);
         handle.live_limits().auth().store(
             &dux_core::config::ServerAuthConfig {
@@ -5720,7 +5720,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
 
         // The watcher parks before its first ADDRESS look, but an unknown name
         // is looked up at once, so this needs no five-second wait.
@@ -6077,7 +6077,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "box.tail.ts.net", StatusCode::OK).await;
 
         h.control.set_mode(TailscaleMode::No).await;
@@ -6115,7 +6115,7 @@ mod live_tailscale_mode_tests {
             Arc::new(|| Err(TailscaleUnavailable::NoAddress)),
             identify,
         );
-        let app = router_over(&h, tmp.path());
+        let app = router_over(&h, &tmp);
         until_status(&app, "box.tail.ts.net:443", StatusCode::OK).await;
         let urls = h.control.tailnet_urls(&[primary_addr]);
         assert_eq!(urls.serve, vec!["https://box.tail.ts.net".to_string()]);
@@ -6751,7 +6751,7 @@ mod auth_warning_mode_tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let engine = engine_in(tmp.path());
         let config = engine.config.clone();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let (console, sink) =
             crate::console::Console::test_capture(crate::console::Coloring::Colored);
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -6793,11 +6793,12 @@ mod auth_warning_mode_tests {
         let engine = engine_in(tmp.path());
         let (console, sink) =
             crate::console::Console::test_capture(crate::console::Coloring::Plain);
-        let (handle, _join) = engine_actor::spawn_engine_thread_with_console(
+        let (handle, join) = engine_actor::spawn_engine_thread_with_console(
             engine,
             console,
             Arc::new(QuitForce::default()),
         );
+        crate::test_support::tie_engine_to(&tmp, &handle, join);
         std::fs::write(
             tmp.path().join("config.toml"),
             "[server]\ncontrol_socket = \"/run/user/1000/dux.sock\"\n",

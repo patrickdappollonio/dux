@@ -17,7 +17,6 @@ use dux_core::agent_folders::MARKER_FILE_NAME;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::changes::{PollTimings, with_poll_timings};
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -25,7 +24,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
@@ -96,7 +95,7 @@ async fn boot_with_timings(timings: Option<PollTimings>) -> Fixture {
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = match timings {
         Some(t) => with_poll_timings(t, || {
             build_app(
@@ -833,13 +832,9 @@ async fn take_over_session(
 }
 
 async fn boot_two_live_plain_folders(
-    root: &std::path::Path,
-) -> (
-    SocketAddr,
-    std::path::PathBuf,
-    std::path::PathBuf,
-    std::thread::JoinHandle<()>,
-) {
+    tmp: &dux_core::test_scratch::ScratchDir,
+) -> (SocketAddr, std::path::PathBuf, std::path::PathBuf) {
+    let root = tmp.path();
     let paths = paths_in(root);
     let agents_dir = root.join("agents");
     let made = dux_core::agent_folders::create_agent_folder(&agents_dir, "made").expect("made");
@@ -870,7 +865,7 @@ async fn boot_two_live_plain_folders(
             ..Default::default()
         },
     );
-    let (handle, join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -890,13 +885,13 @@ async fn boot_two_live_plain_folders(
         assert!(Instant::now() < deadline, "probes never settled");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    (addr, made.path, other.path, join)
+    (addr, made.path, other.path)
 }
 
 #[tokio::test]
 async fn discard_validates_path_before_row_driver_check_and_refuses_non_driver() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
-    let (addr, made_path, other_path, _join) = boot_two_live_plain_folders(tmp.path()).await;
+    let (addr, made_path, other_path) = boot_two_live_plain_folders(&tmp).await;
 
     // Drive `other` from a phone page while `made` is undriven.
     let phone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
@@ -1020,7 +1015,7 @@ async fn discard_refuses_symlink_sitting_in_folder_driven_by_another_device() {
             ..Default::default()
         },
     );
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -1118,7 +1113,7 @@ async fn discard_refuses_link_when_another_driven_agent_is_recorded_at_that_link
             ..Default::default()
         },
     );
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -1745,7 +1740,7 @@ async fn configured_line_count_max_bytes_skips_oversized_files_at_root_and_in_su
     let mut engine = bootstrap_engine(&paths).expect("bootstrap");
     dux_core::test_provider::defuse_config(&mut engine.config);
     engine.config.server.plain_folder_line_count_max_bytes = 32;
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),
@@ -2038,7 +2033,7 @@ async fn editor_write_routes_through_other_roots_refuse_touching_dux_mark() {
     dux_core::test_provider::defuse_config(&mut engine.config);
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let app = build_app(
         handle,
         Router::<AppState>::new(),

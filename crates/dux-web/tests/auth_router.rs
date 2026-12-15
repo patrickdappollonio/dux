@@ -21,12 +21,11 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use dux_web::auth::Arrival;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
-use engine_tick::TEST_ENGINE_TICK;
+use engine_tick::spawn_test_engine;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -175,7 +174,7 @@ impl Dux {
         if surface == EngineSurface::TerminalUi {
             engine.surface = Box::new(TerminalUiSurface);
         }
-        let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+        let handle = spawn_test_engine(engine, &tmp);
         let reloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = Arc::clone(&reloads);
         // The server log every way of serving writes, which the log route reads.
@@ -3375,7 +3374,7 @@ async fn a_ban_held_in_memory_survives_a_new_serve_in_the_same_dux() {
     .unwrap();
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let handle = spawn_test_engine(engine, &tmp);
     let serve = |handle: dux_web::engine_actor::EngineHandle| {
         build_app(
             handle,

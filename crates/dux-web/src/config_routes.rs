@@ -1250,7 +1250,7 @@ mod tests {
         std::sync::Arc<std::sync::Mutex<Vec<dux_core::config::TailscaleMode>>>,
     ) {
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let handle = crate::test_support::test_engine_handle(&tmp);
         let (control, mut requests) = crate::serve_legs::TailscaleModeControl::new(
             tokio::runtime::Handle::current(),
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1533,7 +1533,7 @@ mod tests {
                 .env
                 .insert(name.to_string(), value.to_string());
         }
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let (status, body) = answer(
             &app,
@@ -1570,7 +1570,7 @@ mod tests {
             .env
             .insert("1BY_HAND".to_string(), "x".to_string());
         engine.reloading = true;
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let resp = app
             .clone()
@@ -1625,7 +1625,7 @@ mod tests {
                 surface: dux_core::config::MacroSurface::Agent,
             },
         );
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let (status, record) = answer(
             &app,
@@ -1714,7 +1714,7 @@ mod tests {
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
         let config = engine.paths.config_path.clone();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
         let (status, operation, stated, record) = accepted(
@@ -1805,7 +1805,7 @@ mod tests {
     async fn an_accepted_change_answered_without_its_record_is_accepted_followed_or_not() {
         let tmp = ScratchDir::new();
         let engine = crate::test_support::unstarted_test_engine(tmp.path());
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(crate::engine_actor::answering_without_records(handle));
         for (method, uri, body) in [
             (
@@ -1881,7 +1881,7 @@ mod tests {
             },
         );
         engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let before = bootstrap(&app).await;
         for (method, uri, body, said) in [
@@ -2246,7 +2246,7 @@ mod tests {
         let tmp = ScratchDir::new();
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         for uri in ["/api/v1/config/reload", "/api/v1/config/reload?operation=1"] {
             let resp = app
@@ -2270,7 +2270,7 @@ mod tests {
     async fn a_reload_asked_as_an_operation_ends_on_how_it_went() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let engine = crate::test_support::unstarted_test_engine(tmp.path());
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
 
         let (status, record) = answer(
@@ -2475,7 +2475,7 @@ mod tests {
             format!("[server.auth]\npassword_hash = \"{current}\"\n"),
         )
         .unwrap();
-        let app = crate::server::router(crate::test_support::test_engine_handle(tmp.path()));
+        let app = crate::server::router(crate::test_support::test_engine_handle(&tmp));
         let other = hash("harbor cinnamon glacier tundra mosaic");
         for (content, what) in [
             (
@@ -2725,7 +2725,7 @@ mod tests {
         std::fs::write(&path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
         engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let token = raw_token_from(&app, None).await;
         let body = serde_json::json!({ "content": "[ui]\nleft_width_pct = 25\n", "token": token })
@@ -2769,7 +2769,7 @@ mod tests {
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
         let config = engine.paths.config_path.clone();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::router(handle);
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
         let patch = || {

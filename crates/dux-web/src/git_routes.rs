@@ -1313,7 +1313,7 @@ mod tests {
     -> (dux_core::test_scratch::ScratchDir, Router, AppState) {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let (app, state) = router_at(root).await;
+        let (app, state) = router_at(&tmp, root).await;
         (tmp, app, state)
     }
 
@@ -1326,16 +1326,20 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let (app, state) = router_at(link).await;
+        let (app, state) = router_at(&tmp, link).await;
         (tmp, app, state)
     }
 
-    async fn router_at(root: PathBuf) -> (Router, AppState) {
-        router_at_through(root, |handle| handle).await
+    async fn router_at(
+        tmp: &dux_core::test_scratch::ScratchDir,
+        root: PathBuf,
+    ) -> (Router, AppState) {
+        router_at_through(tmp, root, |handle| handle).await
     }
 
     /// [`router_at`] with the engine handle passed through `wrap` first.
     async fn router_at_through(
+        tmp: &dux_core::test_scratch::ScratchDir,
         root: PathBuf,
         wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
     ) -> (Router, AppState) {
@@ -1399,7 +1403,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, tmp);
         let handle = wrap(handle);
 
         let slot: std::sync::Arc<std::sync::Mutex<Option<AppState>>> = std::sync::Arc::default();
@@ -2054,7 +2058,7 @@ mod tests {
     async fn a_discard_the_engine_never_checks_is_no_answer_and_deletes_nothing() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let (app, _state) = router_at_through(tmp.path().to_path_buf(), |handle| {
+        let (app, _state) = router_at_through(&tmp, tmp.path().to_path_buf(), |handle| {
             passing_through(handle, |request| match request {
                 EngineRequest::DestructiveCheck(..) => Pass::Drop,
                 _ => Pass::Forward,
@@ -3456,7 +3460,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
         let app = crate::server::build_app(
             handle,
             Router::new(),
