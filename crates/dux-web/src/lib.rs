@@ -2915,35 +2915,63 @@ fn flip_outcome(exit: ServerExit, serve_error: Option<anyhow::Error>) -> Result<
 /// SIGTERM the children, wait out the grace unless a forced quit cuts it short,
 /// then kill what is left; log through `console` and `status`. `None` when there
 /// was nothing to wind down. Either way the worktree removals a delete started
-/// are finished before it returns.
+/// are finished before it returns, and the wait for them is said on `console`
+/// and `status` as the wait for the children is.
 pub(crate) fn wind_down_children(
     engine: &mut Engine,
     console: &Console,
     grace: Duration,
     quit: &QuitForce,
     mut status: impl FnMut(&str),
-    on_wait: impl FnMut(),
+    mut on_wait: impl FnMut(),
 ) -> Option<dux_core::engine::ShutdownReport> {
     let agents = engine.providers.len();
     let terminals = engine.companion_terminals.len();
-    if agents + terminals == 0 {
+    let abort = Some(&quit.requested);
+    let report = if agents + terminals == 0 {
         // No children to report on, but the removals of deleted agents still run.
-        engine.shutdown_ptys_waiting(grace, Some(&quit.requested), on_wait);
-        return None;
-    }
-    quit.start();
-    let start = dux_core::engine::format_shutdown_start(agents, terminals, grace);
-    console.progress(&start);
-    status(&start);
-    let report = engine.shutdown_ptys_waiting(grace, Some(&quit.requested), on_wait);
-    let result = dux_core::engine::format_shutdown_result(&report);
-    if report.timed_out {
-        console.warn(&result);
+        engine.shutdown_children_waiting(grace, abort, &mut on_wait);
+        None
     } else {
-        console.progress(&result);
+        quit.start();
+        let start = dux_core::engine::format_shutdown_start(agents, terminals, grace);
+        console.progress(&start);
+        status(&start);
+        let report = engine.shutdown_children_waiting(grace, abort, &mut on_wait);
+        let result = dux_core::engine::format_shutdown_result(&report);
+        if report.timed_out {
+            console.warn(&result);
+        } else {
+            console.progress(&result);
+        }
+        status(&result);
+        Some(report)
+    };
+    engine.finish_pending_worktree_removals(
+        abort,
+        on_wait,
+        say_removals(console, quit, &mut status),
+    );
+    report
+}
+
+/// Says each sentence of the wait for worktree removals on `console` and `status`.
+/// The wait is a wind-down under way, which a forced exit waits for the owner of,
+/// so it starts one as the wait for the children does.
+fn say_removals<'a>(
+    console: &'a Console,
+    quit: &'a QuitForce,
+    status: &'a mut impl FnMut(&str),
+) -> impl FnMut(&dux_core::engine::RemovalsNote) + 'a {
+    move |note| {
+        quit.start();
+        if note.is_warning() {
+            console.warn(note.text());
+        } else {
+            console.progress(note.text());
+        }
+        status(note.text());
     }
-    status(&result);
-    Some(report)
 }
 
 /// A quit being forced: asked for by a second Ctrl-c (a signal anywhere, a key
@@ -4226,6 +4254,122 @@ mod tests {
             finished.load(std::sync::atomic::Ordering::SeqCst),
             "the wind-down returned while a worktree removal was still running"
         );
+    }
+
+    /// What a wind-down said and did while a worktree removal was still running.
+    struct RemovalWaitRun {
+        console_lines: Vec<String>,
+        status_lines: Vec<String>,
+        waits: usize,
+        quit_started: bool,
+    }
+
+    /// Winds `engine` down with a removal worker that outlasts the children's stop,
+    /// recording the console, the status and the turns the wait gave its caller.
+    fn wind_down_over_a_slow_removal(engine: &mut dux_core::engine::Engine) -> RemovalWaitRun {
+        engine.removal_workers.push(std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }));
+        let ring = dux_core::activity::ActivityRing::new(100);
+        let console = crate::console::Console::test_ring_capture(ring.clone());
+        let quit = std::sync::Arc::new(super::QuitForce::default());
+        let mut status_lines = Vec::new();
+        let mut waits = 0;
+        super::wind_down_children(
+            engine,
+            &console,
+            std::time::Duration::from_secs(10),
+            &quit,
+            |line| status_lines.push(line.to_string()),
+            || waits += 1,
+        );
+        RemovalWaitRun {
+            console_lines: ring
+                .snapshot()
+                .lines
+                .iter()
+                .map(dux_core::serve_log::LogLine::text)
+                .collect(),
+            status_lines,
+            waits,
+            quit_started: quit.is_started(),
+        }
+    }
+
+    fn says_it_waits_for_removals(lines: &[String]) -> bool {
+        lines
+            .iter()
+            .any(|line| line.contains("worktree removal") && line.contains("before quitting"))
+    }
+
+    /// A quit with nothing running that waits for a worktree removal says so on
+    /// the console and the status, gives the status screen a turn on every pass
+    /// of the wait, and counts as a wind-down under way for a second interrupt.
+    #[test]
+    fn a_wait_for_removals_with_nothing_running_is_announced_and_pumped() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+
+        let run = wind_down_over_a_slow_removal(&mut engine);
+
+        assert!(
+            says_it_waits_for_removals(&run.console_lines),
+            "{:?}",
+            run.console_lines
+        );
+        assert!(
+            says_it_waits_for_removals(&run.status_lines),
+            "{:?}",
+            run.status_lines
+        );
+        assert!(
+            run.waits >= 5,
+            "the wait for the removals gave its caller {} turns in 800 ms",
+            run.waits
+        );
+        assert!(run.quit_started, "a second interrupt would exit at once");
+    }
+
+    /// The same after the children have stopped: the wait for the removals comes
+    /// after the result line of the children, and says what it is waiting for.
+    #[test]
+    fn a_wait_for_removals_after_the_children_stopped_is_announced_and_pumped() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec!["-c".to_string(), "exec sleep 120".to_string()];
+        engine
+            .create_standalone_terminal(24, 80)
+            .expect("a terminal to wind down");
+
+        let run = wind_down_over_a_slow_removal(&mut engine);
+
+        let wait_at = run
+            .console_lines
+            .iter()
+            .position(|line| line.contains("before quitting"))
+            .unwrap_or_else(|| panic!("no wait sentence in {:?}", run.console_lines));
+        let result_at = run
+            .console_lines
+            .iter()
+            .position(|line| line.contains("exited"))
+            .unwrap_or_else(|| panic!("no result line in {:?}", run.console_lines));
+        assert!(result_at < wait_at, "{:?}", run.console_lines);
+        assert!(
+            says_it_waits_for_removals(&run.status_lines),
+            "{:?}",
+            run.status_lines
+        );
+        assert!(
+            run.waits >= 5,
+            "the wait for the removals gave its caller {} turns in 800 ms",
+            run.waits
+        );
+        assert!(run.quit_started);
     }
 
     /// In the flip a forced quit wins over a serve that also failed: the process

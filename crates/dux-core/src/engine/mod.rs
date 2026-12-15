@@ -140,7 +140,7 @@ pub(crate) use pending_removals::{
     OccupancyFacts, Occupant, StoppingProcesses, is_symlink, link_occupant_in, occupant_in,
     stored_occupant,
 };
-pub use pending_removals::{created_folder_occupant, recorded_at_or_through_link};
+pub use pending_removals::{RemovalsNote, created_folder_occupant, recorded_at_or_through_link};
 pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
 pub use provider_commands::{ProviderCommandProbe, ProviderCommandWarning};

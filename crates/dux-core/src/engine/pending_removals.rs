@@ -21,6 +21,59 @@ use crate::worker::WorkerEvent;
 /// processes are gone; a git that hangs on a lock is finished by the next start.
 const QUIT_GIT_WAIT: Duration = Duration::from_secs(30);
 
+/// What a quit says while it finishes the worktree removals of deleted agents.
+/// Each surface prints [`Self::text`] on its own channel and treats
+/// [`Self::is_warning`] as the one that leaves work for the next start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemovalsNote {
+    /// The wait begins: the removals it waits for, and how to cut it short.
+    Waiting(String),
+    /// Every removal finished.
+    Finished(String),
+    /// The wait ended with removals left for the next start.
+    Unfinished(String),
+}
+
+impl RemovalsNote {
+    /// The sentence, the same in the log and on every surface.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Waiting(text) | Self::Finished(text) | Self::Unfinished(text) => text,
+        }
+    }
+
+    /// Whether the quit leaves removals undone.
+    pub fn is_warning(&self) -> bool {
+        match self {
+            Self::Unfinished(_) => true,
+            Self::Waiting(_) | Self::Finished(_) => false,
+        }
+    }
+
+    fn waiting(count: usize) -> Self {
+        Self::Waiting(format!(
+            "Finishing {} of deleted agents before quitting; a second interrupt quits now \
+             and leaves them for the next start.",
+            removals_of(count)
+        ))
+    }
+
+    fn finished() -> Self {
+        Self::Finished("Finished every worktree removal before quitting.".to_string())
+    }
+
+    fn unfinished(count: usize) -> Self {
+        Self::Unfinished(format!(
+            "Quitting with {} unfinished; dux finishes them the next time it starts.",
+            removals_of(count)
+        ))
+    }
+}
+
+fn removals_of(count: usize) -> String {
+    crate::text::count_of_with(count, "worktree removal", "worktree removals")
+}
+
 impl Engine {
     /// The projects as `(name, path)` pairs, the shape the removal and checkout
     /// guards ask their occupancy questions in.
@@ -121,8 +174,15 @@ impl Engine {
     }
 
     /// Finishes every worktree removal a delete has started, bounded: a second
-    /// interrupt stops the wait and leaves the rest for the next start.
-    pub(crate) fn finish_pending_worktree_removals(&mut self, abort: Option<&AtomicBool>) {
+    /// interrupt stops the wait and leaves the rest for the next start. The wait
+    /// is said through `on_note` when it begins and when it ends, and `on_wait`
+    /// gets a turn on every pass of it, on this thread.
+    pub fn finish_pending_worktree_removals(
+        &mut self,
+        abort: Option<&AtomicBool>,
+        mut on_wait: impl FnMut(),
+        mut on_note: impl FnMut(&RemovalsNote),
+    ) {
         let aborted = || abort.is_some_and(|flag| flag.load(Ordering::SeqCst));
         if self.pending_group_removals.is_empty()
             && self.folder_removals_waiting() == 0
@@ -140,10 +200,15 @@ impl Engine {
                 .iter()
                 .filter(|w| !w.is_finished())
                 .count();
-        crate::logger::info(&format!(
-            "Finishing {} of deleted agents before quitting.",
-            crate::text::count_of_with(waiting, "worktree removal", "worktree removals")
-        ));
+        let mut say = |note: RemovalsNote| {
+            if note.is_warning() {
+                crate::logger::warn(note.text());
+            } else {
+                crate::logger::info(note.text());
+            }
+            on_note(&note);
+        };
+        say(RemovalsNote::waiting(waiting));
         let barrier_deadline = self
             .terminating_ptys
             .iter()
@@ -161,6 +226,7 @@ impl Engine {
             {
                 break;
             }
+            on_wait();
             std::thread::sleep(Duration::from_millis(50));
         }
         let worker_deadline = Instant::now()
@@ -171,6 +237,7 @@ impl Engine {
             && !aborted()
             && Instant::now() < worker_deadline
         {
+            on_wait();
             std::thread::sleep(Duration::from_millis(50));
         }
         let unfinished = self.pending_group_removals.len()
@@ -180,14 +247,11 @@ impl Engine {
                 .iter()
                 .filter(|w| !w.is_finished())
                 .count();
-        if unfinished == 0 {
-            crate::logger::info("Finished every worktree removal before quitting.");
+        say(if unfinished == 0 {
+            RemovalsNote::finished()
         } else {
-            crate::logger::warn(&format!(
-                "Quitting with {} unfinished; dux finishes them the next time it starts.",
-                crate::text::count_of_with(unfinished, "worktree removal", "worktree removals")
-            ));
-        }
+            RemovalsNote::unfinished(unfinished)
+        });
     }
 
     /// Finishes the removals an earlier run accepted and never completed: each

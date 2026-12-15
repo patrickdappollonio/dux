@@ -1758,8 +1758,26 @@ impl Engine {
     }
 
     /// [`Self::shutdown_ptys_interruptible`], handing `on_wait` a turn on every pass
-    /// of the grace wait, on the waiting thread where the status screen lives.
+    /// of the grace wait and of the wait for worktree removals, on the waiting
+    /// thread where the status screen lives.
     pub fn shutdown_ptys_waiting(
+        &mut self,
+        grace: std::time::Duration,
+        abort: Option<&AtomicBool>,
+        mut on_wait: impl FnMut(),
+    ) -> ShutdownReport {
+        let report = self.shutdown_children_waiting(grace, abort, &mut on_wait);
+        // A deleted agent's worktree removal waits for its processes, which can still
+        // be in their grace when the quit comes in; finished here for a clean quit.
+        self.finish_pending_worktree_removals(abort, on_wait, |_| {});
+        report
+    }
+
+    /// The children's half of [`Self::shutdown_ptys_waiting`]: stops every agent
+    /// and terminal and answers how it went, leaving the worktree removals a delete
+    /// started to [`Self::finish_pending_worktree_removals`], so a caller can say
+    /// how the children went before it waits for them.
+    pub fn shutdown_children_waiting(
         &mut self,
         grace: std::time::Duration,
         abort: Option<&AtomicBool>,
@@ -1771,7 +1789,6 @@ impl Engine {
             terminals: self.companion_terminals.len(),
         };
         if totals.is_empty() {
-            self.finish_pending_worktree_removals(abort);
             return totals.report(ShutdownTally::default(), Duration::ZERO);
         }
 
@@ -1791,10 +1808,6 @@ impl Engine {
         self.record_shutdown_survivors();
         crate::logger::info(&format_shutdown_result(&report));
         self.detach_shutdown_sessions();
-        // A deleted agent's worktree removal waits for its processes, which can still
-        // be in their grace when the quit comes in; finished here for a clean quit.
-        self.finish_pending_worktree_removals(abort);
-
         report
     }
 
