@@ -500,6 +500,18 @@ pub struct LaunchPlan {
     /// Set while the decision waits for dux to learn which CLI the provider
     /// runs: what was asked for, decided again once it knows.
     pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
+    /// Set when the launch's status sentence is worded from its start, so a
+    /// start decided again is worded again.
+    pub words_start: Option<StartWording>,
+}
+
+/// Whose sentence a launch worded from its start says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartWording {
+    /// The agent's, for its first tab.
+    Agent,
+    /// The tab's, for an extra tab.
+    Tab,
 }
 
 impl LaunchPlan {
@@ -514,6 +526,7 @@ impl LaunchPlan {
             args: Vec::new(),
             env: Vec::new(),
             awaiting_cli: None,
+            words_start: None,
         }
     }
 

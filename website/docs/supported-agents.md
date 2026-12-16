@@ -121,9 +121,9 @@ The default provider.
   nothing by itself: its card shows Codex's words with **Try again** and **Start a new
   conversation**. A conversation you never sent a message in was never saved by Codex, so
   such a tab starts a new one. One Codex saved is kept even when Codex ended before its
-  name showed in the title: dux looks for Codex's file when the run ends and again before
-  the tab's next start, which waits for that look. A conversation Codex saves as it
-  shuts down, after the first look, is found by the second.
+  name showed in the title: dux looks for Codex's file once the run has finished shutting
+  down, and again before the tab's next start, which waits for that look, so a
+  conversation Codex saves as it shuts down is found.
 - **Not followed:** a subcommand, an opening prompt, `-C`/`--cd`, `--worktree`, `--remote`
   or `--cloud` in the provider's `args` runs Codex as configured, and dux says which
   argument it was. Codex takes a subcommand only before a prompt, so a prompt leaves no

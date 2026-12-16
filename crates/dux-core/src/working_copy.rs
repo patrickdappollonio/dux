@@ -441,11 +441,14 @@ pub struct TabRestartReport {
     /// conversation of its own holding a message, for a CLI whose conversations
     /// dux keeps per tab.
     pub started_new: Vec<String>,
-    /// Not started again: closed, already running again, or refused by the
-    /// time its old process had gone.
+    /// Not started again: closed, already running again, or refused when its
+    /// start went.
     pub(crate) not_restarted: Vec<String>,
+    /// Not started again, because its conversation is open in another tab, or
+    /// continuing would pick another tab's; the tab's card says which.
+    pub(crate) blocked: Vec<String>,
     /// Not started again, because somebody stopped or closed the tab, or
-    /// stopped its agent, while the old process shut down.
+    /// stopped its agent, before it was running again.
     pub stopped: Vec<String>,
     /// Started again to pick its conversation back up, which did not take, so
     /// it was started again with a fresh conversation.
@@ -472,7 +475,7 @@ impl TabRestartReport {
     /// Whether a tab dux was asked to restart is not running now for a reason
     /// the user has to act on.
     pub fn needs_attention(&self) -> bool {
-        !self.failed.is_empty() || !self.ended.is_empty()
+        !self.failed.is_empty() || !self.ended.is_empty() || !self.blocked.is_empty()
     }
 }
 
@@ -609,19 +612,28 @@ fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option
 
 /// The sentences about the tabs dux did not restart, and how the restart went, in
 /// the order the final reads them.
-fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 6] {
+fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 7] {
     let one = |tabs: &[String]| tabs.len() == 1;
     let not_restarted = (!report.not_restarted.is_empty()).then(|| {
         the_tabs("dux did not restart the ", &report.not_restarted).text(
-            ", because the tab or its agent changed while the old process shut down; start \
-             it yourself if you still want it running.",
+            ", because the tab or its agent changed before it could start again; start it \
+             yourself if you still want it running.",
         )
+    });
+    let blocked = (!report.blocked.is_empty()).then(|| {
+        the_tabs("dux did not restart the ", &report.blocked).text(if one(&report.blocked) {
+            ", because its conversation is open in another tab, or continuing it would pick \
+             another tab's; its tab says which and how to go on."
+        } else {
+            ", because their conversations are open in other tabs, or continuing them would \
+             pick other tabs'; each tab says which and how to go on."
+        })
     });
     let stopped = (!report.stopped.is_empty()).then(|| {
         the_tabs("dux did not restart the ", &report.stopped).text(if one(&report.stopped) {
-            ", because it was stopped while its old process shut down."
+            ", because it was stopped before it was running again."
         } else {
-            ", because they were stopped while their old processes shut down."
+            ", because they were stopped before they were running again."
         })
     });
     let came_up_later = (!report.came_up_later.is_empty()).then(|| {
@@ -657,6 +669,7 @@ fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Opti
     [
         stopped,
         not_restarted,
+        blocked,
         exited,
         came_up_later,
         forced,
@@ -1364,8 +1377,8 @@ mod tests {
             message.ends_with(
                 "Restarted the Codex and Opencode tabs, which continue their conversations in the \
                  recreated copy. dux did not restart the Opencode tab, because the tab or its \
-                 agent changed while the old process shut down; start it yourself if you still \
-                 want it running. An old process did not exit within 30 seconds and was \
+                 agent changed before it could start again; start it yourself if you still want \
+                 it running. An old process did not exit within 30 seconds and was \
                  force-closed first."
             ),
             "{message}"

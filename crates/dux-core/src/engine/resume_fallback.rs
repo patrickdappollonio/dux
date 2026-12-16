@@ -183,53 +183,27 @@ impl Engine {
             .find(|s| s.id == tab.session_id)?
             .clone();
         let resolved = crate::config::resolve_provider(&self.config, provider);
-        let resume = self.tab_resume_decision(
+        let start = self.tab_resume_decision(
             &session,
             tab_id,
             &resolved.provider,
             crate::model::ConversationStart::Resume,
             crate::engine::ResumeStart::Eligible,
         );
-        let status_message = if resume.is_tracked() && resume.is_resume() {
-            format!(
-                "Reopened this tab's {} conversation.",
-                resolved.provider.as_str()
-            )
-        } else if resume.is_tracked() {
-            format!(
-                "Started a new {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        } else if resume.is_resume() {
-            format!(
-                "Resumed the {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        } else {
-            format!(
-                "Started a fresh {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        };
-        // A resumed tab already paints the prior conversation, so its status stays quiet.
-        Some(
-            self.build_tab_launch_request(
+        let wording = crate::worker::StartWording::Tab;
+        let (kind, quiet) = self.start_words(&session, &resolved.provider, wording, &start);
+        let mut request = self
+            .build_tab_launch_request(
                 tab_id.to_owned(),
                 Some(provider.clone()),
                 session,
                 crate::model::ConversationStart::Resume,
                 pty_size,
-                AgentLaunchKind::Tab {
-                    is_fresh: false,
-                    status_message: status_message.into(),
-                },
+                kind,
             )
-            .quiet_status_on(if resume.is_resume() {
-                crate::statusline::QuietSurfaces::BOTH
-            } else {
-                crate::statusline::QuietSurfaces::LOUD
-            }),
-        )
+            .quiet_status_on(quiet);
+        request.plan.words_start = Some(wording);
+        Some(request)
     }
 
     /// The provider a resume fallback starts fresh in `tab_id`: the agent's own

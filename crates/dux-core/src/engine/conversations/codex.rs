@@ -15,8 +15,8 @@ use crate::model::ConversationStart;
 use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchRequest, WorkerEvent};
 
-use super::super::Engine;
 use super::super::spawn_worker::{BackgroundSpawn, BackgroundWorkerSpec};
+use super::super::{Engine, PrunedPtyKind};
 use super::{ReportRejection, SaidMark};
 
 /// What dux is still learning from Codex's files about tabs whose launch ended.
@@ -38,8 +38,8 @@ pub(super) struct CodexTabs {
 /// When a look at Codex's files runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LookWhen {
-    /// When a launch ended: a cut id it cannot complete is looked for again
-    /// before the tab's next start.
+    /// When a launch ended: a cut id it cannot complete, or a history file it
+    /// does not find, is looked for again before the tab's next start.
     LaunchEnded,
     /// Before a start: what it cannot learn is let go, and the start goes.
     BeforeStart,
@@ -232,7 +232,8 @@ impl Engine {
     /// written its files, for a cut id still pending, for a history file that
     /// shows the recorded conversation holds a message, and for the person's
     /// answer about the hook. The tab's next start waits for the look, and
-    /// looks again for a cut id it could not complete.
+    /// looks again for a cut id it could not complete or a history file it did
+    /// not find.
     pub(super) fn settle_codex_launch(
         &mut self,
         tab_id: &TabIdRef,
@@ -322,8 +323,9 @@ impl Engine {
         true
     }
 
-    /// Read Codex's files for `unsettled` on a worker, holding the tab's next
-    /// start until the answer of this look, the tab's newest, is applied. What
+    /// Read Codex's files for `unsettled` on a worker, once the tab's runs
+    /// still stopping have gone, holding the tab's next start until the answer
+    /// of this look, the tab's newest, is applied. What
     /// the look cannot learn is kept to look for again only when a launch
     /// ended. Answers whether the look runs.
     fn look_at_codex_files(
@@ -336,6 +338,14 @@ impl Engine {
         if unsettled.is_empty() {
             return false;
         }
+        // Codex saves a conversation as it shuts down, so the look waits for the
+        // tab's own runs that are still stopping, each no longer than its reap.
+        let stopping: Vec<_> = self
+            .terminating_ptys
+            .iter()
+            .filter(|entry| entry.kind == PrunedPtyKind::Agent && entry.id == tab_id.as_str())
+            .map(|entry| (entry.gone.signal(), entry.deadline))
+            .collect();
         self.conversations.codex.next_look += 1;
         let look = self.conversations.codex.next_look;
         let panic_tab = tab_id.to_owned();
@@ -354,6 +364,11 @@ impl Engine {
                 })),
             },
             move |tx| {
+                for (gone, deadline) in stopping {
+                    let bound = deadline.saturating_duration_since(std::time::Instant::now())
+                        + crate::process_sessions::KILL_SETTLE;
+                    gone.wait(bound);
+                }
                 let mut settled = codex::settle(&unsettled);
                 if when == LookWhen::BeforeStart {
                     settled.left = codex::Unsettled::default();
@@ -809,9 +824,15 @@ mod tests {
     /// A stand-in for Codex, run by `sh`, which writes the arguments of each
     /// run to `record.args` in `dir` and then waits to be stopped.
     fn stand_in(engine: &mut Engine, dir: &Path) {
+        stand_in_stopping_with(engine, dir, "exit 0");
+    }
+
+    /// [`stand_in`], running `on_stop` when it is asked to stop.
+    fn stand_in_stopping_with(engine: &mut Engine, dir: &Path, on_stop: &str) {
         let record = dir.join("record.args");
         let script = format!(
-            "for word in \"$@\"; do printf '%s\\n' \"$word\"; done > '{}'\nsleep 30\n",
+            "trap '' HUP\ntrap '{on_stop}' TERM\nfor word in \"$@\"; do printf '%s\\n' \"$word\"; done > '{}'\n\
+             sleep 30 &\nwait\n",
             record.display()
         );
         let config = engine
@@ -933,6 +954,112 @@ mod tests {
         assert_eq!(
             args[args.len() - 2..],
             ["resume".to_string(), B.to_string()]
+        );
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+    }
+
+    #[test]
+    fn a_conversation_codex_saved_after_the_look_at_the_end_of_its_launch_is_reopened() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        stand_in(&mut engine, folder.path());
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(A));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        settle(&mut engine, settled);
+        assert_eq!(recorded(&engine), (Some(A.to_string()), false));
+        // Codex writes A's file as it shuts down, after dux looked.
+        write_history(home.path(), A);
+        let args = restart(&mut engine, folder.path(), home.path());
+        assert_eq!(
+            args[args.len() - 2..],
+            ["resume".to_string(), A.to_string()]
+        );
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+    }
+
+    #[test]
+    fn a_conversation_codex_saves_as_it_shuts_down_is_reopened_by_a_start_right_after() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        let home = codex_home(&[]);
+        let saved = home.path().join(format!(
+            "sessions/2026/12/15/rollout-2026-12-15T23-50-00-{A}.jsonl"
+        ));
+        let on_stop = format!(
+            "sleep 0.3; cp \"{}\" \"{}\"; exit 0",
+            Path::new(FIXTURES).join("session-meta-cli.jsonl").display(),
+            saved.display()
+        );
+        stand_in_stopping_with(&mut engine, folder.path(), &on_stop);
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: TAB.into(),
+                provider: "codex".into(),
+                cli: "codex".into(),
+                conversation_id: Some(A.into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("a record Codex has not saved yet");
+        let args = restart(&mut engine, folder.path(), home.path());
+        assert!(!args.contains(&"resume".to_string()), "{args:?}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine.providers.contains_key(TabIdRef::new(TAB)) {
+            assert!(Instant::now() < deadline, "the stand-in never came up");
+            let _ = engine
+                .worker_rx
+                .recv_timeout(Duration::from_millis(20))
+                .map(|event| engine.process_worker_event(event));
+        }
+        std::fs::remove_file(folder.path().join("record.args")).expect("the first run's record");
+
+        // The tab is closed, and started again at once, while Codex still saves.
+        let owner = engine.terminating_owner_for_tab("s1", TabIdRef::new(TAB));
+        engine.begin_close_provider(TabIdRef::new(TAB), "feat".into(), Some(owner));
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.build_tab_launch_request(
+            TabId::new(TAB),
+            Some(ProviderKind::new("codex")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        request.env.push((
+            "CODEX_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        ));
+        let reaction = engine.apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        });
+        assert!(
+            matches!(
+                &reaction,
+                Ok(EventReaction::DispatchAgentLaunchView(view)) if view.launched
+            ),
+            "{reaction:?}"
+        );
+        let record = folder.path().join("record.args");
+        let args: Vec<String> = loop {
+            if let Ok(text) = std::fs::read_to_string(&record)
+                && text.ends_with('\n')
+            {
+                break text.lines().map(str::to_string).collect();
+            }
+            assert!(Instant::now() < deadline, "the second start never ran");
+            engine.reap_terminating_ptys();
+            let _ = engine
+                .worker_rx
+                .recv_timeout(Duration::from_millis(20))
+                .map(|event| engine.process_worker_event(event));
+        };
+        assert_eq!(
+            args[args.len() - 2..],
+            ["resume".to_string(), A.to_string()]
         );
         engine.clear_tab_runtime(TabIdRef::new(TAB));
     }

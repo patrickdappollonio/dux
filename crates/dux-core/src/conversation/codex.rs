@@ -623,14 +623,16 @@ pub struct Settled {
     pub used: Option<ConversationId>,
     /// Whether the person approved dux's hook, when that could be learned.
     pub approved: Option<bool>,
-    /// A cut id no file completed yet, with what completes it, to look for
-    /// again: Codex may still have been writing its files.
+    /// A cut id no file completed yet, with what completes it, and a recorded
+    /// conversation with no history file yet, to look for again: Codex may
+    /// still have been writing its files.
     pub(crate) left: Unsettled,
 }
 
 /// Learn what `unsettled` asks: the conversation a pending cut id names, else
 /// whether the recorded one has a history file and so holds a message, and
-/// whether the person approved the hook. Reads files, so it runs on a worker.
+/// whether the person approved the hook. What no file answered yet is left to
+/// look for again. Reads files, so it runs on a worker.
 pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
     let Some(home) = unsettled.codex_home.as_deref() else {
         return Settled::default();
@@ -661,6 +663,10 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
             .clone()
             .filter(|id| history_file(home, id).is_some_and(|path| !history_is_subagent(&path)))
     });
+    if used.is_none() && unsettled.unused.is_some() {
+        left.codex_home.clone_from(&unsettled.codex_home);
+        left.unused.clone_from(&unsettled.unused);
+    }
     let approved = unsettled.approval_of.as_ref().and_then(|id| {
         approval_answer(home, id)
             .or_else(|| used.as_ref().and_then(|used| approval_answer(home, used)))

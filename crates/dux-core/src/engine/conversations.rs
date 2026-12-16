@@ -129,6 +129,7 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
         secret,
         args,
         awaiting_cli: None,
+        words_start: None,
     }
 }
 
@@ -680,13 +681,14 @@ impl Engine {
     }
 
     /// Ready a launch at its dispatch: decide again one that waited for its CLI,
-    /// refuse a blocked one, and save the record and remember the launch before
-    /// the CLI starts.
+    /// and word it again when its sentence follows its start, refuse a blocked
+    /// one, and save the record and remember the launch before the CLI starts.
     pub(super) fn prepare_conversation(
         &mut self,
         mut request: Box<AgentLaunchRequest>,
     ) -> Prepared {
         if let Some((requested, resume_start)) = request.plan.awaiting_cli {
+            let words_start = request.plan.words_start;
             if self.codex_settling(&request.tab_id) {
                 self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
                 self.conversations.parked.push(*request);
@@ -706,6 +708,9 @@ impl Engine {
                 resume_start,
             );
             request.resume = request.plan.start.is_resume();
+            if let Some(wording) = words_start {
+                self.word_launch_by_its_start(&mut request, wording);
+            }
         }
         if self.codex_start_waits(&mut request) {
             self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
@@ -811,7 +816,8 @@ impl Engine {
         self.say_once(&name, SaidMark::Elsewhere, sentence);
     }
 
-    /// The parked launches whose CLI is now known, dispatched again.
+    /// The parked launches whose CLI is now known, dispatched again; a restart
+    /// waiting on one that does not start learns why.
     pub(super) fn dispatch_parked_launches(&mut self) -> Vec<super::EventReaction> {
         let parked = std::mem::take(&mut self.conversations.parked);
         let mut reactions = Vec::new();
@@ -823,28 +829,36 @@ impl Engine {
                 continue;
             }
             self.clear_in_flight(&super::InFlightKey::AgentLaunch(request.tab_id.clone()));
-            match self.apply(super::Command::DispatchAgentLaunch {
+            let tab_id = request.tab_id.clone();
+            let reaction = match self.apply(super::Command::DispatchAgentLaunch {
                 request: Box::new(request),
             }) {
-                Ok(reaction) => reactions.push(reaction),
-                Err(err) => reactions.push(super::EventReaction::Status(
-                    super::StatusUpdate::error(format!("{err:#}")),
-                )),
-            }
+                Ok(reaction) => reaction,
+                Err(err) => {
+                    super::EventReaction::Status(super::StatusUpdate::error(format!("{err:#}")))
+                }
+            };
+            self.note_restart_dispatch_answer(&tab_id, &reaction);
+            reactions.push(reaction);
         }
         reactions
     }
 
-    /// Forget the tracked launch of `tab_id`, with its secret.
+    /// Forget the tracked launch of `tab_id`, with its secret, and drop a start
+    /// of it still parked, which a restart waiting on it learns.
     pub(super) fn forget_tracked_launch(&mut self, tab_id: &TabIdRef) {
         if let Some(launch) = self.conversations.launches.remove(tab_id)
             && let Some(follow) = launch.codex
         {
             self.settle_codex_launch(tab_id, &launch.provider, follow, launch.showing);
         }
+        let parked = self.conversations.parked.len();
         self.conversations
             .parked
             .retain(|request| request.tab_id.as_ref_id() != tab_id);
+        if self.conversations.parked.len() != parked {
+            self.note_restart_launch_dropped(tab_id);
+        }
     }
 
     /// Whether the tracked launch of `tab_id` reopened a conversation that no
