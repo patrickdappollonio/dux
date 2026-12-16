@@ -21,8 +21,7 @@
 //!   Notify; a notification body that begins `4;<one-or-two-digits>` is read as
 //!   progress, an ambiguity inherent to the shared OSC 9 prefix.
 //! - For a launch whose conversation dux tracks, a conversation report: `OSC 7577`,
-//!   a title or icon name (`OSC 0`, `1`, `2`) whose text starts `DUX1 `, or a
-//!   title (`OSC 0`, `2`) that is a Codex title with its conversation's id.
+//!   an `OSC 0`, `1` or `2` text starting `DUX1 `, or an `OSC 0` or `2` Codex title.
 //! - tmux passthrough, `ESC P tmux ; <payload with every ESC doubled> ESC \`:
 //!   unwrapped, and the inner content scanned.
 //! - A sequence split across reads: the unterminated tail is carried to the next
@@ -49,7 +48,6 @@ const MAX_CARRY: usize = 4096;
 /// every one of the CLI's own flags.
 const MAX_REPORT_CARRY: usize = 64 * 1024;
 
-/// The command number of a CLI's signed conversation report.
 const REPORT_OSC: &[u8] = b"7577;";
 
 /// A signal extracted from an agent's raw output stream.
@@ -153,8 +151,7 @@ impl AttentionScanner {
         Self::default()
     }
 
-    /// A scanner that also reads conversation reports (`OSC 7577`, and signed
-    /// lines in `OSC 0`, `1` and `2`), plain or inside a tmux envelope.
+    /// A scanner that also reads conversation reports, plain or inside a tmux envelope.
     pub(crate) fn reading_reports() -> Self {
         Self {
             reads_reports: true,
@@ -324,10 +321,8 @@ fn scan_buf(
     (buf.len(), None)
 }
 
-/// The conversation report an OSC payload carries: the bytes after `7577;`, or
-/// the whole text of a title or icon name (`OSC 0`, `1` or `2`) that is a signed
-/// line or a Codex title, read here because the CLI may overwrite the title
-/// moments later.
+/// The conversation report an OSC payload carries: the bytes after `7577;`, or the text of
+/// a title or icon name that is a signed line or a Codex title, read now as the CLI may overwrite it.
 fn report_in_osc(payload: &[u8]) -> Option<&[u8]> {
     if let Some(report) = payload.strip_prefix(REPORT_OSC) {
         return Some(report);

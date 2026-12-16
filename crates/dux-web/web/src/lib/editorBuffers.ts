@@ -335,9 +335,8 @@ export function pruneSetByIds(
 // Disk freshness: with no file watcher, changed-files broadcasts trigger a
 // metadata check (never a direct reload) so saves and slice refetches are no-ops.
 
-// Change signal: status, +/- counts and the server's stamp of the file, so an
-// edit with identical line deltas moves it too. It triggers metadata checks
-// rather than proving state.
+// Change signal: status, +/- counts and the server's stamp of the file, so an edit with
+// identical line deltas moves it too; it prompts metadata checks and proves no state.
 export function changeSignalFor(
   slice: ChangesSliceView | null,
   path: string | null,

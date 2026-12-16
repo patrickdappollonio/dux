@@ -1,6 +1,5 @@
-// The New standalone agent dialog's existing-folder step, with the project
-// shortcuts over the folder explorer: one project picked, so the explorer stands in its folder, and one
-// greyed out because a managed agent's working copy is its folder.
+// The New standalone agent dialog's existing-folder step with project shortcuts over the explorer:
+// one picked, so the explorer stands in its folder, one greyed out as a managed agent's working copy.
 const {
   agents,
   api,
@@ -17,10 +16,8 @@ const {
   takeOver,
 } = require("../lib.js")
 
-// The seed's workspace has one project. The picture needs a list, so the scene
-// adds two more for itself and takes them away again: demo-web, whose
-// repository every preview already has, and one added from the worktree a
-// managed agent works in.
+// The seed's workspace has one project; the scene adds demo-web, whose repository every preview
+// has, and one added from a managed agent's worktree, and takes them away again.
 const PICKED = { path: "/repos/demo-web", name: "demo-web" }
 const TAKEN = { path: "/data/dux/worktrees/demo-api/add-rate-limits", name: "billing-service" }
 
@@ -47,7 +44,7 @@ async function stageProjects() {
   throw new Error(`${TAKEN.name} never became a greyed-out shortcut`)
 }
 
-// Back to the seed's workspace: both projects go, and dux removes its own
+// Back to the seed's workspace: the added projects go, and dux removes its own
 // records only, so the worktree stays with its agent.
 async function unstageProjects() {
   for (const { path } of [PICKED, TAKEN]) {
@@ -61,9 +58,8 @@ module.exports = {
   file: "standalone-project-shortcuts.png",
   viewport: "desktop",
   async shoot(page, { after }) {
-    // Registered before the staging, so a scene refused half way still hands
-    // the next one the seed's workspace. It runs after the shutter, never
-    // before: taking a project away empties the list.
+    // Registered before the staging, so a scene refused half way still hands the next one the
+    // seed's workspace; it runs after the shutter, as taking a project away empties the list.
     after(unstageProjects)
     await stageProjects()
     const by = await agents()

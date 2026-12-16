@@ -3057,10 +3057,8 @@ struct FolderFilesReply {
     shared_with: Option<String>,
 }
 
-/// What the delete question says about a standalone agent's folder, as the server will decide it:
-/// kept while `users` names another agent that uses a folder dux created, else the answer given,
-/// else who made the folder. When nobody could say who uses a folder dux created, it promises
-/// only what the server does. Nothing for an agent in a worktree.
+/// What the delete question says of a standalone agent's folder, as the server will decide it:
+/// kept while `users` names another agent, else the answer given, else who made the folder.
 fn folder_clause(
     workspace: &Workspace,
     delete_folder: Option<bool>,

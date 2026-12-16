@@ -1,8 +1,5 @@
-// A stopped tab whose conversation is no longer there: the card with the CLI's own
-// last lines, Try again, and Start a new conversation. A provider that names Claude as
-// its CLI runs a stand-in that ends the way Claude does when a reopen finds no
-// transcript; the agent, the provider and the stand-in are the scene's own, and are
-// taken away after the shutter.
+// A stopped tab whose conversation is gone: the card with the CLI's last lines, Try again and Start
+// a new conversation. A stand-in ends as Claude does on a missing transcript; removed after the shutter.
 const {
   agents,
   api,

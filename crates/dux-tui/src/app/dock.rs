@@ -999,7 +999,6 @@ impl App {
     /// The dormant-tab card's Start session button, pressed with a mouse; only the
     /// button's own gesture is consumed, unlike the take-over card's wider handler.
     pub(crate) fn handle_dormant_card_mouse(&mut self, mouse: MouseEvent) -> bool {
-        // The stopped tab's card publishes each of its buttons with its act.
         if !self.mouse_layout.dormant_card_acts.is_empty() {
             return self.handle_dormant_card_buttons_mouse(mouse);
         }

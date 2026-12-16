@@ -442,9 +442,8 @@ pub(crate) enum EngineRequest {
     /// Bump and return the next monotonic changed-files revision for a session; the
     /// counter is persisted, so it never resets across restarts.
     NextChangesRev(String, oneshot::Sender<u64>),
-    /// A CLI hook's report of the conversation its tab shows, posted over the
-    /// control socket. Nothing answers it: the hook goes on without waiting for
-    /// the engine to judge it.
+    /// A CLI hook's report of the conversation its tab shows, posted over the control
+    /// socket; nothing answers it, so the hook never waits for the engine to judge it.
     ConversationReport(Box<dux_core::conversation::report::SocketReport>),
     /// The configured preferred editor name for the "open in editor" action; the
     /// detect and launch I/O runs off-thread in the server handler.
@@ -1936,9 +1935,8 @@ impl EngineHandle {
         .await
     }
 
-    /// Hand a hook's conversation report to the engine without waiting for it
-    /// to be judged, so a busy engine never holds the CLI's hook. A full channel
-    /// drops the report, and says so in `dux.log`; a closed one is a shutdown.
+    /// Hand a hook's report to the engine without waiting for it to be judged. A full channel
+    /// drops the report and says so in `dux.log`; a closed one is a shutdown.
     pub(crate) fn hand_conversation_report(
         &self,
         report: dux_core::conversation::report::SocketReport,
@@ -4158,9 +4156,8 @@ impl StatusEmitter {
         }
     }
 
-    /// The late finals for a page that opens now, followed by every one-time
-    /// message of the engine its snapshot did not carry; each one-time message
-    /// is said once this page has it.
+    /// The late finals for a page that opens now, then every one-time message its snapshot
+    /// did not carry; each is said once this page has it.
     fn take_late_finals_with_notices(&mut self, engine: &mut Engine) -> Vec<KeyedWireStatus> {
         let mut late = self.take_late_finals();
         let open = self.open_keys();

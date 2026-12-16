@@ -371,12 +371,8 @@ fn execute_startup_command(
     })
 }
 
-/// The startup command `run` names, through `shell` and `shell_args`, set up to
-/// run in the agent's worktree with its environment, its output piped, and a
-/// process session of its own.
-///
-/// `inherited` names the variables dux's own environment holds, so a conversation
-/// mark among them is dropped before the project's own `env` is applied.
+/// The startup command `run` names, set up through `shell` and `shell_args` to run in the
+/// worktree with piped output. A conversation mark among `inherited` is dropped before `env` applies.
 fn startup_command(
     run: &StartupCommandRun,
     shell: &str,

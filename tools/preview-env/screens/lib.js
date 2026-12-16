@@ -23,9 +23,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // --- REST ------------------------------------------------------------------
 
-// dux refuses a change with "in-the-way" while another agent start is still running,
-// and a staging that restarts several agents in a row meets that between two steps.
-// The refusal is retried for a minute, then thrown like any other.
+// dux refuses a change with "in-the-way" while another agent start is running, which a staging
+// that restarts several agents meets between steps; the refusal is retried for a minute, then thrown.
 const IN_THE_WAY_RETRY_MS = 60000
 
 async function api(method, path, body) {

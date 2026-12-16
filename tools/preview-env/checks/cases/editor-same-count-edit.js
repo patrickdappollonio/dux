@@ -1,7 +1,5 @@
-// A file open in the editor is noticed as changed on disk while the person looks
-// at it, also when the change leaves its git status and its counts of added and
-// removed lines as they were: a buffer with no unsaved edits shows the new
-// content, and one with unsaved edits shows the changed-on-disk banner.
+// A file open in the editor is noticed as changed on disk even when its git status and line counts
+// stay: a clean buffer shows the new content, one with unsaved edits the changed-on-disk banner.
 
 const EDITOR_AGENT = "add-rate-limits"
 const FILE = "README.md"
