@@ -39,7 +39,7 @@ how they read a pasted path. That is what the table and notes below cover.
 
 | Agent | Command | Resumes its conversation | Attention signal |
 |---|---|---|---|
-| Claude Code | `claude` | Yes, per worktree | Yes, out of the box |
+| Claude Code | `claude` | Yes, each tab its own | Yes, out of the box |
 | Codex | `codex` | Yes, per worktree | After a one-line setting |
 | OpenCode | `opencode` | Yes, per worktree | No signal today |
 | Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
@@ -88,8 +88,32 @@ naming the version it needs, the same place a missing command is flagged.
 
 The default provider.
 
-- **Resume:** reopen a stopped agent and Claude continues the conversation it had in
-  that worktree.
+> [!IMPORTANT]
+> Each Claude tab keeps its own conversation. dux chooses a new conversation's id before
+> Claude starts and reopens that conversation by its id. When you switch inside Claude
+> with `/clear`, `/resume` or `/branch`, the tab follows within a quarter of a second;
+> `/fork` and `/background` start a copy elsewhere and the tab stays where it is. An
+> agent that ran Claude before this version continues its last conversation once, then
+> reopens by id from its first message on.
+
+- **How it follows:** each launch gets a `--settings` value with two hooks,
+  `SessionStart` and `UserPromptSubmit`, that run dux to tell it which conversation is on
+  screen. dux writes nothing into Claude's own settings files, and Claude's update prompt
+  is off inside dux (`DISABLE_AUTOUPDATER=1`).
+- **Your own `--settings`:** Claude keeps only the last `--settings` it is given, so dux
+  adds its two hooks to yours (JSON, or a file relative to the agent's folder) and passes
+  one value; your own hooks keep running. When dux cannot read yours, it passes them
+  untouched without its hooks, says so, and the tab keeps the conversation it started
+  with.
+- **Not followed:** `--bare`, hooks turned off, or an organisation's
+  `allowManagedHooksOnly` keep the hooks from running, so the tab keeps the conversation
+  it started with. Arguments that choose a conversation or run without a screen
+  (`--continue`, `--resume`, `--session-id`, `--fork-session`, `--from-pr`,
+  `--teleport`, `--print`, `--worktree`, `--bg` and the like) make dux run the provider as
+  configured, and say so once; `track_conversations = false` does the same.
+- **Reopening:** when Claude cannot open the tab's conversation (it was never saved, or it
+  is running in the background), the tab keeps it and starts nothing by itself: its card
+  shows Claude's words with **Try again** and **Start a new conversation**.
 - **Needs-you indicator:** works with no setup. If yours stays dark, set
   `preferredNotifChannel: "terminal_bell"` in Claude's own settings.
 - **Pasted paths:** handed over exactly as written. Claude strips one pair of quotes and

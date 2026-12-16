@@ -116,7 +116,8 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
     let args = match &start {
         TabStart::New(id) => cli.create_args(id.as_ref()),
         TabStart::Reopen(id) => cli.reopen_args(id),
-        TabStart::ContinueOnce | TabStart::AsToday(_) | TabStart::Blocked(_) => Vec::new(),
+        TabStart::ContinueOnce => cli.continue_args(),
+        TabStart::AsToday(_) | TabStart::Blocked(_) => Vec::new(),
     };
     LaunchPlan {
         env: cli.launch_variables(&secret),
@@ -199,11 +200,12 @@ pub struct ConversationRuntime {
     launches: HashMap<TabId, TrackedLaunch>,
     /// Launches waiting for dux to learn which CLI their provider runs.
     parked: Vec<AgentLaunchRequest>,
-    /// How many refused socket reports `dux.log` has had lately.
-    refused_socket_reports: RefusalLog,
+    /// How many refused reports `dux.log` has had lately, from the terminal
+    /// and the socket together.
+    refused_reports: RefusalLog,
 }
 
-/// How many refused socket reports dux writes to `dux.log` in one
+/// How many refused reports dux writes to `dux.log` in one
 /// [`REFUSAL_WINDOW`]; the rest are only counted.
 const REFUSALS_LOGGED_PER_WINDOW: usize = 5;
 
@@ -722,6 +724,108 @@ impl Engine {
             .map(|launch| launch.cli)
     }
 
+    /// What the ending tracked launch of `tab_id` leaves to act on, once its
+    /// last reports are taken: the CLI of a reopen no report confirmed, and
+    /// whether its new conversation's chosen id was taken. Read before the
+    /// launch is forgotten.
+    pub(super) fn tracked_launch_ending(
+        &mut self,
+        tab_id: &TabIdRef,
+        exit_success: Option<bool>,
+        excerpt: &[String],
+    ) -> (Option<KnownCli>, bool) {
+        self.take_conversation_reports_of(tab_id);
+        (
+            self.tracked_reopen_unconfirmed(tab_id),
+            self.chosen_id_was_taken(tab_id, exit_success, excerpt),
+        )
+    }
+
+    /// Whether the tracked launch of `tab_id` started a new conversation under the
+    /// id dux chose and failed, its last lines `excerpt` saying the CLI already
+    /// has a conversation under that id. That conversation exists, so its record
+    /// is marked used and the next start reopens it.
+    fn chosen_id_was_taken(
+        &self,
+        tab_id: &TabIdRef,
+        exit_success: Option<bool>,
+        excerpt: &[String],
+    ) -> bool {
+        let Some(launch) = self.conversations.launches.get(tab_id) else {
+            return false;
+        };
+        let Some(id) = launch.showing.as_ref().filter(|_| {
+            exit_success == Some(false)
+                && !launch.reopened
+                && !launch.confirmed
+                && launch.cli.chosen_id_taken(excerpt)
+        }) else {
+            return false;
+        };
+        let Ok(Some(mut row)) = self
+            .session_store
+            .tab_conversation(tab_id.as_str(), &launch.provider)
+        else {
+            return false;
+        };
+        if row.conversation_id.as_deref() != Some(id.as_str()) || row.used {
+            return false;
+        }
+        row.used = true;
+        if let Err(err) = self.session_store.put_tab_conversation(&row) {
+            crate::logger::error(&format!(
+                "could not note that the conversation of tab {tab_id} exists: {err:#}"
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Start tab `tab_id` of agent `session_id` again after its chosen id turned
+    /// out to have a conversation: the decision now reopens it. Nothing for no agent.
+    pub(super) fn reopen_taken_conversation(
+        &mut self,
+        session_id: Option<&str>,
+        tab_id: &TabIdRef,
+    ) {
+        let Some(session) = session_id.and_then(|id| self.session_by_id(id)).cloned() else {
+            return;
+        };
+        let provider = self.tab_running_provider(&session, tab_id);
+        let status_message = crate::prose::Prose::new()
+            .text("Reopened the ")
+            .name(provider.as_str())
+            .text(" conversation this tab already had.");
+        let kind = if self.is_slot_tab(&session, tab_id) {
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: status_message.into(),
+            }
+        } else {
+            crate::worker::AgentLaunchKind::Tab {
+                is_fresh: false,
+                status_message: status_message.into(),
+            }
+        };
+        let request = self.build_tab_launch_request(
+            tab_id.to_owned(),
+            Some(provider),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            kind,
+        );
+        crate::logger::info(&format!(
+            "tab {tab_id} reopens its conversation: the id dux chose for it already had one"
+        ));
+        if let Err(err) = self.apply(super::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        }) {
+            crate::logger::error(&format!(
+                "could not reopen the conversation of tab {tab_id}: {err:#}"
+            ));
+        }
+    }
+
     /// Take every running tab's conversation reports and accept the good ones.
     pub fn poll_conversation_reports(&mut self) {
         let tabs: Vec<TabId> = self.conversations.launches.keys().cloned().collect();
@@ -750,7 +854,7 @@ impl Engine {
             if let Err(rejection) =
                 self.accept_terminal_report(tab_id, &arrival.payload, tab_session, &session_of)
             {
-                crate::logger::info(&format!(
+                self.log_refused_report(&format!(
                     "a conversation report in tab {tab_id} changed nothing: {rejection}"
                 ));
             }
@@ -817,7 +921,7 @@ impl Engine {
             crate::conversation::report::same_text(&launch.secret, &body.token)
         });
         let Some((tab_id, launch)) = found else {
-            self.log_refused_socket_report(&format!(
+            self.log_refused_report(&format!(
                 "a {} conversation report over the control socket changed nothing: {}",
                 crate::conversation::report::loggable(&body.cli),
                 ReportRejection::NoLaunch
@@ -830,19 +934,19 @@ impl Engine {
             .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))
             .and_then(|report| self.accept_conversation_report(&tab_id, launch_id, report));
         if let Err(rejection) = &accepted {
-            self.log_refused_socket_report(&format!(
+            self.log_refused_report(&format!(
                 "a conversation report for tab {tab_id} over the control socket changed nothing: {rejection}"
             ));
         }
         accepted
     }
 
-    /// Write `line` about a refused socket report to `dux.log`, unless this
-    /// window has had its share; the next written line says how many were not.
-    fn log_refused_socket_report(&mut self, line: &str) {
+    /// Write `line` about a refused report to `dux.log`, unless this window has
+    /// had its share; the next written line says how many were not.
+    fn log_refused_report(&mut self, line: &str) {
         let Some(held) = self
             .conversations
-            .refused_socket_reports
+            .refused_reports
             .admit(std::time::Instant::now())
         else {
             return;
@@ -1803,6 +1907,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_of_refused_terminal_reports_does_not_fill_the_log() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        let script = "i=0; while [ $i -lt 50 ]; do \
+             printf '\\033]1;DUX1 copilot %s 100 forged 1 %032d\\007' $$ $i; i=$((i+1)); done; exit 0";
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            run_to_the_end_and_take_reports(&mut engine, &tab, script);
+        });
+        let refusals = lines
+            .iter()
+            .filter(|line| line.contains("changed nothing"))
+            .count();
+        assert!(
+            (1..=REFUSALS_LOGGED_PER_WINDOW).contains(&refusals),
+            "{refusals} lines: {lines:?}"
+        );
+    }
+
+    #[test]
     fn a_window_of_refusals_writes_a_few_and_the_next_says_how_many_it_held() {
         let mut log = RefusalLog::default();
         let start = Instant::now();
@@ -2482,5 +2607,260 @@ mod tests {
             left.command
         );
         assert_eq!(row(&engine, "t2"), None, "its rows go with the tab");
+    }
+
+    /// An engine whose `claude` provider dux knows as Claude, with agent `s1` in
+    /// `folder` on it.
+    fn claude_engine(folder: &Path) -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = copilot_engine(folder);
+        as_claude(&mut engine);
+        engine.sessions[0].provider = ProviderKind::new("claude");
+        (engine, tmp)
+    }
+
+    /// Make the `claude` provider a stand-in dux knows as Claude: the shared
+    /// stand-in's `-c` would be Claude's "continue", which turns tracking off,
+    /// and its own `cli` keeps it apart from the stand-in the other providers run.
+    fn as_claude(engine: &mut Engine) {
+        let claude = engine
+            .config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("a claude provider");
+        claude.args = Vec::new();
+        claude.cli = Some("claude".to_string());
+        engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
+    }
+
+    /// The Claude launch of agent `s1`'s first tab, readied as the dispatch
+    /// readies it, with the test secret.
+    fn ready_claude_launch(engine: &mut Engine) -> LaunchPlan {
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_tab_launch_request(
+            TabId::new("s1-slot"),
+            Some(ProviderKind::new("claude")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(
+            engine.begin_tracked_launch(&request).is_none(),
+            "not blocked"
+        );
+        engine
+            .conversations
+            .launches
+            .get_mut(TabIdRef::new("s1-slot"))
+            .expect("the launch is known")
+            .secret = SECRET.to_string();
+        request.plan
+    }
+
+    fn claude_row(engine: &Engine) -> Option<TabConversation> {
+        engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read")
+    }
+
+    /// Run `script` as the tab's Claude until it has exited and been reaped,
+    /// then prune it as the surfaces do.
+    fn run_and_prune(engine: &mut Engine, folder: &Path, script: &str) {
+        let tab = TabId::new("s1-slot");
+        engine
+            .providers
+            .insert(tab.clone(), spawn_script(folder, script, &[]));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine
+            .providers
+            .get_mut(&tab)
+            .is_some_and(|client| client.is_exited() && client.try_wait().is_some())
+        {
+            assert!(Instant::now() < deadline, "the run never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = engine.prune_exited_ptys();
+    }
+
+    #[test]
+    fn a_line_claude_writes_from_its_hooks_answer_moves_the_record_past_its_own_title() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        let plan = ready_claude_launch(&mut engine);
+        assert!(
+            matches!(plan.start, TabStart::New(Some(_))),
+            "{:?}",
+            plan.start
+        );
+        let tab = TabId::new("s1-slot");
+        // The stand-in writes the hook's `terminalSequence` as Claude does, and
+        // Claude's own title right after it in the same write.
+        let script = r#"echo $$ > pid; while [ ! -s sequence ]; do sleep 0.02; done; printf '%s\033]0;\342\234\263 Claude Code\007' "$(cat sequence)"; sleep 5"#;
+        engine
+            .providers
+            .insert(tab.clone(), spawn_script(folder.path(), script, &[]));
+        let pid_file = folder.path().join("pid");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the stand-in never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let input = serde_json::json!({
+            "session_id": "64d20be3-f703-449c-81d6-6e2635ad2a42",
+            "hook_event_name": "SessionStart",
+            "source": "clear",
+        });
+        let answer = crate::conversation::claude::terminal_answer_for_tests(&input, SECRET, pid)
+            .expect("an answer");
+        let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+        std::fs::write(
+            folder.path().join("sequence"),
+            answer["terminalSequence"].as_str().expect("a sequence"),
+        )
+        .expect("write the sequence");
+        while claude_row(&engine)
+            .and_then(|r| r.conversation_id)
+            .as_deref()
+            != Some("64d20be3-f703-449c-81d6-6e2635ad2a42")
+        {
+            engine.poll_conversation_reports();
+            assert!(Instant::now() < deadline, "the line never moved the record");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !claude_row(&engine).expect("row").used,
+            "a cleared conversation is empty"
+        );
+        if let Some(client) = engine.providers.remove(&tab) {
+            client.terminate();
+        }
+    }
+
+    #[test]
+    fn an_unused_id_claude_already_has_reopens_once_and_not_twice() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        let id = "bb9c6591-ae2f-450d-9004-873c512a900a";
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "s1-slot".into(),
+                provider: "claude".into(),
+                cli: "claude".into(),
+                conversation_id: Some(id.into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("seed");
+        let plan = ready_claude_launch(&mut engine);
+        assert_eq!(
+            plan.start,
+            TabStart::New(Some(ConversationId::parse(id).expect("id")))
+        );
+        let in_use = format!("echo 'Error: Session ID {id} is already in use.'; exit 1");
+        run_and_prune(&mut engine, folder.path(), &in_use);
+        let row = claude_row(&engine).expect("the record stays");
+        assert_eq!(row.conversation_id.as_deref(), Some(id));
+        assert!(row.used, "the conversation exists");
+        let tab = TabIdRef::new("s1-slot");
+        assert!(
+            engine.tab_run_verdict(tab.as_str()).is_none(),
+            "no card: it reopens"
+        );
+        let relaunch = engine
+            .conversations
+            .launches
+            .get(tab)
+            .expect("the tab starts again at once")
+            .clone();
+        assert!(relaunch.reopened);
+        assert_eq!(
+            relaunch.showing.as_ref().map(ConversationId::as_str),
+            Some(id)
+        );
+
+        // The reopen saying the same once more does not start a third run.
+        engine.clear_in_flight(&super::super::InFlightKey::AgentLaunch(tab.to_owned()));
+        run_and_prune(&mut engine, folder.path(), &in_use);
+        assert!(
+            !engine.conversations.launches.contains_key(tab),
+            "nothing started again"
+        );
+        assert!(matches!(
+            engine.tab_run_verdict(tab.as_str()).map(|v| &v.ending),
+            Some(crate::tab_verdict::TabRunEnding::ConversationMissing { .. })
+        ));
+    }
+
+    #[test]
+    fn an_upgraded_claude_agent_continues_once_and_then_reopens_by_id() {
+        let root = tempfile::tempdir().expect("root");
+        v0_6_0_database(
+            root.path(),
+            &[
+                ("ran-claude", "claude", r#"["claude"]"#),
+                ("never-started", "claude", "[]"),
+            ],
+        );
+        let mut engine = engine_after_upgrade(root.path());
+        as_claude(&mut engine);
+        engine.seed_earlier_conversations();
+        assert_eq!(
+            first_start(&engine, "ran-claude", "claude"),
+            TabStart::ContinueOnce
+        );
+        assert!(matches!(
+            first_start(&engine, "never-started", "claude"),
+            TabStart::New(Some(_))
+        ));
+
+        // The first message after "continue" names the conversation.
+        let session = engine.session_by_id("ran-claude").cloned().expect("agent");
+        let tab = session.slot_tab_id().to_owned();
+        let request = engine.build_tab_launch_request(
+            tab.clone(),
+            Some(ProviderKind::new("claude")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(engine.begin_tracked_launch(&request).is_none());
+        let line = crate::conversation::report::signed_line(
+            KnownCli::Claude,
+            10,
+            100,
+            &ReportEvent::Showing {
+                id: ConversationId::parse("continued").expect("id"),
+                used: true,
+            },
+            &request.plan.secret,
+        );
+        engine
+            .accept_terminal_report(&tab, line.as_bytes(), Some(7), &session_seven)
+            .expect("accepted");
+        engine.forget_tracked_launch(&tab);
+        assert_eq!(
+            first_start(&engine, "ran-claude", "claude"),
+            TabStart::Reopen(ConversationId::parse("continued").expect("id"))
+        );
+        drop(engine);
+
+        let mut engine = engine_after_upgrade(root.path());
+        as_claude(&mut engine);
+        engine.seed_earlier_conversations();
+        assert_eq!(
+            first_start(&engine, "ran-claude", "claude"),
+            TabStart::Reopen(ConversationId::parse("continued").expect("id")),
+            "a second open adds nothing"
+        );
     }
 }

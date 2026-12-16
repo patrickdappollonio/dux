@@ -980,8 +980,8 @@ impl Engine {
         let was_resume = self.resumed_tab_runs.contains(&tab_id);
         // The last reports count before the launch is forgotten: a reopen that a
         // report confirmed did open its conversation.
-        self.take_conversation_reports_of(&tab_id);
-        let unconfirmed_reopen = self.tracked_reopen_unconfirmed(&tab_id);
+        let (unconfirmed_reopen, id_taken) =
+            self.tracked_launch_ending(&tab_id, exit_success, &verdict_excerpt);
         // Clear every runtime map keyed by this tab through the single-source
         // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
@@ -1009,7 +1009,7 @@ impl Engine {
             run_use,
             &verdict_excerpt,
         );
-        if ended_badly && owning.is_some() {
+        if ended_badly && owning.is_some() && !id_taken {
             let failed_reopen = unconfirmed_reopen.filter(|_| exit_success == Some(false));
             self.record_bad_run_ending(
                 &tab_id,
@@ -1053,6 +1053,7 @@ impl Engine {
                 Some(closed)
             })
             .flatten();
+        self.reopen_taken_conversation(owning.as_deref().filter(|_| id_taken), &tab_id);
         PrunedPty {
             kind: PrunedPtyKind::Agent,
             id: tab_id.as_str().to_string(),

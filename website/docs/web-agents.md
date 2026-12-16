@@ -319,10 +319,10 @@ wherever you drag it.
 Closing it hands its place to the leftmost remaining tab, and only an agent's very last tab
 refuses to close (detach the agent instead).
 
-Resume is automatic and decided per provider, never a toggle: a Claude tab and an OpenCode
-tab can both resume side by side, while two Claude tabs would not collide. A Copilot tab
-reopens its own conversation, and a stopped one offers **Start a new conversation** in its
-`⋯` menu. The full model, including closing a tab and the per-agent tab
+Resume is automatic and decided per provider, never a toggle: a Codex tab and an OpenCode
+tab can both resume side by side, while two Codex tabs would not collide. A Claude or
+Copilot tab reopens its own conversation, and a stopped one offers **Start a new
+conversation** in its `⋯` menu. The full model, including closing a tab and the per-agent tab
 cap, is in [Agent tabs](/docs/agent-tabs).
 
 ### Dormant tabs after a restart

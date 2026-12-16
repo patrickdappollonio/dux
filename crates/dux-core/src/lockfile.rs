@@ -474,7 +474,6 @@ mod tests {
         assert!(!contents.contains("\ncontrol-socket="), "{contents:?}");
     }
 
-    /// A clean exit takes the socket file and its line in the lock file with it.
     const REPORT_VARIABLES_ENV: &str = "DUX_TEST_REPORT_VARIABLES";
 
     /// Run only by
@@ -531,6 +530,7 @@ mod tests {
         );
     }
 
+    /// A clean exit takes the socket file and its line in the lock file with it.
     #[test]
     fn releasing_the_lock_removes_the_socket_and_its_line() {
         use std::os::unix::fs::PermissionsExt;

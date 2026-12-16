@@ -68,8 +68,8 @@ it, or when the first tab closes and its place passes on.
 ## How resume works
 
 A provider's "continue where we left off" flag is tied to the *directory* **and to that
-provider**, not to a specific conversation. Claude, Codex (on a recent enough build), Grok (its `--continue` is per directory) and
-OpenCode each keep their own history scoped to the worktree, so a Claude tab and a Codex
+provider**, not to a specific conversation. Codex (on a recent enough build), Grok (its `--continue` is per directory) and
+OpenCode each keep their own history scoped to the worktree, so a Codex tab and an OpenCode
 tab can both resume at once. Two tabs of the *same* provider would both reopen the
 identical conversation.
 
@@ -79,7 +79,7 @@ coming up**, meaning no other tab running that provider is already live or launc
 - **A different-provider sibling** never blocks it.
 - **Tab position** has nothing to do with it.
 - **Reopening a fully stopped agent:** each provider picks up where it left off.
-- **A second Claude tab** launched on top of a running one starts clean.
+- **A second Codex tab** launched on top of a running one starts clean.
 
 > [!NOTE]
 > A tab you **create** always starts fresh, whatever else is running. The resume slot is
@@ -87,8 +87,8 @@ coming up**, meaning no other tab running that provider is already live or launc
 > tab never reaches for a previous conversation.
 
 > [!IMPORTANT]
-> A Copilot tab keeps **its own** conversation instead: dux records which conversation
-> each Copilot tab has, follows you when you switch conversations inside it, and
+> A Claude or Copilot tab keeps **its own** conversation instead: dux records which
+> conversation each such tab has, follows you when you switch conversations inside it, and
 > reopens exactly that one. Two tabs cannot have one conversation open at once: the
 > second one's card names the agent whose tab has it, and starts nothing.
 
@@ -100,12 +100,12 @@ resume slot, it passes the provider's own continue flag, and that flag grabs the
 
 Walk it through:
 
-1. You have a Claude tab mid-conversation, and you quit dux.
-2. Every tab comes back dormant, and you launch that Claude tab.
-3. It comes up alone for Claude, so dux passes `--continue`.
-4. Claude reopens the latest conversation in that folder, which is the one you were just in.
+1. You have an OpenCode tab mid-conversation, and you quit dux.
+2. Every tab comes back dormant, and you launch that OpenCode tab.
+3. It comes up alone for OpenCode, so dux passes `--continue`.
+4. OpenCode reopens the latest conversation in that folder, which is the one you were just in.
 
-It *looks* like dux resumed that exact tab. It did not: a different Claude tab, launched
+It *looks* like dux resumed that exact tab. It did not: a different OpenCode tab, launched
 first, would have taken the very same conversation.
 
 > [!TIP]

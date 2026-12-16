@@ -668,6 +668,42 @@ impl KnownCli {
         }
     }
 
+    /// dux's arguments after the provider's own "continue", for a conversation
+    /// from before dux kept ids.
+    pub(crate) fn continue_args(self) -> Vec<String> {
+        match self {
+            Self::Claude => claude::continue_args(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
+        }
+    }
+
+    /// Whether the last lines of a new conversation's run say the id dux chose
+    /// already has a conversation, which then opens by that id.
+    pub(crate) fn chosen_id_taken(self, excerpt: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::chosen_id_taken(excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// A tracked launch's whole argument list as the CLI gets it, settled on the
+    /// launch worker, where the person's files may be read: the person's `args`
+    /// then dux's, with what this CLI needs joined. Answers why dux's part was
+    /// left out, when it was.
+    pub(crate) fn settle_args(
+        self,
+        args: Vec<String>,
+        folder: &std::path::Path,
+    ) -> (Vec<String>, Option<String>) {
+        match self {
+            Self::Claude => {
+                let (args, unread) = claude::settle_args(args, folder);
+                (args, unread.map(|why| why.to_string()))
+            }
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => (args, None),
+        }
+    }
+
     /// The arguments a person types after the command to open `id` outside dux.
     pub fn resume_command_args(self, id: &ConversationId) -> Vec<String> {
         match self {

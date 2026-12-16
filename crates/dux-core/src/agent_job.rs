@@ -4068,6 +4068,44 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
     }
 }
 
+/// The arguments `request`'s CLI runs with. A tracked launch's are settled on
+/// this worker, which may read the person's files; when dux's part had to be
+/// left out, `dux.log` says why and a status says what it costs.
+fn settled_launch_args(
+    request: &AgentLaunchRequest,
+    worker_tx: &Sender<WorkerEvent>,
+) -> Vec<String> {
+    let launch_args = request.plan.launch_args(&request.provider_config);
+    let Some(cli) = request.plan.cli.filter(|_| request.plan.start.is_tracked()) else {
+        return launch_args;
+    };
+    let (settled, unread) = cli.settle_args(launch_args, Path::new(request.session.directory()));
+    if let Some(why) = unread {
+        logger::warn(&format!(
+            "tab {} of {} runs with the provider's own --settings and without dux's hooks: {why}",
+            request.tab_id, request.session.id
+        ));
+        let _ = worker_tx.send(WorkerEvent::PollerStatus(
+            crate::engine::StatusUpdate::warning(
+                crate::prose::Prose::new()
+                    .text("dux could not read the ")
+                    .name("--settings")
+                    .text(" in the ")
+                    .name("args")
+                    .text(" of ")
+                    .name(request.provider.as_str())
+                    .text(format!(
+                        ", so {} runs with them unchanged and this tab does not follow a switch \
+                         of conversation; dux.log says why. Fix that value to have the tab \
+                         follow its conversation.",
+                        cli.display_name()
+                    )),
+            ),
+        ));
+    }
+    settled
+}
+
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
 /// worktree back if the launch fails.
 fn run_agent_launch_job_with(
@@ -4076,7 +4114,7 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let launch_args = request.plan.launch_args(&request.provider_config);
+    let launch_args = settled_launch_args(&request, worker_tx);
     // dux's own variables come after every other, so the person's `[env]`
     // cannot take a launch's report secret.
     let mut launch_env = request.env.clone();
