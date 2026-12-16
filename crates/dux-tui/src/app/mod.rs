@@ -5204,6 +5204,7 @@ impl App {
             worker_tx.clone(),
             &config,
         );
+        let conversations = dux_core::engine::ConversationRuntime::restored(&session_store);
         let engine = Engine {
             config,
             paths,
@@ -5277,7 +5278,7 @@ impl App {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: HashMap::new(),
             resumed_tab_runs: HashSet::new(),
-            conversations: dux_core::engine::ConversationRuntime::default(),
+            conversations,
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),

@@ -178,6 +178,7 @@ export function AgentStack({
       lastRunFailed={model.tab.last_run_failed === true}
       lastRunVerdict={model.tab.last_run_verdict}
       conversationTracked={model.tab.conversation_tracked === true}
+      startNote={model.tab.start_note ?? null}
     />
   )
 

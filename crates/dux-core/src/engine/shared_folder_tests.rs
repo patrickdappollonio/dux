@@ -323,3 +323,34 @@ fn two_providers_on_one_cli_share_its_continue() {
     let request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
     assert!(!request.resume, "no resume_args for the second agent");
 }
+
+/// A stopped tab's card says it starts new, and why, where the folder
+/// neighbour is the reason; alone in its folder it says nothing of the kind.
+#[test]
+fn a_stopped_tab_beside_a_folder_neighbour_says_on_its_card_that_it_starts_new() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    let folder = tempfile::tempdir().expect("folder");
+    let other_folder = tempfile::tempdir().expect("other folder");
+    let (mut first, second) = two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+
+    let card_note = |engine: &Engine| {
+        engine
+            .session_view("second")
+            .expect("a view")
+            .tabs
+            .into_iter()
+            .find(|tab| tab.id == second.slot_tab_id().as_str())
+            .expect("the first tab")
+            .start_note
+            .map(|note| note.plain())
+    };
+    let note = card_note(&engine).expect("a note");
+    assert!(note.contains("starts a new conversation"), "{note}");
+    assert!(note.contains("first-title"), "{note}");
+
+    first.workspace =
+        sample_standalone_session("first", &other_folder.path().to_string_lossy()).workspace;
+    engine.sessions = vec![first, second.clone()];
+    assert_eq!(card_note(&engine), None);
+}

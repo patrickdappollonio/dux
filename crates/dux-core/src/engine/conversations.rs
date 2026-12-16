@@ -225,6 +225,41 @@ pub struct ConversationRuntime {
     refused_socket_reports: RefusalLog,
 }
 
+impl ConversationRuntime {
+    /// What a new run starts with: the one-time messages an earlier run raised
+    /// and no surface showed.
+    pub fn restored(store: &crate::storage::SessionStore) -> Self {
+        let mut runtime = Self::default();
+        let stored = match store.app_states_with_prefix(UNSAID_STATE_PREFIX) {
+            Ok(stored) => stored,
+            Err(err) => {
+                crate::logger::error(&format!(
+                    "could not read the one-time messages still to be said: {err:#}"
+                ));
+                return runtime;
+            }
+        };
+        for (state_key, value) in stored {
+            let name = &state_key[UNSAID_STATE_PREFIX.len()..];
+            match serde_json::from_str::<OnceNotice>(&value) {
+                Ok(notice) => {
+                    runtime
+                        .unsaid
+                        .insert(format!("{ONCE_NOTICE_KEY_PREFIX}{name}"), notice);
+                }
+                Err(err) => crate::logger::warn(&format!(
+                    "dropped the one-time message {name}, which does not read: {err}"
+                )),
+            }
+        }
+        runtime
+    }
+}
+
+/// The prefix of the `app_state` keys that keep a raised one-time message until
+/// a surface shows it, followed by the message's name.
+const UNSAID_STATE_PREFIX: &str = "unsaid_notice:";
+
 /// The prefix of every one-time message's status key.
 pub const ONCE_NOTICE_KEY_PREFIX: &str = "conversation-notice:";
 
@@ -238,7 +273,7 @@ enum SaidMark {
 }
 
 /// A one-time message waiting to be shown.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct OnceNotice {
     /// The `app_state` key that records it as said, when the database keeps one.
     said_key: Option<String>,
@@ -460,6 +495,15 @@ impl Engine {
             said_key: remembered.then(|| name.to_string()),
             sentence,
         };
+        // Kept in the database too, so a restart before any surface shows it
+        // does not lose it.
+        let stored = serde_json::to_string(&notice).map_err(anyhow::Error::from);
+        if let Err(err) = stored.and_then(|value| {
+            self.session_store
+                .set_app_state(&format!("{UNSAID_STATE_PREFIX}{name}"), &value)
+        }) {
+            crate::logger::error(&format!("could not keep {name} until it is shown: {err:#}"));
+        }
         let _ = self
             .worker_tx
             .send(crate::worker::WorkerEvent::PollerStatus(notice_status(
@@ -485,6 +529,13 @@ impl Engine {
         let Some(notice) = self.conversations.unsaid.shift_remove(status_key) else {
             return;
         };
+        if let Some(name) = status_key.strip_prefix(ONCE_NOTICE_KEY_PREFIX)
+            && let Err(err) = self
+                .session_store
+                .remove_app_state(&format!("{UNSAID_STATE_PREFIX}{name}"))
+        {
+            crate::logger::error(&format!("could not note {name} as shown: {err:#}"));
+        }
         if let Some(said_key) = notice.said_key
             && let Err(err) = self.session_store.set_app_state(&said_key, "1")
         {
@@ -2150,6 +2201,13 @@ mod tests {
         engine.clear_tab_runtime(&tab);
     }
 
+    /// The one-time messages still to be said once dux restarts on the same
+    /// database.
+    fn unsaid_after_restart(engine: &mut Engine) -> Vec<super::super::StatusUpdate> {
+        engine.conversations = ConversationRuntime::restored(&engine.session_store);
+        engine.unsaid_notices()
+    }
+
     /// Adopt a finished look that recognised the `copilot` provider as Copilot,
     /// as the drain does, and answer the statuses it raised about it.
     fn adopt_copilot_look(engine: &mut Engine) -> Vec<String> {
@@ -2257,6 +2315,20 @@ mod tests {
             said[0].contains("track_conversations = true"),
             "says how to turn it on: {}",
             said[0]
+        );
+        // No surface showed it before dux restarted: it is still to be said.
+        let after_restart = unsaid_after_restart(&mut engine);
+        let key = after_restart
+            .iter()
+            .find(|status| status.message.contains("track_conversations = true"))
+            .and_then(|status| status.key.clone())
+            .expect("still to be said after a restart");
+        engine.notice_shown(&key);
+        assert!(
+            !unsaid_after_restart(&mut engine)
+                .iter()
+                .any(|status| status.key.as_deref() == Some(key.as_str())),
+            "once shown, a restart does not raise it again"
         );
 
         // The person turns it back on; dux does not turn it off again.
@@ -2459,6 +2531,12 @@ mod tests {
             told.iter()
                 .any(|message| message.contains("Copilot's own list")),
             "{told:?}"
+        );
+        assert!(
+            unsaid_after_restart(&mut engine)
+                .iter()
+                .any(|status| status.message.contains("Copilot's own list")),
+            "no surface showed it before the restart, so it is still to be said"
         );
         // An agent whose provider never started starts new and is told nothing.
         assert!(matches!(

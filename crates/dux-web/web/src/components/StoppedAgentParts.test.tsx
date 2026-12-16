@@ -74,6 +74,31 @@ describe("StoppedAgentBand", () => {
 })
 
 describe("StoppedAgentShortCard", () => {
+  it("says a start beside a folder neighbour goes new instead of continuing", () => {
+    render(
+      <StoppedAgentShortCard
+        sessionId="s1"
+        tab={{
+          ...TAB,
+          provider: "mycli",
+          conversation_tracked: false,
+          start_note: [
+              "Starting it starts a new conversation, because agent ",
+              { name: "first-title", quoted: true },
+              " in the same folder has run ",
+              { name: "mycli", quoted: false },
+              " too, and ",
+              { name: "mycli", quoted: false },
+              " continues one conversation per folder.",
+            ],
+        }}
+      />,
+    )
+    const card = screen.getByTestId("stopped-agent-short-card").textContent ?? ""
+    expect(card).toMatch(/Starting it starts a new conversation, because agent first-title/)
+    expect(card).not.toMatch(/last conversation/)
+  })
+
   it("offers what the full card offers when the conversation is open in another tab", () => {
     render(
       <StoppedAgentShortCard

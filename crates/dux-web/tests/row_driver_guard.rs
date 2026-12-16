@@ -411,6 +411,13 @@ const DECISIONS: &[(&str, Decision)] = &[
         "set_focused_tab_route",
         Decision::Open("which tab a device has on top, which selecting a tab sets"),
     ),
+    (
+        "conversation_report",
+        Decision::Open(
+            "the CLI running in the tab reports its own conversation, with its launch's secret; \
+             no device sends it",
+        ),
+    ),
     ("create_session", NEW_ROW),
     ("create_project_terminal", NEW_ROW),
     ("create_standalone_terminal", NEW_ROW),

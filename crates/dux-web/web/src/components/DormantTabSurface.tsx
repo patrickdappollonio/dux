@@ -4,7 +4,7 @@ import { DormantTabCard } from "@/components/DormantTabCard"
 import { NotRunningCard } from "@/components/NotRunningCard"
 import { Welcome } from "@/components/Welcome"
 import { startDormantTab } from "@/lib/store"
-import { chip, prose, renderProse } from "@/lib/prose"
+import { chip, prose, renderProse, type Prose } from "@/lib/prose"
 import type { TabRunVerdict } from "@/lib/types"
 
 export function DormantTabSurface({
@@ -14,6 +14,7 @@ export function DormantTabSurface({
   lastRunFailed,
   lastRunVerdict,
   conversationTracked = false,
+  startNote = null,
 }: {
   sessionId: string
   tabId: string
@@ -22,6 +23,8 @@ export function DormantTabSurface({
   lastRunVerdict?: TabRunVerdict | null
   /** Whether dux keeps this tab's own conversation. */
   conversationTracked?: boolean
+  /** What starting it does instead of continuing, when a folder neighbour is why. */
+  startNote?: Prose | null
 }) {
   if (lastRunFailed) {
     return (
@@ -31,6 +34,7 @@ export function DormantTabSurface({
         provider={provider}
         lastRunVerdict={lastRunVerdict}
         conversationTracked={conversationTracked}
+        startNote={startNote}
       />
     )
   }
@@ -48,7 +52,9 @@ export function DormantTabSurface({
               </>
             }
             details={
-              conversationTracked ? (
+              startNote ? (
+                renderProse(startNote)
+              ) : conversationTracked ? (
                 <>Starting it reopens this tab&rsquo;s conversation.</>
               ) : (
                 <>

@@ -40,6 +40,28 @@ describe("DormantTabSurface", () => {
     expect(document.body.textContent ?? "").not.toMatch(/last run/i)
   })
 
+  it("says a start beside a folder neighbour goes new instead of continuing", () => {
+    render(
+      <DormantTabSurface
+        sessionId="s1"
+        tabId="b2"
+        provider="mycli"
+        startNote={[
+            "Starting it starts a new conversation, because agent ",
+            { name: "first-title", quoted: true },
+            " in the same folder has run ",
+            { name: "mycli", quoted: false },
+            " too, and ",
+            { name: "mycli", quoted: false },
+            " continues one conversation per folder.",
+          ]}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Starting it starts a new conversation, because agent first-title/)
+    expect(body).not.toMatch(/most recent conversation/)
+  })
+
   it("starts the tab from the idle screen's button", () => {
     render(<DormantTabSurface sessionId="s1" tabId="b2" provider="claude" />)
     fireEvent.click(screen.getByText("Start session"))
