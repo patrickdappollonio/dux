@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::model::{AgentSession, AgentWorkspace, Project};
+use crate::model::{AgentSession, Project};
 
 /// The sentence under the list on both surfaces.
 pub const CAPTION: &str =
@@ -18,10 +18,8 @@ pub const CAPTION: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShortcutState {
-    /// The folder is there and no agent works in it.
+    /// The folder is there and is no managed agent's working copy.
     Available,
-    /// A standalone agent already works in the folder (one agent per folder).
-    AlreadyHasStandaloneAgent,
     /// A managed agent's working copy is the folder.
     AlreadyHasAgent,
     /// The project's folder is not on disk.
@@ -39,16 +37,8 @@ impl ShortcutState {
     pub fn reason(self) -> Option<&'static str> {
         match self {
             Self::Available => None,
-            Self::AlreadyHasStandaloneAgent => Some("already has a standalone agent"),
             Self::AlreadyHasAgent => Some("already has an agent"),
             Self::FolderMissing => Some("folder missing"),
-        }
-    }
-
-    fn occupied_by(occupant: OccupantKind) -> Self {
-        match occupant {
-            OccupantKind::Standalone => Self::AlreadyHasStandaloneAgent,
-            OccupantKind::Managed => Self::AlreadyHasAgent,
         }
     }
 }
@@ -157,47 +147,19 @@ pub struct ShortcutProject {
     pub path: String,
 }
 
-/// Which kind of agent works in a directory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OccupantKind {
-    /// A standalone agent: the directory is the user's folder.
-    Standalone,
-    /// A managed agent: the directory is its working copy.
-    Managed,
-}
-
-impl OccupantKind {
-    /// The kind of agent a workspace belongs to.
-    pub fn of(workspace: &AgentWorkspace) -> Self {
-        match workspace {
-            AgentWorkspace::Managed(_) => Self::Managed,
-            AgentWorkspace::Folder(_) => Self::Standalone,
-        }
-    }
-}
-
-/// The directory one agent works in, and which kind of agent it is.
-#[derive(Clone, Debug)]
-pub struct AgentDirectory {
-    /// The directory, as the agent records it.
-    pub path: String,
-    /// The kind of agent working there.
-    pub kind: OccupantKind,
-}
-
 /// The engine state the rows are built from, cloned off the engine in an
 /// instant so the filesystem work can run elsewhere.
 #[derive(Clone, Debug, Default)]
 pub struct ShortcutInputs {
     /// The projects, in the engine's order (the order the sidebar groups them in).
     pub projects: Vec<ShortcutProject>,
-    /// The directory every agent works in, managed and standalone alike:
-    /// exactly what the create-time refusal compares a folder against.
-    pub agent_directories: Vec<AgentDirectory>,
+    /// Every managed agent's working copy: exactly what the create-time
+    /// refusal compares a folder against.
+    pub working_copies: Vec<String>,
 }
 
 impl ShortcutInputs {
-    /// Snapshot the projects and the agents' directories.
+    /// Snapshot the projects and the managed agents' working copies.
     pub fn snapshot(projects: &[Project], sessions: &[AgentSession]) -> Self {
         Self {
             projects: projects
@@ -208,18 +170,16 @@ impl ShortcutInputs {
                     path: project.path.clone(),
                 })
                 .collect(),
-            agent_directories: sessions
+            working_copies: sessions
                 .iter()
-                .map(|session| AgentDirectory {
-                    path: session.directory().to_string(),
-                    kind: OccupantKind::of(&session.workspace),
-                })
+                .filter_map(|session| session.workspace.managed_worktree())
+                .map(str::to_string)
                 .collect(),
         }
     }
 }
 
-/// The one-agent-per-folder question, shared by the create-time refusal and the
+/// Which of `directories` is `folder`, shared by the create-time refusal and the
 /// shortcut rows, so a row is greyed out exactly when creating there would be
 /// refused. Compares canonical paths, so a symlink, a `..` component or a
 /// trailing slash is not a way around it; a path that cannot be canonicalized is
@@ -281,17 +241,8 @@ pub(crate) fn project_shortcuts_with_home(
             // Missing is asked first: a gone folder cannot be picked whatever
             // is recorded against its path.
             let state = if folder.is_dir() {
-                directory_occupant(
-                    folder,
-                    inputs
-                        .agent_directories
-                        .iter()
-                        .map(|agent| agent.path.as_str()),
-                )
-                .and_then(|index| inputs.agent_directories.get(index))
-                .map_or(ShortcutState::Available, |agent| {
-                    ShortcutState::occupied_by(agent.kind)
-                })
+                directory_occupant(folder, inputs.working_copies.iter().map(String::as_str))
+                    .map_or(ShortcutState::Available, |_| ShortcutState::AlreadyHasAgent)
             } else {
                 ShortcutState::FolderMissing
             };
@@ -348,7 +299,7 @@ mod tests {
         std::fs::create_dir_all(&apple).expect("mkdir");
         let inputs = ShortcutInputs {
             projects: vec![project("z", "zebra", &zebra), project("a", "apple", &apple)],
-            agent_directories: Vec::new(),
+            working_copies: Vec::new(),
         };
 
         let list = project_shortcuts_with_home(&inputs, Some(home.path()));
@@ -372,16 +323,9 @@ mod tests {
     fn no_projects_means_no_rows() {
         let inputs = ShortcutInputs {
             projects: Vec::new(),
-            agent_directories: vec![agent("/somewhere", OccupantKind::Standalone)],
+            working_copies: vec!["/somewhere".to_string()],
         };
         assert_eq!(project_shortcuts_with_home(&inputs, None).rows, Vec::new());
-    }
-
-    fn agent(path: impl Into<String>, kind: OccupantKind) -> AgentDirectory {
-        AgentDirectory {
-            path: path.into(),
-            kind,
-        }
     }
 
     #[test]
@@ -391,7 +335,7 @@ mod tests {
         let inputs = ShortcutInputs {
             projects: vec![project("g", "gone", &gone)],
             // Even with an agent recorded there, missing is what the row says.
-            agent_directories: vec![agent(gone.to_string_lossy(), OccupantKind::Standalone)],
+            working_copies: vec![gone.to_string_lossy().into_owned()],
         };
 
         let list = project_shortcuts_with_home(&inputs, None);
@@ -402,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_an_agent_works_in_cannot_be_picked_however_it_is_spelled() {
+    fn a_managed_agents_working_copy_cannot_be_picked_however_it_is_spelled() {
         let root = tempfile::tempdir().expect("tempdir");
         let taken = root.path().join("taken");
         let free = root.path().join("free");
@@ -419,60 +363,37 @@ mod tests {
         ] {
             let inputs = ShortcutInputs {
                 projects: vec![project("t", "taken", &taken), project("f", "free", &free)],
-                agent_directories: vec![agent(agent_directory.clone(), OccupantKind::Standalone)],
+                working_copies: vec![agent_directory.clone()],
             };
             let list = project_shortcuts_with_home(&inputs, None);
             assert_eq!(
                 states(&list),
                 vec![
-                    ("t", ShortcutState::AlreadyHasStandaloneAgent),
+                    ("t", ShortcutState::AlreadyHasAgent),
                     ("f", ShortcutState::Available),
                 ],
                 "agent recorded at {agent_directory}"
             );
-            assert_eq!(list.rows[0].reason, Some("already has a standalone agent"));
+            assert_eq!(list.rows[0].reason, Some("already has an agent"));
             assert!(!list.rows[0].state.is_pickable());
             assert!(list.rows[1].state.is_pickable());
         }
     }
 
-    /// A project added from a linked worktree a managed agent works in: the
-    /// row is greyed out all the same, and does not call that agent standalone.
+    /// A folder a standalone agent works in can take another one, so only a
+    /// managed agent's working copy is kept from the snapshot.
     #[test]
-    fn a_folder_a_managed_agent_works_in_says_so() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let worktree = root.path().join("worktree");
-        std::fs::create_dir_all(&worktree).expect("mkdir");
-        let inputs = ShortcutInputs {
-            projects: vec![project("w", "worktree", &worktree)],
-            agent_directories: vec![agent(worktree.to_string_lossy(), OccupantKind::Managed)],
-        };
-
-        let list = project_shortcuts_with_home(&inputs, None);
-
-        assert_eq!(list.rows[0].state, ShortcutState::AlreadyHasAgent);
-        assert_eq!(list.rows[0].reason, Some("already has an agent"));
-        assert!(!list.rows[0].state.is_pickable());
-    }
-
-    /// The snapshot reads each agent's kind off its workspace.
-    #[test]
-    fn the_snapshot_tells_a_managed_agent_from_a_standalone_one() {
+    fn the_snapshot_keeps_only_the_managed_working_copies() {
         use crate::engine::test_support::{sample_session, sample_standalone_session};
+        let managed = sample_session("m", "p", "feat");
         let inputs = ShortcutInputs::snapshot(
             &[],
             &[
-                sample_session("m", "p", "feat"),
+                managed.clone(),
                 sample_standalone_session("s", "/srv/notes"),
             ],
         );
-        let kinds: Vec<OccupantKind> = inputs
-            .agent_directories
-            .iter()
-            .map(|agent| agent.kind)
-            .collect();
-        assert_eq!(kinds, vec![OccupantKind::Managed, OccupantKind::Standalone]);
-        assert_eq!(inputs.agent_directories[1].path, "/srv/notes");
+        assert_eq!(inputs.working_copies, vec![managed.directory().to_string()]);
     }
 
     /// The rule the terminal UI's choosers filter by. The needle arrives
@@ -494,7 +415,7 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let inputs = ShortcutInputs {
             projects: vec![project("n", "notes", &home.path().join("notes"))],
-            agent_directories: Vec::new(),
+            working_copies: Vec::new(),
         };
         let list = unchecked_shortcuts_with_home(&inputs, Some(home.path()));
         let row = &list.rows[0];
@@ -524,7 +445,7 @@ mod tests {
                 project("z", "zebra", Path::new("/nowhere/zebra")),
                 project("a", "apple", Path::new("/nowhere/apple")),
             ],
-            agent_directories: Vec::new(),
+            working_copies: Vec::new(),
         };
         let unchecked = unchecked_shortcuts_with_home(&inputs, Some(Path::new("/nowhere")));
         let checked = project_shortcuts_with_home(&inputs, Some(Path::new("/nowhere")));

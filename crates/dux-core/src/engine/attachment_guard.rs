@@ -106,24 +106,18 @@ impl Engine {
         scope
     }
 
-    /// What starting `session_id` would end: every other agent running in its
-    /// folder, which a launch stops so the two never share it.
+    /// What starting `session_id` would end: every other running agent that
+    /// [`Engine::start_would_stop`] names.
     pub fn launch_conflict_scope(&self, session_id: &str) -> Scope {
         let mut scope = Scope::default();
-        let Some(directory) = self
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .map(|session| session.directory().to_string())
-        else {
+        let Some(starting) = self.session_by_id(session_id) else {
             return scope;
         };
         let conflicting: Vec<String> = self
             .sessions
             .iter()
             .filter(|other| {
-                other.id != session_id
-                    && crate::project_browser::same_directory(other.directory(), &directory)
+                Self::start_would_stop(starting, other)
                     && self
                         .tab_ids_for_session(&other.id)
                         .iter()
@@ -288,7 +282,7 @@ impl Engine {
         let scope = match command {
             WireCommand::DetachAgent { session_id, .. }
             | WireCommand::KillSessionPty { session_id } => self.agent_scope(session_id),
-            // A start stops other agents in the same folder; a forced one also
+            // A start stops another agent on the same working copy; a forced one also
             // ends this agent's own run.
             WireCommand::ReconnectSession { session_id, force } => {
                 let mut scope = self.launch_conflict_scope(session_id);

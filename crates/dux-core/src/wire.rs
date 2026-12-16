@@ -1929,6 +1929,14 @@ pub fn delete_session_status_message(
                 q(folder_label),
                 ", which dux created for it, was kept with everything the agent wrote there."
             ],
+            crate::engine::FolderFate::KeptShared { agent } => crate::status_text![
+                opening,
+                ". Its folder ",
+                q(folder_label),
+                ", which dux created for it, was kept because agent ",
+                q(agent),
+                " still uses it."
+            ],
             crate::engine::FolderFate::Deleting => crate::status_text![
                 opening,
                 ". Its folder ",
@@ -6407,52 +6415,32 @@ mod tests {
         );
     }
 
-    /// Provider tools resume their conversation history PER DIRECTORY, so two
-    /// standalone agents in one folder would silently resume each other's
-    /// conversations. Refused at creation, canonically (a symlink to the same
-    /// folder is the same folder), and the refusal is a signpost rather than a
-    /// wall: it recommends the shape dux is actually built for.
+    /// A folder that already has a standalone agent takes a second one, however
+    /// it is spelled: each tab keeps its own conversation, so they do not mix.
     #[test]
-    fn a_second_standalone_agent_on_the_same_folder_is_refused_with_a_signpost() {
+    fn a_second_standalone_agent_may_use_a_folder_that_has_one() {
         let (mut engine, _tmp) = test_engine();
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().to_string_lossy().to_string();
-        engine
-            .sessions
-            .push(sample_standalone_session("sa1", &path));
+        let holder = tempfile::tempdir().unwrap();
+        let link = holder.path().join("link");
+        std::os::unix::fs::symlink(folder.path(), &link).unwrap();
+        engine.sessions.push(sample_standalone_session(
+            "sa1",
+            &folder.path().to_string_lossy(),
+        ));
 
-        let message = match engine.apply_wire(WireCommand::CreateStandaloneAgent {
-            folder: path.clone(),
-            name: String::new(),
-            provider: None,
-        }) {
-            Err(err) => err.to_string(),
-            Ok(_) => panic!("a second agent in the same folder must be refused"),
-        };
-        assert!(
-            message.contains("already"),
-            "it must say one is already there, got {message:?}"
-        );
-        assert!(
-            message.contains("conversation"),
-            "and why that matters, got {message:?}"
-        );
-        assert!(
-            message.contains("as a project"),
-            "and point at the multi-agent shape, got {message:?}"
-        );
+        for spelling in [folder.path().to_path_buf(), link] {
+            let planned = engine.plan_standalone_agent(&spelling.to_string_lossy(), "", None);
+            assert!(
+                planned.is_ok(),
+                "{spelling:?}: {:?}",
+                planned.err().map(|e| e.to_string())
+            );
+        }
     }
 
-    /// A standalone agent cannot be aimed at a directory ANOTHER AGENT already
-    /// occupies, whichever kind that agent is.
-    ///
-    /// The refusal exists because coding CLIs resume their conversation history
-    /// per directory, and that is just as true of a managed agent's worktree:
-    /// pointing a standalone agent there would resume the managed agent's
-    /// conversation. It is worse than a resumed conversation, too, because
-    /// launching in an occupied worktree DETACHES the agent already there, and
-    /// the survivor then blocks that worktree's deletion forever with a
-    /// "still used by other agents" message.
+    /// A standalone agent cannot be aimed at a managed agent's working copy,
+    /// however it is spelled: the working copy goes with its agent.
     #[test]
     fn a_standalone_agent_cannot_be_aimed_at_a_managed_agents_worktree() {
         let (mut engine, tmp) = test_engine();
@@ -6482,24 +6470,11 @@ mod tests {
             message.contains("s1-title"),
             "the refusal must name who is already there, got {message:?}"
         );
-        assert!(
-            message.contains("conversation"),
-            "and why it matters, got {message:?}"
-        );
+        assert!(message.contains("working copy"), "and why, got {message:?}");
     }
 
-    /// Two creates for the same folder cannot both get through, even before the
-    /// first one's session exists to be seen.
-    ///
-    /// The one-agent-per-folder refusal reads `self.sessions`, and a session is
-    /// not inserted until its provider has launched, which leaves a window the
-    /// refusal cannot see into. What closes it is the process-global create
-    /// lock: creates are serialised whole, and it is cleared in the same
-    /// synchronous handler that inserts the session, so there is no moment when
-    /// a create is in flight and its folder looks free.
-    ///
-    /// Pinned because the reasoning is the guarantee: nothing about the folder
-    /// refusal itself would stop the second create.
+    /// Two creates for the same folder cannot both be in flight: the
+    /// process-global create lock serialises creates whole.
     #[test]
     fn two_creates_for_one_folder_cannot_both_be_in_flight() {
         let (mut engine, _tmp) = test_engine();
@@ -6519,7 +6494,6 @@ mod tests {
             "and holds the process-global create lock while it runs"
         );
 
-        // No session exists yet: the folder refusal has nothing to find.
         assert!(engine.sessions.is_empty());
         let second = engine.apply_wire(create()).expect("the second is answered");
         let message = second.status.as_ref().map_or_default(|s| s.message.clone());
@@ -6531,29 +6505,6 @@ mod tests {
         assert!(
             message.contains("already being created"),
             "and refused by the create lock, which is what covers this window: {message:?}"
-        );
-    }
-
-    #[test]
-    fn the_same_folder_reached_through_a_symlink_is_still_the_same_folder() {
-        let (mut engine, _tmp) = test_engine();
-        let folder = tempfile::tempdir().unwrap();
-        let holder = tempfile::tempdir().unwrap();
-        let link = holder.path().join("link");
-        std::os::unix::fs::symlink(folder.path(), &link).unwrap();
-        engine.sessions.push(sample_standalone_session(
-            "sa1",
-            &folder.path().to_string_lossy(),
-        ));
-
-        let outcome = engine.apply_wire(WireCommand::CreateStandaloneAgent {
-            folder: link.to_string_lossy().to_string(),
-            name: String::new(),
-            provider: None,
-        });
-        assert!(
-            outcome.is_err(),
-            "a symlink must not be a way around the one-agent-per-folder rule"
         );
     }
 

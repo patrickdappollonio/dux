@@ -13999,6 +13999,35 @@ impl App {
         self.render_editor_prompt_family(frame);
     }
 
+    /// What the standalone delete dialog says of a folder that stays: one the
+    /// user chose, or one `shared_with` names another agent using.
+    fn folder_stays_lines(
+        &self,
+        folder_label: &str,
+        shared_with: Option<&str>,
+        inner_width: u16,
+    ) -> Vec<Line<'static>> {
+        let muted = Style::default().fg(self.theme.hint_desc_fg);
+        let mut lines = vec![Line::from(Span::styled(
+            " This removes dux's record of the agent only.",
+            muted,
+        ))];
+        match shared_with {
+            Some(agent) => lines.extend(self.hanging_prose_lines(
+                &dux_core::delete_agent_prose::folder_kept_for_agent_prose(folder_label, agent),
+                muted,
+                " ",
+                inner_width,
+            )),
+            None => lines.push(Line::from(vec![
+                Span::styled(" Its folder ", muted),
+                name_chip(folder_label, &self.theme),
+                Span::styled(" is left untouched.", muted),
+            ])),
+        }
+        lines
+    }
+
     fn render_standalone_delete_prompt(&mut self, frame: &mut Frame<'_>) -> bool {
         let PromptState::ConfirmDeleteAgent {
             agent_label,
@@ -14023,7 +14052,6 @@ impl App {
         let confirm_label = guarded_confirm_label("Delete", attached);
         let inner_width = confirm_inner_width(frame.area());
         let attached_lines = self.attached_section(attached, inner_width);
-        let muted = Style::default().fg(self.theme.hint_desc_fg);
         let mut body_lines = vec![
             Line::from(""),
             Line::from(vec![
@@ -14033,18 +14061,19 @@ impl App {
             ]),
             Line::from(""),
         ];
-        // A folder dux created is said by its box; one the user chose is said to
-        // stay, since the question reads as though disk changes too.
+        // A folder dux created is said by its box; one the user chose, or one
+        // another agent uses, is said to stay, since the question reads as
+        // though disk changes too.
+        let shared_with = created
+            .as_ref()
+            .and_then(|folder_box| folder_box.shared_with.clone());
+        let created = created.filter(|folder_box| folder_box.shared_with.is_none());
         if created.is_none() {
-            body_lines.push(Line::from(Span::styled(
-                " This removes dux's record of the agent only.",
-                muted,
-            )));
-            body_lines.push(Line::from(vec![
-                Span::styled(" Its folder ", muted),
-                name_chip(&folder_label, &self.theme),
-                Span::styled(" is left untouched.", muted),
-            ]));
+            body_lines.extend(self.folder_stays_lines(
+                &folder_label,
+                shared_with.as_deref(),
+                inner_width,
+            ));
         }
         body_lines.extend(attached_lines);
         let Some(folder_box) = created else {

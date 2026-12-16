@@ -404,11 +404,7 @@ mod tests {
 
     fn mixed_rows() -> Vec<ProjectShortcut> {
         vec![
-            row(
-                "taken",
-                "/srv/taken",
-                ShortcutState::AlreadyHasStandaloneAgent,
-            ),
+            row("taken", "/srv/taken", ShortcutState::AlreadyHasAgent),
             row("free", "/srv/free", ShortcutState::Available),
             row("gone", "/srv/gone", ShortcutState::FolderMissing),
         ]
@@ -487,7 +483,7 @@ mod tests {
         assert_eq!(current_dir, start_dir, "the explorer did not move");
         assert!(chooser_focused);
         assert!(
-            app.status.text().contains("already has a standalone agent"),
+            app.status.text().contains("already has an agent"),
             "{}",
             app.status.text()
         );
@@ -991,7 +987,7 @@ mod tests {
         }
 
         assert!(
-            painted.contains("already has a standalone agent"),
+            painted.contains("already has an agent"),
             "the reason is cut:\n{painted}"
         );
         assert!(
@@ -1184,11 +1180,7 @@ mod tests {
             &mut app,
             vec![
                 row("free", "/srv/free", ShortcutState::Available),
-                row(
-                    "taken",
-                    "/srv/taken",
-                    ShortcutState::AlreadyHasStandaloneAgent,
-                ),
+                row("taken", "/srv/taken", ShortcutState::AlreadyHasAgent),
             ],
         );
         if let PromptState::BrowseProjects {

@@ -846,6 +846,7 @@ fn the_delete_dialog_offers_the_folder_dux_created_and_its_file_count() {
                 created: Some(crate::app::CreatedFolderBox {
                     delete,
                     files: Some(dux_core::agent_folders::FolderFiles::Counted { count }),
+                    shared_with: None,
                 }),
             },
             dux_core::engine::WorktreeOnDelete::Keep,
@@ -874,6 +875,39 @@ fn the_delete_dialog_offers_the_folder_dux_created_and_its_file_count() {
     let text = dialog_text(&buf, "Delete Agent");
     assert!(text.contains("[ ] Also delete its folder"), "{text}");
     assert!(!text.contains("The folder holds"), "{text}");
+}
+
+/// A folder dux created that another agent uses has no box: the dialog says
+/// it stays and names that agent, and the delete asks nothing about it.
+#[test]
+fn the_delete_dialog_says_a_folder_another_agent_uses_stays() {
+    let mut app = test_app(default_bindings());
+    let prompt = delete_agent_prompt(
+        DeleteAgentTarget::Folder {
+            folder_label: "~/dux/agents/talk-to-me".to_string(),
+            created: Some(crate::app::CreatedFolderBox {
+                delete: true,
+                files: Some(dux_core::agent_folders::FolderFiles::Counted { count: 7 }),
+                shared_with: Some("second-look".to_string()),
+            }),
+        },
+        dux_core::engine::WorktreeOnDelete::Keep,
+    );
+    let buf = open(&mut app, prompt);
+    let text = dialog_text(&buf, "Delete Agent");
+    assert!(!text.contains("Also delete its folder"), "{text}");
+    assert!(!text.contains("The folder holds"), "{text}");
+    assert!(text.contains("also uses it."), "{text}");
+    assert_chipped(&app, &buf, "~/dux/agents/talk-to-me");
+    assert_chipped(&app, &buf, "second-look");
+    assert!(matches!(
+        app.overlay_layout.active,
+        OverlayMouseLayout::ConfirmDeleteAgent { checkbox: None, .. }
+    ));
+    let PromptState::ConfirmDeleteAgent { target, .. } = &app.prompt else {
+        panic!("the delete dialog is open");
+    };
+    assert_eq!(target.folder_answer(), None);
 }
 
 /// Confirming the dialog with its folder box ticked deletes the folder dux

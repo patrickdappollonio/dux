@@ -1644,12 +1644,9 @@ async fn a_standalone_agent_runs_in_a_plain_folder_and_survives_delete_untouched
     );
 }
 
-/// A second standalone agent in a folder that already has one is refused, with a
-/// message that points at the shape dux is built for. Coding CLIs resume their
-/// conversation history per directory, so the second agent would silently pick
-/// up the first one's conversation.
+/// A second standalone agent in a folder that already has one is accepted.
 #[tokio::test]
-async fn a_second_standalone_agent_in_one_folder_is_refused_over_http() {
+async fn a_second_standalone_agent_in_one_folder_is_accepted_over_http() {
     let (addr, _tmp) = boot_for_create_agent().await;
     let folder = tempfile::tempdir().expect("folder");
     let folder_path = folder.path().to_string_lossy().to_string();
@@ -1672,7 +1669,7 @@ async fn a_second_standalone_agent_in_one_folder_is_refused_over_http() {
                 .is_some_and(|s| s.iter().any(|s| s["id"].as_str() == Some(id.as_str())))
         })
         .await,
-        "the first agent has to be registered before the refusal can see it"
+        "the first agent has to be registered before the second is asked for"
     );
 
     let second = client
@@ -1681,20 +1678,8 @@ async fn a_second_standalone_agent_in_one_folder_is_refused_over_http() {
         .send()
         .await
         .expect("POST create");
-    let status = second.status().as_u16();
-    let text = second.text().await.unwrap_or_default();
-    assert!(
-        (400..500).contains(&status),
-        "a second agent in the same folder must be refused, got {status}: {text}"
-    );
-    assert!(
-        text.contains("conversation"),
-        "the refusal must say why it matters, got {text}"
-    );
-    assert!(
-        text.contains("as a project"),
-        "and point at the multi-agent shape, got {text}"
-    );
+    let second = created_session(addr, second).await;
+    assert_ne!(second["id"].as_str(), Some(id.as_str()));
 }
 
 /// `POST /api/v1/sessions` (kind=new) answers at once with the record that

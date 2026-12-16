@@ -594,9 +594,8 @@ pub(crate) struct App {
     /// The delete-agent dialog's pending unpushed-commit count, one-shot.
     pub(crate) unpushed_count_rx: Option<mpsc::Receiver<BranchOfferAnswer>>,
     /// The delete-agent dialog's pending file count for a folder dux created,
-    /// tagged with the agent asked for.
-    pub(crate) folder_files_rx:
-        Option<mpsc::Receiver<(String, dux_core::agent_folders::FolderFiles)>>,
+    /// and another agent using it, tagged with the agent asked for.
+    pub(crate) folder_files_rx: Option<mpsc::Receiver<FolderFilesAnswer>>,
     /// The Delete Project dialog's uncommitted-file counter; dropping it stops
     /// the count.
     pub(crate) project_worktree_files: Option<ProjectWorktreeFilesJob>,
@@ -2734,6 +2733,10 @@ pub(crate) enum DeleteAgentTarget {
     },
 }
 
+/// What the delete dialog's worker found about a folder dux created: the agent
+/// asked for, the folder's file count, and another agent using the folder.
+pub(crate) type FolderFilesAnswer = (String, dux_core::agent_folders::FolderFiles, Option<String>);
+
 /// The delete dialog's "also delete its folder" box, for a folder dux created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CreatedFolderBox {
@@ -2742,6 +2745,9 @@ pub(crate) struct CreatedFolderBox {
     /// How many files the folder holds, counted off the UI thread; `None`
     /// until the count lands.
     pub(crate) files: Option<dux_core::agent_folders::FolderFiles>,
+    /// Another agent using the folder, by its label, found with the count.
+    /// The folder then stays, so the box is not offered.
+    pub(crate) shared_with: Option<String>,
 }
 
 impl DeleteAgentTarget {
@@ -2766,26 +2772,27 @@ impl DeleteAgentTarget {
     }
 
     /// Whether this dialog offers the "also delete its folder" checkbox: only for
-    /// a folder dux created.
+    /// a folder dux created that no other agent uses.
     pub(crate) fn offers_folder_checkbox(&self) -> bool {
-        match self {
-            Self::Managed { .. } | Self::Folder { created: None, .. } => false,
-            Self::Folder {
-                created: Some(_), ..
-            } => true,
-        }
+        self.folder_box().is_some()
     }
 
-    /// The folder box's answer as the delete sends it: `None` where no box is
-    /// offered, which leaves a folder the user chose as it is.
-    pub(crate) fn folder_answer(&self) -> Option<bool> {
+    /// The folder box, for a folder dux created that no other agent uses.
+    pub(crate) fn folder_box(&self) -> Option<&CreatedFolderBox> {
         match self {
             Self::Managed { .. } | Self::Folder { created: None, .. } => None,
             Self::Folder {
                 created: Some(folder_box),
                 ..
-            } => Some(folder_box.delete),
+            } => folder_box.shared_with.is_none().then_some(folder_box),
         }
+    }
+
+    /// The folder box's answer as the delete sends it: `None` where no box is
+    /// offered, which leaves a folder the user chose, or one another agent
+    /// uses, as it is.
+    pub(crate) fn folder_answer(&self) -> Option<bool> {
+        self.folder_box().map(|folder_box| folder_box.delete)
     }
 
     /// The branch boxes' answers. `None` means nobody was asked, not unticked;

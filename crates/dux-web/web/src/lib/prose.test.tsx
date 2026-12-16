@@ -26,6 +26,7 @@ import {
   currentBranchLabelProse,
   currentBranchWarningProse,
   folderBoxLabelProse,
+  folderKeptForAgentProse,
   folderFilesProse,
   otherBranchesLabelProse,
   otherBranchesWarningProse,
@@ -262,6 +263,8 @@ describe("the sentences both surfaces print", () => {
         return worktreeFilesCheckingProse(args.agent as string)
       case "delete_folder_label":
         return folderBoxLabelProse(args.folder as string)
+      case "delete_folder_kept_for_agent":
+        return folderKeptForAgentProse(args.folder as string, args.agent as string)
       case "delete_folder_files":
         return (
           folderFilesProse(

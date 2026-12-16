@@ -294,7 +294,6 @@ export interface ProjectShortcutView {
   path: string
   state:
     | "available"
-    | "already_has_standalone_agent"
     | "already_has_agent"
     | "folder_missing"
   /** Server-provided disable reason, or null when selectable. */

@@ -1256,6 +1256,24 @@ describe("DeleteSessionDialog", () => {
     expect(deleteSession).toHaveBeenCalledWith("sa2", false, null, null, false)
   })
 
+  it("offers no folder box while another agent uses the folder dux created, and names it", async () => {
+    folderFiles.mockResolvedValue({
+      created_by_dux: true,
+      files: { state: "counted", count: 7 },
+      shared_with: "second-look",
+    })
+    seed("sa2", [madeFolder])
+    render(<DeleteSessionDialog />)
+    const said = await waitFor(() =>
+      paragraph(/stays, because agent second-look also uses it\./),
+    )
+    expect(chipsIn(said)).toEqual(["~/.config/dux/agents/talk-to-me", "second-look"])
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(screen.queryByText(/The folder holds/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(deleteSession).toHaveBeenCalledWith("sa2", false, null, null, null)
+  })
+
   it("says how many files go with the folder while its box is ticked", async () => {
     folderFiles.mockResolvedValue({ created_by_dux: true, files: { state: "counted", count: 7 } })
     seed("sa2", [madeFolder])

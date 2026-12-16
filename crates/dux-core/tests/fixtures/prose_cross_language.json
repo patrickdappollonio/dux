@@ -1978,6 +1978,27 @@
       ]
     },
     {
+      "what": "another agent uses the folder dux created, so it stays",
+      "sentence": "delete_folder_kept_for_agent",
+      "args": {
+        "folder": "/srv/dux/agents/talk-to-me",
+        "agent": "second-look"
+      },
+      "segments": [
+        "Its folder ",
+        {
+          "name": "/srv/dux/agents/talk-to-me",
+          "quoted": false
+        },
+        " stays, because agent ",
+        {
+          "name": "second-look",
+          "quoted": false
+        },
+        " also uses it."
+      ]
+    },
+    {
       "what": "one file goes with the folder dux created",
       "sentence": "delete_folder_files",
       "args": {

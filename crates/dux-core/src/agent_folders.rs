@@ -1411,6 +1411,24 @@ pub enum FolderFiles {
     Unreadable,
 }
 
+/// Another agent as a delete dialog asks about it: its label and directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherAgent {
+    /// What every surface calls the agent.
+    pub label: String,
+    /// The directory it works in, as recorded.
+    pub directory: String,
+}
+
+/// The first of `others` that works in `folder`, by its label. Compares
+/// canonical paths, so it reads the filesystem: call it on a worker.
+pub fn agent_sharing(folder: &str, others: &[OtherAgent]) -> Option<String> {
+    others
+        .iter()
+        .find(|other| crate::project_browser::same_directory(&other.directory, folder))
+        .map(|other| other.label.clone())
+}
+
 /// Count the files in `path` that deleting it would delete: never following a
 /// symbolic link nor entering another filesystem.
 pub fn count_folder_files(path: &Path) -> FolderFiles {

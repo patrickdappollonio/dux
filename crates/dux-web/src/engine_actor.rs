@@ -725,6 +725,8 @@ pub enum StandaloneFolderAnswer {
         path: String,
         /// Whether dux created the folder.
         created_by_dux: bool,
+        /// Every other agent, for the lookup to find one sharing the folder.
+        others: Vec<dux_core::agent_folders::OtherAgent>,
     },
 }
 
@@ -5338,6 +5340,7 @@ fn handle_request(
                             StandaloneFolderAnswer::Folder {
                                 path: path.to_string(),
                                 created_by_dux: session.workspace.folder_created_by_dux(),
+                                others: engine.other_agents(&session_id),
                             }
                         })
                 });

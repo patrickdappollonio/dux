@@ -758,10 +758,14 @@ struct FolderFilesResponse {
     /// How many files the folder holds, or why that is not known. Counted only
     /// for a folder dux created; `None` for a folder the user chose.
     files: Option<dux_core::agent_folders::FolderFiles>,
+    /// Another agent using a folder dux created, by its label, which keeps the
+    /// folder; `None` when no other agent uses it or the user chose it.
+    shared_with: Option<String>,
 }
 
 /// `GET /api/v1/sessions/{id}/folder-files`: whether dux created a standalone
-/// agent's folder and, when it did, how many files it holds. Runs off the reactor.
+/// agent's folder and, when it did, how many files it holds and which other
+/// agent uses it. Runs off the reactor.
 async fn session_folder_files(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -770,7 +774,7 @@ async fn session_folder_files(State(state): State<AppState>, Path(id): Path<Stri
         Ok(answer) => answer,
         Err(unanswered) => return unanswered.into_response(),
     };
-    let (path, created_by_dux) = match answer {
+    let (path, created_by_dux, others) = match answer {
         crate::engine_actor::StandaloneFolderAnswer::UnknownSession => return unknown_session(),
         crate::engine_actor::StandaloneFolderAnswer::InWorktree => {
             return Answer::new(
@@ -783,23 +787,29 @@ async fn session_folder_files(State(state): State<AppState>, Path(id): Path<Stri
         crate::engine_actor::StandaloneFolderAnswer::Folder {
             path,
             created_by_dux,
-        } => (path, created_by_dux),
+            others,
+        } => (path, created_by_dux, others),
     };
     if !created_by_dux {
         return axum::Json(FolderFilesResponse {
             created_by_dux,
             files: None,
+            shared_with: None,
         })
         .into_response();
     }
-    let counted = tokio::task::spawn_blocking(move || {
-        dux_core::agent_folders::count_folder_files(std::path::Path::new(&path))
+    let (files, shared_with) = tokio::task::spawn_blocking(move || {
+        (
+            dux_core::agent_folders::count_folder_files(std::path::Path::new(&path)),
+            dux_core::agent_folders::agent_sharing(&path, &others),
+        )
     })
     .await
-    .unwrap_or(dux_core::agent_folders::FolderFiles::Unreadable);
+    .unwrap_or((dux_core::agent_folders::FolderFiles::Unreadable, None));
     axum::Json(FolderFilesResponse {
         created_by_dux,
-        files: Some(counted),
+        files: Some(files),
+        shared_with,
     })
     .into_response()
 }

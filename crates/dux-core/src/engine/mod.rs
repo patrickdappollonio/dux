@@ -77,6 +77,8 @@ mod restore_file_over_held_path_tests;
 #[cfg(test)]
 mod resumed_removal_session_tests;
 #[cfg(test)]
+mod shared_folder_tests;
+#[cfg(test)]
 mod shell_in_worktree_and_link_tests;
 #[cfg(test)]
 mod stop_programs_tests;
@@ -6259,7 +6261,7 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns the refusal for a relative folder, a folder another agent works in, an
+    /// Returns the refusal for a relative folder, a managed agent's working copy, an
     /// invalid agent name, or an unconfigured provider.
     pub fn plan_standalone_agent(
         &self,
@@ -6282,26 +6284,30 @@ impl Engine {
                     )
             ));
         }
-        // Coding CLIs resume conversation history per directory, so a second agent in one would
-        // pick up the first one's. Canonical paths are compared against every agent, worktrees included.
+        // A managed agent's working copy goes with its agent, so it takes no
+        // other. Any other folder takes several standalone agents. Paths are
+        // compared canonically.
+        let working_copies: Vec<&AgentSession> = self
+            .sessions
+            .iter()
+            .filter(|session| !session.workspace.takes_other_agents())
+            .collect();
         if let Some(existing) = crate::standalone_shortcuts::directory_occupant(
             &folder,
-            self.sessions.iter().map(AgentSession::directory),
+            working_copies.iter().map(|session| session.directory()),
         )
-        .and_then(|index| self.sessions.get(index))
+        .and_then(|index| working_copies.get(index))
         {
             anyhow::bail!(crate::answer::Refused::prose(
                 crate::prose::Prose::new()
-                    .text("Agent ")
-                    .quoted(existing.display_label())
-                    .text(" is already working in ")
+                    .text("The folder ")
                     .quoted(crate::home_path::shorten_home(&folder))
+                    .text(" is the working copy of agent ")
+                    .quoted(existing.display_label())
                     .text(
-                        ". Coding CLIs resume their conversation history per directory, so a \
-                         second agent there would silently pick up the first one's conversation. \
-                         Add that folder as a project instead if you want several agents working \
-                         on it: agents in a project each get their own worktree, so their \
-                         conversations stay separate."
+                        ", and a working copy goes with its agent, so a standalone agent \
+                         cannot use it. Pick another folder, or open a tab in that agent \
+                         instead."
                     )
             ));
         }
@@ -6439,6 +6445,19 @@ impl Engine {
     /// the rows themselves read the filesystem on a worker.
     pub fn standalone_shortcut_inputs(&self) -> crate::standalone_shortcuts::ShortcutInputs {
         crate::standalone_shortcuts::ShortcutInputs::snapshot(&self.projects, &self.sessions)
+    }
+
+    /// Every agent but `session_id`, with its directory, for a worker that asks
+    /// which of them shares that agent's folder.
+    pub fn other_agents(&self, session_id: &str) -> Vec<crate::agent_folders::OtherAgent> {
+        self.sessions
+            .iter()
+            .filter(|session| session.id != session_id)
+            .map(|session| crate::agent_folders::OtherAgent {
+                label: session.display_label(),
+                directory: session.directory().to_string(),
+            })
+            .collect()
     }
 
     /// Folders dux created for standalone agents, whose `.dux-agent-folder` mark
@@ -6687,9 +6706,9 @@ impl Engine {
             // `clear_tab_runtime`, so the relaunch is genuinely fresh.
             self.clear_tab_runtime(session.slot_tab_id());
         }
-        // Detach any other session holding the same worktree's live PTY.
+        // Detach any other agent running on the same managed working copy.
         let detached_label = self
-            .detach_conflicting_worktree_session(session.directory(), &session.id)
+            .detach_conflicting_worktree_session(&session)
             .map(|detached| detached.label);
 
         // The one resume decision: collision-aware, used for BOTH the request and
@@ -6710,6 +6729,11 @@ impl Engine {
             )
             .conversation_start();
         let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
+        if !force
+            && let Some(note) = self.shared_folder_fresh_note(&session, &resolved.provider, resume)
+        {
+            msg.push(note);
+        }
         if let Some(detached) = &detached_label {
             msg.push(crate::status_text![
                 " Agent ",
@@ -7015,6 +7039,12 @@ impl Engine {
         {
             return ConversationStart::Fresh;
         }
+        if self
+            .folder_neighbour_that_ran(session, &resolved.provider)
+            .is_some()
+        {
+            return ConversationStart::Fresh;
+        }
         let others_same_provider = self.tab_ids_for_session(&session.id).into_iter().any(|id| {
             id != tab_id
                 && self.tab_is_live(id.as_ref_id())
@@ -7030,6 +7060,55 @@ impl Engine {
         } else {
             ConversationStart::Fresh
         }
+    }
+
+    /// Another agent in `session`'s standalone folder that has run `provider`,
+    /// whose conversation a "continue" there may pick up instead of this
+    /// agent's own.
+    fn folder_neighbour_that_ran(
+        &self,
+        session: &AgentSession,
+        provider: &ProviderKind,
+    ) -> Option<&AgentSession> {
+        if !session.workspace.takes_other_agents() {
+            return None;
+        }
+        self.sessions.iter().find(|other| {
+            other.id != session.id
+                && other.has_started_provider(provider)
+                && crate::project_browser::same_directory(other.directory(), session.directory())
+        })
+    }
+
+    /// Why an untracked provider that was asked to continue starts a new
+    /// conversation instead: another agent in the folder has run it.
+    fn shared_folder_fresh_note(
+        &self,
+        session: &AgentSession,
+        provider: &ProviderKind,
+        start: crate::model::ConversationStart,
+    ) -> Option<StatusText> {
+        if start.is_resume()
+            || !session.has_started_provider(provider)
+            || matches!(
+                self.provider_tracking(
+                    &crate::config::resolve_provider(&self.config, provider).config
+                ),
+                conversations::Tracking::Tracked(_)
+            )
+        {
+            return None;
+        }
+        let other = self.folder_neighbour_that_ran(session, provider)?;
+        Some(crate::status_text![
+            " Agent ",
+            q(other.display_label()),
+            " in the same folder has run ",
+            n(provider.as_str()),
+            " too, and ",
+            n(provider.as_str()),
+            " continues one conversation per folder, so this agent started a new one."
+        ])
     }
 
     /// The agent record for `session_id`, or `None`. A plain identity lookup by

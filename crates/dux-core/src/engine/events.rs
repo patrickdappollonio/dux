@@ -1773,12 +1773,17 @@ impl FolderOnDelete {
 }
 
 /// What became of a standalone agent's folder when the agent was deleted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderFate {
     /// The user chose the folder, and dux left it untouched.
     KeptChosen,
     /// dux created the folder and kept it, as asked.
     KeptCreated,
+    /// dux created the folder and kept it, because another agent uses it.
+    KeptShared {
+        /// The other agent, by its label.
+        agent: String,
+    },
     /// dux created the folder and deletes it once the agent has stopped.
     Deleting,
 }
@@ -1834,15 +1839,23 @@ impl WorktreeRemoval {
         // rather than infer it from `performed.is_none()`, which is also true of
         // every managed delete that declined to remove one.
         if let crate::model::AgentWorkspace::Folder(folder) = &session.workspace {
-            let fate = match (folder.origin, folder_on_delete) {
-                (crate::model::FolderOrigin::Chosen, _) => FolderFate::KeptChosen,
+            let fate = match (folder.origin, folder_on_delete, sharing) {
+                (crate::model::FolderOrigin::Chosen, _, _) => FolderFate::KeptChosen,
+                (
+                    crate::model::FolderOrigin::CreatedByDux(_),
+                    _,
+                    WorktreeSharing::SharedWithAnotherAgent { agent },
+                ) => FolderFate::KeptShared { agent },
                 (
                     crate::model::FolderOrigin::CreatedByDux(_),
                     FolderOnDelete::Keep | FolderOnDelete::Unasked,
+                    WorktreeSharing::Alone,
                 ) => FolderFate::KeptCreated,
-                (crate::model::FolderOrigin::CreatedByDux(_), FolderOnDelete::Remove) => {
-                    FolderFate::Deleting
-                }
+                (
+                    crate::model::FolderOrigin::CreatedByDux(_),
+                    FolderOnDelete::Remove,
+                    WorktreeSharing::Alone,
+                ) => FolderFate::Deleting,
             };
             return WorktreeRemoval::NothingToRemove {
                 folder_label: crate::home_path::shorten_home(std::path::Path::new(
@@ -1853,10 +1866,10 @@ impl WorktreeRemoval {
         }
         match (worktree, sharing, performed) {
             (_, _, Some(branches)) => WorktreeRemoval::Performed { branches },
-            (WorktreeOnDelete::Remove, WorktreeSharing::SharedWithAnotherAgent, None) => {
+            (WorktreeOnDelete::Remove, WorktreeSharing::SharedWithAnotherAgent { .. }, None) => {
                 WorktreeRemoval::SkippedForSiblings
             }
-            (WorktreeOnDelete::Keep, WorktreeSharing::SharedWithAnotherAgent, None) => {
+            (WorktreeOnDelete::Keep, WorktreeSharing::SharedWithAnotherAgent { .. }, None) => {
                 WorktreeRemoval::PreservedShared
             }
             // A kept worktree with no siblings is an orphan. A delete requested
@@ -1878,11 +1891,15 @@ pub enum WorktreeOnDelete {
     Keep,
 }
 
-/// Whether another agent works in the same worktree as the one being deleted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Whether another agent works in the same worktree or folder as the one
+/// being deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum WorktreeSharing {
     /// Another agent shares it, so it stays.
-    SharedWithAnotherAgent,
+    SharedWithAnotherAgent {
+        /// The first other agent found, by its label.
+        agent: String,
+    },
     /// No other agent works in it.
     Alone,
 }
@@ -2033,23 +2050,29 @@ impl Drop for LaunchReservations {
 }
 
 impl Engine {
-    /// Find another session that owns `worktree_path` and has a running provider,
-    /// and detach it so the incoming launch can take over. Returns the detached
-    /// session's id and label for the caller's `pty_activity` clear and status.
+    /// Whether starting `starting` stops `other`: only two agents on one managed
+    /// working copy, which holds one running agent at a time. Several agents
+    /// share a standalone folder. Directories are compared canonically, so a
+    /// symlinked spelling of a worktree is the same worktree.
+    pub fn start_would_stop(starting: &AgentSession, other: &AgentSession) -> bool {
+        starting.id != other.id
+            && !starting.workspace.takes_other_agents()
+            && !other.workspace.takes_other_agents()
+            && crate::project_browser::same_directory(starting.directory(), other.directory())
+    }
+
+    /// Find another session that [`Self::start_would_stop`] names and that has a
+    /// running provider, and detach it so `starting` can take over. Returns the
+    /// detached session's id and label for the caller's `pty_activity` clear and status.
     pub fn detach_conflicting_worktree_session(
         &mut self,
-        worktree_path: &str,
-        exclude_id: &str,
+        starting: &AgentSession,
     ) -> Option<DetachedSession> {
         let conflicting = self
             .sessions
             .iter()
             .find(|s| {
-                s.id != exclude_id
-                    // Canonical comparison, like every other occupancy question:
-                    // a raw string compare misses a symlinked spelling of the same
-                    // worktree, and both agents then resume each other.
-                    && crate::project_browser::same_directory(s.directory(), worktree_path)
+                Self::start_would_stop(starting, s)
                     // Tab-aware: a conflicting session's slot tab may be dead
                     // while an extra tab is still live, and `providers` is tab-keyed.
                     && self
@@ -2298,7 +2321,7 @@ impl Engine {
         let inserted = self.insert_launched_provider(&tab_id, client);
         let detached = inserted
             .kept()
-            .then(|| self.detach_conflicting_worktree_session(session.directory(), &session.id))
+            .then(|| self.detach_conflicting_worktree_session(&session))
             .flatten();
         if inserted.kept() {
             self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
@@ -2427,7 +2450,7 @@ impl Engine {
         let inserted = self.insert_launched_provider(&tab_id, client);
         let detached = inserted
             .kept()
-            .then(|| self.detach_conflicting_worktree_session(session.directory(), &session.id))
+            .then(|| self.detach_conflicting_worktree_session(&session))
             .flatten();
         if inserted.kept() {
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
@@ -3442,10 +3465,27 @@ impl Engine {
                 ),
             };
         }
-        let folder_removal = match Self::folder_removal_for_delete(&session, folder_on_delete) {
-            Ok(removal) => removal,
-            Err(message) => return BeginDeleteSessionOutcome::Refused { message },
-        };
+        // Which agents SHARE this worktree or folder: identity, not occupancy.
+        // Whether anything lives in it is decided by the occupancy rule before
+        // removal, which keeps it and names what.
+        let sharing = self
+            .sessions
+            .iter()
+            .find(|s| {
+                s.id != session.id
+                    && crate::project_browser::same_directory(s.directory(), session.directory())
+            })
+            .map_or(WorktreeSharing::Alone, |other| {
+                WorktreeSharing::SharedWithAnotherAgent {
+                    agent: other.display_label(),
+                }
+            });
+        let other_sessions_on_worktree = sharing != WorktreeSharing::Alone;
+        let folder_removal =
+            match Self::folder_removal_for_delete(&session, folder_on_delete, &sharing) {
+                Ok(removal) => removal,
+                Err(message) => return BeginDeleteSessionOutcome::Refused { message },
+            };
         let folder_on_delete = if folder_removal.is_some() {
             FolderOnDelete::Remove
         } else {
@@ -3469,13 +3509,6 @@ impl Engine {
                 .iter()
                 .find(|project| project.id == project_id)
                 .cloned()
-        });
-        // Which agents SHARE this worktree: identity, not occupancy. Whether
-        // anything lives in it is decided by the occupancy rule before removal,
-        // which keeps the worktree and names what.
-        let other_sessions_on_worktree = self.sessions.iter().any(|s| {
-            s.id != session.id
-                && crate::project_browser::same_directory(s.directory(), session.directory())
         });
         let should_remove_worktree = worktree == WorktreeOnDelete::Remove
             && session.workspace.deletion_may_remove_directory()
@@ -3534,17 +3567,7 @@ impl Engine {
         }
         self.begin_session_tab_shutdown(&session, worktree_removal);
 
-        Self::begin_delete_outcome(
-            &session,
-            worktree,
-            folder_on_delete,
-            if other_sessions_on_worktree {
-                WorktreeSharing::SharedWithAnotherAgent
-            } else {
-                WorktreeSharing::Alone
-            },
-            busy_message,
-        )
+        Self::begin_delete_outcome(&session, worktree, folder_on_delete, sharing, busy_message)
     }
 
     /// How the delete began, once what it ends has been ended.
@@ -3585,12 +3608,18 @@ impl Engine {
 
     /// The removal of the folder dux created for `session`, when this delete takes
     /// it; the refusal when the request names a folder dux may not delete. The
-    /// record decides, never the request, so the request is refused whole.
+    /// record decides, never the request, so the request is refused whole. A
+    /// folder another agent uses stays.
     fn folder_removal_for_delete(
         session: &crate::model::AgentSession,
         folder_on_delete: FolderOnDelete,
+        sharing: &WorktreeSharing,
     ) -> Result<Option<super::folder_removal::CreatedFolderRemoval>, StatusText> {
         match (folder_on_delete, session.workspace.folder_removal_right()) {
+            (
+                FolderOnDelete::Remove | FolderOnDelete::Unasked,
+                crate::model::FolderRemovalRight::CreatedByDux { .. },
+            ) if *sharing != WorktreeSharing::Alone => Ok(None),
             (
                 FolderOnDelete::Keep,
                 crate::model::FolderRemovalRight::CreatedByDux { .. }
@@ -7112,7 +7141,8 @@ mod tests {
             .worktree_path = worktree.clone();
         engine.sessions.push(requester);
 
-        let detached = engine.detach_conflicting_worktree_session(&worktree, "req");
+        let requester = engine.session_by_id("req").cloned().expect("requester");
+        let detached = engine.detach_conflicting_worktree_session(&requester);
         assert_eq!(detached.map(|d| d.id), Some("victim".to_string()));
         // Every tab of the victim is torn down (Main provider + the extra tab's
         // runtime maps)...
@@ -7127,9 +7157,9 @@ mod tests {
         assert!(engine.agent_tabs.contains_key(TabIdRef::new("v-tab")));
     }
 
-    /// Two spellings of one directory are one directory: a raw string compare
-    /// would let a symlinked path start a second agent in another agent's
-    /// worktree, the shared-conversation hazard dux avoids by comparing canonically.
+    /// Two spellings of one worktree are one worktree: a raw string compare
+    /// would let a symlinked path start a second agent on another agent's
+    /// working copy without stopping the first.
     #[test]
     fn detach_conflicting_sees_through_a_symlinked_spelling_of_the_worktree() {
         use crate::pty::PtyClient;
@@ -7152,8 +7182,13 @@ mod tests {
             PtyClient::spawn_with_env("cat", &[], &real, 24, 80, 1000, &[]).unwrap(),
         );
 
-        let detached =
-            engine.detach_conflicting_worktree_session(link.to_string_lossy().as_ref(), "req");
+        let mut requester = sample_session("req", "p1", "feat2");
+        requester
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = link.to_string_lossy().to_string();
+        let detached = engine.detach_conflicting_worktree_session(&requester);
         assert_eq!(detached.map(|d| d.id), Some("victim".to_string()));
         assert!(!engine.providers.contains_key(TabIdRef::new("victim-slot")));
     }
@@ -7194,7 +7229,8 @@ mod tests {
 
         // A Main-only check would MISS this (no "victim" key in `providers`); the
         // tab-aware detection finds it and tears the live extra tab down.
-        let detached = engine.detach_conflicting_worktree_session(&worktree, "req");
+        let requester = engine.session_by_id("req").cloned().expect("requester");
+        let detached = engine.detach_conflicting_worktree_session(&requester);
         assert_eq!(detached.map(|d| d.id), Some("victim".to_string()));
         assert!(!engine.providers.contains_key(TabIdRef::new("v-tab")));
     }
@@ -11152,8 +11188,8 @@ mod tests {
     fn detach_conflicting_worktree_session_returns_none_with_no_conflict() {
         let (mut engine, _tmp) = test_engine();
         let s1 = sample_session("s1", "project-1", "feat/x");
-        engine.sessions.push(s1);
-        let detached = engine.detach_conflicting_worktree_session("/tmp/wt/a", "s1");
+        engine.sessions.push(s1.clone());
+        let detached = engine.detach_conflicting_worktree_session(&s1);
         assert!(detached.is_none());
     }
 
