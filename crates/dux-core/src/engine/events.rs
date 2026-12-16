@@ -446,6 +446,17 @@ pub enum EventReaction {
     SettingsChanged,
 }
 
+impl EventReaction {
+    /// `reactions` as one: none is [`Self::Nothing`], one is itself, more are [`Self::Multi`].
+    pub(crate) fn of_all(mut reactions: Vec<EventReaction>) -> Self {
+        match reactions.len() {
+            0 => Self::Nothing,
+            1 => reactions.remove(0),
+            _ => Self::Multi(reactions),
+        }
+    }
+}
+
 /// The agent `Engine::detach_conflicting_worktree_session` detached, for the caller's status.
 #[derive(Clone, Debug)]
 pub struct DetachedSession {

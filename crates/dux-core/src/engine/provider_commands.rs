@@ -369,11 +369,7 @@ impl Engine {
         if config_changed || now != before {
             reactions.push(EventReaction::SettingsChanged);
         }
-        match reactions.len() {
-            0 => EventReaction::Nothing,
-            1 => reactions.remove(0),
-            _ => EventReaction::Multi(reactions),
-        }
+        EventReaction::of_all(reactions)
     }
 }
 

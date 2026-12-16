@@ -458,11 +458,7 @@ impl Engine {
         }
         reactions.extend(self.dispatch_parked_launches());
         reactions.retain(|reaction| !matches!(reaction, EventReaction::Nothing));
-        match reactions.len() {
-            0 => EventReaction::Nothing,
-            1 => reactions.remove(0),
-            _ => EventReaction::Multi(reactions),
-        }
+        EventReaction::of_all(reactions)
     }
 
     fn keep_used_codex_conversation(&self, tab_id: &TabIdRef, provider: &str, id: &ConversationId) {
