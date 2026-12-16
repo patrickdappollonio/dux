@@ -371,9 +371,8 @@ fn execute_startup_command(
     })
 }
 
-/// The startup command `run` names, set up through `shell` and `shell_args` to run in the
-/// worktree with piped output. A conversation mark among `inherited` is dropped before `env`
-/// applies.
+/// The startup command `run` names, set up through `shell` and `shell_args` to run in the worktree
+/// with piped output. A conversation mark among `inherited` is dropped before `env` applies.
 fn startup_command(
     run: &StartupCommandRun,
     shell: &str,

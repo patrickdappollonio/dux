@@ -1,6 +1,6 @@
 //! The folder of dux's reporters: the launcher script a CLI's hook runs, and the
-//! folders of files a CLI loads dux's hooks from, whose text is the same for every
-//! launch.
+//! folders of files a CLI loads dux's hooks from. Their text is the same for every
+//! version, install and launch.
 //!
 //! It is `reporters/` inside `~/.dux` on macOS and `~/.config/dux` elsewhere;
 //! `DUX_HOME` and `XDG_CONFIG_HOME` do not move it, so every install of one person

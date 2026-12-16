@@ -951,9 +951,8 @@ impl Engine {
         None
     }
 
-    /// The first tracked start of an agent's first tab that ran `cli` before dux kept
-    /// conversations starts a new one; for a CLI dux never resumed, say where the earlier ones
-    /// are.
+    /// The first tracked start of an agent's first tab that ran `cli` before dux kept conversations
+    /// starts a new one; for a CLI dux never resumed, say where the earlier ones are.
     fn tell_where_earlier_conversations_are(
         &mut self,
         request: &AgentLaunchRequest,
@@ -1114,8 +1113,7 @@ impl Engine {
     }
 
     /// What the ending launch of `tab_id` leaves to act on: the CLI of a reopen no report
-    /// confirmed, or of a new conversation whose id was taken. Read before the launch is
-    /// forgotten.
+    /// confirmed, or of a new conversation whose id was taken. Read before the launch is forgotten.
     pub(super) fn tracked_launch_ending(
         &mut self,
         tab_id: &TabIdRef,
@@ -1559,9 +1557,8 @@ impl Engine {
                     ReportEvent::Showing { id, .. } => Some(id.clone()),
                     ReportEvent::NothingOpen => None,
                 });
-        // A reopen whose first report shows another conversation before anybody typed did not
-        // open: the record stays and the run stops. After typing, a named conversation is
-        // followed.
+        // A reopen whose first report shows anything but the asked conversation before anybody
+        // typed did not open: the record stays and the run stops. Once typed, a named one counts.
         if launch.reopened()
             && !launch.confirmed
             && launch.cli.first_report_confirms_reopen()

@@ -2771,8 +2771,7 @@ impl Engine {
     }
 
     /// The sentence for a launch's start and the surfaces quiet about it (a resume paints its
-    /// conversation, so it confirms nothing); a new start owed to a folder neighbour says so
-    /// first.
+    /// conversation, so it confirms nothing); a new start owed to a folder neighbour says so first.
     fn start_words(
         &self,
         session: &AgentSession,

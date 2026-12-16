@@ -7,6 +7,8 @@
 //! terminal as an icon name holding a line signed with the launch's secret that
 //! names Claude's own process. A hook has no terminal of its own, and Claude
 //! ignores the `terminalSequence` of an `async` hook, so the hooks are synchronous.
+//! `--plugin-dir` adds to the person's own plugins and settings, which dux passes as
+//! they wrote them.
 //!
 //! A background copy of a conversation (`/fork`, `/background`) writes into its
 //! own terminal. When `claude attach` shows it in a tab, dux refuses its line

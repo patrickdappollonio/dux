@@ -176,8 +176,7 @@ pub(crate) fn loggable(text: &str) -> String {
     shown
 }
 
-/// Whether `c` changes how the text around it reads without showing itself:
-/// direction marks, invisible characters, line separators and tag characters.
+/// Whether `c` changes how the text around it reads without showing itself.
 fn reorders_hides_or_splits(c: char) -> bool {
     matches!(
         c,

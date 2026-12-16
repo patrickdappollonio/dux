@@ -3058,7 +3058,8 @@ struct FolderFilesReply {
 }
 
 /// What the delete question says of a standalone agent's folder, as the server will decide it:
-/// kept while `users` names another agent, else the answer given, else who made the folder.
+/// a folder dux created is kept while `users` names another agent; else the answer given
+/// decides, else who made the folder.
 fn folder_clause(
     workspace: &Workspace,
     delete_folder: Option<bool>,

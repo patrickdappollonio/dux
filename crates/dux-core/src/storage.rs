@@ -742,9 +742,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Which conversation each tab has with each provider it ran; rows go with their tab. `cli`
-    /// is the CLI the row was written for, so a provider now running another does not reopen
-    /// it.
+    /// Which conversation each tab has with each provider it ran; rows go with their tab. `cli` is
+    /// the CLI the row was written for, so a provider now running another does not reopen it.
     fn migrate_tab_conversations_table(&self) -> Result<()> {
         self.conn.execute_batch(
             r"
@@ -4115,9 +4114,8 @@ fn serialize_started_providers(started_providers: &[String]) -> String {
     serde_json::to_string(started_providers).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Moves the tabs' conversations to a renamed provider and drops a deleted provider's, in one
-/// pass from the old names as `started_providers` is; a renamed row wins over one that kept the
-/// name.
+/// Moves the tabs' conversations to a renamed provider and drops a deleted provider's, in one pass
+/// from the old names as `started_providers` is; a renamed row wins over one that kept the name.
 fn rewrite_tab_conversation_providers(
     tx: &rusqlite::Transaction<'_>,
     started_renames: &HashMap<String, String>,

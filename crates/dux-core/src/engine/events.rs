@@ -446,8 +446,7 @@ pub enum EventReaction {
     SettingsChanged,
 }
 
-/// Result of `Engine::detach_conflicting_worktree_session`: the App clears the
-/// engine's `pty_activity` entry for `id` and names `label` in its status.
+/// The agent `Engine::detach_conflicting_worktree_session` detached, for the caller's status.
 #[derive(Clone, Debug)]
 pub struct DetachedSession {
     pub(crate) id: String,
@@ -2061,8 +2060,7 @@ impl Engine {
     }
 
     /// Find another session that starting `starting` would stop and that has a running provider,
-    /// and detach it so `starting` can take over. Returns the detached session's id and label for
-    /// the caller's `pty_activity` clear and status.
+    /// and detach it, clearing its tabs' runtime. Returns its id and label for the caller's status.
     pub fn detach_conflicting_worktree_session(
         &mut self,
         starting: &AgentSession,

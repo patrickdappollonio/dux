@@ -334,8 +334,9 @@ pub mod test_scripts {
     }
 }
 
-/// The id of one conversation of a CLI: up to [`Self::MAX_CHARS`] characters from
-/// `A-Z a-z 0-9 _ -`, not starting with `-`, so it never reads as an option.
+/// The id of one conversation of a CLI: 1 to [`Self::MAX_CHARS`] characters from
+/// `A-Z a-z 0-9 _ -`, not starting with `-`, so it never reads as an option. Anything
+/// else is refused before it is stored or put on a command line.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConversationId(String);
 
@@ -768,7 +769,8 @@ impl KnownCli {
     }
 
     /// Whether a launch with the person's `args` may start again without dux's own
-    /// options after the CLI refuses them, when none of `args` would meet that refusal.
+    /// options after the CLI refuses them: none of `args` would meet that refusal, and
+    /// this dux has not left them out already.
     pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
         match self {
             Self::Claude => claude::may_leave_out_plugin(args),

@@ -70,7 +70,7 @@ pub(crate) struct HookReport {
 /// Run the helper with the words after the subcommand, and exit 0; for a CLI
 /// whose report runs apart, become the person's command or exit at once.
 pub fn run(args: &[OsString]) -> ! {
-    // A panic prints nothing to the CLI's terminal and cannot change the exit code.
+    // A panic prints nothing to the CLI's terminal.
     std::panic::set_hook(Box::new(|_| {}));
     let deadline = Instant::now() + TIME_LIMIT;
     let cli = args
@@ -123,8 +123,9 @@ pub fn run(args: &[OsString]) -> ! {
     std::process::exit(0)
 }
 
-/// Leave the report to a process of its own and become the person's `command` on
-/// the CLI's input, which holds none of the CLI's output; without one, exit 0 at once.
+/// Leave the report to a process of its own, which holds none of the CLI's output, so
+/// the CLI waits for neither it nor dux, and become the person's `command` on the CLI's
+/// input; without one, exit 0 at once.
 fn report_apart_and_become(cli: KnownCli, command: Option<String>) -> ! {
     let report = std::env::current_exe().ok().and_then(|dux| {
         std::process::Command::new(dux)

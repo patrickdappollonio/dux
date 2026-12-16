@@ -10,13 +10,12 @@
 //! so it alone covers a new, reopened, forked or picked conversation.
 //!
 //! Every start also gets `--plugin-dir`: a folder of dux's with `SessionStart` and
-//! `UserPromptSubmit` hooks that run the report launcher. Grok runs them only in a
-//! folder the person trusted, and says nothing on screen when it does not. A hook
-//! runs under Grok's agent host, which has no terminal of the tab, so the helper
-//! posts its report to the control socket, and dux takes it only when the list names
-//! its conversation in the tab's process session. A hook catches what the list does
-//! not show: a return to a conversation still open in the same Grok, at its next
-//! message.
+//! `UserPromptSubmit` hooks that run the report launcher. Grok runs them only in a folder the
+//! person trusted, and says nothing on screen when it does not. A hook runs under Grok's agent
+//! host, which has no terminal of the tab, so the helper posts its report to the control socket,
+//! and dux takes it only when the list names its conversation in the tab's process session. A hook
+//! catches what the list does not show: a return to a conversation still open in the same Grok, at
+//! its next message.
 //!
 //! A conversation Grok starts with `/new` inside a reopened one loads the hooks only
 //! of the folders given at that launch, and a reopened conversation keeps the folders
@@ -553,7 +552,8 @@ fn watch_loop(path_of: impl FnOnce() -> Option<PathBuf>, shared: &Weak<ListShare
 }
 
 /// One look at the list at `path` for tab `tab`: the list when it changed since `seen`.
-/// An unreadable list is said once in `dux.log` (`said`); a missing one is not.
+/// An unreadable list is said in `dux.log` once until a list is read again (`said`); a
+/// missing one is not.
 fn look_at_list(
     path: &Path,
     seen: &mut Option<SystemTime>,

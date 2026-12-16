@@ -48,6 +48,7 @@ impl Engine {
 
     /// The tabs a startup reopen launches, every agent's first tab before the others in strip
     /// order: those that were running and whose agent, project, folder and provider allow it.
+    /// An untracked provider returns only in the first tab, and only with `resume_args`.
     pub fn auto_reopen_candidates(&self) -> Vec<AutoReopenTab> {
         if !self.config.ui.auto_reopen_agents {
             return Vec::new();
@@ -78,8 +79,9 @@ impl Engine {
             .collect()
     }
 
-    /// The launch that brings `tab` back, or `None` when its agent or tab is gone. Build each
-    /// right before it is dispatched, so a tab sees the launches of the tabs before it.
+    /// The launch that brings `tab` back, decided now, or `None` when its
+    /// agent or tab is gone. Build each one right before it is dispatched, so
+    /// a tab sees the launches of the tabs before it.
     pub fn auto_reopen_launch_request(
         &self,
         tab: &AutoReopenTab,

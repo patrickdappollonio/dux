@@ -8,7 +8,8 @@
 //! keeps only the last `--settings`, whole, so dux merges the person's JSON
 //! `--settings` into its value and hands the title command it replaces, theirs or
 //! agy's settings file's, to the helper, which becomes it. A `--settings` naming a
-//! file or text that is not a JSON object turns tracking off for the provider.
+//! file or text that is not a JSON object turns tracking off for the provider, so dux
+//! never reads that file.
 //!
 //! A conversation that does not exist opens empty with a warning, so a reopen counts
 //! as opened only once a report names the conversation dux asked for.
@@ -244,8 +245,9 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
         })
 }
 
-/// The report for one input of agy's title command; `None` for a state other than idle
-/// or working. Every conversation agy shows reopens, so each id counts as used.
+/// The report for one input of agy's title command; `None` in agy's other states
+/// (sign-in, the trust question, an id that is not yet the one it opens). Every
+/// conversation agy shows reopens, so each id counts as used.
 fn report_of(input: &Value) -> Option<HookReport> {
     match input.get("agent_state")?.as_str()? {
         "idle" | "working" => {}
@@ -481,7 +483,8 @@ fn title_notice(provider: &str, trouble: &TitleTrouble) -> (String, crate::prose
 static SAID_NO_PATH: AtomicBool = AtomicBool::new(false);
 
 /// Before agy starts, on the launch's worker: merges dux's title into the person's
-/// settings, reading agy's settings file when theirs has no title.
+/// settings, reading agy's settings file when theirs has no title. The person's
+/// arguments then run without their `--settings`.
 pub(super) fn prepare_launch(
     request: &mut AgentLaunchRequest,
     launch_env: &[(String, String)],

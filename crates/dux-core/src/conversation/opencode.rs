@@ -477,9 +477,8 @@ enum Existence {
     Unknown,
 }
 
-/// Ask `command` through its own `api` whether `id` exists, on the server the person's `args`
-/// name, within `limit`; runs with exactly the launch's `environment`, which decides where it
-/// looks.
+/// Ask `command` through its own `api` whether `id` exists, on the server the person's `args` name,
+/// within `limit`; runs with exactly the launch's `environment`, which decides where it looks.
 fn conversation_exists(
     command: &str,
     person_args: &[String],

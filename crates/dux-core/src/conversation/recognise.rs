@@ -75,7 +75,7 @@ pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
 }
 
 /// Which CLI `command` runs; a `cli` setting naming no known CLI means it is never run.
-/// Blocks up to [`CHECK_LIMIT`] on a file's first check: call it from a worker.
+/// Blocks up to the check's time limit on a file's first check: call it from a worker.
 pub fn recognise(command: &str, cli: Option<&str>) -> Recognition {
     recognise_at(command, cli, Instant::now(), RETRY_AFTER)
 }
