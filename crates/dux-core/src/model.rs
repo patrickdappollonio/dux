@@ -1757,6 +1757,55 @@ impl TerminalRows {
         id
     }
 
+    /// Open a new row whose only tab is `terminal_id` as the first row of the
+    /// list, every open row keeping its order behind it; returns its id.
+    pub fn open_first(&mut self, owner: TerminalOwner, terminal_id: &str) -> String {
+        for row in self.rows.values_mut() {
+            row.sort_order += 1;
+        }
+        self.open(owner, terminal_id, 0, None)
+    }
+
+    /// A `sort_order` that puts a row after every open row, and no smaller
+    /// than `at_least`.
+    pub fn sort_order_after_all(&self, at_least: u64) -> u64 {
+        self.rows
+            .values()
+            .map(|row| row.sort_order + 1)
+            .fold(at_least, u64::max)
+    }
+
+    /// Agent `agent_id` became the first agent: the rows that stood above
+    /// every agent now sit right after it, in the order they had.
+    pub fn below_new_first_agent(&mut self, agent_id: &str) {
+        for row in self.rows.values_mut() {
+            if row.list_after.is_none() {
+                row.list_after = Some(agent_id.to_string());
+            }
+        }
+    }
+
+    /// Agent `gone` left the list: the rows that sat after it move after
+    /// `above`, the agent before it (`None` for the top), behind the rows
+    /// already there and in the order they had.
+    pub fn agent_gone(&mut self, gone: &str, above: Option<&str>) {
+        let mut moving: Vec<(u64, String)> = self
+            .rows
+            .iter()
+            .filter(|(_, row)| row.list_after.as_deref() == Some(gone))
+            .map(|(id, row)| (row.sort_order, id.clone()))
+            .collect();
+        moving.sort();
+        let mut next = self.sort_order_after_all(0);
+        for (_, id) in moving {
+            if let Some(row) = self.rows.get_mut(&id) {
+                row.list_after = above.map(str::to_string);
+                row.sort_order = next;
+                next += 1;
+            }
+        }
+    }
+
     /// The row with id `row_id`.
     pub fn get(&self, row_id: &str) -> Option<&TerminalRow> {
         self.rows.get(row_id)

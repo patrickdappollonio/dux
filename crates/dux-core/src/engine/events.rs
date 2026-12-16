@@ -2605,7 +2605,7 @@ impl Engine {
         if inserted.kept() {
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
         }
-        self.sessions.insert(0, session.clone());
+        self.list_created_agent_first(session.clone());
         // Correlate the create op with its session so a REST handler resolves the
         // exact session without a racy set-difference scan.
         self.record_created_session(status_op_id.to_string(), session.id.clone());
@@ -3145,6 +3145,15 @@ impl Engine {
         for tab_id in self.tab_ids_for_session(&session.id) {
             self.forget_gone_tab(&tab_id);
         }
+        // The terminal rows after this agent keep their place under the agent
+        // above it.
+        let above = self
+            .sessions
+            .iter()
+            .take_while(|candidate| candidate.id != session.id)
+            .last()
+            .map(|candidate| candidate.id.clone());
+        self.terminal_rows.agent_gone(&session.id, above.as_deref());
         self.sessions.retain(|candidate| candidate.id != session.id);
         let removed_terminals: Vec<String> = self
             .companion_terminals
