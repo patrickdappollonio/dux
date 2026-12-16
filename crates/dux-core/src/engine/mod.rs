@@ -23,6 +23,7 @@ mod pr_sync_control;
 mod project_base;
 mod provider_commands;
 mod providers_save;
+mod real_folders;
 mod stop_programs;
 pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
 pub(crate) mod mount_check;
@@ -152,6 +153,7 @@ pub use pending_removals::{
 pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
 pub use provider_commands::{ProviderCliKey, ProviderCommandProbe, ProviderCommandWarning};
+pub use real_folders::RealFolders;
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,
@@ -994,9 +996,8 @@ pub struct Engine {
     /// Each tracked tab's running launch and the launches waiting for their CLI.
     pub conversations: ConversationRuntime,
     /// The real folder each agent's written folder names, as the folder probe
-    /// last resolved it, by the written spelling; read through
-    /// [`Engine::same_agent_folder`].
-    pub real_folders: HashMap<String, PathBuf>,
+    /// last resolved it; read through [`Engine::same_agent_folder`].
+    pub real_folders: RealFolders,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
@@ -4386,10 +4387,7 @@ impl Engine {
                 } else {
                     crate::git::folder_repo_status(&folder)
                 };
-                let real_folder = folder
-                    .canonicalize()
-                    .ok()
-                    .map(|real| (written.clone(), real));
+                let real_folder = Some((written.clone(), folder.canonicalize().ok()));
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
@@ -7173,28 +7171,6 @@ impl Engine {
         })
     }
 
-    /// Whether two agents' folders, as their records write them, are one
-    /// folder: compared by the real folder the folder probe resolved for each,
-    /// else as written. Reads nothing from disk.
-    pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
-        self.real_agent_folder(a) == self.real_agent_folder(b)
-    }
-
-    /// Whether the agent folder written `inner` is the folder written `outer`
-    /// or inside it, compared as [`Self::same_agent_folder`] compares.
-    pub(crate) fn agent_folder_holds(&self, outer: &str, inner: &str) -> bool {
-        self.real_agent_folder(inner)
-            .starts_with(self.real_agent_folder(outer))
-    }
-
-    /// The real folder the agent folder written `written` names, as the folder
-    /// probe resolved it, else the folder as written.
-    fn real_agent_folder<'a>(&'a self, written: &'a str) -> &'a Path {
-        self.real_folders
-            .get(written)
-            .map_or_else(|| Path::new(written), PathBuf::as_path)
-    }
-
     /// Whether two providers continue the same conversation in a folder: they
     /// are one provider, run one command, or run one CLI dux knows.
     fn providers_share_continue(&self, a: &ProviderKind, b: &ProviderKind) -> bool {
@@ -7634,6 +7610,7 @@ impl Engine {
             return false;
         }
         self.sync_missing_provider_warning();
+        self.forget_notices_of_gone_tabs();
         // The row is gone, so nothing will read this tab's verdict again; keeping it
         // would leak an entry per closed tab.
         self.clear_tab_run_failure(TabIdRef::new(tab_id));
@@ -7900,6 +7877,7 @@ impl Engine {
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
         self.sync_missing_provider_warning();
+        self.forget_notices_of_gone_tabs();
         // Closing this tab may have removed the agent's last live process; recompute with
         // the in-flight-aware `any_tab_active`, so a sibling mid-launch keeps it attached.
         let detached = !self.any_tab_active(session_id);

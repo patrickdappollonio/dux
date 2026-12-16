@@ -1141,6 +1141,47 @@ mod tests {
     use ratatui::style::{Color, Modifier};
     use std::time::{Duration, Instant};
 
+    /// The short card of a stopped agent whose folder another agent has run
+    /// the same untracked command in says it starts new and names that agent,
+    /// in place of the promise to pick up the last conversation.
+    #[test]
+    fn the_short_card_beside_a_folder_neighbour_says_it_starts_new() {
+        let mut app = test_app(default_bindings());
+        let folder = tempfile::tempdir().expect("folder");
+        app.engine.config.providers.commands.insert(
+            "mycli".to_string(),
+            dux_core::config::ProviderCommandConfig {
+                command: "mycli".to_string(),
+                resume_args: Some(vec!["--continue".to_string()]),
+                track_conversations: Some(false),
+                ..Default::default()
+            },
+        );
+        let workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(folder.path().to_string_lossy().into_owned()),
+        );
+        let session = &mut app.engine.sessions[0];
+        session.workspace = workspace.clone();
+        session.provider = dux_core::model::ProviderKind::new("mycli");
+        session.started_providers = vec!["mycli".to_string()];
+        let mut neighbour = app.engine.sessions[0].clone();
+        neighbour.id = "neighbour".to_string();
+        neighbour.title = Some("the-neighbour".to_string());
+        app.engine.sessions.push(neighbour);
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 28)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                app.render_short_agent_card(frame, area);
+            })
+            .expect("render");
+        let card = crate::app::test_support::screen(terminal.backend().buffer());
+        assert!(card.contains("starts a new conversation"), "{card}");
+        assert!(card.contains("the-neighbour"), "{card}");
+        assert!(!card.contains("picks up its last conversation"), "{card}");
+    }
+
     fn sleeper() -> PtyClient {
         PtyClient::spawn(
             "sh",

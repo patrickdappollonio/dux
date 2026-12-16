@@ -57,6 +57,7 @@ fn two_copilot_agents_in_one_folder_both_run_with_their_own_conversations() {
     let folder = tempfile::tempdir().expect("folder");
     let first = agent_in(&mut engine, "first", folder.path(), "copilot");
     agent_in(&mut engine, "second", folder.path(), "copilot");
+    probe_folders(&mut engine, &["first", "second"]);
 
     let first_request = launch(engine.reconnect_plan("first", ReconnectMode::Normal, (24, 80)));
     assert!(engine.begin_tracked_launch(&first_request).is_none());
@@ -258,6 +259,7 @@ fn the_reopen_at_startup_says_why_it_started_new() {
     untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
     let folder = tempfile::tempdir().expect("folder");
     let (_, second) = two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+    probe_folders(&mut engine, &["first", "second"]);
 
     let request = engine.build_agent_launch_request(
         second,
@@ -376,43 +378,203 @@ fn probe_folders(engine: &mut Engine, ids: &[&str]) {
     }
 }
 
-/// The question whether another agent shares the folder reads nothing from
-/// disk: a link is known as the folder it names once a worker has looked, and
-/// until then the folders are compared as written.
+/// A folder and a link to it, under `root`.
+fn folder_and_link(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let folder = root.join("real");
+    std::fs::create_dir(&folder).expect("folder");
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&folder, &link).expect("link");
+    (folder, link)
+}
+
+/// Process worker events until `count` folder probes have answered.
+fn until_probes_answer(engine: &mut Engine, count: usize) {
+    let mut answered = 0;
+    while answered < count {
+        let event = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the probe answers");
+        if matches!(
+            event,
+            crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+        ) {
+            answered += 1;
+        }
+        let _ = engine.process_worker_event(event);
+    }
+}
+
+/// The sentences still to be said that tell of a start beside a folder
+/// neighbour.
+fn neighbour_sentences(engine: &Engine) -> Vec<String> {
+    engine
+        .unsaid_notices()
+        .into_iter()
+        .map(|status| status.message)
+        .filter(|message| message.contains("same folder"))
+        .collect()
+}
+
+/// Right after dux opens, before any probe has answered, a reopen of an agent
+/// whose folder another agent reaches through a link waits for the probes, and
+/// then starts new and says why: the question reads nothing from disk itself.
 #[test]
-fn a_link_to_the_folder_is_one_folder_once_a_worker_has_looked() {
+fn a_reopen_beside_a_link_to_its_folder_waits_for_the_probe_and_starts_new() {
     let (mut engine, _tmp) = test_engine();
     untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
     let root = tempfile::tempdir().expect("root");
-    let folder = root.path().join("real");
-    std::fs::create_dir(&folder).expect("folder");
-    let link = root.path().join("link");
-    std::os::unix::fs::symlink(&folder, &link).expect("link");
+    let (folder, link) = folder_and_link(root.path());
     let mut first = agent_in(&mut engine, "first", &folder, "mycli");
     let mut second = agent_in(&mut engine, "second", &link, "mycli");
     first.started_providers = vec!["mycli".to_string()];
     second.started_providers = vec!["mycli".to_string()];
     engine.sessions = vec![first, second.clone()];
-    let decide = |engine: &Engine| {
-        engine.tab_resume_decision(
+
+    let request = engine.build_agent_launch_request(
+        second,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    assert!(
+        request.plan.awaiting.is_some(),
+        "the decision waits for the folders"
+    );
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    assert!(
+        neighbour_sentences(&engine).is_empty(),
+        "nothing decided yet"
+    );
+
+    until_probes_answer(&mut engine, 2);
+    let said = neighbour_sentences(&engine);
+    assert!(
+        said.iter().any(|message| message.contains("first-title")),
+        "the reopen started new beside the agent in the linked folder: {said:?}"
+    );
+}
+
+/// Continuing once is blocked by a conversation of an agent that reaches the
+/// folder through a link, also before any probe of this run has answered.
+#[test]
+fn continuing_once_beside_a_link_waits_for_the_probe_and_is_blocked() {
+    use crate::conversation::BlockReason;
+    use crate::storage::TabConversation;
+    let (mut engine, _tmp) = test_engine();
+    let config = engine.config.providers.commands["copilot"].clone();
+    engine.provider_commands.learn(
+        super::provider_commands::provider_cli_key(&config).expect("tracked"),
+        Recognition::Known(CliIdentity {
+            cli: KnownCli::Copilot,
+            version: Version::parse("1.0.127").expect("version"),
+        }),
+    );
+    let root = tempfile::tempdir().expect("root");
+    let (folder, link) = folder_and_link(root.path());
+    let first = agent_in(&mut engine, "first", &folder, "copilot");
+    let second = agent_in(&mut engine, "second", &link, "copilot");
+    for (tab, id, continue_once) in [
+        (first.slot_tab_id().as_str(), Some("theirs"), false),
+        (second.slot_tab_id().as_str(), None, true),
+    ] {
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: tab.into(),
+                provider: "copilot".into(),
+                cli: "copilot".into(),
+                conversation_id: id.map(str::to_string),
+                used: id.is_some(),
+                continue_once,
+            })
+            .expect("seed");
+    }
+    crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
+    let plan = |engine: &Engine| {
+        engine.launch_plan(
             &second,
             second.slot_tab_id(),
-            &ProviderKind::new("mycli"),
+            &ProviderKind::new("copilot"),
             ConversationStart::Resume,
             ResumeStart::Eligible,
         )
     };
 
-    assert_eq!(
-        decide(&engine),
-        TabStart::AsToday(ConversationStart::Resume),
-        "no worker has looked yet, so the folders are compared as written"
-    );
+    let waiting = plan(&engine);
     probe_folders(&mut engine, &["first", "second"]);
-    assert_eq!(
-        decide(&engine),
-        TabStart::AsToday(ConversationStart::Fresh),
-        "the link is the same folder"
+    let decided = plan(&engine);
+    crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
+    assert!(
+        waiting.awaiting.is_some(),
+        "the decision waits for the folders"
+    );
+    let TabStart::Blocked(blocked) = decided.start else {
+        panic!("continuing would pick the other agent's conversation: {decided:?}");
+    };
+    assert_eq!(blocked.reason, BlockReason::FolderHasAnother);
+    assert_eq!(blocked.session_id, "first");
+}
+
+/// What a probe found is kept for the next start of dux, which knows a link
+/// is the folder before any probe of its own has answered.
+#[test]
+fn the_next_start_of_dux_knows_a_link_is_the_folder_before_any_probe() {
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let root = tempfile::tempdir().expect("root");
+    let (folder, link) = folder_and_link(root.path());
+    {
+        let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+        agent_in(&mut engine, "first", &folder, "mycli");
+        agent_in(&mut engine, "second", &link, "mycli");
+        probe_folders(&mut engine, &["first", "second"]);
+    }
+    let engine = crate::engine::test_support::test_engine_at(tmp.path());
+    assert!(engine.same_agent_folder(&folder.to_string_lossy(), &link.to_string_lossy()));
+}
+
+/// A link that now leads elsewhere, or a folder that is gone, leaves no old
+/// answer in use, in this run or the next.
+#[test]
+fn a_link_that_moves_or_a_folder_that_goes_leaves_no_old_answer() {
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let root = tempfile::tempdir().expect("root");
+    let (folder, link) = folder_and_link(root.path());
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("elsewhere");
+    let (folder, link) = (
+        folder.to_string_lossy().to_string(),
+        link.to_string_lossy().to_string(),
+    );
+    let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+    agent_in(&mut engine, "first", Path::new(&folder), "mycli");
+    agent_in(&mut engine, "second", Path::new(&link), "mycli");
+    probe_folders(&mut engine, &["first", "second"]);
+    assert!(engine.same_agent_folder(&folder, &link));
+
+    std::fs::remove_file(&link).expect("unlink");
+    std::os::unix::fs::symlink(&elsewhere, &link).expect("relink");
+    probe_folders(&mut engine, &["second"]);
+    assert!(
+        !engine.same_agent_folder(&folder, &link),
+        "the link leads elsewhere now"
+    );
+
+    std::fs::remove_file(&link).expect("unlink");
+    probe_folders(&mut engine, &["second"]);
+    assert!(
+        !engine.same_agent_folder(&link, &elsewhere.to_string_lossy()),
+        "a link that is gone leads nowhere"
+    );
+    drop(engine);
+    let engine = crate::engine::test_support::test_engine_at(tmp.path());
+    assert!(
+        !engine.same_agent_folder(&link, &elsewhere.to_string_lossy()),
+        "nor in the next run"
     );
 }
 
@@ -428,6 +590,7 @@ fn every_reopen_at_startup_keeps_its_sentence_until_a_surface_shows_it() {
     third.started_providers = vec!["mycli".to_string()];
     engine.sessions.retain(|session| session.id != "third");
     engine.sessions.push(third.clone());
+    probe_folders(&mut engine, &["first", "second", "third"]);
 
     for session in [second, third] {
         let request = engine.build_agent_launch_request(
@@ -456,4 +619,74 @@ fn every_reopen_at_startup_keeps_its_sentence_until_a_surface_shows_it() {
             "{agent} is still to be said: {waiting:?}"
         );
     }
+}
+
+/// The one-time messages kept for the next start of dux, as it reads them.
+fn restored_messages(root: &Path) -> Vec<String> {
+    let mut engine = crate::engine::test_support::test_engine_at(root);
+    engine.sessions = engine.session_store.load_sessions().expect("agents");
+    engine.conversations = crate::engine::ConversationRuntime::restored(&engine.session_store);
+    engine
+        .unsaid_notices()
+        .into_iter()
+        .map(|status| status.message)
+        .collect()
+}
+
+/// The sentence that an agent was reopened new goes with the agent, off the
+/// line that shows it too, while the messages about tracking stay for the
+/// next start of dux.
+#[test]
+fn a_reopened_new_sentence_goes_with_its_agent_and_the_tracking_ones_stay() {
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let folder = tempfile::tempdir().expect("folder");
+    let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+    let agent = agent_in(&mut engine, "first", folder.path(), "mycli");
+    let name = format!("reopened_new:{}", agent.slot_tab_id());
+    engine.say_once_for_tests(&name, "Reopened agent first new.".into());
+    engine.say_once_for_tests(
+        "tracking_off_by_arg:mycli",
+        "Tabs of mycli start as any.".into(),
+    );
+    while engine.worker_rx.try_recv().is_ok() {}
+
+    engine.finish_delete_session("first").expect("deleted");
+    let said: Vec<String> = engine
+        .unsaid_notices()
+        .into_iter()
+        .map(|status| status.message)
+        .collect();
+    assert_eq!(said, vec!["Tabs of mycli start as any.".to_string()]);
+    let withdrawn = std::iter::from_fn(|| engine.worker_rx.try_recv().ok()).any(|event| {
+        matches!(
+            event,
+            crate::worker::WorkerEvent::PollerStatusWithdrawn(key)
+                if key == format!("{}{name}", crate::engine::ONCE_NOTICE_KEY_PREFIX)
+        )
+    });
+    assert!(withdrawn, "the line that shows it lets it go");
+    drop(engine);
+
+    assert_eq!(
+        restored_messages(tmp.path()),
+        vec!["Tabs of mycli start as any.".to_string()]
+    );
+}
+
+/// A sentence kept from an earlier run about a tab that is gone since is
+/// never shown.
+#[test]
+fn a_kept_reopened_new_sentence_about_a_gone_tab_is_never_shown() {
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let folder = tempfile::tempdir().expect("folder");
+    {
+        let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+        let agent = agent_in(&mut engine, "first", folder.path(), "mycli");
+        engine.say_once_for_tests(
+            &format!("reopened_new:{}", agent.slot_tab_id()),
+            "Reopened agent first new.".into(),
+        );
+        engine.session_store.delete_session("first").expect("gone");
+    }
+    assert_eq!(restored_messages(tmp.path()), Vec::<String>::new());
 }

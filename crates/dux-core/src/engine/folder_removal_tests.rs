@@ -526,6 +526,53 @@ fn a_folder_another_agent_reaches_through_a_link_is_kept() {
     assert!(folder.join("theirs.txt").exists());
 }
 
+/// Right after dux opens, before any probe of its own has answered, a delete
+/// already knows that another agent reaches the folder through a link: its
+/// first message keeps the folder and names that agent.
+#[test]
+fn a_delete_right_after_dux_opens_knows_the_agent_behind_a_link() {
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let folder = {
+        let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+        let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+        let link = tmp.path().join("shortcut");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let other = sample_standalone_session("other", &link.to_string_lossy());
+        engine.session_store.create_session(&other).unwrap();
+        engine.sessions.push(other);
+        for id in ["otter", "other"] {
+            engine.spawn_folder_repo_probe(id);
+        }
+        let mut answered = 0;
+        while answered < 2 {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the probe answers");
+            if matches!(event, WorkerEvent::FolderRepoStatusReady { .. }) {
+                answered += 1;
+            }
+            let _ = engine.process_worker_event(event);
+        }
+        folder
+    };
+    std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
+
+    let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    assert!(
+        folder_fate_is(
+            &outcome,
+            &FolderFate::KeptShared {
+                agent: "other-title".to_string()
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(folder.join("theirs.txt").exists());
+}
+
 /// Renaming an agent whose folder dux created leaves the folder where it is,
 /// and the record still says dux created it, also once read back from disk.
 #[test]

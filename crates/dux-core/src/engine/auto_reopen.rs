@@ -106,7 +106,8 @@ impl Engine {
     }
 
     /// Whether a startup reopen that waited for dux to learn its provider's
-    /// CLI still returns now that the CLI is known; any other launch does.
+    /// CLI, or the folders beside it, still returns now that it knows; any
+    /// other launch does.
     pub(super) fn parked_launch_still_wanted(&self, request: &AgentLaunchRequest) -> bool {
         if !matches!(request.kind, AgentLaunchKind::StartupAutoReopen) {
             return true;
@@ -313,6 +314,37 @@ mod tests {
         );
     }
 
+    /// Stopping an agent that no longer runs, as after a crash, still means
+    /// none of its tabs comes back, whichever stop it is.
+    #[test]
+    fn stopping_an_agent_that_no_longer_runs_keeps_its_tabs_from_returning() {
+        for forced in [false, true] {
+            let root = tempfile::tempdir().expect("root");
+            let folder = tempfile::tempdir().expect("folder");
+            three_running_tabs(root.path(), folder.path());
+            let mut engine = restarted(root.path(), folder.path());
+            if forced {
+                assert!(matches!(
+                    engine.force_detach_session("s1"),
+                    super::super::ForceDetachOutcome::NotRunning { .. }
+                ));
+            } else {
+                assert!(matches!(
+                    engine.begin_detach_session("s1"),
+                    super::super::DetachSessionOutcome::NotRunning { .. }
+                ));
+            }
+            drop(engine);
+
+            let engine = restarted(root.path(), folder.path());
+            assert_eq!(
+                engine.auto_reopen_candidates(),
+                Vec::new(),
+                "forced: {forced}"
+            );
+        }
+    }
+
     #[test]
     fn a_tab_started_by_hand_is_marked_running_when_its_launch_lands() {
         let root = tempfile::tempdir().expect("root");
@@ -461,6 +493,64 @@ mod tests {
         for tab in ["s1-slot", "t2", "t3"] {
             assert!(!engine.tab_is_live(TabIdRef::new(tab)), "{tab} started");
         }
+    }
+
+    #[test]
+    fn of_two_tabs_with_one_conversation_that_waited_for_the_cli_one_gets_it() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = tempfile::tempdir().expect("folder");
+        three_running_tabs(root.path(), folder.path());
+        let mut engine = restarted(root.path(), folder.path());
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "t3".to_string(),
+                provider: "copilot".to_string(),
+                cli: "copilot".to_string(),
+                conversation_id: Some("conv-t2".to_string()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("picked in both");
+        // Named like Copilot and not asked about yet, so every tab waits.
+        let mut config = engine.config.providers.commands["copilot"].clone();
+        config.command = "copilot".to_string();
+        engine
+            .config
+            .providers
+            .commands
+            .insert("copilot".to_string(), config.clone());
+        let parked = reopen_all(&mut engine);
+        assert!(
+            parked.iter().all(|(_, _, launched)| *launched),
+            "{parked:?}"
+        );
+
+        let generation = engine.provider_commands.generation();
+        let answer = std::collections::HashMap::from([(
+            super::super::provider_commands::provider_cli_key(&config).expect("key"),
+            crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
+                cli: crate::conversation::KnownCli::Copilot,
+                version: crate::conversation::Version::parse("1.0.127").expect("version"),
+            }),
+        )]);
+        let _ = engine.process_provider_commands_checked(
+            generation,
+            std::collections::HashMap::new(),
+            answer,
+        );
+        assert!(engine.tab_is_live(TabIdRef::new("t2")), "t2 opens it");
+        assert!(!engine.tab_is_live(TabIdRef::new("t3")), "t3 does not");
+        let verdict = engine.tab_run_verdict("t3").expect("t3 shows its card");
+        assert!(
+            matches!(
+                &verdict.ending,
+                crate::tab_verdict::TabRunEnding::ConversationBlocked { blocked }
+                    if blocked.tab_id == "t2"
+            ),
+            "{:?}",
+            verdict.ending
+        );
     }
 
     #[test]

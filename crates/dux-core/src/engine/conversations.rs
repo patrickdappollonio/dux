@@ -125,7 +125,7 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
         launch_id,
         secret,
         args,
-        awaiting_cli: None,
+        awaiting: None,
     }
 }
 
@@ -260,6 +260,10 @@ impl ConversationRuntime {
 /// a surface shows it, followed by the message's name.
 const UNSAID_STATE_PREFIX: &str = "unsaid_notice:";
 
+/// The prefix of the name of the message that a tab reopened at startup
+/// started a new conversation, followed by the tab.
+pub(super) const REOPENED_NEW_NOTICE_PREFIX: &str = "reopened_new:";
+
 /// The prefix of every one-time message's status key.
 pub const ONCE_NOTICE_KEY_PREFIX: &str = "conversation-notice:";
 
@@ -374,7 +378,8 @@ impl std::fmt::Display for ReportRejection {
 pub(super) enum Prepared {
     /// Launch it.
     Go(Box<AgentLaunchRequest>),
-    /// It waits for dux to learn which CLI its provider runs.
+    /// It waits for dux to learn which CLI its provider runs, or the real
+    /// folders of the agents that may share its folder.
     Parked,
     /// Nothing starts, for this reason.
     Blocked(Blocked),
@@ -515,13 +520,48 @@ impl Engine {
     }
 
     /// The one-time messages no surface has shown yet, as the statuses that
-    /// show them.
+    /// show them; none about a tab that no longer exists.
     pub fn unsaid_notices(&self) -> Vec<super::StatusUpdate> {
         self.conversations
             .unsaid
             .iter()
+            .filter(|(key, _)| !self.notice_about_a_gone_tab(key))
             .map(|(key, notice)| notice_status(key, notice))
             .collect()
+    }
+
+    /// Drop every one-time message about a tab that no longer exists, and take
+    /// it off the surfaces that show it.
+    pub(super) fn forget_notices_of_gone_tabs(&mut self) {
+        let gone: Vec<String> = self
+            .conversations
+            .unsaid
+            .keys()
+            .filter(|key| self.notice_about_a_gone_tab(key))
+            .cloned()
+            .collect();
+        for key in gone {
+            self.conversations.unsaid.shift_remove(&key);
+            if let Some(name) = key.strip_prefix(ONCE_NOTICE_KEY_PREFIX)
+                && let Err(err) = self
+                    .session_store
+                    .remove_app_state(&format!("{UNSAID_STATE_PREFIX}{name}"))
+            {
+                crate::logger::error(&format!("could not drop {name}: {err:#}"));
+            }
+            let _ = self
+                .worker_tx
+                .send(crate::worker::WorkerEvent::PollerStatusWithdrawn(key));
+        }
+    }
+
+    /// Whether the one-time message under `status_key` tells of a tab that no
+    /// longer exists.
+    fn notice_about_a_gone_tab(&self, status_key: &str) -> bool {
+        status_key
+            .strip_prefix(ONCE_NOTICE_KEY_PREFIX)
+            .and_then(|name| name.strip_prefix(REOPENED_NEW_NOTICE_PREFIX))
+            .is_some_and(|tab| self.owning_session_for_tab(tab).is_none())
     }
 
     /// A surface showed the status under `status_key`: when it is a one-time
@@ -702,9 +742,11 @@ impl Engine {
         resume_start: ResumeStart,
     ) -> LaunchPlan {
         let resolved = crate::config::resolve_provider(&self.config, provider);
-        if self.provider_tracking(&resolved.config) == Tracking::Pending {
+        if self.provider_tracking(&resolved.config) == Tracking::Pending
+            || self.waits_for_folder_answers(session, requested, resume_start)
+        {
             return LaunchPlan {
-                awaiting_cli: Some((requested, resume_start)),
+                awaiting: Some((requested, resume_start)),
                 ..LaunchPlan::as_today(crate::model::ConversationStart::Fresh)
             };
         }
@@ -719,18 +761,24 @@ impl Engine {
         }
     }
 
-    /// Ready a launch at its dispatch: decide again one that waited for its CLI,
+    /// Ready a launch at its dispatch: decide again one that waited for its CLI
+    /// or for the folders beside it,
     /// refuse a blocked one, and save the record and remember the launch before
     /// the CLI starts.
     pub(super) fn prepare_conversation(
         &mut self,
         mut request: Box<AgentLaunchRequest>,
     ) -> Prepared {
-        if let Some((requested, resume_start)) = request.plan.awaiting_cli {
-            if self.provider_tracking(&request.provider_config) == Tracking::Pending {
+        if let Some((requested, resume_start)) = request.plan.awaiting {
+            if self.launch_still_waits(&request) {
                 self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
+                if self.provider_tracking(&request.provider_config) == Tracking::Pending {
+                    self.spawn_provider_command_check();
+                }
+                if self.waits_for_folder_answers(&request.session, requested, resume_start) {
+                    self.look_at_unanswered_folders();
+                }
                 self.conversations.parked.push(*request);
-                self.spawn_provider_command_check();
                 return Prepared::Parked;
             }
             request.plan = self.launch_plan(
@@ -840,12 +888,21 @@ impl Engine {
         self.say_once(&name, SaidMark::Elsewhere, sentence);
     }
 
-    /// The parked launches whose CLI is now known, dispatched again.
+    /// Whether a launch whose decision waits still lacks what it waits for.
+    fn launch_still_waits(&self, request: &AgentLaunchRequest) -> bool {
+        let Some((requested, resume_start)) = request.plan.awaiting else {
+            return false;
+        };
+        self.provider_tracking(&request.provider_config) == Tracking::Pending
+            || self.waits_for_folder_answers(&request.session, requested, resume_start)
+    }
+
+    /// The parked launches that no longer wait, dispatched again.
     pub(super) fn dispatch_parked_launches(&mut self) -> Vec<super::EventReaction> {
         let parked = std::mem::take(&mut self.conversations.parked);
         let mut reactions = Vec::new();
         for request in parked {
-            if self.provider_tracking(&request.provider_config) == Tracking::Pending {
+            if self.launch_still_waits(&request) {
                 self.conversations.parked.push(request);
                 continue;
             }
@@ -2752,7 +2809,7 @@ mod tests {
             (24, 80),
             crate::worker::AgentLaunchKind::StartupAutoReopen,
         );
-        assert!(request.plan.awaiting_cli.is_some(), "the decision waits");
+        assert!(request.plan.awaiting.is_some(), "the decision waits");
         let reaction = engine
             .apply(super::super::Command::DispatchAgentLaunch {
                 request: Box::new(request),

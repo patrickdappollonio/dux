@@ -498,8 +498,9 @@ pub struct LaunchPlan {
     /// dux's variables, applied after every other.
     pub env: Vec<(String, String)>,
     /// Set while the decision waits for dux to learn which CLI the provider
-    /// runs: what was asked for, decided again once it knows.
-    pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
+    /// runs, or the real folders of the agents that may share the agent's
+    /// folder: what was asked for, decided again once it knows.
+    pub awaiting: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
 }
 
 impl LaunchPlan {
@@ -513,7 +514,7 @@ impl LaunchPlan {
             secret: String::new(),
             args: Vec::new(),
             env: Vec::new(),
-            awaiting_cli: None,
+            awaiting: None,
         }
     }
 
@@ -813,8 +814,8 @@ pub enum WorkerEvent {
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
         /// The folder as the agent's record writes it, and the real folder that
-        /// spelling names, when this look resolved it.
-        real_folder: Option<(String, PathBuf)>,
+        /// spelling names (`None` when it names none), when this look asked.
+        real_folder: Option<(String, Option<PathBuf>)>,
     },
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.

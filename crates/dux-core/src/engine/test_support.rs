@@ -43,6 +43,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
     };
     std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
     let session_store = SessionStore::open(&paths.sessions_db_path).expect("session store");
+    let real_folders = crate::engine::RealFolders::restored(&session_store);
     let single_instance_lock =
         SingleInstanceLock::acquire(&paths.lock_path).expect("single-instance lock");
     let (worker_tx, worker_rx) = mpsc::channel();
@@ -132,7 +133,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         resumed_tab_runs: HashSet::new(),
         tabs_wanted_running: HashSet::new(),
         conversations: crate::engine::ConversationRuntime::default(),
-        real_folders: std::collections::HashMap::new(),
+        real_folders,
         pending_deletions: HashSet::new(),
         folder_repo_statuses: HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),

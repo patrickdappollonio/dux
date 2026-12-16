@@ -3006,6 +3006,7 @@ impl Engine {
         }
         self.agent_tabs.retain(|_, t| t.session_id != session.id);
         self.sync_missing_provider_warning();
+        self.forget_notices_of_gone_tabs();
         // Drop the PR runtime state with the session: an in-flight check's late
         // result is guarded at `PrStatusReady`, and the store rows go with the
         // session. The attached row goes too, or it would ghost-gate a reused id.
@@ -3020,6 +3021,8 @@ impl Engine {
         // later is dropped by the `FolderRepoStatusReady` handler's own
         // still-exists check; this clears the one already stored.
         self.folder_repo_statuses.remove(&session.id);
+        // And where its folder led, unless another agent writes it the same way.
+        self.forget_real_folder_of(&session);
         // So does the changed-files failure streak: an agent that is gone owes
         // no withdrawal of a warning about a repository nobody is watching.
         self.changed_files_failures.forget(&session.id);
@@ -5878,10 +5881,27 @@ impl Engine {
                 status,
                 real_folder,
             } => {
-                if let Some((written, real)) = real_folder {
-                    self.real_folders.insert(written, real);
+                let looked = match real_folder {
+                    Some(look) => Some(look),
+                    // Any other look that finds the folder gone ends what was
+                    // known of where it led.
+                    None if status == crate::git::FolderRepoStatus::Missing => self
+                        .session_by_id(&session_id)
+                        .map(|session| (session.directory().to_string(), None)),
+                    None => None,
+                };
+                if let Some((written, real)) = looked {
+                    self.learn_real_folder(written, real);
                 }
-                self.process_folder_repo_status_ready(&session_id, status)
+                let reaction = self.process_folder_repo_status_ready(&session_id, status);
+                // A launch that waited for this answer is decided now.
+                self.dispatch_parked_launches().into_iter().fold(
+                    reaction,
+                    |done, next| match done {
+                        EventReaction::Nothing => next,
+                        done => Self::combine_reactions(done, next),
+                    },
+                )
             }
             WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {
                 self.process_checkout_repository_read(&session_id, remote)

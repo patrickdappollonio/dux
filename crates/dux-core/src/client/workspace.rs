@@ -2969,7 +2969,7 @@ pub fn agents_rm(
     question.push_str(&folder_clause(
         &agent.workspace,
         delete_folder,
-        shared_with.as_deref(),
+        &shared_with,
     ));
     let flagged = delete_branch.is_some() || delete_other_branches.is_some();
     let managed = agent.workspace.is_managed();
@@ -3014,31 +3014,40 @@ pub fn agents_rm(
     Ok(planned)
 }
 
-/// The other agent that keeps `agent`'s folder when the delete would otherwise take it: one
-/// working in the folder dux created or a folder inside it, as the server reads it. `None` when
-/// the delete keeps the folder anyway, or the server could not say.
-fn folder_shared_with(
-    client: &Client,
-    agent: &Agent,
-    delete_folder: Option<bool>,
-) -> Option<String> {
+/// Who else uses the folder dux created for an agent being deleted, as the server answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FolderUsers {
+    /// No other agent, or the question does not arise: the delete keeps the folder anyway.
+    Nobody,
+    /// This other agent works in the folder or a folder inside it, which keeps it.
+    Agent(String),
+    /// The server could not be asked or did not answer.
+    Unknown,
+}
+
+/// Who else uses `agent`'s folder when the delete would otherwise take it: an agent working in
+/// the folder dux created or a folder inside it, as the server reads it.
+fn folder_shared_with(client: &Client, agent: &Agent, delete_folder: Option<bool>) -> FolderUsers {
     let Workspace::Folder {
         created_by_dux: true,
         ..
     } = agent.workspace
     else {
-        return None;
+        return FolderUsers::Nobody;
     };
     if delete_folder == Some(false) {
-        return None;
+        return FolderUsers::Nobody;
     }
-    client
-        .get_json::<FolderFilesReply>(&format!(
-            "/api/v1/sessions/{}/folder-files",
-            segment(&agent.id)
-        ))
-        .ok()
-        .and_then(|reply| reply.shared_with)
+    match client.get_json::<FolderFilesReply>(&format!(
+        "/api/v1/sessions/{}/folder-files",
+        segment(&agent.id)
+    )) {
+        Ok(FolderFilesReply {
+            shared_with: Some(other),
+        }) => FolderUsers::Agent(other),
+        Ok(FolderFilesReply { shared_with: None }) => FolderUsers::Nobody,
+        Err(_) => FolderUsers::Unknown,
+    }
 }
 
 /// The part of `GET /api/v1/sessions/{id}/folder-files` the delete question reads.
@@ -3049,12 +3058,13 @@ struct FolderFilesReply {
 }
 
 /// What the delete question says about a standalone agent's folder, as the server will decide it:
-/// kept while `shared_with` names another agent that uses a folder dux created, else the answer
-/// given, else who made the folder. Nothing for an agent in a worktree.
+/// kept while `users` names another agent that uses a folder dux created, else the answer given,
+/// else who made the folder. When nobody could say who uses a folder dux created, it promises
+/// only what the server does. Nothing for an agent in a worktree.
 fn folder_clause(
     workspace: &Workspace,
     delete_folder: Option<bool>,
-    shared_with: Option<&str>,
+    users: &FolderUsers,
 ) -> String {
     let Workspace::Folder {
         folder_label,
@@ -3064,11 +3074,15 @@ fn folder_clause(
     else {
         return String::new();
     };
-    match (delete_folder, created_by_dux, shared_with) {
-        (Some(true) | None, true, Some(agent)) => {
+    match (delete_folder, created_by_dux, users) {
+        (Some(true) | None, true, FolderUsers::Agent(agent)) => {
             format!(", keeping its folder {folder_label}, which agent {agent} still uses")
         }
-        (Some(true), _, _) | (None, true, None) => {
+        (Some(true) | None, true, FolderUsers::Unknown) => format!(
+            ", deleting its folder {folder_label} with everything in it unless another agent \
+             still uses it, which dux could not learn"
+        ),
+        (Some(true), _, _) | (None, true, FolderUsers::Nobody) => {
             format!(", deleting its folder {folder_label} with everything in it")
         }
         (Some(false), _, _) | (None, false, _) => format!(", keeping its folder {folder_label}"),
@@ -5979,29 +5993,25 @@ mod agents_rm_tests {
         };
         let deleting = ", deleting its folder ~/.config/dux/agents/otter with everything in it";
         let keeping = ", keeping its folder ~/.config/dux/agents/otter";
-        assert_eq!(folder_clause(&folder(true), None, None), deleting);
-        assert_eq!(folder_clause(&folder(true), Some(false), None), keeping);
-        assert_eq!(folder_clause(&folder(false), None, None), keeping);
-        assert_eq!(folder_clause(&folder(false), Some(true), None), deleting);
+        let nobody = FolderUsers::Nobody;
+        assert_eq!(folder_clause(&folder(true), None, &nobody), deleting);
+        assert_eq!(folder_clause(&folder(true), Some(false), &nobody), keeping);
+        assert_eq!(folder_clause(&folder(false), None, &nobody), keeping);
+        assert_eq!(folder_clause(&folder(false), Some(true), &nobody), deleting);
         // Another agent in the folder dux created keeps it, however the delete asks.
         let shared =
             ", keeping its folder ~/.config/dux/agents/otter, which agent heron still uses";
-        assert_eq!(folder_clause(&folder(true), None, Some("heron")), shared);
-        assert_eq!(
-            folder_clause(&folder(true), Some(true), Some("heron")),
-            shared
-        );
-        assert_eq!(
-            folder_clause(&folder(true), Some(false), Some("heron")),
-            keeping
-        );
+        let heron = FolderUsers::Agent("heron".to_string());
+        assert_eq!(folder_clause(&folder(true), None, &heron), shared);
+        assert_eq!(folder_clause(&folder(true), Some(true), &heron), shared);
+        assert_eq!(folder_clause(&folder(true), Some(false), &heron), keeping);
         let managed = Workspace::Managed {
             project_id: "p".to_string(),
             branch_name: "b".to_string(),
             worktree_path: "/w".to_string(),
             recreate: None,
         };
-        assert_eq!(folder_clause(&managed, None, None), "");
+        assert_eq!(folder_clause(&managed, None, &nobody), "");
     }
 
     /// The delete question for an agent whose folder dux created names the
@@ -6045,6 +6055,50 @@ mod agents_rm_tests {
         assert!(
             planned.question.ends_with(
                 ", keeping its folder ~/.config/dux/agents/otter, which agent heron still uses"
+            ),
+            "{}",
+            planned.question
+        );
+    }
+
+    /// When the running dux cannot say who uses the folder dux created, the
+    /// delete question says so and does not promise that the folder goes.
+    #[test]
+    fn the_delete_question_says_when_it_cannot_learn_who_uses_the_folder() {
+        const FOLDER_AGENT: &str = r#"[{"id":"a1","title":"otter","provider":"claude","status":"detached","workspace":{"kind":"folder","folder_path":"/home/me/.config/dux/agents/otter","folder_label":"~/.config/dux/agents/otter","created_by_dux":true}}]"#;
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/sessions" => Reply::json(200, FOLDER_AGENT),
+            _ => Reply::json(500, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let planned = agents_rm(
+            &client,
+            "otter",
+            Worktrees::Keep,
+            None,
+            None,
+            None,
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        assert!(
+            planned.question.ends_with(
+                ", deleting its folder ~/.config/dux/agents/otter with everything in it unless \
+                 another agent still uses it, which dux could not learn"
             ),
             "{}",
             planned.question

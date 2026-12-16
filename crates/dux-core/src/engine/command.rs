@@ -1344,7 +1344,10 @@ impl Engine {
                 .cloned()
                 .unwrap_or_else(|| crate::prose::Prose::from(note.message()));
             self.say_once(
-                &format!("reopened_new:{tab_id}"),
+                &format!(
+                    "{}{tab_id}",
+                    super::conversations::REOPENED_NEW_NOTICE_PREFIX
+                ),
                 super::conversations::SaidMark::Elsewhere,
                 sentence,
             );

@@ -5206,6 +5206,7 @@ impl App {
             &config,
         );
         let conversations = dux_core::engine::ConversationRuntime::restored(&session_store);
+        let real_folders = dux_core::engine::RealFolders::restored(&session_store);
         let engine = Engine {
             config,
             paths,
@@ -5281,7 +5282,7 @@ impl App {
             resumed_tab_runs: HashSet::new(),
             tabs_wanted_running,
             conversations,
-            real_folders: std::collections::HashMap::new(),
+            real_folders,
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),

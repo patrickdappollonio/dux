@@ -1444,6 +1444,8 @@ impl Engine {
         );
         let live_tabs = self.live_tab_ids(session_id);
         if live_tabs.is_empty() && restarting.is_empty() {
+            // Nothing runs, but the stop still means none of its tabs returns.
+            self.mark_agent_stopped(session_id);
             return DetachSessionOutcome::NotRunning { label };
         }
 
@@ -1532,6 +1534,8 @@ impl Engine {
         );
 
         if stopped == 0 && overtaken == 0 {
+            // Nothing runs, but the stop still means none of its tabs returns.
+            self.mark_agent_stopped(session_id);
             return ForceDetachOutcome::NotRunning { label };
         }
         if self.mark_session_status(session_id, SessionStatus::Detached) {
@@ -1720,6 +1724,8 @@ impl Engine {
         if moved {
             self.update_pr_sync_sessions();
         }
+        // A message an earlier run kept about a tab deleted since goes unsaid.
+        self.forget_notices_of_gone_tabs();
         // Classify every restored agent's directory off-thread now, because an unprobed
         // folder reads as Indeterminate, which fails closed for mutations and seeding.
         self.probe_agent_directories();
@@ -2625,17 +2631,8 @@ impl Engine {
                     crate::engine::ResumeStart::Eligible,
                 )
                 .conversation_start();
-            let mut status_message =
+            let status_message =
                 self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
-            if let Some(note) = self.shared_folder_fresh_note(
-                &session,
-                session.slot_tab_id(),
-                &resolved.provider,
-                crate::model::ConversationStart::Resume,
-                crate::engine::ResumeStart::Eligible,
-            ) {
-                status_message.push(note);
-            }
             let request = self
                 .build_tab_launch_request(
                     session.slot_tab_id().to_owned(),
