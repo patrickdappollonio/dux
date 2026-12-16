@@ -589,5 +589,13 @@ mod tests {
             )),
             MissingWording::OpenElsewhere
         );
+        assert_eq!(
+            KnownCli::Claude.missing_wording(&[
+                "That session is running in the".to_string(),
+                "background (c4449b8f).".to_string(),
+            ]),
+            MissingWording::OpenElsewhere,
+            "a sentence wrapped on a narrow pane"
+        );
     }
 }

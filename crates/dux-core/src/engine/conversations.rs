@@ -301,6 +301,10 @@ const UNSAID_STATE_PREFIX: &str = "unsaid_notice:";
 /// started a new conversation, followed by the tab.
 pub(super) const REOPENED_NEW_NOTICE_PREFIX: &str = "reopened_new:";
 
+/// The prefix of the name of the message that says where an agent's earlier
+/// conversations are, followed by the agent and the provider.
+const EARLIER_CONVERSATIONS_NOTICE_PREFIX: &str = "earlier_conversations:";
+
 /// The prefix of every one-time message's status key.
 pub const ONCE_NOTICE_KEY_PREFIX: &str = "conversation-notice:";
 
@@ -692,11 +696,18 @@ impl Engine {
         }
     }
 
+    /// Whether the one-time message under `status_key` is about a tab or an
+    /// agent that no longer exists.
     fn notice_about_a_gone_tab(&self, status_key: &str) -> bool {
-        status_key
-            .strip_prefix(ONCE_NOTICE_KEY_PREFIX)
-            .and_then(|name| name.strip_prefix(REOPENED_NEW_NOTICE_PREFIX))
-            .is_some_and(|tab| self.owning_session_for_tab(tab).is_none())
+        let Some(name) = status_key.strip_prefix(ONCE_NOTICE_KEY_PREFIX) else {
+            return false;
+        };
+        if let Some(tab) = name.strip_prefix(REOPENED_NEW_NOTICE_PREFIX) {
+            return self.owning_session_for_tab(tab).is_none();
+        }
+        name.strip_prefix(EARLIER_CONVERSATIONS_NOTICE_PREFIX)
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(session_id, _)| self.session_by_id(session_id).is_none())
     }
 
     /// Take back the one-time message `name`, also from a surface that shows it.
@@ -1069,7 +1080,7 @@ impl Engine {
             return;
         };
         let name = format!(
-            "earlier_conversations:{}:{}",
+            "{EARLIER_CONVERSATIONS_NOTICE_PREFIX}{}:{}",
             session.id,
             request.provider.as_str()
         );
@@ -3582,6 +3593,62 @@ mod tests {
         let _ = engine.process_provider_commands_checked(generation, HashMap::new(), answer);
         let saved = row(&engine, "s1-slot").expect("decided once the answer arrived");
         assert!(saved.conversation_id.is_some() && !saved.used);
+        engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
+    /// Agent `s1`'s startup reopen on a `copilot` no look has asked about yet,
+    /// dispatched with looks every `interval` seconds, so it waits for its CLI.
+    fn park_until_the_cli_is_known(engine: &mut Engine, interval: u16) {
+        engine.config.ui.provider_probe_interval_secs = interval;
+        let mut config = engine.config.providers.commands["copilot"].clone();
+        config.command = "copilot".to_string();
+        engine
+            .config
+            .providers
+            .commands
+            .insert("copilot".to_string(), config);
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_agent_launch_request(
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        engine
+            .apply(super::super::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+    }
+
+    #[test]
+    fn a_start_waiting_for_a_look_that_panics_goes_ahead_as_configured() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        park_until_the_cli_is_known(&mut engine, 0);
+        assert_eq!(engine.parked_launches().len(), 1, "it waits");
+        // What the look's panic sends: no answer for any command.
+        let generation = engine.provider_commands.generation();
+        let _ =
+            engine.process_provider_commands_checked(generation, HashMap::new(), HashMap::new());
+        assert!(engine.parked_launches().is_empty(), "the start went ahead");
+        assert_eq!(row(&engine, "s1-slot"), None, "as an untracked provider");
+        engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
+    #[test]
+    fn a_start_waiting_for_a_look_that_cannot_start_goes_ahead_as_configured() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine.force_worker_spawn_failure = true;
+        park_until_the_cli_is_known(&mut engine, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine.parked_launches().is_empty() {
+            assert!(Instant::now() < deadline, "the start waits for good");
+            if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+                let _ = engine.process_worker_event(event);
+            }
+        }
         engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
     }
 

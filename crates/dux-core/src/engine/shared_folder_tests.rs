@@ -636,6 +636,10 @@ fn a_reopened_new_sentence_goes_with_its_agent_and_the_tracking_ones_stay() {
     let name = format!("reopened_new:{}", agent.slot_tab_id());
     engine.say_once_for_tests(&name, "Reopened agent first new.".into());
     engine.say_once_for_tests(
+        "earlier_conversations:first:mycli",
+        "Agent first starts a new mycli conversation.".into(),
+    );
+    engine.say_once_for_tests(
         "tracking_off_by_arg:mycli",
         "Tabs of mycli start as any.".into(),
     );

@@ -4118,17 +4118,6 @@ fn ready_launch(
     launch_env: &mut Vec<(String, String)>,
     worker_tx: &Sender<WorkerEvent>,
 ) -> Result<Vec<String>, crate::status_text::StatusText> {
-    // Which known CLI this is decides the command line, so the launch waits for the answer.
-    if request.provider_config.tracks_conversations() {
-        let recognition = crate::conversation::recognise::recognise(
-            &request.provider_config.command,
-            request.provider_config.cli_setting(),
-        );
-        logger::debug(&format!(
-            "tab {} of {} runs {:?}",
-            request.tab_id, request.session.id, recognition
-        ));
-    }
     let preparation = crate::conversation::prepare_launch(request, launch_env);
     if let Some(warning) = preparation.warning {
         let _ = worker_tx.send(WorkerEvent::PollerStatus(
@@ -5159,6 +5148,55 @@ mod tests {
         }
         assert!(!created.path.exists(), "the empty folder goes");
         assert!(kept.path.join("note").exists(), "a folder with files stays");
+    }
+
+    /// The engine decided which CLI a launch runs before it was dispatched, so
+    /// readying it asks the CLI nothing.
+    #[test]
+    fn readying_a_launch_does_not_ask_the_cli_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let asked = dir.path().join("asked");
+        crate::conversation::test_scripts::write(
+            &claude,
+            &format!(
+                "echo \"$*\" >> '{}'\necho '2.1.348 (Claude Code)'\n",
+                asked.display()
+            ),
+        );
+        let session = new_agent_session(
+            ProviderKind::new("claude"),
+            AgentWorkspace::Folder(FolderWorkspace {
+                folder_path: dir.path().to_string_lossy().into_owned(),
+                origin: crate::model::FolderOrigin::Chosen,
+            }),
+            Some("otter".to_string()),
+            Vec::new(),
+        );
+        let mut request = AgentLaunchRequest {
+            tab_id: session.slot_tab_id().to_owned(),
+            provider: session.provider.clone(),
+            replaced_missing_provider: None,
+            resume: false,
+            plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
+            session,
+            provider_config: crate::config::ProviderCommandConfig {
+                command: claude.to_string_lossy().into_owned(),
+                ..crate::config::ProviderCommandConfig::default()
+            },
+            env: Vec::new(),
+            identity: crate::term_identity::TerminalIdentity::default(),
+            agent_environment: crate::agent_environment::AgentEnvironment::default(),
+            pty_size: (24, 80),
+            scrollback_lines: 100,
+            kind: AgentLaunchKind::StartupAutoReopen,
+            wants_fullscreen: false,
+            status_quiet: crate::statusline::QuietSurfaces::LOUD,
+        };
+        assert!(request.provider_config.tracks_conversations());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        ready_launch(&mut request, &mut Vec::new(), &tx).expect("ready");
+        assert_eq!(std::fs::read_to_string(&asked).unwrap_or_default(), "");
     }
 
     fn drive_standalone_request(request: CreateAgentRequest, config: &Config) -> StandaloneRun {

@@ -1013,7 +1013,7 @@ impl KnownCli {
         };
         sentences
             .iter()
-            .find(|(text, _)| excerpt.iter().any(|line| line.contains(text)))
+            .find(|(text, _)| excerpt_says(excerpt, text))
             .map_or(MissingWording::DidNotOpen, |(_, wording)| *wording)
     }
 }
