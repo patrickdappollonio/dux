@@ -7229,7 +7229,7 @@ impl Engine {
         provider: &ProviderKind,
         requested: crate::model::ConversationStart,
         resume_start: ResumeStart,
-    ) -> Option<StatusText> {
+    ) -> Option<crate::prose::Prose> {
         let resolved = crate::config::resolve_provider(&self.config, provider);
         if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
             return None;
@@ -7239,19 +7239,17 @@ impl Engine {
         else {
             return None;
         };
-        let sentence = crate::prose::Prose::new()
-            .text(" ")
-            .then(folder_neighbour_reason(
-                "Agent",
-                agent,
-                &ran,
-                &resolved.provider,
-            ))
-            .text(", so this agent started a new one.");
-        Some(StatusText::from_parts(
-            sentence.plain(),
-            Some(sentence.segments().to_vec()),
-        ))
+        Some(
+            crate::prose::Prose::new()
+                .text(" ")
+                .then(folder_neighbour_reason(
+                    "Agent",
+                    agent,
+                    &ran,
+                    &resolved.provider,
+                ))
+                .text(", so this agent started a new one."),
+        )
     }
 
     /// What starting the stopped tab `tab_id` of `session` says when another agent in its folder

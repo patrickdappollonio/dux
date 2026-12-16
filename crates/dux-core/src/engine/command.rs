@@ -1343,10 +1343,7 @@ impl Engine {
 
     /// The sentence for a startup reopen decided to start a new conversation because another
     /// agent in the folder is the reason; startup reopens are otherwise silent.
-    fn startup_fresh_note(
-        &self,
-        request: &AgentLaunchRequest,
-    ) -> Option<crate::status_text::StatusText> {
+    fn startup_fresh_note(&self, request: &AgentLaunchRequest) -> Option<crate::prose::Prose> {
         if !matches!(
             request.kind,
             crate::worker::AgentLaunchKind::StartupAutoReopen
@@ -1361,33 +1358,28 @@ impl Engine {
             crate::model::ConversationStart::Resume,
             super::ResumeStart::Eligible,
         )?;
-        let mut sentence = crate::status_text![
-            "Reopened agent ",
-            q(request.session.display_label()),
-            " at startup."
-        ];
-        sentence.push(note);
-        Some(sentence)
+        Some(
+            crate::prose::Prose::new()
+                .text("Reopened agent ")
+                .quoted(request.session.display_label())
+                .text(" at startup.")
+                .then(note),
+        )
     }
 
-    /// The view of a launch on its way, carrying the note a startup reopen earned.
+    /// `view`, of a launch on its way, keeping the note a startup reopen earned.
     fn launch_dispatched(
         &mut self,
         tab_id: &crate::ids::TabId,
-        session_id: String,
-        tab_id_view: String,
-        startup_note: Option<crate::status_text::StatusText>,
+        view: DispatchAgentLaunchView,
+        startup_note: Option<crate::prose::Prose>,
     ) -> EventReaction {
         // A launch is on its way, so the previous run's verdict stops
         // counting. A refusal leaves the verdict standing: nothing ran.
         self.clear_tab_run_failure(tab_id);
-        if let Some(note) = startup_note {
+        if let Some(sentence) = startup_note {
             // Kept until a surface shows it: several reopens at startup each
             // have their own, and no browser may be open yet.
-            let sentence = note
-                .prose()
-                .cloned()
-                .unwrap_or_else(|| crate::prose::Prose::from(note.message()));
             self.say_once(
                 &format!(
                     "{}{tab_id}",
@@ -1397,13 +1389,7 @@ impl Engine {
                 sentence,
             );
         }
-        EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-            session_id,
-            tab_id: tab_id_view,
-            launched: true,
-            failed: false,
-            status: None,
-        }))
+        EventReaction::DispatchAgentLaunchView(Box::new(view))
     }
 
     /// [`Command::DispatchAgentLaunch`]: start one tab's launch worker, refusing
@@ -1415,26 +1401,24 @@ impl Engine {
         let tab_id = request.tab_id.clone();
         // The View is a surface payload, so it carries the id as a plain
         // string; the engine-side decisions above keep the typed form.
-        let tab_id_view = tab_id.as_str().to_string();
+        let launched = DispatchAgentLaunchView {
+            session_id: session_id.clone(),
+            tab_id: tab_id.as_str().to_string(),
+            launched: true,
+            failed: false,
+            status: None,
+        };
         if let Some(status) = self.launch_refusal(&request) {
             return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-                session_id,
-                tab_id: tab_id_view,
                 launched: false,
-                failed: false,
                 status: Some(status),
+                ..launched
             }));
         }
         let request = match self.prepare_conversation(request) {
             super::conversations::Prepared::Go(request) => request,
             super::conversations::Prepared::Parked => {
-                return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-                    session_id,
-                    tab_id: tab_id_view,
-                    launched: true,
-                    failed: false,
-                    status: None,
-                }));
+                return EventReaction::DispatchAgentLaunchView(Box::new(launched));
             }
             super::conversations::Prepared::Blocked(blocked) => {
                 let sentence = blocked.sentence();
@@ -1444,11 +1428,9 @@ impl Engine {
                     Vec::new(),
                 );
                 return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-                    session_id,
-                    tab_id: tab_id_view,
                     launched: false,
-                    failed: false,
                     status: Some(super::StatusUpdate::warning(sentence)),
+                    ..launched
                 }));
             }
         };
@@ -1502,18 +1484,15 @@ impl Engine {
         // Wrap the primitive's return into the View variant so App
         // callers keep a single pattern-match shape.
         match reaction {
-            EventReaction::Nothing => {
-                self.launch_dispatched(&tab_id, session_id, tab_id_view, startup_note)
-            }
+            EventReaction::Nothing => self.launch_dispatched(&tab_id, launched, startup_note),
             // The launch already in flight was refused above, so a status here
             // is a worker thread that could not start.
             EventReaction::Status(status) => {
                 EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-                    session_id,
-                    tab_id: tab_id_view,
                     launched: false,
                     failed: true,
                     status: Some(status),
+                    ..launched
                 }))
             }
             other => other,
