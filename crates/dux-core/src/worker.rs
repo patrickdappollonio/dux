@@ -500,6 +500,9 @@ pub struct LaunchPlan {
     /// Set while the decision waits for dux to learn which CLI the provider
     /// runs: what was asked for, decided again once it knows.
     pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
+    /// Set by the launch's worker when the CLI says the conversation the launch
+    /// was to reopen does not exist, so nothing started.
+    pub conversation_missing: Option<crate::conversation::MissingWording>,
 }
 
 impl LaunchPlan {
@@ -514,6 +517,7 @@ impl LaunchPlan {
             args: Vec::new(),
             env: Vec::new(),
             awaiting_cli: None,
+            conversation_missing: None,
         }
     }
 

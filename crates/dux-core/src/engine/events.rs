@@ -3844,6 +3844,7 @@ impl Engine {
         // Clear the tab-keyed in-flight lock (the slot tab id for the session-slot tab),
         // mirroring the success path in `process_agent_launch_ready`.
         let tab_id = request.tab_id.clone();
+        let conversation_missing = request.plan.conversation_missing;
         let session = request.session;
         self.clear_in_flight(&InFlightKey::AgentLaunch(tab_id.clone()));
         let _launch_reservations = LaunchReservations::of(self, tab_id.as_str());
@@ -3934,14 +3935,15 @@ impl Engine {
         // and a deleted ghost tab leave nothing to record.
         if self.owning_session_for_tab(tab_id.as_str()).is_some() {
             // No excerpt: nothing ran, so there is no screen to read. The error
-            // IS the output here, and it rides the ending itself.
-            self.mark_tab_run_failed(
-                &tab_id,
-                crate::tab_verdict::TabRunEnding::LaunchFailed {
+            // IS the output here, and it rides the ending itself, unless the
+            // CLI said the conversation to reopen does not exist.
+            let ending = match conversation_missing {
+                Some(wording) => crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
+                None => crate::tab_verdict::TabRunEnding::LaunchFailed {
                     error: launch_error,
                 },
-                Vec::new(),
-            );
+            };
+            self.mark_tab_run_failed(&tab_id, ending, Vec::new());
         }
         // A failure reported by agent, not tab: move the records following the
         // failed tab to the agent's failure key now, while this is known to be the

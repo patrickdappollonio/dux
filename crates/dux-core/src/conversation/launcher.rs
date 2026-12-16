@@ -11,6 +11,9 @@
 //! missing or different, and never uses one somebody else could have changed.
 //! dux sets the reporters folder and the script owner-only, and never changes
 //! the mode of a folder above them.
+//!
+//! A CLI that loads a plugin from a folder, such as `OpenCode`, gets a folder of
+//! its own inside the reporters folder, kept the same way.
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -21,7 +24,9 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::file_modes::{PRIVATE_DIR_MODE, PRIVATE_PROGRAM_MODE, WRITABLE_BY_OTHERS};
+use crate::file_modes::{
+    PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, PRIVATE_PROGRAM_MODE, WRITABLE_BY_OTHERS,
+};
 
 /// The launcher's text, the same for every version and install.
 pub const LAUNCHER_TEXT: &str = "#!/bin/sh\n\
@@ -92,10 +97,52 @@ pub fn ensure_launcher(home: &Path) -> Result<PathBuf, LauncherRefused> {
     let folder_path = reporters_dir(home);
     let folder = open_folder(&folder_path)?;
     let script = folder_path.join(SCRIPT_NAME);
-    if !script_is_current(&folder, &script)? {
-        write_script(&folder, &script)?;
+    let wanted = Wanted {
+        name: SCRIPT_NAME,
+        text: LAUNCHER_TEXT,
+        mode: PRIVATE_PROGRAM_MODE,
+    };
+    if !file_is_current(&folder, &script, &wanted)? {
+        write_file(&folder, &script, &wanted)?;
     }
     Ok(script)
+}
+
+/// The folder `name` inside the reporters folder of the person whose home is
+/// `home`, holding `file` with `text`, both written first when missing or
+/// different. The file is owner-only and the folder is checked and tightened as
+/// the reporters folder is.
+///
+/// # Errors
+///
+/// As [`ensure_launcher`], for the reporters folder, this folder or the file.
+pub fn ensure_reporter_file(
+    home: &Path,
+    name: &str,
+    file: &str,
+    text: &str,
+) -> Result<PathBuf, LauncherRefused> {
+    let reporters = reporters_dir(home);
+    let parent = open_folder(&reporters)?;
+    let folder_path = reporters.join(name);
+    let folder = open_folder_in(&parent, name, &folder_path)?;
+    let path = folder_path.join(file);
+    let wanted = Wanted {
+        name: file,
+        text,
+        mode: PRIVATE_FILE_MODE,
+    };
+    if !file_is_current(&folder, &path, &wanted)? {
+        write_file(&folder, &path, &wanted)?;
+    }
+    Ok(folder_path)
+}
+
+/// A file dux keeps in a reporters folder: its name there, its text and mode.
+struct Wanted<'a> {
+    name: &'a str,
+    text: &'a str,
+    mode: u32,
 }
 
 /// [`ensure_launcher`] for this process's user, logging why when it is refused.
@@ -124,6 +171,12 @@ fn open_folder(path: &Path) -> Result<fs::File, LauncherRefused> {
         other => other,
     };
     let folder = fs::File::from(opened.map_err(|errno| refusal_of(path, errno))?);
+    owned_private_folder(folder, path)
+}
+
+/// `folder`, once it is known to be the person's own and nobody else's to
+/// write, set to [`PRIVATE_DIR_MODE`].
+fn owned_private_folder(folder: fs::File, path: &Path) -> Result<fs::File, LauncherRefused> {
     let meta = folder
         .metadata()
         .map_err(|err| LauncherRefused::Io(path.to_path_buf(), err))?;
@@ -134,6 +187,25 @@ fn open_folder(path: &Path) -> Result<fs::File, LauncherRefused> {
             .map_err(|err| LauncherRefused::Io(path.to_path_buf(), err))?;
     }
     Ok(folder)
+}
+
+/// The folder `name` inside the open `parent`, reached through it without
+/// following a link, and made first when it is missing.
+fn open_folder_in(parent: &fs::File, name: &str, path: &Path) -> Result<fs::File, LauncherRefused> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let open = || rustix::fs::openat(parent, name, flags, Mode::empty());
+    let opened = match open() {
+        Err(Errno::NOENT) => {
+            match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(PRIVATE_DIR_MODE)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(errno) => return Err(LauncherRefused::Io(path.to_path_buf(), errno.into())),
+            }
+            open()
+        }
+        other => other,
+    };
+    let folder = fs::File::from(opened.map_err(|errno| refusal_of(path, errno))?);
+    owned_private_folder(folder, path)
 }
 
 /// Make the reporters folder, and the folders above it that are missing. A
@@ -180,46 +252,50 @@ fn check_owned(path: &Path, meta: &fs::Metadata) -> Result<(), LauncherRefused> 
     Ok(())
 }
 
-/// Whether the launcher in `folder` holds [`LAUNCHER_TEXT`] with
-/// [`PRIVATE_PROGRAM_MODE`]; `false` when it is missing.
-fn script_is_current(folder: &fs::File, script: &Path) -> Result<bool, LauncherRefused> {
-    let io_err = |err: io::Error| LauncherRefused::Io(script.to_path_buf(), err);
+/// Whether `folder` holds the file `wanted` names with its text and mode;
+/// `false` when it is missing.
+fn file_is_current(
+    folder: &fs::File,
+    path: &Path,
+    wanted: &Wanted<'_>,
+) -> Result<bool, LauncherRefused> {
+    let io_err = |err: io::Error| LauncherRefused::Io(path.to_path_buf(), err);
     // Non-blocking, so a FIFO in its place is not waited on.
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let mut file = match rustix::fs::openat(folder, SCRIPT_NAME, flags, Mode::empty()) {
+    let mut file = match rustix::fs::openat(folder, wanted.name, flags, Mode::empty()) {
         Ok(fd) => fs::File::from(fd),
         Err(Errno::NOENT) => return Ok(false),
-        Err(Errno::LOOP) => return Err(LauncherRefused::Link(script.to_path_buf())),
+        Err(Errno::LOOP) => return Err(LauncherRefused::Link(path.to_path_buf())),
         Err(errno) => return Err(io_err(errno.into())),
     };
     let meta = file.metadata().map_err(io_err)?;
     if !meta.is_file() {
-        return Err(LauncherRefused::WrongKind(script.to_path_buf()));
+        return Err(LauncherRefused::WrongKind(path.to_path_buf()));
     }
-    check_owned(script, &meta)?;
+    check_owned(path, &meta)?;
     let mut text = Vec::new();
     file.read_to_end(&mut text).map_err(io_err)?;
-    Ok(text == LAUNCHER_TEXT.as_bytes() && meta.mode() & 0o777 == PRIVATE_PROGRAM_MODE)
+    Ok(text == wanted.text.as_bytes() && meta.mode() & 0o777 == wanted.mode)
 }
 
-/// Write the launcher beside `script` and rename it into place, so a CLI never
-/// runs half of it.
-fn write_script(folder: &fs::File, script: &Path) -> Result<(), LauncherRefused> {
-    let temporary = format!(".report.{}.tmp", uuid::Uuid::new_v4().simple());
+/// Write the file `wanted` names beside `path` and rename it into place, so a
+/// CLI never reads half of it.
+fn write_file(folder: &fs::File, path: &Path, wanted: &Wanted<'_>) -> Result<(), LauncherRefused> {
+    let temporary = format!(".{}.{}.tmp", wanted.name, uuid::Uuid::new_v4().simple());
     let written = (|| -> io::Result<()> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd: OwnedFd = rustix::fs::openat(folder, temporary.as_str(), flags, Mode::RWXU)?;
         let mut file = fs::File::from(fd);
-        file.write_all(LAUNCHER_TEXT.as_bytes())?;
-        file.set_permissions(fs::Permissions::from_mode(PRIVATE_PROGRAM_MODE))?;
+        file.write_all(wanted.text.as_bytes())?;
+        file.set_permissions(fs::Permissions::from_mode(wanted.mode))?;
         file.sync_all()?;
-        rustix::fs::renameat(folder, temporary.as_str(), folder, SCRIPT_NAME)?;
+        rustix::fs::renameat(folder, temporary.as_str(), folder, wanted.name)?;
         Ok(())
     })();
     written.map_err(|err| {
         let _ = rustix::fs::unlinkat(folder, temporary.as_str(), AtFlags::empty());
-        LauncherRefused::Io(script.to_path_buf(), err)
+        LauncherRefused::Io(path.to_path_buf(), err)
     })
 }
 
@@ -357,6 +433,36 @@ mod tests {
             "nothing is changed through the link"
         );
         assert!(!elsewhere.join("report").exists());
+    }
+
+    #[test]
+    fn a_reporter_file_is_written_owner_only_restored_when_changed_and_never_through_a_link() {
+        let home = tempfile::tempdir().expect("home");
+        let folder = ensure_reporter_file(home.path(), "cli", "plugin.ts", "one").expect("written");
+        assert_eq!(folder, reporters_dir(home.path()).join("cli"));
+        let file = folder.join("plugin.ts");
+        assert_eq!(fs::read_to_string(&file).expect("read"), "one");
+        assert_eq!(mode_of(&file), 0o600);
+        assert_eq!(mode_of(&folder), 0o700);
+
+        fs::write(&file, "changed").expect("change");
+        ensure_reporter_file(home.path(), "cli", "plugin.ts", "one").expect("restored");
+        assert_eq!(fs::read_to_string(&file).expect("read"), "one");
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o770)).expect("chmod");
+        assert!(matches!(
+            ensure_reporter_file(home.path(), "cli", "plugin.ts", "one"),
+            Err(LauncherRefused::WritableByOthers(path)) if path == folder
+        ));
+        fs::remove_dir_all(&folder).expect("remove");
+        let elsewhere = home.path().join("elsewhere");
+        fs::create_dir(&elsewhere).expect("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &folder).expect("link");
+        assert!(matches!(
+            ensure_reporter_file(home.path(), "cli", "plugin.ts", "one"),
+            Err(LauncherRefused::Link(path)) if path == folder
+        ));
+        assert!(!elsewhere.join("plugin.ts").exists());
     }
 
     const HOME_CHILD_ENV: &str = "DUX_TEST_LAUNCHER_HOME";

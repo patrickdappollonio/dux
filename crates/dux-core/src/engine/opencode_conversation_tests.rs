@@ -1,0 +1,341 @@
+//! An `OpenCode` tab's conversation: a reopen of one that does not exist gives
+//! the card and never an empty conversation, whether `OpenCode` says so before
+//! the launch or its plugin's first report shows the home screen.
+
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use crate::conversation::{KnownCli, MissingWording, TabStart};
+use crate::engine::Engine;
+use crate::engine::test_support::{sample_project, sample_session, test_engine};
+use crate::ids::{TabId, TabIdRef};
+use crate::model::{ConversationStart, ProviderKind};
+use crate::pty::PtyClient;
+use crate::tab_verdict::TabRunEnding;
+use crate::worker::{AgentLaunchRequest, WorkerEvent};
+
+const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
+const TAB: &str = "s1-slot";
+const ID: &str = "ses_d854af984ffeUVp84sjuxNt8Fc";
+
+/// An engine whose `opencode` provider runs `command`, known as `OpenCode`
+/// 2.4.4, with agent `s1` in `folder` on it.
+fn opencode_engine(folder: &Path, command: &str) -> (Engine, crate::test_scratch::ScratchDir) {
+    let (mut engine, tmp) = test_engine();
+    let provider = engine
+        .config
+        .providers
+        .commands
+        .get_mut("opencode")
+        .expect("an opencode provider");
+    provider.command = command.to_string();
+    // The test engine's `-c` is OpenCode's own continue, which turns tracking off.
+    provider.args = Vec::new();
+    engine.know_provider_cli_for_tests("opencode", KnownCli::OpenCode, "2.4.4");
+    engine
+        .projects
+        .push(sample_project("p1", folder.to_string_lossy().as_ref()));
+    let mut session = sample_session("s1", "p1", "feat");
+    session.provider = ProviderKind::new("opencode");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed")
+        .worktree_path = folder.to_string_lossy().to_string();
+    engine
+        .session_store
+        .create_session(&session)
+        .expect("persist the agent");
+    engine.sessions.push(session);
+    (engine, tmp)
+}
+
+/// The launch of the first tab dux would dispatch now.
+fn launch_request(engine: &mut Engine) -> AgentLaunchRequest {
+    let session = engine.session_by_id("s1").cloned().expect("agent");
+    engine.build_tab_launch_request(
+        TabId::new(TAB),
+        Some(ProviderKind::new("opencode")),
+        session,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    )
+}
+
+/// Whether the recorded conversation holds a message.
+#[derive(Clone, Copy)]
+enum Held {
+    AMessage,
+    Nothing,
+}
+
+/// Record the tab's conversation.
+fn record(engine: &Engine, held: Held) {
+    engine
+        .session_store
+        .put_tab_conversation(&crate::storage::TabConversation {
+            tab_id: TAB.to_string(),
+            provider: "opencode".to_string(),
+            cli: "opencode".to_string(),
+            conversation_id: Some(ID.to_string()),
+            used: matches!(held, Held::AMessage),
+            continue_once: false,
+        })
+        .expect("record");
+}
+
+fn row(engine: &Engine) -> crate::storage::TabConversation {
+    engine
+        .session_store
+        .tab_conversation(TAB, "opencode")
+        .expect("read")
+        .expect("a row")
+}
+
+/// Ready the tab's launch as its dispatch does, give it the test secret, and
+/// run in its place a process that prints the plugin's report of the home
+/// screen, signed as the plugin signs it.
+fn launch_showing_home(engine: &mut Engine, folder: &Path) -> AgentLaunchRequest {
+    let request = launch_request(engine);
+    assert!(
+        engine.begin_tracked_launch(&request).is_none(),
+        "not blocked"
+    );
+    engine.set_launch_secret_for_tests(TAB, SECRET);
+    // The pid is the process's own, so the line is signed inside the script.
+    let script = "body=\"DUX1 opencode $$ 100 - 0\"; \
+         mac=$(printf '%s:%s' \"$body\" \"$DUX_REPORT_TOKEN\" | sha256sum | cut -c1-32); \
+         printf 'OpenCode home\\n\\033]1;%s %s\\007' \"$body\" \"$mac\"; sleep 5"
+        .to_string();
+    let env = vec![("DUX_REPORT_TOKEN".to_string(), SECRET.to_string())];
+    let client = PtyClient::spawn_with_env_opts(
+        "sh",
+        &["-c".to_string(), script],
+        folder,
+        24,
+        80,
+        100,
+        crate::pty::PtySpawnOptions {
+            agent_environment: None,
+            env: &env,
+            track_agent_signals: true,
+            reads_conversation_reports: true,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+        },
+    )
+    .expect("spawn sh");
+    engine.providers.insert(TabId::new(TAB), client);
+    request
+}
+
+/// Poll the tab's reports until `done` or ten seconds pass.
+fn poll_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        engine.poll_conversation_reports();
+        if done(engine) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the tab's launch has taken a report.
+fn report_taken(engine: &Engine) -> bool {
+    engine.launch_took_report_for_tests(TAB)
+}
+
+fn stop(engine: &mut Engine) {
+    if let Some(client) = engine.providers.remove(TabIdRef::new(TAB)) {
+        client.terminate();
+    }
+}
+
+#[test]
+fn a_reopen_whose_first_report_shows_home_is_stopped_and_keeps_its_record() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    record(&engine, Held::AMessage);
+    let request = launch_showing_home(&mut engine, folder.path());
+    assert_eq!(
+        request.plan.start,
+        TabStart::Reopen(crate::conversation::ConversationId::parse(ID).unwrap())
+    );
+    poll_until(&mut engine, "the stop", |engine| {
+        !engine.providers.contains_key(TabIdRef::new(TAB))
+    });
+    let kept = row(&engine);
+    assert_eq!(kept.conversation_id.as_deref(), Some(ID));
+    assert!(kept.used);
+    let verdict = engine.tab_run_verdict(TAB).expect("the card");
+    assert_eq!(
+        verdict.ending,
+        TabRunEnding::ConversationMissing {
+            wording: MissingWording::DidNotOpen
+        }
+    );
+    assert!(verdict.ending.offers_new_conversation());
+}
+
+#[test]
+fn a_new_conversation_whose_first_report_shows_home_runs_on() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    record(&engine, Held::Nothing);
+    let request = launch_showing_home(&mut engine, folder.path());
+    assert!(matches!(request.plan.start, TabStart::New(Some(_))));
+    poll_until(&mut engine, "the report", report_taken);
+    assert!(
+        engine.providers.contains_key(TabIdRef::new(TAB)),
+        "still running"
+    );
+    assert!(engine.tab_run_verdict(TAB).is_none());
+    assert_eq!(row(&engine).conversation_id.as_deref(), Some(ID));
+    stop(&mut engine);
+}
+
+#[test]
+fn a_reopen_showing_home_after_somebody_typed_runs_on() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    record(&engine, Held::AMessage);
+    launch_showing_home(&mut engine, folder.path());
+    engine.note_pty_input(TAB);
+    poll_until(&mut engine, "the report", report_taken);
+    assert!(
+        engine.providers.contains_key(TabIdRef::new(TAB)),
+        "still running"
+    );
+    assert!(engine.tab_run_verdict(TAB).is_none());
+    let kept = row(&engine);
+    assert_eq!(kept.conversation_id.as_deref(), Some(ID));
+    assert!(kept.used);
+    stop(&mut engine);
+}
+
+/// A stand-in `opencode` that answers `api` with `api`, and otherwise waits
+/// as `OpenCode`'s screen would.
+fn stand_in(dir: &Path, api: &str) -> String {
+    let path = dir.join("opencode");
+    crate::conversation::test_scripts::write(
+        &path,
+        &format!("case \"$1\" in\n--version) echo 2.4.4 ;;\napi) {api} ;;\n*) sleep 5 ;;\nesac\n"),
+    );
+    path.display().to_string()
+}
+
+/// What the launch worker does with the tab's reopen when `OpenCode` answers
+/// `api` with `api`: `true` when it goes on to start `OpenCode`, which the test
+/// guard refuses, and `false` when it gives the card.
+fn reopen_launches(api: &str) -> bool {
+    let bin = tempfile::tempdir().expect("bin");
+    let folder = tempfile::tempdir().expect("folder");
+    let home = tempfile::tempdir().expect("home");
+    let command = stand_in(bin.path(), api);
+    let (mut engine, _tmp) = opencode_engine(folder.path(), &command);
+    record(&engine, Held::AMessage);
+    let request = launch_request(&mut engine);
+    assert!(matches!(request.plan.start, TabStart::Reopen(_)));
+    let (tx, rx) = mpsc::channel();
+    crate::conversation::opencode::test_home::HOME
+        .with_borrow_mut(|chosen| *chosen = Some(home.path().to_path_buf()));
+    crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+    crate::conversation::opencode::test_home::HOME.with_borrow_mut(|chosen| *chosen = None);
+    let failed = rx
+        .try_iter()
+        .find_map(|event| match event {
+            WorkerEvent::AgentLaunchFailed(failed) => Some(failed),
+            _ => None,
+        })
+        .expect("the launch ended");
+    let plugin = crate::conversation::launcher::reporters_dir(home.path()).join("opencode/tui.ts");
+    if failed.request.plan.conversation_missing.is_none() {
+        assert!(
+            failed.message.message().contains("test guard"),
+            "it reached the start: {}",
+            failed.message.message()
+        );
+        assert!(plugin.exists(), "the plugin is written for the launch");
+        return true;
+    }
+    assert!(
+        !plugin.exists(),
+        "nothing is set up for a launch that does not start"
+    );
+    engine.process_worker_event(WorkerEvent::AgentLaunchFailed(failed));
+    let verdict = engine.tab_run_verdict(TAB).expect("the card");
+    assert_eq!(
+        verdict.ending,
+        TabRunEnding::ConversationMissing {
+            wording: MissingWording::Gone
+        }
+    );
+    assert!(verdict.ending.offers_new_conversation());
+    let kept = row(&engine);
+    assert_eq!(kept.conversation_id.as_deref(), Some(ID));
+    assert!(kept.used);
+    false
+}
+
+#[test]
+fn opencode_answering_found_not_found_an_error_and_silence_leads_to_launch_card_launch_launch() {
+    assert!(reopen_launches("echo '{\"id\":\"x\"}'"), "found");
+    assert!(
+        !reopen_launches("echo '{\"_tag\":\"SessionNotFoundError\"}'; exit 1"),
+        "not found"
+    );
+    assert!(
+        reopen_launches("echo 'connection refused' >&2; exit 1"),
+        "error"
+    );
+    assert!(reopen_launches("sleep 30"), "silence");
+}
+
+#[test]
+fn an_agent_that_ran_opencode_before_continues_once_and_its_other_tabs_start_new() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    let mut session = engine.session_by_id("s1").cloned().expect("agent");
+    session.started_providers = vec!["opencode".to_string()];
+    engine
+        .session_store
+        .upsert_session(&session)
+        .expect("persist the agent");
+    engine.sessions = vec![session];
+    engine.seed_earlier_conversations();
+    engine.seed_earlier_conversations();
+    let rows = engine.session_store.tab_conversations().expect("rows");
+    assert_eq!(rows.len(), 1, "one row, however often it is seeded");
+    assert!(rows[0].continue_once && rows[0].conversation_id.is_none());
+
+    let request = launch_request(&mut engine);
+    assert_eq!(request.plan.start, TabStart::ContinueOnce);
+    assert_eq!(
+        request.plan.launch_args(&request.provider_config),
+        vec!["--continue".to_string()]
+    );
+    assert!(
+        request
+            .plan
+            .env
+            .iter()
+            .any(|(name, _)| name == crate::conversation::report::TOKEN_VARIABLE),
+        "the plugin's report is still read"
+    );
+
+    let session = engine.session_by_id("s1").cloned().expect("agent");
+    let extra = engine.tab_resume_decision(
+        &session,
+        TabIdRef::new("extra-tab"),
+        &ProviderKind::new("opencode"),
+        ConversationStart::Resume,
+        crate::engine::ResumeStart::Eligible,
+    );
+    assert!(
+        matches!(&extra, TabStart::New(Some(id)) if id.as_str().starts_with("ses_")),
+        "{extra:?}"
+    );
+}

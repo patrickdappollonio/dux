@@ -61,6 +61,8 @@ mod missing_provider_tests;
 #[cfg(test)]
 mod nested_folder_removal_tests;
 #[cfg(test)]
+mod opencode_conversation_tests;
+#[cfg(test)]
 mod pr_refresh_tests;
 #[cfg(test)]
 mod project_added_during_delete_tests;

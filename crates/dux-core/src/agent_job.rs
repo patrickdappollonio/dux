@@ -4068,6 +4068,47 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
     }
 }
 
+/// What a launch of a CLI dux knows needs before it starts, on its worker: the
+/// answer to which CLI it is, then that CLI's own setup, whose variables come
+/// after every other. `Err` with the reason when the launch must not start,
+/// because the conversation it reopens does not exist.
+fn ready_known_cli(
+    request: &mut AgentLaunchRequest,
+    launch_env: &mut Vec<(String, String)>,
+    worker_tx: &Sender<WorkerEvent>,
+) -> Result<(), crate::status_text::StatusText> {
+    // Which known CLI this is decides the command line the launch will run, so
+    // the launch waits for the answer. Once a file has answered, it is kept.
+    if request.provider_config.tracks_conversations() {
+        let recognition = crate::conversation::recognise::recognise(
+            &request.provider_config.command,
+            request.provider_config.cli_setting(),
+        );
+        logger::debug(&format!(
+            "tab {} of {} runs {:?}",
+            request.tab_id, request.session.id, recognition
+        ));
+    }
+    let preparation = crate::conversation::prepare_launch(request);
+    if let Some(warning) = preparation.warning {
+        let _ = worker_tx.send(WorkerEvent::PollerStatus(
+            crate::engine::StatusUpdate::warning(warning)
+                .with_key(format!("launch-setup:{}", request.tab_id)),
+        ));
+    }
+    if let Some(wording) = preparation.missing {
+        logger::info(&format!(
+            "tab {} of {} did not start: its conversation does not exist",
+            request.tab_id, request.session.id
+        ));
+        request.plan.conversation_missing = Some(wording);
+        let ending = crate::tab_verdict::TabRunEnding::ConversationMissing { wording };
+        return Err(crate::tab_verdict::ending_sentence(&ending, 0).into());
+    }
+    launch_env.extend(preparation.env);
+    Ok(())
+}
+
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
 /// worktree back if the launch fails.
 fn run_agent_launch_job_with(
@@ -4110,17 +4151,10 @@ fn run_agent_launch_job_with(
         return;
     }
 
-    // Which known CLI this is decides the command line the launch will run, so
-    // the launch waits for the answer. Once a file has answered, it is kept.
-    if request.provider_config.tracks_conversations() {
-        let recognition = crate::conversation::recognise::recognise(
-            &request.provider_config.command,
-            request.provider_config.cli_setting(),
-        );
-        logger::debug(&format!(
-            "tab {} of {} runs {:?}",
-            request.tab_id, request.session.id, recognition
-        ));
+    let mut request = request;
+    if let Err(message) = ready_known_cli(&mut request, &mut launch_env, worker_tx) {
+        fail(request, message);
+        return;
     }
 
     // Announced before the last check and kept until the engine registers the session:

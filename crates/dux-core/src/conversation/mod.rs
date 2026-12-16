@@ -687,6 +687,30 @@ impl KnownCli {
         }
     }
 
+    /// A new conversation's id, in the shape this CLI takes; `None` for a CLI
+    /// that chooses its own.
+    pub(crate) fn new_conversation_id(self) -> Option<ConversationId> {
+        if !self.picks_id() {
+            return None;
+        }
+        Some(match self {
+            Self::OpenCode => opencode::new_id(),
+            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => {
+                ConversationId::new_uuid()
+            }
+        })
+    }
+
+    /// Whether a reopen of this CLI counts as opened only once a report names
+    /// the conversation dux asked for, because a missing one opens without
+    /// failing.
+    pub(crate) const fn first_report_confirms_reopen(self) -> bool {
+        match self {
+            Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
+            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
     /// dux's arguments for a new conversation, after the person's own.
     pub(crate) fn create_args(self, id: Option<&ConversationId>) -> Vec<String> {
         match self {
@@ -800,8 +824,35 @@ impl KnownCli {
     }
 }
 
-/// Test-only switches. A CLI that continues its earlier conversations once is
-/// not tracked yet, so a test of that path makes Copilot act as one.
+/// What a tracked launch's worker learned before the CLI starts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LaunchPreparation {
+    /// More of dux's variables, applied after every other.
+    pub env: Vec<(String, String)>,
+    /// Set when the CLI says the conversation the launch reopens does not
+    /// exist: nothing starts.
+    pub missing: Option<MissingWording>,
+    /// What the person is told about a part of the launch dux could not set up.
+    pub warning: Option<crate::prose::Prose>,
+}
+
+/// The work `request` needs before its CLI starts, done on the launch's worker
+/// because it reads files and may run the CLI.
+pub(crate) fn prepare_launch(request: &crate::worker::AgentLaunchRequest) -> LaunchPreparation {
+    if !request.plan.start.is_tracked() {
+        return LaunchPreparation::default();
+    }
+    match request.plan.cli {
+        Some(KnownCli::OpenCode) => opencode::prepare_launch(request),
+        Some(
+            KnownCli::Claude | KnownCli::Codex | KnownCli::Copilot | KnownCli::Grok | KnownCli::Agy,
+        )
+        | None => LaunchPreparation::default(),
+    }
+}
+
+/// Test-only switches. Some tests of continuing an earlier conversation once
+/// use Copilot's engine set-up, so they make Copilot act as a CLI that does.
 #[cfg(test)]
 pub(crate) mod test_hooks {
     thread_local! {
