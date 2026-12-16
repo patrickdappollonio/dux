@@ -1,0 +1,116 @@
+{
+  "hooks": {
+    "start": {
+      "hookEventName": "session_start",
+      "sessionId": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "cwd": "/work/g2",
+      "workspaceRoot": "/work/g2",
+      "timestamp": "2026-12-16T11:04:03.523584733+00:00",
+      "permissionMode": "default",
+      "source": "new",
+      "hook_event_name": "SessionStart",
+      "session_id": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "permission_mode": "default"
+    },
+    "load": {
+      "hookEventName": "session_start",
+      "sessionId": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "cwd": "/work/g2",
+      "workspaceRoot": "/work/g2",
+      "timestamp": "2026-12-16T11:05:28.894896445+00:00",
+      "transcriptPath": "/home/user/.grok/agent-host/projects/work-g2/agent-transcripts/583e913f-ac4e-45f5-a372-1f718ea61663/583e913f-ac4e-45f5-a372-1f718ea61663.jsonl",
+      "permissionMode": "default",
+      "source": "load",
+      "modelId": "grok-4.7",
+      "hook_event_name": "SessionStart",
+      "session_id": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "transcript_path": "/home/user/.grok/agent-host/projects/work-g2/agent-transcripts/583e913f-ac4e-45f5-a372-1f718ea61663/583e913f-ac4e-45f5-a372-1f718ea61663.jsonl",
+      "permission_mode": "default"
+    },
+    "prompt": {
+      "hookEventName": "user_prompt_submit",
+      "sessionId": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "cwd": "/work/g2",
+      "workspaceRoot": "/work/g2",
+      "timestamp": "2026-12-16T11:04:03.536993272+00:00",
+      "promptId": "5075809d-d166-4f87-9db1-c21febd17053",
+      "permissionMode": "default",
+      "prompt": "Reply with only the word ok.",
+      "hook_event_name": "UserPromptSubmit",
+      "session_id": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "permission_mode": "default"
+    },
+    "subagent_prompt": {
+      "hookEventName": "user_prompt_submit",
+      "sessionId": "7646b0cd-8e26-408e-8bfc-f37cc49a4ca1",
+      "cwd": "/work/g2",
+      "workspaceRoot": "/work/g2",
+      "timestamp": "2026-12-16T11:06:25.846573843+00:00",
+      "promptId": "3cdc52a8-313a-49b8-9ba3-3e1df9b33ac4",
+      "permissionMode": "default",
+      "prompt": "Reply with only the word ok.",
+      "subagentType": "general-purpose",
+      "hook_event_name": "UserPromptSubmit",
+      "session_id": "7646b0cd-8e26-408e-8bfc-f37cc49a4ca1",
+      "permission_mode": "default"
+    },
+    "stop": {
+      "hookEventName": "stop",
+      "sessionId": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "cwd": "/work/g2",
+      "workspaceRoot": "/work/g2",
+      "timestamp": "2026-12-16T11:04:06.621939420+00:00",
+      "transcriptPath": "/home/user/.grok/agent-host/projects/work-g2/agent-transcripts/583e913f-ac4e-45f5-a372-1f718ea61663/583e913f-ac4e-45f5-a372-1f718ea61663.jsonl",
+      "promptId": "5075809d-d166-4f87-9db1-c21febd17053",
+      "permissionMode": "default",
+      "reason": "end_turn",
+      "stopHookActive": false,
+      "lastAssistantMessage": "ok",
+      "backgroundTasks": [],
+      "sessionCrons": [],
+      "hook_event_name": "Stop",
+      "session_id": "583e913f-ac4e-45f5-a372-1f718ea61663",
+      "transcript_path": "/home/user/.grok/agent-host/projects/work-g2/agent-transcripts/583e913f-ac4e-45f5-a372-1f718ea61663/583e913f-ac4e-45f5-a372-1f718ea61663.jsonl",
+      "permission_mode": "default",
+      "stop_hook_active": false,
+      "last_assistant_message": "ok"
+    }
+  },
+  "list": [
+    {
+      "step": "before",
+      "mtime_ms": 1797396720576,
+      "text": "[]"
+    },
+    {
+      "step": "start",
+      "mtime_ms": 1797396724118,
+      "text": "[{\"session_id\": \"340b226b-beab-4272-abf1-0ce84f87b204\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:04.097325270Z\"}]"
+    },
+    {
+      "step": "new",
+      "mtime_ms": 1797396753493,
+      "text": "[{\"session_id\": \"340b226b-beab-4272-abf1-0ce84f87b204\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:04.097325270Z\"}, {\"session_id\": \"c214f386-ffac-4f82-aa13-25fa7a315944\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:33.482236855Z\"}]"
+    },
+    {
+      "step": "fork: the conversation it forks leaves",
+      "mtime_ms": 1797396771370,
+      "text": "[{\"session_id\": \"c214f386-ffac-4f82-aa13-25fa7a315944\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:33.482236855Z\"}]"
+    },
+    {
+      "step": "fork: the fork arrives",
+      "mtime_ms": 1797396771390,
+      "text": "[{\"session_id\": \"c214f386-ffac-4f82-aa13-25fa7a315944\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:33.482236855Z\"}, {\"session_id\": \"b34077c0-54d2-4340-a5cb-4d0ffb20e2f6\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:51.368719812Z\"}]"
+    },
+    {
+      "step": "resume a closed conversation",
+      "mtime_ms": 1797396784745,
+      "text": "[{\"session_id\": \"c214f386-ffac-4f82-aa13-25fa7a315944\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:33.482236855Z\"}, {\"session_id\": \"b34077c0-54d2-4340-a5cb-4d0ffb20e2f6\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:52:51.368719812Z\"}, {\"session_id\": \"340b226b-beab-4272-abf1-0ce84f87b204\", \"pid\": 3639298, \"pid_start\": 26508073, \"cwd\": \"/work/grok1\", \"opened_at\": \"2026-12-16T04:53:04.724562853Z\"}]"
+    },
+    {
+      "step": "exit",
+      "mtime_ms": 1797396820341,
+      "text": "[]"
+    }
+  ]
+}

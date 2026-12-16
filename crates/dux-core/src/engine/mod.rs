@@ -49,6 +49,8 @@ mod dormant_worktree_removal_tests;
 #[cfg(test)]
 mod folder_removal_tests;
 #[cfg(test)]
+mod grok_conversation_tests;
+#[cfg(test)]
 mod guarded_switch_link_tests;
 #[cfg(test)]
 mod leaderless_job_removal_tests;
