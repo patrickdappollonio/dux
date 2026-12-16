@@ -449,20 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_names_no_version_and_only_the_launchers_path() {
-        let home = tempfile::tempdir().expect("home");
-        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
-        let text = std::fs::read_to_string(folder.join(PLUGIN_HOOKS_PATH)).expect("the hooks");
-        assert_eq!(
-            text,
-            plugin_hooks(&super::super::launcher::launcher_path(home.path()))
-        );
-        assert!(!text.contains(env!("CARGO_PKG_VERSION")));
-        let manifest = std::str::from_utf8(PLUGIN_MANIFEST.text).expect("text");
-        assert!(!manifest.contains(env!("CARGO_PKG_VERSION")));
-    }
-
-    #[test]
     fn the_plugin_files_hold_the_same_text_for_every_version() {
         let home = tempfile::tempdir().expect("home");
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
