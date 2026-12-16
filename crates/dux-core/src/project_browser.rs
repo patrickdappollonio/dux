@@ -376,28 +376,97 @@ pub fn load_projects<S: std::hash::BuildHasher>(
     created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
     config: &Config,
 ) -> Vec<Project> {
-    let mut projects = Vec::new();
-    for project in project_configs {
-        let (path, missing) = match expand_path(&project.path) {
-            Some(expanded) => {
-                let p = PathBuf::from(&expanded);
-                let missing = !p.exists() || !git::is_git_repo(&p);
-                (p, missing)
-            }
-            None => {
-                // Unsafe or invalid path – treat as missing.
-                (PathBuf::from(&project.path), true)
+    project_configs
+        .iter()
+        .map(|project| {
+            let path = expanded_or_written(project);
+            let look = path
+                .as_deref()
+                .map_or_else(ProjectLook::unreadable, |path| {
+                    ProjectLook::of(path, project.leading_branch.as_deref())
+                });
+            project_from(project, Some(look), created_ats, config)
+        })
+        .collect()
+}
+
+/// [`load_projects`] for a start of dux: each project's folder is read on a
+/// thread of its own, and a project whose folder has not answered within
+/// [`crate::folder_wait::START_WAIT`] is loaded from what the database holds,
+/// with its late answer returned beside it by project id.
+pub fn load_projects_at_start<S: std::hash::BuildHasher>(
+    project_configs: &[ProjectConfig],
+    created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
+    config: &Config,
+) -> (Vec<Project>, Vec<LateProject>) {
+    let readable: Vec<(usize, PathBuf)> = project_configs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, project)| expanded_or_written(project).map(|path| (index, path)))
+        .collect();
+    let stored_leading: HashMap<PathBuf, Option<String>> = readable
+        .iter()
+        .map(|(index, path)| (path.clone(), project_configs[*index].leading_branch.clone()))
+        .collect();
+    let asked = crate::folder_wait::ask_each(
+        readable.iter().map(|(_, path)| path.clone()).collect(),
+        crate::folder_wait::START_WAIT,
+        move |path| ProjectLook::of(path, stored_leading.get(path).cloned().flatten().as_deref()),
+    );
+    let mut looks: HashMap<usize, crate::folder_wait::Asked<ProjectLook>> = readable
+        .iter()
+        .map(|(index, ..)| *index)
+        .zip(asked)
+        .collect();
+    let mut projects = Vec::with_capacity(project_configs.len());
+    let mut late = Vec::new();
+    for (index, project) in project_configs.iter().enumerate() {
+        let look = match looks.remove(&index) {
+            None => Some(ProjectLook::unreadable()),
+            Some(crate::folder_wait::Asked::Answered(look)) => Some(look),
+            Some(crate::folder_wait::Asked::Waiting(answer)) => {
+                late.push(LateProject {
+                    project_id: project.id.clone(),
+                    answer,
+                });
+                None
             }
         };
-        let provider = project
-            .default_provider
-            .as_deref()
-            .filter(|name| config.providers.commands.contains_key(*name))
-            .map_or_else(|| config.default_provider(), ProviderKind::from_str);
+        projects.push(project_from(project, look, created_ats, config));
+    }
+    (projects, late)
+}
+
+/// A project whose folder did not answer while dux started, and its answer
+/// still on its way.
+#[derive(Debug)]
+pub struct LateProject {
+    /// The project's id.
+    pub project_id: String,
+    /// What reading its folder finds, once it answers.
+    pub answer: crate::folder_wait::LateAnswer<ProjectLook>,
+}
+
+/// What reading a project's folder found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectLook {
+    /// Whether the folder is gone, or is not a git repository.
+    pub missing: bool,
+    /// The branch its checkout is on, empty when none could be read.
+    pub current_branch: String,
+    /// The branch new worktrees start from, when it was asked for.
+    pub leading_branch: Option<String>,
+}
+
+impl ProjectLook {
+    /// Read the project folder at `path`, and its leading branch when none is
+    /// `stored`. Blocking: runs git.
+    pub fn of(path: &Path, stored: Option<&str>) -> Self {
+        let missing = !path.exists() || !git::is_git_repo(path);
         let current_branch = if missing {
             String::new()
         } else {
-            match git::current_branch_opt(&path) {
+            match git::current_branch_opt(path) {
                 Ok(branch) => branch.unwrap_or_default(),
                 Err(error) => {
                     crate::logger::warn(&crate::format_whole!(
@@ -408,40 +477,77 @@ pub fn load_projects<S: std::hash::BuildHasher>(
                 }
             }
         };
-        let leading_branch = project.leading_branch.clone().or_else(|| {
-            (!missing).then(|| {
-                leading_branch_for_project(
-                    &path,
-                    (!current_branch.is_empty()).then_some(current_branch.as_str()),
-                )
-            })
+        let leading_branch = (stored.is_none() && !missing).then(|| {
+            leading_branch_for_project(
+                path,
+                (!current_branch.is_empty()).then_some(current_branch.as_str()),
+            )
         });
         resolve_path_key(&path.to_string_lossy());
-        projects.push(Project {
-            id: project.id.clone(),
-            name: project.name.clone().unwrap_or_else(|| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("project")
-                    .to_string()
-            }),
-            path: path.to_string_lossy().to_string(),
-            explicit_default_provider: project
-                .default_provider
-                .as_deref()
-                .map(ProviderKind::from_str),
-            default_provider: provider,
-            leading_branch,
-            auto_reopen_agents: project.auto_reopen_agents,
-            startup_command: project.startup_command.clone(),
-            env: project.env.clone(),
+        Self {
+            missing,
             current_branch,
-            branch_status: ProjectBranchStatus::Unknown,
-            path_missing: missing,
-            created_at: created_ats.get(&project.id).copied(),
-        });
+            leading_branch,
+        }
     }
-    projects
+
+    /// A path that cannot be expanded, which reads as missing.
+    fn unreadable() -> Self {
+        Self {
+            missing: true,
+            current_branch: String::new(),
+            leading_branch: None,
+        }
+    }
+}
+
+/// The project's path with env and tilde expansion, or `None` when it is unsafe or invalid.
+fn expanded_or_written(project: &ProjectConfig) -> Option<PathBuf> {
+    expand_path(&project.path).map(PathBuf::from)
+}
+
+/// The runtime project for `project`, from what reading its folder found, or
+/// from the database alone when the folder has not answered (`look` is `None`).
+fn project_from<S: std::hash::BuildHasher>(
+    project: &ProjectConfig,
+    look: Option<ProjectLook>,
+    created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
+    config: &Config,
+) -> Project {
+    let path = expanded_or_written(project).unwrap_or_else(|| PathBuf::from(&project.path));
+    let look = look.unwrap_or(ProjectLook {
+        missing: false,
+        current_branch: String::new(),
+        leading_branch: None,
+    });
+    let provider = project
+        .default_provider
+        .as_deref()
+        .filter(|name| config.providers.commands.contains_key(*name))
+        .map_or_else(|| config.default_provider(), ProviderKind::from_str);
+    Project {
+        id: project.id.clone(),
+        name: project.name.clone().unwrap_or_else(|| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("project")
+                .to_string()
+        }),
+        path: path.to_string_lossy().to_string(),
+        explicit_default_provider: project
+            .default_provider
+            .as_deref()
+            .map(ProviderKind::from_str),
+        default_provider: provider,
+        leading_branch: project.leading_branch.clone().or(look.leading_branch),
+        auto_reopen_agents: project.auto_reopen_agents,
+        startup_command: project.startup_command.clone(),
+        env: project.env.clone(),
+        current_branch: look.current_branch,
+        branch_status: ProjectBranchStatus::Unknown,
+        path_missing: look.missing,
+        created_at: created_ats.get(&project.id).copied(),
+    }
 }
 
 /// Tags each of a project's git worktrees with whether dux manages it, which agent holds it and

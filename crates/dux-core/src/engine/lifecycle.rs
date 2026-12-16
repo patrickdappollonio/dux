@@ -1780,22 +1780,31 @@ impl Engine {
     }
 
     /// Boot-time normalization of persisted session statuses: a session whose worktree
-    /// exists is `Detached`, one whose worktree vanished is `Exited`; nothing reopens.
+    /// exists is `Detached`, one whose worktree vanished is `Exited`, and one whose
+    /// folder does not answer in time is `Detached` until it does; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
-        let ids: Vec<(String, bool)> = self
-            .sessions
-            .iter()
-            .map(|s| (s.id.clone(), std::path::Path::new(s.directory()).exists()))
-            .collect();
+        let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        let looked = crate::folder_wait::ask_each(
+            self.sessions
+                .iter()
+                .map(|s| std::path::PathBuf::from(s.directory()))
+                .collect(),
+            crate::folder_wait::START_WAIT,
+            std::path::Path::exists,
+        );
         let mut moved = false;
-        for (id, exists) in ids {
-            let status = if exists {
-                SessionStatus::Detached
-            } else {
-                SessionStatus::Exited
+        for (id, asked) in ids.into_iter().zip(looked) {
+            let status = match asked {
+                crate::folder_wait::Asked::Answered(true) => SessionStatus::Detached,
+                crate::folder_wait::Asked::Answered(false) => SessionStatus::Exited,
+                crate::folder_wait::Asked::Waiting(answer) => {
+                    self.await_agent_start_folder(&id, answer);
+                    SessionStatus::Detached
+                }
             };
             moved |= self.mark_session_status(&id, status);
         }
+        self.say_silent_project_folders();
         // ONCE, after the whole workspace has been normalized. A rebuild per
         // agent would read the pull-request table once per agent at every boot.
         if moved {
@@ -1823,11 +1832,9 @@ impl Engine {
                 ));
             },
         );
-        // A worktree removal the last run accepted and never finished.
-        self.resume_pending_worktree_removals();
-        // A folder dux created that the last run was to delete with its
-        // agent and never did.
-        self.resume_pending_folder_removals();
+        // The worktree removals the last run accepted and never finished, and the
+        // folders dux created that it was to delete with their agent and never did.
+        self.resume_pending_removals_once_folders_answer();
         self.reconcile_missing_providers();
     }
 
@@ -7110,6 +7117,7 @@ mod tests {
             .join("does-not-exist")
             .to_string_lossy()
             .to_string();
+        engine.normalize_restored_sessions();
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
     }
 
@@ -7447,6 +7455,7 @@ mod tests {
         engine.sessions[0].workspace = crate::model::AgentWorkspace::Folder(
             crate::model::FolderWorkspace::chosen(gone.to_string_lossy().to_string()),
         );
+        engine.normalize_restored_sessions();
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
     }
 

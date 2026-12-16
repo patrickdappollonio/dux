@@ -59,6 +59,7 @@ pub mod first_load;
 pub mod flat_list;
 pub mod focus;
 pub mod folder_programs;
+pub mod folder_wait;
 pub mod gh;
 pub mod git;
 pub mod gitignore_seed;

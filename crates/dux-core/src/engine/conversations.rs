@@ -664,6 +664,23 @@ impl Engine {
             .is_some_and(|tab| self.owning_session_for_tab(tab).is_none())
     }
 
+    /// Take back the one-time message `name` when no surface has shown it yet.
+    pub(super) fn withdraw_notice(&mut self, name: &str) {
+        let key = format!("{ONCE_NOTICE_KEY_PREFIX}{name}");
+        if self.conversations.unsaid.shift_remove(&key).is_none() {
+            return;
+        }
+        if let Err(err) = self
+            .session_store
+            .remove_app_state(&format!("{UNSAID_STATE_PREFIX}{name}"))
+        {
+            crate::logger::error(&format!("could not drop {name}: {err:#}"));
+        }
+        let _ = self
+            .worker_tx
+            .send(crate::worker::WorkerEvent::PollerStatusWithdrawn(key));
+    }
+
     /// A surface showed the status under `status_key`: when it is a one-time
     /// message, it is said, and the database records it when it keeps one.
     pub fn notice_shown(&mut self, status_key: &str) {

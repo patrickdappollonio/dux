@@ -34,6 +34,7 @@ mod rename;
 mod resume_fallback;
 pub mod row_guard;
 mod spawn_worker;
+mod start_folders;
 pub use clone::CloneAskedBy;
 pub use reload_origin::{ReloadOrigin, ReloadSlot};
 #[cfg(any(test, feature = "test-support"))]
@@ -172,6 +173,7 @@ pub use spawn_worker::{
     BackgroundSpawn, BackgroundWorkerSpec, CommandWorkerSpec, LoopControl, LoopWorkerSpec,
     format_panic_payload,
 };
+pub use start_folders::{StartFolderAnswer, StartFolders};
 pub use status_op::{Final, HandlerStatusOp, ResolvedFinal, StatusOp, status_op};
 
 /// Whether a launch may resume or must start in resume mode.
@@ -1001,6 +1003,8 @@ pub struct Engine {
     /// The real folder each agent's written folder names, as the folder probe
     /// last resolved it; read through [`Engine::same_agent_folder`].
     pub real_folders: RealFolders,
+    /// The agents and projects whose folder did not answer while dux started.
+    pub start_folders: StartFolders,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,

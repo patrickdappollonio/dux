@@ -134,6 +134,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         tabs_wanted_running: HashSet::new(),
         conversations: crate::engine::ConversationRuntime::default(),
         real_folders,
+        start_folders: super::StartFolders::default(),
         pending_deletions: HashSet::new(),
         folder_repo_statuses: HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),

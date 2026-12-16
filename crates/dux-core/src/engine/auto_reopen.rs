@@ -125,7 +125,8 @@ impl Engine {
             || self.tab_returns_at_startup(session, &request.tab_id)
     }
 
-    /// Whether the agent, its project and its folder let its tabs come back.
+    /// Whether the agent, its project and its folder, as the start found it, let
+    /// its tabs come back.
     fn agent_allows_auto_reopen(&self, session: &AgentSession) -> bool {
         let owner_allows = match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -136,7 +137,8 @@ impl Engine {
         };
         session.auto_reopen_enabled
             && owner_allows
-            && std::path::Path::new(session.directory()).exists()
+            && session.status != crate::model::SessionStatus::Exited
+            && !self.awaits_agent_start_folder(&session.id)
     }
 
     /// Whether the provider `tab` runs lets it come back. A provider whose CLI

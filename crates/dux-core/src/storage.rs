@@ -984,7 +984,8 @@ impl SessionStore {
     }
 
     /// Where each seeded row's branch points now, read from git once while the table
-    /// is created; a row git cannot answer for keeps no tip.
+    /// is created, one agent folder per thread; a row git cannot answer for, or whose
+    /// folder does not answer within [`crate::folder_wait::START_WAIT`], keeps no tip.
     fn seed_branch_tips(conn: &Connection) -> Result<()> {
         let rows: Vec<(String, String, String, String)> = {
             let mut stmt = conn.prepare(
@@ -997,16 +998,41 @@ impl SessionStore {
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let mut by_folder: HashMap<std::path::PathBuf, Vec<(String, String, String)>> =
+            HashMap::new();
         for (session_id, name, worktree, project) in rows {
-            let tip = [worktree, project]
-                .iter()
-                .filter(|dir| !dir.is_empty() && std::path::Path::new(dir).is_dir())
-                .find_map(|dir| {
-                    crate::git::resolve_branch_oid(std::path::Path::new(dir), &name)
-                        .ok()
-                        .flatten()
-                });
-            if let Some(tip) = tip {
+            by_folder
+                .entry(std::path::PathBuf::from(worktree))
+                .or_default()
+                .push((session_id, name, project));
+        }
+        let folders: Vec<std::path::PathBuf> = by_folder.keys().cloned().collect();
+        let asked = crate::folder_wait::ask_each(
+            folders,
+            crate::folder_wait::START_WAIT,
+            move |worktree| {
+                by_folder
+                    .get(worktree)
+                    .into_iter()
+                    .flatten()
+                    .map(|(session_id, name, project)| {
+                        let tip = [worktree, std::path::Path::new(project)]
+                            .iter()
+                            .filter(|dir| !dir.as_os_str().is_empty() && dir.is_dir())
+                            .find_map(|dir| {
+                                crate::git::resolve_branch_oid(dir, name).ok().flatten()
+                            });
+                        (session_id.clone(), name.clone(), tip)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        );
+        for asked in asked {
+            let crate::folder_wait::Asked::Answered(tips) = asked else {
+                continue;
+            };
+            for (session_id, name, tip) in tips {
+                let Some(tip) = tip else { continue };
                 conn.execute(
                     "update session_branch_history set tip_oid = ?3 \
                      where session_id = ?1 and branch_name = ?2",
@@ -4486,6 +4512,85 @@ mod tests {
         drop(store);
         let store = SessionStore::open(&path).unwrap();
         assert_eq!(history_names(&store, "s1"), Vec::new(), "not seeded again");
+    }
+
+    /// Opening a database from before the branch list does not wait for an
+    /// agent whose worktree sits on a drive that stopped answering: the other
+    /// agent's branch gets its tip, and the silent one's row keeps none. The
+    /// drive is a stand-in that holds dux's own question about the folder.
+    #[test]
+    fn seeding_the_branch_list_goes_on_without_a_worktree_that_does_not_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sessions.sqlite3");
+        let store = SessionStore::open(&path).unwrap();
+        let now = Utc::now();
+        for id in ["alive", "dead"] {
+            let worktree = tmp.path().join(id);
+            std::fs::create_dir_all(&worktree).unwrap();
+            for args in [
+                &["init", "--quiet", "-b", "branch-x"][..],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t.invalid",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "x",
+                ][..],
+                &["branch", "--", &format!("branch-{id}")][..],
+            ] {
+                let ran = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&worktree)
+                    .status()
+                    .unwrap();
+                assert!(ran.success());
+            }
+            let mut session = test_session(id, now, now);
+            session.workspace.as_managed_mut().unwrap().worktree_path =
+                worktree.to_string_lossy().into_owned();
+            store.upsert_session(&session).unwrap();
+        }
+        store
+            .conn
+            .execute_batch("drop table session_branch_history")
+            .unwrap();
+        drop(store);
+
+        let silenced = crate::folder_wait::silence(&tmp.path().join("dead"));
+        let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+        let open_path = path.clone();
+        let open = std::thread::spawn(move || {
+            let store = SessionStore::open(&open_path).unwrap();
+            let _ = opened_tx.send(());
+            store
+        });
+        if opened_rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .is_err()
+        {
+            drop(silenced);
+            let _ = open.join();
+            panic!("opening the database waited for the worktree that does not answer");
+        }
+        let store = open.join().unwrap();
+        drop(silenced);
+        let tip = |id: &str| -> Option<String> {
+            store
+                .conn
+                .query_row(
+                    "select tip_oid from session_branch_history \
+                     where session_id = ?1 and born_here = 1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert!(tip("alive").is_some());
+        assert_eq!(tip("dead"), None);
     }
 
     /// A dux rename renames the row in place, birth flag and identity with it.

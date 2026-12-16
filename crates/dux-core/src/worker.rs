@@ -901,6 +901,8 @@ pub enum WorkerEvent {
     /// A start whose decision waits may go ahead now: dux stopped waiting for
     /// a folder that did not answer.
     WaitingStartsDue,
+    /// A folder that did not answer while dux started has answered.
+    StartFolderAnswered(crate::engine::StartFolderAnswer),
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.
     CheckoutRepositoryRead {

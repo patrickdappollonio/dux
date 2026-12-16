@@ -5953,6 +5953,13 @@ impl Engine {
             WorkerEvent::WaitingStartsDue => {
                 self.with_parked_launches_dispatched(EventReaction::Nothing)
             }
+            WorkerEvent::StartFolderAnswered(answer) => self
+                .start_folder_answered(answer)
+                .into_iter()
+                .fold(EventReaction::Nothing, |done, next| match done {
+                    EventReaction::Nothing => next,
+                    done => Self::combine_reactions(done, next),
+                }),
             WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {
                 self.process_checkout_repository_read(&session_id, remote)
             }

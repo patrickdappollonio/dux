@@ -742,6 +742,69 @@ fn a_removal_left_waiting_at_a_quit_is_finished_at_the_next_start() {
     assert_eq!(pending_rows(&next), Vec::<String>::new());
 }
 
+/// A removal left at a quit whose folder sits on a drive that stopped
+/// answering does not hold up the next start: dux says the folder did not
+/// answer, keeps the removal, and finishes it once the folder answers. The
+/// drive is a stand-in that holds dux's own question about the folder.
+#[test]
+fn a_removal_left_at_a_quit_waits_for_its_folder_to_answer_without_holding_up_the_start() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    engine
+        .providers
+        .insert(TabId::new("otter-slot"), spawn_cat(&folder));
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    engine.pending_folder_removals.clear();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine.terminating_ptys.is_empty() {
+        let _ = engine.reap_terminating_ptys();
+        assert!(Instant::now() < deadline, "the agent never reaped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (mut next, _next_tmp) = test_engine();
+    next.session_store =
+        crate::storage::SessionStore::open(&engine.paths.sessions_db_path).unwrap();
+    next.paths.sessions_db_path = engine.paths.sessions_db_path.clone();
+    let silenced = crate::folder_wait::silence(&folder);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let start = std::thread::spawn(move || {
+        next.normalize_restored_sessions();
+        let _ = started_tx.send(());
+        next
+    });
+    if started_rx.recv_timeout(Duration::from_secs(20)).is_err() {
+        drop(silenced);
+        let _ = start.join();
+        panic!("the start waited for the folder that does not answer");
+    }
+    let mut next = start.join().expect("the start");
+    assert!(folder.is_dir());
+    assert_eq!(pending_rows(&next), vec!["otter".to_string()]);
+    assert!(
+        next.unsaid_notices()
+            .iter()
+            .any(|notice| notice.message.contains("did not answer")),
+        "{:?}",
+        next.unsaid_notices()
+    );
+
+    while next.worker_rx.try_recv().is_ok() {}
+    drop(silenced);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while next.start_folders_wait_for_tests() {
+        assert!(
+            Instant::now() < deadline,
+            "the folder's answer never landed"
+        );
+        next.poll_start_folders();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let text = folder_final(&next);
+    assert!(text.contains("Deleted the folder"), "{text}");
+    assert!(!folder.exists());
+}
+
 /// A folder recorded with no mark is kept, with the reason.
 #[test]
 fn a_folder_recorded_without_a_mark_is_kept_and_said_so() {

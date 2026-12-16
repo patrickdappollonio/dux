@@ -5160,7 +5160,7 @@ impl App {
 
         let session_store = SessionStore::open(&paths.sessions_db_path)?;
         sync_config_projects_with_store(&mut config, &paths, &session_store)?;
-        let projects = load_projects(
+        let (projects, late_projects) = dux_core::project_browser::load_projects_at_start(
             &session_store.load_projects()?,
             &session_store.load_project_created_ats()?,
             &config,
@@ -5283,6 +5283,7 @@ impl App {
             tabs_wanted_running,
             conversations,
             real_folders,
+            start_folders: dux_core::engine::StartFolders::new(late_projects),
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -5880,6 +5881,7 @@ impl App {
         self.engine.poll_provider_command_schedule();
         // A start waiting on a folder that does not answer goes ahead.
         self.engine.poll_folder_look_waits();
+        self.engine.poll_start_folders();
         self.tick_count = self.tick_count.wrapping_add(1);
         self.reconcile_scroll_mode();
         self.announce_slow_changed_files_read(Instant::now());
@@ -9603,6 +9605,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
 pub(crate) use dux_core::project_browser::load_projects;
 
 // Sync-direct by design: bootstrap/reload-worker project-sync runs before/outside the queue.

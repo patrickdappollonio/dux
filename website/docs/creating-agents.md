@@ -1305,3 +1305,10 @@ or `--no-auto-reopen` do the same. Changes take effect the next time dux starts.
 If an agent's provider command is not found at reopen time, the worktree is left intact
 and the error is reported. The agent still appears in the list, and you can reconnect it
 once the CLI is available.
+
+dux waits up to two seconds for each agent's and project's folder when it starts. A folder
+that does not answer in that time, such as one on a network drive that stopped
+responding, does not hold up the start: its agent stays in the list, stopped and not
+reopened, its project shows no branch yet, and the status line or a toast says which
+folder did not answer. Once the folder answers, the tabs that would have reopened start
+and the project reads its branch, without restarting dux.
