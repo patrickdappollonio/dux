@@ -282,7 +282,7 @@ export function notifyBusy(
 export function notifyStatus(
   tone: string,
   message: Notice,
-  opts: { id: string; sticky?: boolean },
+  opts: { id: string; sticky?: boolean; action?: NotifyAction },
 ): void {
   if (!noticeText(message)) return
   if (tone === "busy") {

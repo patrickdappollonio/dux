@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { copyCommandAction, readCopyCommand } from "./copyCommand"
 import { isNarrowComputerLayout } from "./shellLayout"
 import { wsUrl } from "./apiBase"
 import { isAuthInterruption } from "./apiFetch"
@@ -1183,6 +1184,7 @@ function handleStatusEvent(event: EventsServerMessage): void {
     event.tone ?? "info",
     wireProse(event.message ?? "", event.segments),
     event.sticky ?? false,
+    readCopyCommand(event.ask),
   )
 }
 
@@ -2715,9 +2717,11 @@ function showStatusToast(
   tone: string,
   message: Notice,
   sticky: boolean,
+  copy: string | null = null,
 ): void {
   const id = key ?? ANON_TOAST_ID
-  notifyStatus(tone, message, { id, sticky })
+  const action = copy === null ? undefined : copyCommandAction(copy, id)
+  notifyStatus(tone, message, { id, sticky, action })
 }
 
 function boot(): void {

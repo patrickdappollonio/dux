@@ -811,6 +811,23 @@ impl Engine {
         Ok(())
     }
 
+    /// The conversation tab `tab_id` of agent `session_id` leaves behind when it
+    /// closes, and where to open it.
+    pub(super) fn conversation_left_by(
+        &self,
+        session_id: Option<&str>,
+        tab_id: &TabIdRef,
+    ) -> Option<super::ConversationLeft> {
+        let session = self.session_by_id(session_id?)?;
+        let provider = self.tab_running_provider(session, tab_id);
+        let (cli, _id, command) = self.conversation_left_behind(tab_id, &provider)?;
+        Some(super::ConversationLeft {
+            cli,
+            command,
+            folder: session.directory().to_string(),
+        })
+    }
+
     /// The conversation a tab leaves behind when it closes: its CLI, its id and
     /// the command that opens it, for a used, tracked conversation only.
     pub(crate) fn conversation_left_behind(
@@ -938,6 +955,53 @@ impl Engine {
         self.apply(super::Command::DispatchAgentLaunch {
             request: Box::new(request),
         })
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Engine {
+    /// Treat `provider`'s command as `cli` at `version`, as a finished look
+    /// that recognised it would, without running anything.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a provider that is not configured, does not track
+    /// conversations, or a version that does not read.
+    pub fn know_provider_cli_for_tests(&mut self, provider: &str, cli: KnownCli, version: &str) {
+        let config = &self.config.providers.commands[provider];
+        let key = super::provider_commands::provider_cli_key(config).expect("tracked");
+        self.provider_commands.learn(
+            key,
+            Recognition::Known(crate::conversation::CliIdentity {
+                cli,
+                version: crate::conversation::Version::parse(version).expect("a version"),
+            }),
+        );
+    }
+
+    /// Record that tab `tab_id` shows the used conversation `id` of `provider`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the record cannot be written.
+    pub fn record_tab_conversation_for_tests(&self, tab_id: &str, provider: &str, id: &str) {
+        let cli = match self.provider_tracking(&crate::config::provider_config(
+            &self.config,
+            &ProviderKind::new(provider),
+        )) {
+            Tracking::Tracked(cli) => cli.as_str(),
+            Tracking::Untracked | Tracking::Pending => provider,
+        };
+        self.session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: tab_id.to_string(),
+                provider: provider.to_string(),
+                cli: cli.to_string(),
+                conversation_id: Some(id.to_string()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("record the conversation");
     }
 }
 
@@ -1187,7 +1251,7 @@ mod tests {
             // reports were lost cannot pass on an earlier cut's record.
             let mut cut = 0;
             loop {
-                let time = 1000 + u64::from(wrapped) * 100_000 + cut as u64;
+                let time = 1000 + u64::from(wrapped) * 100_000 + u64::try_from(cut).expect("small");
                 let id = format!("x{}{cut}", u8::from(wrapped));
                 let clear = crate::conversation::copilot::signed_report(
                     &format!("pid=10:time={time}:clear=1"),
@@ -2009,6 +2073,64 @@ mod tests {
         let saved = row(&engine, "s1-slot").expect("decided once the answer arrived");
         assert!(saved.conversation_id.is_some() && !saved.used);
         engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
+    #[test]
+    fn a_used_tab_whose_cli_exits_cleanly_says_how_to_reopen_its_conversation() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("t2");
+        engine
+            .agent_tabs
+            .insert(tab.clone(), sample_tab("t2", "s1", "copilot", 1));
+        engine
+            .session_store
+            .insert_agent_tab(&sample_tab("t2", "s1", "copilot", 1))
+            .expect("persist the tab");
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "t2".into(),
+                provider: "copilot".into(),
+                cli: "copilot".into(),
+                conversation_id: Some("7890abcd".into()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("seed");
+        engine.providers.insert(
+            tab.clone(),
+            spawn_script(folder.path(), "sleep 0.2; exit 0", &[]),
+        );
+        // Somebody typed, so the quick exit is the person quitting.
+        engine.note_pty_input("t2");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pruned = loop {
+            let pruned = engine.prune_exited_ptys();
+            if let Some(found) = pruned.into_iter().find(|p| p.id == "t2") {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "the run never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let closed = pruned.closed_tab.expect("a clean exit closes an extra tab");
+        let notice = super::super::closed_tab_exit_notice(&closed);
+        assert!(
+            notice
+                .to_string()
+                .contains("Its conversation is still in Copilot; run "),
+            "{notice}"
+        );
+        assert!(
+            notice.to_string().contains(" --resume=7890abcd in "),
+            "{notice}"
+        );
+        assert!(matches!(
+            notice.ask(),
+            Some(crate::status_text::StatusAsk::CopyCommand { command })
+                if command.ends_with(" --resume=7890abcd")
+        ));
+        assert_eq!(row(&engine, "t2"), None, "its rows went with it");
     }
 
     #[test]

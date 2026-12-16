@@ -685,7 +685,10 @@ impl App {
         match button {
             // Neither card is a modal, so neither rides `App::pressed_button`;
             // each has its own press field and handler owning the gesture.
-            ButtonPressedTarget::TakeOverCard | ButtonPressedTarget::DormantTabCard => false,
+            ButtonPressedTarget::TakeOverCard
+            | ButtonPressedTarget::DormantTabCard
+            | ButtonPressedTarget::DormantCardNewConversation
+            | ButtonPressedTarget::DormantCardGoToTab => false,
             ButtonPressedTarget::PullRequestChooseProject => {
                 self.open_pull_request_project_picker();
                 false

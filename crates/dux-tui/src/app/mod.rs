@@ -749,6 +749,8 @@ pub(crate) struct App {
     /// The dormant-tab card's own press, kept apart from `pressed_button` for the
     /// same reason as `takeover_press`.
     pub(crate) dormant_tab_press: Option<components::PressedButton>,
+    /// Which of the stopped tab's card's buttons has focus, by its place.
+    pub(crate) dormant_card_focus: usize,
     pub(crate) interactive_patterns: InteractiveBytePatterns,
     pub(crate) raw_input_parser: crate::raw_input::RawInputParser,
     /// What dux has read from its terminal and no reader has taken yet.
@@ -4141,6 +4143,9 @@ pub(crate) struct MouseLayoutState {
     /// The dormant-tab card's "Start session" button, published and cleared per
     /// frame so a click can only land on a button being drawn.
     pub(crate) dormant_tab_button: Option<Rect>,
+    /// The stopped tab's card's buttons with what each does, in order,
+    /// published and cleared per frame like `dormant_tab_button`.
+    pub(crate) dormant_card_acts: Vec<(Rect, dormant_card::DormantCardAct)>,
     /// The pull-request banner's painted band, published and cleared every frame;
     /// the banner fills its lane, so a press anywhere inside opens it.
     pub(crate) pr_banner: Option<Rect>,
@@ -4170,6 +4175,7 @@ impl MouseLayoutState {
         self.dock_pills.clear();
         self.takeover_button = None;
         self.dormant_tab_button = None;
+        self.dormant_card_acts.clear();
         self.pr_banner = None;
         self.unstaged_list = None;
         self.staged_list = None;
@@ -4979,6 +4985,7 @@ pub(crate) mod components;
 mod confirm_dialog;
 mod debug_input;
 mod dock;
+mod dormant_card;
 mod first_load;
 mod keys;
 mod kill_running;
@@ -5433,6 +5440,7 @@ impl App {
             pressed_button: None,
             takeover_press: None,
             dormant_tab_press: None,
+            dormant_card_focus: 0,
             interactive_patterns,
             raw_input_parser: crate::raw_input::RawInputParser::default(),
             terminal_input: crate::terminal_input::TerminalInput::default(),

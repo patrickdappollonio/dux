@@ -23,7 +23,10 @@ impl PaneCardBlock {
     pub(crate) fn plan(&self) -> CardBlockPlan {
         CardBlockPlan {
             rank: self.rank,
-            is_button: matches!(self.content, CardContent::Button { .. }),
+            is_button: matches!(
+                self.content,
+                CardContent::Button { .. } | CardContent::Buttons(_)
+            ),
         }
     }
 }
@@ -48,10 +51,22 @@ pub(crate) enum CardContent {
     },
     /// The card's one act.
     Button { label: String, state: ButtonState },
+    /// The card's acts side by side, with a blank row under them as over them.
+    Buttons(Vec<CardButton>),
+}
+
+/// One button of a [`CardContent::Buttons`] row.
+pub(crate) struct CardButton {
+    pub label: String,
+    pub state: ButtonState,
 }
 
 /// The rows a button block occupies: its own line inside a one-row frame.
 pub(crate) const BUTTON_HEIGHT: u16 = 3;
+
+/// The rows a [`CardContent::Buttons`] row occupies: the buttons and the blank
+/// row under them.
+pub(crate) const BUTTON_ROW_HEIGHT: u16 = BUTTON_HEIGHT + 1;
 
 /// Blank columns kept between the card's content and its border ring, on each
 /// side. Content that touches the ring reads as clipped.
@@ -107,7 +122,8 @@ fn bare_content_width(area: Rect) -> u16 {
 
 /// Plan a card into `area`, returning `None` only when not even one row fits.
 /// `button_width` is the painted button width or `None`; `measure` answers the rows
-/// block `i` needs at a width. Precondition: a button, if present, is the last block.
+/// block `i` needs at a width, a button block's included. Precondition: a button,
+/// if present, is the last block.
 pub(crate) fn plan_pane_card(
     area: Rect,
     preferred_inner: u16,
@@ -157,7 +173,7 @@ pub(crate) fn plan_pane_card(
     }
     loop {
         if ring_possible {
-            let heights = measure_all(&kept, blocks, ring_w, &measure);
+            let heights = measure_all(&kept, ring_w, &measure);
             if stack_height(&kept, blocks, &heights).saturating_add(2) <= area.height {
                 return Some(place(area, Some(ring_inner), &kept, blocks, &heights));
             }
@@ -169,7 +185,7 @@ pub(crate) fn plan_pane_card(
             .filter(|index| !blocks[**index].is_button)
             .count();
         if extras <= 1 {
-            let heights = measure_all(&kept, blocks, bare_w, &measure);
+            let heights = measure_all(&kept, bare_w, &measure);
             if stack_height(&kept, blocks, &heights) <= area.height {
                 return Some(place(area, None, &kept, blocks, &heights));
             }
@@ -202,21 +218,8 @@ pub(crate) fn plan_pane_card(
     }
 }
 
-fn measure_all(
-    kept: &[usize],
-    blocks: &[CardBlockPlan],
-    width: u16,
-    measure: &impl Fn(usize, u16) -> u16,
-) -> Vec<u16> {
-    kept.iter()
-        .map(|index| {
-            if blocks[*index].is_button {
-                BUTTON_HEIGHT
-            } else {
-                measure(*index, width)
-            }
-        })
-        .collect()
+fn measure_all(kept: &[usize], width: u16, measure: &impl Fn(usize, u16) -> u16) -> Vec<u16> {
+    kept.iter().map(|index| measure(*index, width)).collect()
 }
 
 /// Lay the surviving blocks out, with the ring when `ring_inner_w` is `Some`.

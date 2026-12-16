@@ -157,7 +157,7 @@ impl ProviderCommandProbe {
     }
 
     /// Record what a look would have learned about `key`, without running it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn learn(&mut self, key: ProviderCliKey, recognition: Recognition) {
         self.recognised.insert(key, recognition);
     }

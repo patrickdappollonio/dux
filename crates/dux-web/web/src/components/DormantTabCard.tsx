@@ -1,13 +1,12 @@
 import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useSecondTicks } from "@/hooks/use-second-ticks"
 import { NotRunningCard } from "@/components/NotRunningCard"
-import { startDormantTab, startNewConversation } from "@/lib/store"
+import { selectTab, startDormantTab, startNewConversation } from "@/lib/store"
 import { chip, prose, renderProse } from "@/lib/prose"
 import {
-  blockedProse,
   genericEndingSentence,
   offersNewConversation,
-  verdictSentenceNow,
+  renderVerdictNow,
 } from "@/lib/tabVerdict"
 import type { TabRunVerdict } from "@/lib/types"
 
@@ -29,6 +28,7 @@ export function DormantTabCard({
 }) {
   useSecondTicks(lastRunVerdict != null)
   const offersNew = offersNewConversation(lastRunVerdict)
+  const blocked = lastRunVerdict?.ending === "conversation_blocked" ? lastRunVerdict.blocked : null
   return (
     <NotRunningCard
       icon="large"
@@ -39,11 +39,7 @@ export function DormantTabCard({
         </>
       }
       subtitle={
-        lastRunVerdict?.blocked
-          ? renderProse(blockedProse(lastRunVerdict.blocked))
-          : lastRunVerdict
-            ? verdictSentenceNow(lastRunVerdict)
-            : genericEndingSentence()
+        lastRunVerdict ? renderVerdictNow(lastRunVerdict) : genericEndingSentence()
       }
       output={lastRunVerdict?.excerpt ?? []}
       details={
@@ -69,6 +65,14 @@ export function DormantTabCard({
           ? {
               onPress: () => startNewConversation(sessionId, tabId),
               label: "Start a new conversation",
+            }
+          : undefined
+      }
+      goTo={
+        blocked
+          ? {
+              onPress: () => selectTab(blocked.session_id, blocked.tab_id),
+              label: "Go to that tab",
             }
           : undefined
       }

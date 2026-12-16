@@ -3570,6 +3570,7 @@ mod tests {
                 agent_label: "feat".to_string(),
                 slot_provider: "codex".to_string(),
                 tabs_remaining: 1,
+                conversation_left: None,
             }),
         };
 

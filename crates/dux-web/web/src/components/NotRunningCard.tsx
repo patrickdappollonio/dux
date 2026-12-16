@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 
 import { StartAgentButton } from "@/components/StartAgentButton"
+import { ActionButton } from "@/components/ui/action-button"
 import { DOCS_AGENT_TABS_RESUME } from "@/lib/docs"
 import { cn } from "@/lib/utils"
 
@@ -20,6 +21,7 @@ export function NotRunningCard({
   details,
   start,
   also,
+  goTo,
   testId,
 }: {
   /** The duck: large on a card with the pane to itself, small beside the
@@ -46,6 +48,12 @@ export function NotRunningCard({
    * conversation in place of the one that did not open. */
   also?: {
     onPress: () => Promise<unknown> | void
+    label: string
+  }
+  /** An outlined action that only moves the view, such as going to the tab
+   * that has the conversation; it changes nothing, so it stays enabled. */
+  goTo?: {
+    onPress: () => void
     label: string
   }
   testId?: string
@@ -121,6 +129,11 @@ export function NotRunningCard({
             >
               {also.label}
             </StartAgentButton>
+          ) : null}
+          {goTo ? (
+            <ActionButton purpose="standard" size="md" touch="grow" onClick={goTo.onPress}>
+              {goTo.label}
+            </ActionButton>
           ) : null}
         </div>
       </div>

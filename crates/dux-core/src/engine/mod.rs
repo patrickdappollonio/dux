@@ -7598,16 +7598,7 @@ impl Engine {
         // can swap unnoticed. Owner and provider are read before the slot moves and the row goes.
         let owner = self.terminating_owner_for_tab(session_id, TabIdRef::new(tab_id));
         // The conversation the tab leaves behind is read before its rows go with it.
-        let conversation_left = self.session_by_id(session_id).and_then(|session| {
-            let provider = self.tab_running_provider(session, TabIdRef::new(tab_id));
-            let (cli, _id, command) =
-                self.conversation_left_behind(TabIdRef::new(tab_id), &provider)?;
-            Some(ConversationLeft {
-                cli,
-                command,
-                folder: session.directory().to_string(),
-            })
-        });
+        let conversation_left = self.conversation_left_by(Some(session_id), TabIdRef::new(tab_id));
         let promoted =
             if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id)) {
                 Some(self.promote_next_tab_into_slot(
@@ -7905,6 +7896,16 @@ pub struct ConversationLeft {
 }
 
 impl ConversationLeft {
+    /// `closed`, the sentence that confirms a tab closed, followed by where its
+    /// conversation is and how to open it, with the command offered for copying.
+    pub fn after(&self, closed: crate::status_text::StatusText) -> crate::status_text::StatusText {
+        crate::status_text![closed, " ", self.sentence()].with_ask(
+            crate::status_text::StatusAsk::CopyCommand {
+                command: self.command.clone(),
+            },
+        )
+    }
+
     /// The sentence a close adds: where the conversation is and how to open it.
     pub fn sentence(&self) -> crate::prose::Prose {
         let folder = crate::home_path::shorten_home(std::path::Path::new(&self.folder));

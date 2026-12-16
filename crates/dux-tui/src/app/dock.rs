@@ -970,6 +970,10 @@ impl App {
     /// The dormant-tab card's Start session button, pressed with a mouse; only the
     /// button's own gesture is consumed, unlike the take-over card's wider handler.
     pub(crate) fn handle_dormant_card_mouse(&mut self, mouse: MouseEvent) -> bool {
+        // The stopped tab's card publishes each of its buttons with its act.
+        if !self.mouse_layout.dormant_card_acts.is_empty() {
+            return self.handle_dormant_card_buttons_mouse(mouse);
+        }
         let Some(button) = self.mouse_layout.dormant_tab_button else {
             // The card can vanish under the pointer, so an in-flight press dies
             // with its button rather than firing at whatever is there now.
@@ -1011,7 +1015,7 @@ impl App {
 
     /// Launch whatever dormant tab the card is currently about. The same act the
     /// focus-agent binding performs, so the button and the key cannot diverge.
-    fn start_focused_dormant_tab(&mut self) {
+    pub(super) fn start_focused_dormant_tab(&mut self) {
         if self.refuse_row_change() {
             return;
         }

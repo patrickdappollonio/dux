@@ -21,8 +21,9 @@ pub struct StatusText {
     uncut: Option<Box<Prose>>,
 }
 
-/// A question a refusal puts to the surface that shows it, so the surface can
-/// offer the answer where the user is. The sentence still says everything in words.
+/// A question a refusal puts to the surface that shows it, or a command a
+/// confirmation names, so the surface can offer the answer or the command where
+/// the user is. The sentence still says everything in words.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StatusAsk {
@@ -37,6 +38,12 @@ pub enum StatusAsk {
     /// start still have it as their current folder. The answers are to stop
     /// exactly those programs and delete the worktree, or to keep it.
     StopPrograms(Box<crate::folder_programs::StopProgramsAsk>),
+    /// The sentence names a command the person runs outside dux, such as the
+    /// one that opens a closed tab's conversation; the browser offers to copy it.
+    CopyCommand {
+        /// The command, as one line of shell.
+        command: String,
+    },
 }
 
 /// What a refusal for want of agreement to a review copy asks; see

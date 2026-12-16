@@ -43,6 +43,9 @@ pub(super) fn should_forward_page(
 
 impl App {
     pub(super) fn route_minimized_center_key(&mut self, key: KeyEvent) -> bool {
+        if self.handle_dormant_card_key(key) {
+            return true;
+        }
         let typing_owns_key = crate::keybindings::center_typing_owns_key(
             &key,
             if self.engine.config.ui.tab_reaches_agent {
