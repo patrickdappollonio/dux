@@ -104,7 +104,7 @@ pub fn create_plan(
             let start = if start.is_resume() && cli.continues_from_before() {
                 TabStart::ContinueOnce
             } else {
-                TabStart::New(cli.picks_id().then(ConversationId::new_uuid))
+                TabStart::New(cli.new_conversation_id())
             };
             plan_for(cli, start, next_launch_id())
         }
@@ -131,6 +131,7 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
         start,
         awaiting_cli: None,
         words_start: None,
+        conversation_missing: None,
     }
 }
 
@@ -331,6 +332,18 @@ impl RefusalLog {
     }
 }
 
+/// How a tracked launch came to its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// It started a conversation, or continued one from before.
+    Started,
+    /// It reopened a conversation.
+    Reopened,
+    /// It reopened a conversation, and its first report showed something else
+    /// while nobody had typed: the run is stopped.
+    DidNotOpen,
+}
+
 /// One running tracked launch.
 #[derive(Clone, Debug)]
 struct TrackedLaunch {
@@ -339,7 +352,7 @@ struct TrackedLaunch {
     provider: String,
     secret: String,
     /// Whether it reopened a conversation rather than starting one.
-    reopened: bool,
+    opening: Opening,
     /// The conversation it shows, as far as dux knows.
     showing: Option<ConversationId>,
     /// Whether a report has said what it shows.
@@ -354,6 +367,13 @@ struct TrackedLaunch {
     /// The last lines of the run whose taken id this launch reopens, which the
     /// tab's card shows when the reopen cannot start.
     reopens_after: Option<Vec<String>>,
+}
+
+impl TrackedLaunch {
+    /// Whether it reopened a conversation rather than starting one.
+    fn reopened(&self) -> bool {
+        self.opening != Opening::Started
+    }
 }
 
 /// Why a tracked run that ended starts again at once.
@@ -618,7 +638,7 @@ impl Engine {
         requested: ConversationStart,
         resume_start: ResumeStart,
     ) -> TabStart {
-        let new = || TabStart::New(cli.picks_id().then(ConversationId::new_uuid));
+        let new = || TabStart::New(cli.new_conversation_id());
         if resume_start == ResumeStart::Required {
             return if cli.continues_from_before() {
                 self.continue_once_unless_blocked(session, tab_id, cli)
@@ -856,7 +876,11 @@ impl Engine {
                 cli,
                 provider,
                 secret: request.plan.secret.clone(),
-                reopened: request.plan.start.is_resume(),
+                opening: if request.plan.start.is_resume() {
+                    Opening::Reopened
+                } else {
+                    Opening::Started
+                },
                 showing,
                 confirmed: false,
                 last: HashMap::new(),
@@ -959,7 +983,7 @@ impl Engine {
         self.conversations
             .launches
             .get(tab_id)
-            .filter(|launch| launch.reopened && !launch.confirmed)
+            .filter(|launch| launch.reopened() && !launch.confirmed)
             .map(|launch| launch.cli)
     }
 
@@ -1045,7 +1069,7 @@ impl Engine {
         let launch = self.conversations.launches.get(tab_id)?;
         let id = launch.showing.as_ref().filter(|id| {
             exit_success == Some(false)
-                && !launch.reopened
+                && !launch.reopened()
                 && !launch.confirmed
                 && launch.cli.chosen_id_taken(id, excerpt)
         })?;
@@ -1160,6 +1184,44 @@ impl Engine {
         for tab_id in tabs {
             self.take_conversation_reports_of(&tab_id);
         }
+        self.stop_reopens_that_did_not_open();
+    }
+
+    /// Stop each run whose reopen showed something other than its conversation
+    /// before anybody typed, keep its record, and show the card. Each such run
+    /// is tried once.
+    fn stop_reopens_that_did_not_open(&mut self) {
+        let stopped: Vec<TabId> = self
+            .conversations
+            .launches
+            .iter_mut()
+            .filter(|(_, launch)| launch.opening == Opening::DidNotOpen)
+            .map(|(tab_id, launch)| {
+                launch.opening = Opening::Reopened;
+                tab_id.clone()
+            })
+            .collect();
+        for tab_id in stopped {
+            let excerpt = self.providers.get(&tab_id).map_or_else(Vec::new, |client| {
+                crate::tab_verdict::verdict_excerpt(&client.visible_text_excerpt(usize::MAX))
+            });
+            if !self.kill_tab_runtime(tab_id.as_str()).killed {
+                crate::logger::warn(&format!(
+                    "tab {tab_id} reopened a conversation that did not open, but dux found no process running in the tab to stop"
+                ));
+                continue;
+            }
+            crate::logger::info(&format!(
+                "tab {tab_id} reopened a conversation that did not open, so dux stopped it and kept its record"
+            ));
+            self.mark_tab_run_failed(
+                &tab_id,
+                crate::tab_verdict::TabRunEnding::ConversationMissing {
+                    wording: crate::conversation::MissingWording::DidNotOpen,
+                },
+                excerpt,
+            );
+        }
     }
 
     /// Take and judge the reports `tab_id`'s terminal has read.
@@ -1239,6 +1301,7 @@ impl Engine {
     /// written to `dux.log` with the tab, never with the secret.
     pub fn accept_socket_report(&mut self, body: &crate::conversation::report::SocketReport) {
         let _ = self.judge_socket_report(body);
+        self.stop_reopens_that_did_not_open();
     }
 
     /// [`Self::accept_socket_report`], answering why a report changed nothing.
@@ -1297,6 +1360,7 @@ impl Engine {
         launch_id: u64,
         report: Report,
     ) -> Result<(), ReportRejection> {
+        let typed = self.pty_input.contains_key(tab_id.as_str());
         let launch = self
             .conversations
             .launches
@@ -1320,6 +1384,21 @@ impl Engine {
                     ReportEvent::NothingOpen => None,
                 });
         launch.last.insert(report.origin, report.clone());
+        // A reopen of a CLI that opens a missing conversation without failing is
+        // confirmed by its first report. One that shows anything else before
+        // anybody typed did not open: the record stays and the run is stopped.
+        // Once somebody typed, the next report that names a conversation is
+        // followed, as a pick or a first message.
+        if launch.reopened()
+            && !launch.confirmed
+            && !typed
+            && launch.cli.first_report_confirms_reopen()
+            && let Some(asked) = &launch.showing
+            && !matches!(&report.event, ReportEvent::Showing { id, .. } if id == asked)
+        {
+            launch.opening = Opening::DidNotOpen;
+            return Ok(());
+        }
         let ReportEvent::Showing { id, used } = report.event else {
             // An ending, or nothing on screen, never changes the record.
             return Ok(());
@@ -1640,6 +1719,26 @@ impl Engine {
                 continue_once: false,
             })
             .expect("record the conversation");
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    /// Give the tracked launch of `tab_id` the secret `secret`.
+    pub(crate) fn set_launch_secret_for_tests(&mut self, tab_id: &str, secret: &str) {
+        self.conversations
+            .launches
+            .get_mut(TabIdRef::new(tab_id))
+            .expect("the launch is known")
+            .secret = secret.to_string();
+    }
+
+    /// Whether the tracked launch of `tab_id` has accepted a report.
+    pub(crate) fn launch_took_report_for_tests(&self, tab_id: &str) -> bool {
+        self.conversations
+            .launches
+            .get(TabIdRef::new(tab_id))
+            .is_some_and(|launch| !launch.last.is_empty())
     }
 }
 
@@ -3458,7 +3557,7 @@ mod tests {
             .get(tab)
             .expect("the tab starts again at once")
             .clone();
-        assert!(relaunch.reopened);
+        assert!(relaunch.reopened());
         assert_eq!(
             relaunch.showing.as_ref().map(ConversationId::as_str),
             Some(id)

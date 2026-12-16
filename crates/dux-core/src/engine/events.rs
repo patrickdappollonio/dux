@@ -3845,6 +3845,32 @@ impl Engine {
         busy_message
     }
 
+    /// Launch `launch_id` of `tab_id` that never came up is the tab's last run ending
+    /// badly, for every kind of launch. The guard is existence, not kind: a
+    /// failed create and a deleted ghost tab leave nothing to record.
+    fn mark_launch_never_came_up(
+        &mut self,
+        tab_id: &TabIdRef,
+        launch_id: u64,
+        conversation_missing: Option<crate::conversation::MissingWording>,
+        launch_error: String,
+    ) {
+        let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) else {
+            return;
+        };
+        // A conversation the CLI said does not exist gives its card; any other
+        // launch `launch_id` gets the card `failed_launch_card` gives.
+        let (ending, excerpt) = match conversation_missing {
+            Some(wording) => (
+                crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
+                Vec::new(),
+            ),
+            None => self.failed_launch_card(tab_id, launch_id, launch_error),
+        };
+        self.mark_tab_run_failed(tab_id, ending, excerpt);
+        self.detach_when_nothing_runs(&owner);
+    }
+
     pub(crate) fn process_agent_launch_failed(
         &mut self,
         data: AgentLaunchFailedData,
@@ -3856,6 +3882,7 @@ impl Engine {
         // Clear the tab-keyed in-flight lock (the slot tab id for the session-slot tab),
         // mirroring the success path in `process_agent_launch_ready`.
         let tab_id = request.tab_id.clone();
+        let conversation_missing = request.plan.conversation_missing;
         let session = request.session;
         self.clear_in_flight(&InFlightKey::AgentLaunch(tab_id.clone()));
         let _launch_reservations = LaunchReservations::of(self, tab_id.as_str());
@@ -3942,15 +3969,12 @@ impl Engine {
                 )
             }
         };
-        // A launch that never came up is the tab's last run ending badly, for
-        // every kind of launch. The guard is existence, not kind: a failed create
-        // and a deleted ghost tab leave nothing to record.
-        if let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) {
-            let (ending, excerpt) =
-                self.failed_launch_card(&tab_id, request.plan.launch_id, launch_error);
-            self.mark_tab_run_failed(&tab_id, ending, excerpt);
-            self.detach_when_nothing_runs(&owner);
-        }
+        self.mark_launch_never_came_up(
+            &tab_id,
+            request.plan.launch_id,
+            conversation_missing,
+            launch_error,
+        );
         // A failure reported by agent, not tab: move the records following the
         // failed tab to the agent's failure key now, while this is known to be the
         // tab, so a promotion cannot hand them another tab's report.

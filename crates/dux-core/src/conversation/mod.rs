@@ -691,6 +691,30 @@ impl KnownCli {
         }
     }
 
+    /// A new conversation's id, in the shape this CLI takes; `None` for a CLI
+    /// that chooses its own.
+    pub(crate) fn new_conversation_id(self) -> Option<ConversationId> {
+        if !self.picks_id() {
+            return None;
+        }
+        Some(match self {
+            Self::OpenCode => opencode::new_id(),
+            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => {
+                ConversationId::new_uuid()
+            }
+        })
+    }
+
+    /// Whether a reopen of this CLI counts as opened only once a report names
+    /// the conversation dux asked for, because a missing one opens without
+    /// failing.
+    pub(crate) const fn first_report_confirms_reopen(self) -> bool {
+        match self {
+            Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
+            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
     /// dux's arguments for a new conversation, after the person's own.
     pub(crate) fn create_args(self, id: Option<&ConversationId>) -> Vec<String> {
         match self {
@@ -752,18 +776,30 @@ impl KnownCli {
         }
     }
 
-    /// dux's arguments `args` for a tracked launch of `config`, settled on the
-    /// launch worker, which may write dux's own files: with what this CLI
-    /// needs from those files joined where it needs them.
-    pub(crate) fn settle_args(
+    /// The work a tracked launch of this CLI needs before it starts, on the
+    /// launch's worker, which may write dux's own files and run the CLI: dux's
+    /// own arguments in `request`'s plan settled with what this CLI needs from
+    /// those files joined where it needs them, then the whole list the CLI gets.
+    /// `launch_env` is the launch's own variables, set over what it inherits.
+    pub(crate) fn prepare_launch(
         self,
-        config: &crate::config::ProviderCommandConfig,
-        args: Vec<String>,
-    ) -> Vec<String> {
+        request: &mut crate::worker::AgentLaunchRequest,
+        launch_env: &[(String, String)],
+    ) -> LaunchPreparation {
         match self {
-            Self::Claude => claude::settle_args(args),
-            Self::Codex => codex::settle_args(config, args),
-            Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => args,
+            Self::Claude => LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
+                claude::settle_args(args)
+            })),
+            Self::Codex => {
+                LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
+            }
+            Self::OpenCode => {
+                let args = request.plan.launch_args(&request.provider_config);
+                opencode::prepare_launch(args, request, launch_env)
+            }
+            Self::Copilot | Self::Grok | Self::Agy => {
+                LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config))
+            }
         }
     }
 
@@ -866,8 +902,59 @@ impl KnownCli {
     }
 }
 
-/// Test-only switches. A CLI that continues its earlier conversations once is
-/// not tracked yet, so a test of that path makes Copilot act as one.
+/// What a launch's worker settled before the CLI starts.
+#[derive(Clone, Debug)]
+pub(crate) struct LaunchPreparation {
+    /// The whole argument list the CLI runs with.
+    pub args: Vec<String>,
+    /// More of dux's variables, applied after every other.
+    pub env: Vec<(String, String)>,
+    /// Set when the CLI says the conversation the launch reopens does not
+    /// exist: nothing starts.
+    pub missing: Option<MissingWording>,
+    /// What the person is told about a part of the launch dux could not set up.
+    pub warning: Option<crate::prose::Prose>,
+}
+
+impl LaunchPreparation {
+    /// A launch that runs with `args` and needs nothing else.
+    pub(crate) fn with_args(args: Vec<String>) -> Self {
+        Self {
+            args,
+            env: Vec::new(),
+            missing: None,
+            warning: None,
+        }
+    }
+}
+
+/// The work `request` needs before its CLI starts, done on the launch's worker
+/// because it reads and writes files and may run the CLI: its arguments, the
+/// person's then dux's, and for a tracked launch what its CLI adds.
+/// `launch_env` is the launch's own variables, set over what it inherits.
+pub(crate) fn prepare_launch(
+    request: &mut crate::worker::AgentLaunchRequest,
+    launch_env: &[(String, String)],
+) -> LaunchPreparation {
+    match request.plan.cli.filter(|_| request.plan.start.is_tracked()) {
+        Some(cli) => cli.prepare_launch(request, launch_env),
+        None => LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config)),
+    }
+}
+
+/// The whole argument list of `request`, after `settle` has joined to dux's own
+/// arguments in its plan what the CLI needs from dux's files.
+fn settle_duxs_args(
+    request: &mut crate::worker::AgentLaunchRequest,
+    settle: impl FnOnce(&crate::config::ProviderCommandConfig, Vec<String>) -> Vec<String>,
+) -> Vec<String> {
+    let duxs = std::mem::take(&mut request.plan.args);
+    request.plan.args = settle(&request.provider_config, duxs);
+    request.plan.launch_args(&request.provider_config)
+}
+
+/// Test-only switches. Some tests of continuing an earlier conversation once
+/// use Copilot's engine set-up, so they make Copilot act as a CLI that does.
 #[cfg(test)]
 pub(crate) mod test_hooks {
     thread_local! {

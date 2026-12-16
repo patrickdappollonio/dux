@@ -535,6 +535,9 @@ pub struct LaunchPlan {
     /// Set when the launch's status sentence is worded from its start, so a
     /// start decided again is worded again.
     pub words_start: Option<StartWording>,
+    /// Set by the launch's worker when the CLI says the conversation the launch
+    /// was to reopen does not exist, so nothing started.
+    pub conversation_missing: Option<crate::conversation::MissingWording>,
 }
 
 /// Whose sentence a launch worded from its start says.
@@ -572,6 +575,7 @@ impl LaunchPlan {
             asked: (start, crate::engine::ResumeStart::Eligible),
             awaiting_cli: None,
             words_start: None,
+            conversation_missing: None,
         }
     }
 

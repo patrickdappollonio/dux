@@ -41,7 +41,7 @@ how they read a pasted path. That is what the table and notes below cover.
 |---|---|---|---|
 | Claude Code | `claude` | Yes, each tab its own | Yes, out of the box |
 | Codex | `codex` | Yes, each tab its own | After a one-line setting |
-| OpenCode | `opencode` | Yes, per worktree | No signal today |
+| OpenCode | `opencode` | Yes, each tab its own | No signal today |
 | Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
 | Grok | `grok` | Yes, per worktree | Not verified yet |
 | Antigravity | `agy` | Yes, per worktree | Not verified yet |
@@ -183,8 +183,49 @@ The default provider.
 
 ## OpenCode
 
-- **Resume:** per worktree. If resuming hangs before OpenCode shows anything, dux waits
-  three seconds, then starts it fresh instead of leaving you with a blank screen.
+> [!IMPORTANT]
+> From OpenCode 2.4.4 on, each OpenCode tab keeps its own conversation. dux chooses a new
+> conversation's id before OpenCode starts and reopens that conversation by its id. When
+> you switch conversations inside OpenCode (`/new`, `/fork`, or a pick from the session
+> list, idle ones included), the tab follows; a fork is a conversation of its own. Looking
+> at a subagent's session keeps the tab on the conversation that started it, however deep
+> the subagent is. A conversation from `/new` counts from its first message, so quitting
+> right after `/new` reopens the conversation before it. An agent that ran OpenCode before
+> this version continues its earlier conversation once, then keeps it by id.
+
+- **How dux follows it:** dux gives each launch a small plugin of its own, written to
+  `reporters/opencode/` in dux's folder, and passes it in `OPENCODE_CLI_CONFIG_CONTENT`
+  after the plugins your `cli.json` lists, so yours keep loading, and so do the ones
+  OpenCode finds in its config and project folders. If you set
+  `OPENCODE_CLI_CONFIG_CONTENT` yourself, dux keeps your keys and your plugins and adds
+  its own. dux reads `cli.json` from the folder that launch of OpenCode uses, and only
+  the variables `[agent_environment]` lets through reach it. If dux cannot read your
+  `cli.json`, that variable or the path of its plugin folder, OpenCode starts without
+  dux's plugin, the status line and a browser notice name what could not be read, and the
+  tab keeps the conversation it started with. In an OpenCode whose plugins cannot tell a
+  subagent's session from its parent's, dux's plugin reports no conversation, so the tab
+  keeps the conversation it has and does not follow a switch inside OpenCode; it still
+  reports the home screen, so a reopen that lands there gives the card.
+- **Reopening:** before reopening, dux asks OpenCode whether the conversation still
+  exists, with the variables the launch gets and your `--server` or `--standalone` if you
+  pass one. Only OpenCode's own answer that it does not exist counts; any other failure
+  lets the launch go ahead. When OpenCode says it does not exist, the tab starts nothing;
+  when OpenCode opens its home screen or another conversation before you type anything,
+  dux stops it. Either way the tab keeps its conversation, and its card offers **Try
+  again** and **Start a new conversation**. A conversation open in one tab cannot be
+  opened in a second one.
+- **Not followed:** arguments that choose the conversation themselves (`--continue`,
+  `--session`) or run OpenCode without a screen (`--prompt`, or a subcommand such as
+  `run`) make dux run the provider as configured, and dux says which argument once.
+  `track_conversations = false` runs it as configured too. A conversation you pick from
+  another folder keeps working in its own folder, as OpenCode always does.
+- **Your own `resume_args`:** anything but the shipped `--continue` or `-c` is your
+  choice, so dux writes `track_conversations = false` to the provider's block once and
+  says how to turn tracking back on.
+- **Updates:** OpenCode does not update itself inside dux.
+- **Run as configured:** an older OpenCode, or one dux does not track, resumes per
+  worktree. If resuming hangs before OpenCode shows anything, dux waits three seconds,
+  then starts it fresh instead of leaving you with a blank screen.
 - **Needs-you indicator:** none that dux can see today, because its notifications go
   through plugins. Its rows never light up on their own; when a future version rings a
   bell, dux picks it up with no change on your side.

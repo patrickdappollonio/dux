@@ -137,16 +137,16 @@ depends on its CLI:
 
 - **Claude and Grok** never notice the folder going and carry on in the recreated one with
   their conversation intact (Grok is assumed to behave like Claude, not measured separately).
-- **Codex, OpenCode and any other CLI that can pick its conversation back up** cannot follow
-  the folder. The confirmation offers to restart those tabs, *ticked by default*: once the
-  working copy is back, dux shuts them down politely and starts each again so it continues
-  its conversation there.
-- **A second tab of the same CLI** starts fresh, because only one tab per CLI gets its
-  conversation back, unless dux keeps each tab's own conversation for that CLI: then
-  every tab gets its own back, and a tab whose conversation held no message starts a
-  new one. The message afterwards says what each tab did.
-- **A CLI with no way to pick a conversation back up**, such as Copilot, is left running,
-  because restarting it would lose the conversation. Stop and start it yourself if it cannot
+- **Any other CLI that can pick its conversation back up** cannot follow the folder: one
+  whose conversations dux tracks, or one with a continue flag in its `resume_args`. The
+  confirmation offers to restart those tabs, *ticked by default*: once the working copy is
+  back, dux shuts them down politely and starts each again so it continues its
+  conversation there. A tab whose conversations dux tracks reopens its own conversation.
+- **A second tab of the same CLI**, when dux does not track that CLI's conversations,
+  starts fresh, because only one tab per CLI gets its conversation back through the
+  continue flag. The message afterwards says so.
+- **A CLI with no way to pick a conversation back up** is left running, because
+  restarting it would lose the conversation. Stop and start it yourself if it cannot
   follow the folder.
 
 ### Which branch comes back
