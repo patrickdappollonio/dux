@@ -994,36 +994,49 @@ impl App {
         let Some(detach) = self.row_begin_detach(&session_id) else {
             return false;
         };
+        // The agent shuts down after this returns; nobody attaches to it until
+        // the stop's final lands.
+        if let Some(key) = self.show_detach_outcome(detach) {
+            reservation.until_final(&key);
+        }
+        false
+    }
+
+    /// Say what a stop of an agent did, answering the key of the stop still
+    /// under way, when there is one.
+    pub(super) fn show_detach_outcome(
+        &mut self,
+        detach: dux_core::engine::DetachSessionOutcome,
+    ) -> Option<String> {
         match detach {
             // The row went between opening the dialog and answering it.
             dux_core::engine::DetachSessionOutcome::UnknownSession => {
                 self.set_warning("That agent is gone, so there was nothing to detach.");
+                None
             }
-            // It stopped on its own while the dialog was up. Loud: the row looks
-            // the same either way.
+            // Nothing of it runs. Loud: the row looks the same either way.
             dux_core::engine::DetachSessionOutcome::NotRunning { label } => {
                 self.set_warning(dux_core::engine::detach_not_running_message(&label));
+                None
             }
             dux_core::engine::DetachSessionOutcome::StoppedBeforeStart { label } => {
                 self.set_info(dux_core::engine::detach_stopped_before_start_message(
                     &label,
                 ));
                 self.rebuild_left_items();
+                None
             }
             dux_core::engine::DetachSessionOutcome::Started { key, busy, .. } => {
-                // The agent shuts down after this returns; nobody attaches to
-                // it until the stop's final lands.
-                reservation.until_final(&key);
                 self.status.set(
                     std::time::Instant::now(),
-                    Some(key),
+                    Some(key.clone()),
                     dux_core::statusline::StatusTone::Busy,
                     busy,
                 );
                 self.rebuild_left_items();
+                Some(key)
             }
         }
-        false
     }
 
     /// Put the agent's working copy back where it was; a ticked restart reserves

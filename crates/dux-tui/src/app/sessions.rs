@@ -2760,7 +2760,11 @@ impl App {
         // Ask the engine's own `is_detachable` rather than `any_tab_active`: the
         // same question the engine and the browser's menu gate ask.
         if !self.engine.is_detachable(&session.id) {
-            self.set_warning(dux_core::engine::detach_not_running_message(&label));
+            // Nothing runs, so there is nothing to confirm, but the stop still
+            // keeps its tabs from returning and cancels a start that waits.
+            if let Some(detach) = self.row_begin_detach(&session.id) {
+                self.show_detach_outcome(detach);
+            }
             return;
         }
         self.prompt = PromptState::ConfirmDetachAgent {
@@ -11850,6 +11854,83 @@ mod tests {
             app.status.text(),
             "The Claude tab is not running. It stays stopped, and it does not come back when \
              dux starts again."
+        );
+    }
+
+    /// Detaching an agent that no longer runs, as after a crash, stops it as
+    /// the engine's own stop does: none of its tabs returns.
+    #[test]
+    fn detaching_an_agent_that_no_longer_runs_keeps_its_tabs_from_returning() {
+        let mut session = make_session("s1", "claude", "/tmp/wt/a");
+        session.desired_running = true;
+        let mut app = test_app_with_sessions(vec![session], vec![make_project("p1", "claude")]);
+        app.selected_left = 1;
+        app.engine
+            .tabs_wanted_running
+            .insert(dux_core::ids::TabId::new("s1-slot"));
+
+        app.confirm_detach_selected_session();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            app.engine.tabs_wanted_running.is_empty(),
+            "{:?}",
+            app.engine.tabs_wanted_running
+        );
+        assert!(!app.engine.sessions[0].desired_running);
+        assert!(
+            app.status.text().contains("is not running"),
+            "status: {}",
+            app.status.text()
+        );
+    }
+
+    /// Detaching an agent whose start still waits for dux to learn its CLI
+    /// cancels the start and says the agent was stopped before it started.
+    #[test]
+    fn detaching_an_agent_whose_start_waits_cancels_the_start() {
+        let session = make_session("s1", "mine", "/tmp/wt/a");
+        let mut app = test_app_with_sessions(vec![session], vec![make_project("p1", "claude")]);
+        app.selected_left = 1;
+        // Named like Copilot and not asked about yet; the look that would ask
+        // is held, so nothing runs a real CLI.
+        app.engine.config.providers.commands.insert(
+            "mine".to_string(),
+            dux_core::config::ProviderCommandConfig {
+                command: "copilot".to_string(),
+                ..Default::default()
+            },
+        );
+        app.engine.mark_in_flight(InFlightKey::ProviderCommandCheck);
+        let request = app.engine.build_agent_launch_request(
+            app.engine.sessions[0].clone(),
+            dux_core::model::ConversationStart::Resume,
+            (24, 80),
+            AgentLaunchKind::Reconnect {
+                status_message: "Starting".into(),
+            },
+        );
+        app.engine
+            .apply(dux_core::engine::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("dispatched");
+        let slot = dux_core::ids::TabId::new("s1-slot");
+        assert!(
+            app.engine
+                .is_in_flight(&InFlightKey::AgentLaunch(slot.clone())),
+            "the start waits"
+        );
+
+        app.confirm_detach_selected_session();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            !app.engine.is_in_flight(&InFlightKey::AgentLaunch(slot)),
+            "the start was cancelled"
+        );
+        assert!(
+            app.status.text().contains("was stopped before it started"),
+            "status: {}",
+            app.status.text()
         );
     }
 

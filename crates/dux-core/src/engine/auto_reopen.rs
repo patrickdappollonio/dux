@@ -324,33 +324,40 @@ mod tests {
     }
 
     /// Stopping an agent that no longer runs, as after a crash, still means
-    /// none of its tabs comes back, whichever stop it is.
+    /// none of its tabs comes back, whichever stop it is, the server's stop of
+    /// the agent's first tab included.
     #[test]
     fn stopping_an_agent_that_no_longer_runs_keeps_its_tabs_from_returning() {
-        for forced in [false, true] {
+        for stop in ["detach", "force", "first tab"] {
             let root = tempfile::tempdir().expect("root");
             let folder = tempfile::tempdir().expect("folder");
             three_running_tabs(root.path(), folder.path());
             let mut engine = restarted(root.path(), folder.path());
-            if forced {
-                assert!(matches!(
-                    engine.force_detach_session("s1"),
-                    super::super::ForceDetachOutcome::NotRunning { .. }
-                ));
-            } else {
-                assert!(matches!(
+            match stop {
+                "detach" => assert!(matches!(
                     engine.begin_detach_session("s1"),
                     super::super::DetachSessionOutcome::NotRunning { .. }
-                ));
+                )),
+                "force" => assert!(matches!(
+                    engine.force_detach_session("s1"),
+                    super::super::ForceDetachOutcome::NotRunning { .. }
+                )),
+                _ => {
+                    let said = engine
+                        .apply_wire(crate::wire::WireCommand::KillSessionPty {
+                            session_id: "s1".to_string(),
+                        })
+                        .expect("answered")
+                        .status
+                        .expect("a status")
+                        .message;
+                    assert!(said.contains("is not running"), "{said}");
+                }
             }
             drop(engine);
 
             let engine = restarted(root.path(), folder.path());
-            assert_eq!(
-                engine.auto_reopen_candidates(),
-                Vec::new(),
-                "forced: {forced}"
-            );
+            assert_eq!(engine.auto_reopen_candidates(), Vec::new(), "{stop}");
         }
     }
 

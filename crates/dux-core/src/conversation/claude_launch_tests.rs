@@ -542,6 +542,72 @@ fn check_sideload_refused(dir: &Path) {
     assert_eq!(said_without_hooks(&logged), 0, "{logged:?}");
 }
 
+/// The create of a new agent, in the process of its own, whose managed
+/// settings refuse `--plugin-dir`: its first tab starts again without it.
+fn check_create_sideload_refused(dir: &Path) {
+    forget_records(dir);
+    std::fs::write(dir.join("managed"), "").expect("the managed settings");
+    let (mut engine, _tmp) = engine_in(dir, Start::New, Theirs::None);
+    // The create writes the agent's row once its launch came up.
+    let session = engine.sessions.pop().expect("the agent");
+    engine
+        .session_store
+        .delete_session(&session.id)
+        .expect("not written yet");
+    let request = engine.build_agent_launch_request(
+        session,
+        ConversationStart::Fresh,
+        (33, 101),
+        crate::worker::AgentLaunchKind::Create {
+            status_message: "Created agent s1.".into(),
+            status_warns: false,
+            status_notes: None,
+            pull_request_pin: None,
+            repo_path: String::new(),
+            owns_worktree: false,
+            startup_result: None,
+            status_op_id: "op-create".to_string(),
+            birth_identity: None,
+        },
+    );
+    let first = request.plan.start.clone();
+    assert!(matches!(first, TabStart::New(Some(_))), "{first:?}");
+    crate::agent_job::run_agent_launch_job(
+        request,
+        &engine.worker_tx.clone(),
+        &engine.spawn_gate(),
+    );
+    let ready = next_launch(&engine).expect("the create's run starts");
+    let _ = engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+    let tab = TabId::new("s1-slot");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine
+        .providers
+        .get_mut(&tab)
+        .is_some_and(|client| client.is_exited() && client.try_wait().is_some())
+    {
+        assert!(Instant::now() < deadline, "the first run never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pruned = engine
+        .prune_exited_ptys()
+        .into_iter()
+        .find(|pruned| pruned.id == "s1-slot");
+    assert_eq!(
+        pruned, None,
+        "the surfaces hear nothing of the run that ended"
+    );
+    forget_records(dir);
+    let again = next_launch(&engine).expect("the tab starts again");
+    assert_eq!(again.request.pty_size, (33, 101), "at the tab's own size");
+    assert_eq!(again.request.plan.start, first, "the same conversation");
+    let variables = again.request.plan.env.clone();
+    let received = received(dir, &variables);
+    assert_eq!(received.args, expected(&first, Theirs::None, None));
+    again.client.terminate();
+    engine.providers.clear();
+}
+
 /// The launch of the process of its own whose managed settings refuse the
 /// person's own `--plugin-dir`.
 fn check_their_sideload_refused(dir: &Path) {
@@ -580,6 +646,7 @@ fn launch_claude_in_a_home_of_its_own() {
         Ok("unusable") => check_unusable(&dir, &home),
         Ok("sideload") => check_sideload_refused(&dir),
         Ok("their-sideload") => check_their_sideload_refused(&dir),
+        Ok("create-sideload") => check_create_sideload_refused(&dir),
         Ok(name) => check(Start::parse(name).expect("a start"), &dir, &home),
         Err(err) => panic!("no launch named: {err}"),
     }
@@ -637,6 +704,11 @@ fn a_launch_goes_on_without_duxs_hooks_when_the_folder_cannot_be_used_and_says_w
 fn a_tab_whose_plugin_folder_managed_settings_refuse_starts_again_without_it_and_later_ones_leave_it_out()
  {
     in_a_home_of_its_own("sideload");
+}
+
+#[test]
+fn a_create_whose_plugin_folder_managed_settings_refuse_starts_again_without_it() {
+    in_a_home_of_its_own("create-sideload");
 }
 
 #[test]

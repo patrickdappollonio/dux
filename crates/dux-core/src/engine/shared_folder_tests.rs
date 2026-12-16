@@ -1220,6 +1220,44 @@ fn a_start_that_may_go_ahead_while_its_agent_is_deleted_ends() {
     assert!(!engine.tab_is_live(crate::ids::TabIdRef::new("t2")));
 }
 
+/// The server's stop of the first tab of an agent with nothing running
+/// stops the agent as the engine's stop does: the start that waits, in its
+/// first tab or another, never launches, and the stop says so.
+#[test]
+fn the_servers_stop_of_a_first_tab_cancels_every_waiting_start_of_its_agent() {
+    for tab in ["second-slot", "t2"] {
+        let (mut engine, _tmp) = test_engine();
+        let root = tempfile::tempdir().expect("root");
+        let kind = if tab == "t2" {
+            tab_kind()
+        } else {
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: "Resumed.".into(),
+            }
+        };
+        parked_start(&mut engine, root.path(), WaitReason::Folder, tab, kind);
+
+        let said = engine
+            .apply_wire(crate::wire::WireCommand::KillSessionPty {
+                session_id: "second".to_string(),
+            })
+            .expect("answered")
+            .status
+            .expect("a status")
+            .message;
+        assert!(engine.parked_launches().is_empty(), "{tab}");
+        assert!(
+            said.contains("was stopped before it started"),
+            "{tab}: {said}"
+        );
+        drain(&mut engine, std::time::Duration::from_millis(300));
+        assert!(
+            !engine.tab_is_live(crate::ids::TabIdRef::new(tab)),
+            "{tab}: it never launched"
+        );
+    }
+}
+
 /// Stopping one tab's waiting start leaves alone what the agent's other
 /// starting tab shows, in a browser and to a client.
 #[test]

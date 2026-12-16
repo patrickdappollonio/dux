@@ -422,6 +422,9 @@ The agent stays in your list as **Detached** and you can resume it later. The te
 reaches the same action with the `detach-agent` palette command on the selected agent.
 
 - The entry only appears while the agent has something running, and it always confirms first.
+  In the terminal UI, `detach-agent` on an agent that no longer runs, for example one that was
+  running when dux last exited, asks nothing: it keeps the agent's tabs from coming back when
+  dux starts again, stops a start of them that is still waiting, and says which it did.
 - The confirmation names the wait, which is the top-level `shutdown_timeout_seconds` in your
   `config.toml` (30 seconds by default, and not the same key as the one under `[server]`).
 - It also says how many of the agent's tabs stop together when it has more than one running.

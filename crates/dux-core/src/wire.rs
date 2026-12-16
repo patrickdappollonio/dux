@@ -3536,6 +3536,12 @@ impl Engine {
     /// running is an idempotent no-op.
     fn kill_session_pty(&mut self, session_id: &str) -> anyhow::Result<(WireStatus, bool)> {
         let session = self.session_or_unknown(session_id)?.clone();
+        // With no tab of the agent running, this stops the agent as its own
+        // stop does: none of its tabs returns and no start that waits launches.
+        if !self.is_detachable(&session.id) {
+            let status = self.detach_agent(&session.id)?;
+            return Ok((status, !self.any_tab_active(&session.id)));
+        }
         // The teardown (kill the provider, clear every runtime map, detach if last, and stop
         // auto-reopen) is `kill_tab_runtime`, shared with the TUI kill overlay.
         let outcome = self.kill_tab_runtime(session.slot_tab_id().as_str());

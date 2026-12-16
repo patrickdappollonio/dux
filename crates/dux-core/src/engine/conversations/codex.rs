@@ -26,10 +26,11 @@ pub(super) struct CodexTabs {
     /// Tabs whose files a worker is reading, with the newest look's number;
     /// their next start waits for that look.
     settling: HashMap<TabId, u64>,
-    /// Each tab's last look whose answer was taken, or the last look started
-    /// before the tab's newest launch began: a look up to it is older than
-    /// what the tab's records hold, so its answer changes none of them.
-    taken_up_to: HashMap<TabId, u64>,
+    /// Each tab's and provider's last look whose answer was taken, or the last
+    /// look started before the tab's newest launch of the provider began: a
+    /// look up to it is older than the provider's record in the tab, so its
+    /// answer changes nothing there.
+    taken_up_to: HashMap<(TabId, String), u64>,
     /// Tabs and providers whose files were read since their last start, so the
     /// next start need not read them again.
     settled: HashSet<(TabId, String)>,
@@ -233,16 +234,20 @@ impl Engine {
     pub(crate) fn forget_gone_tab(&mut self, tab_id: &TabIdRef) {
         let codex = &mut self.conversations.codex;
         codex.settling.remove(tab_id);
-        codex.taken_up_to.remove(tab_id);
+        codex
+            .taken_up_to
+            .retain(|(tab, _), _| tab.as_ref_id() != tab_id);
         codex.settled.retain(|(tab, _)| tab.as_ref_id() != tab_id);
         codex.left.retain(|(tab, _), _| tab.as_ref_id() != tab_id);
     }
 
-    /// A Codex launch of `tab_id` began: every look started before it is older
-    /// than what the launch records.
-    pub(super) fn codex_launch_begun(&mut self, tab_id: &TabIdRef) {
+    /// A Codex launch of `provider` in `tab_id` began: every look started
+    /// before it is older than what the launch records.
+    pub(super) fn codex_launch_begun(&mut self, tab_id: &TabIdRef, provider: &str) {
         let codex = &mut self.conversations.codex;
-        codex.taken_up_to.insert(tab_id.to_owned(), codex.next_look);
+        codex
+            .taken_up_to
+            .insert((tab_id.to_owned(), provider.to_string()), codex.next_look);
     }
 
     /// Whether the next start of `tab_id` waits for a look at Codex's files.
@@ -424,7 +429,7 @@ impl Engine {
     /// keeps the conversation found to hold a message, a decline stops the
     /// hook, and once the tab's newest look has answered, the starts that
     /// waited go ahead. A look older than one already taken, or than the tab's
-    /// newest launch, says nothing about the tab's record any more.
+    /// newest launch of the provider, says nothing about its record any more.
     pub(crate) fn process_codex_settled(
         &mut self,
         tab_id: &TabIdRef,
@@ -441,14 +446,19 @@ impl Engine {
             return reactions.pop().unwrap_or(EventReaction::Nothing);
         }
         let key = (tab_id.to_owned(), provider.to_string());
-        let taken_up_to = self.conversations.codex.taken_up_to.get(tab_id).copied();
+        let taken_up_to = self.conversations.codex.taken_up_to.get(&key).copied();
         if taken_up_to.is_none_or(|taken| look > taken) {
             self.conversations
                 .codex
                 .taken_up_to
-                .insert(tab_id.to_owned(), look);
+                .insert(key.clone(), look);
+            // Only a launch of this provider can have changed its record since.
             if let Some(id) = settled.used
-                && !self.conversations.launches.contains_key(tab_id)
+                && self
+                    .conversations
+                    .launches
+                    .get(tab_id)
+                    .is_none_or(|launch| launch.provider != provider)
             {
                 self.keep_used_codex_conversation(tab_id, provider, &id);
             }
@@ -849,6 +859,108 @@ mod tests {
         engine.forget_tracked_launch(TabIdRef::new(TAB));
         settle(&mut engine, settled);
         assert_eq!(recorded(&engine), (Some(A.to_string()), true));
+    }
+
+    /// A conversation Codex saved stays the tab's when the person switches the
+    /// tab to another provider before dux has looked at Codex's files.
+    #[test]
+    fn a_saved_conversation_is_kept_when_the_tab_switches_provider_before_the_look() {
+        for (other, cli, version) in [
+            ("claude", KnownCli::Claude, "2.1.348"),
+            ("codex-2", KnownCli::Codex, "0.177.4"),
+        ] {
+            let folder = tempfile::tempdir().expect("folder");
+            let (mut engine, _tmp) = codex_engine(folder.path());
+            let home = codex_home(&[]);
+            launch(&mut engine, ConversationStart::Fresh, home.path());
+            show_title(&mut engine, &unnamed(A));
+            write_history(home.path(), A);
+            engine.forget_tracked_launch(TabIdRef::new(TAB));
+            // The tab now runs another provider, launched before the look answers.
+            let mut config = engine.config.providers.commands[if cli == KnownCli::Codex {
+                "codex"
+            } else {
+                other
+            }]
+            .clone();
+            config.args.clear();
+            engine
+                .config
+                .providers
+                .commands
+                .insert(other.to_string(), config);
+            engine.know_provider_cli_for_tests(other, cli, version);
+            let session = engine.session_by_id("s1").cloned().expect("agent");
+            let request = engine.build_tab_launch_request(
+                TabId::new(TAB),
+                Some(ProviderKind::new(other)),
+                session,
+                ConversationStart::Fresh,
+                (24, 80),
+                crate::worker::AgentLaunchKind::StartupAutoReopen,
+            );
+            assert!(engine.begin_tracked_launch(&request).is_none(), "{other}");
+
+            settle(&mut engine, settled);
+            assert_eq!(recorded(&engine), (Some(A.to_string()), true), "{other}");
+        }
+    }
+
+    /// Closing a tab, removing its row and a new tab whose first launch
+    /// failed each make dux forget what it was learning from Codex's files
+    /// about the tab.
+    #[test]
+    fn a_tab_that_goes_takes_what_dux_learns_about_it_along() {
+        for how in ["closed", "row removed", "first launch failed"] {
+            let folder = tempfile::tempdir().expect("folder");
+            let (mut engine, _tmp) = codex_engine(folder.path());
+            let tab = crate::engine::test_support::sample_tab("t2", "s1", "codex", 1);
+            engine
+                .session_store
+                .insert_agent_tab(&tab)
+                .expect("the tab");
+            engine.agent_tabs.insert(TabId::new("t2"), tab);
+            let key = (TabId::new("t2"), "codex".to_string());
+            let codex = &mut engine.conversations.codex;
+            codex.settling.insert(TabId::new("t2"), 1);
+            codex.taken_up_to.insert(key.clone(), 1);
+            codex.settled.insert(key.clone());
+            codex.left.insert(key, codex::Unsettled::default());
+
+            match how {
+                "closed" => {
+                    engine.close_tab("s1", "t2").expect("closed");
+                }
+                "row removed" => assert!(engine.remove_agent_tab_row("t2")),
+                _ => {
+                    let session = engine.session_by_id("s1").cloned().expect("agent");
+                    let request = engine.build_tab_launch_request(
+                        TabId::new("t2"),
+                        Some(ProviderKind::new("codex")),
+                        session,
+                        ConversationStart::Fresh,
+                        (24, 80),
+                        crate::worker::AgentLaunchKind::Tab {
+                            is_fresh: true,
+                            status_message: crate::status_text::StatusText::default(),
+                        },
+                    );
+                    engine.process_agent_launch_failed(crate::worker::AgentLaunchFailedData {
+                        request,
+                        message: "boom".into(),
+                    });
+                    assert!(!engine.agent_tabs.contains_key(TabIdRef::new("t2")));
+                }
+            }
+            let codex = &engine.conversations.codex;
+            assert!(
+                codex.settling.is_empty()
+                    && codex.taken_up_to.is_empty()
+                    && codex.settled.is_empty()
+                    && codex.left.is_empty(),
+                "{how}: {codex:?}"
+            );
+        }
     }
 
     /// A stand-in for Codex, run by `sh`, which writes the arguments of each
@@ -1575,7 +1687,8 @@ mod tests {
     fn nothing_is_taken_for_a_decline_that_dux_cannot_see() {
         // No config file; a config file but a conversation kept elsewhere, as
         // under a wrapper with its own CODEX_HOME; a hook that reported; and
-        // Codex's hooks feature off, or its trust bypassed, so it never asked.
+        // Codex's hooks feature off, also by the profile `-p` names, or its
+        // trust bypassed, so it never asked.
         for case in [
             "no file",
             "elsewhere",
@@ -1583,6 +1696,7 @@ mod tests {
             "disabled by argument",
             "disabled by -c",
             "disabled in config",
+            "disabled by the profile",
             "trust bypassed",
         ] {
             let folder = tempfile::tempdir().expect("folder");
@@ -1598,6 +1712,7 @@ mod tests {
                 "disabled by argument" => &["--disable", "hooks"],
                 "disabled by -c" => &["-c", "features.hooks=false"],
                 "trust bypassed" => &["--dangerously-bypass-hook-trust"],
+                "disabled by the profile" => &["-p", "work"],
                 _ => &[],
             };
             engine
@@ -1613,6 +1728,13 @@ mod tests {
                 let mut text = std::fs::read_to_string(&config).expect("read");
                 text.push_str("\n[features]\nhooks = false\n");
                 std::fs::write(&config, text).expect("write");
+            }
+            if case == "disabled by the profile" {
+                std::fs::write(
+                    home.path().join("work.config.toml"),
+                    "[features]\nhooks = false\n",
+                )
+                .expect("write");
             }
             if case == "reported" {
                 hook(&mut engine, A, 100);

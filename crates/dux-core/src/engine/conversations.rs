@@ -910,7 +910,7 @@ impl Engine {
             TabStart::ContinueOnce => None,
         };
         if cli == KnownCli::Codex {
-            self.codex_launch_begun(&request.tab_id);
+            self.codex_launch_begun(&request.tab_id, &provider);
         }
         self.conversations.launches.insert(
             request.tab_id.clone(),
