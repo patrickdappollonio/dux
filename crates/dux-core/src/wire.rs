@@ -6564,6 +6564,10 @@ mod tests {
             "{refusal}"
         );
         assert!(refusal.contains("s1-title"), "{refusal}");
+        assert!(
+            !refusal.contains('"'),
+            "names are chips, not quoted: {refusal}"
+        );
         assert_eq!(engine.sessions.len(), 1, "no standalone agent was made");
     }
 

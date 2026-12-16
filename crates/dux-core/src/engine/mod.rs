@@ -6528,9 +6528,9 @@ impl Engine {
         if let Some(existing) = self.agent_recorded_at_new_folder(&root, name) {
             anyhow::bail!(crate::answer::Refused::status(crate::status_text![
                 "The standalone agent was not created at ",
-                q(crate::home_path::shorten_home(&folder)),
+                n(crate::home_path::shorten_home(&folder)),
                 ". Agent ",
-                q(existing.display_label()),
+                n(existing.display_label()),
                 " already has that folder. Pick another name."
             ]));
         }
@@ -9544,6 +9544,10 @@ mod tests {
             }
         };
         assert!(refused.contains("already has that folder"), "{refused}");
+        assert!(
+            !refused.contains('"'),
+            "names are chips, not quoted: {refused}"
+        );
     }
 
     /// "Nobody has looked yet" reads as a wait, not as a fault on the user's

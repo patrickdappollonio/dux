@@ -3016,9 +3016,9 @@ fn run_create_standalone_agent_job(
 pub(crate) fn working_copy_refusal(folder: &Path, label: &str) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")
-        .quoted(crate::home_path::shorten_home(folder))
+        .name(crate::home_path::shorten_home(folder))
         .text(" is the working copy of agent ")
-        .quoted(label.to_string())
+        .name(label)
         .text(
             ", and a working copy goes with its agent, so a standalone agent cannot use it. \
              Pick another folder, or open a tab in that agent instead.",
