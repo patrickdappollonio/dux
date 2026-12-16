@@ -1797,7 +1797,7 @@ mod tests {
         assert_eq!(
             clause,
             "The worktree at /work/otter answers again, and dux did not finish removing it. \
-             Git could not remove it. Open the worktree manager to see what is left."
+             git could not remove it. Open the worktree manager to see what is left."
         );
     }
 }
