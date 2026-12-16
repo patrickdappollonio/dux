@@ -4089,7 +4089,7 @@ fn ready_known_cli(
             request.tab_id, request.session.id, recognition
         ));
     }
-    let preparation = crate::conversation::prepare_launch(request);
+    let preparation = crate::conversation::prepare_launch(request, launch_env);
     if let Some(warning) = preparation.warning {
         let _ = worker_tx.send(WorkerEvent::PollerStatus(
             crate::engine::StatusUpdate::warning(warning)

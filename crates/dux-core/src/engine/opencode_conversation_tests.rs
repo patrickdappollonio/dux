@@ -95,9 +95,10 @@ fn row(engine: &Engine) -> crate::storage::TabConversation {
 }
 
 /// Ready the tab's launch as its dispatch does, give it the test secret, and
-/// run in its place a process that prints the plugin's report of the home
-/// screen, signed as the plugin signs it.
-fn launch_showing_home(engine: &mut Engine, folder: &Path) -> AgentLaunchRequest {
+/// run in its place a process that prints the plugin's report of `shown`, the
+/// conversation and whether it is used or `- 0` for the home screen, signed as
+/// the plugin signs it.
+fn launch_showing(engine: &mut Engine, folder: &Path, shown: &str) -> AgentLaunchRequest {
     let request = launch_request(engine);
     assert!(
         engine.begin_tracked_launch(&request).is_none(),
@@ -105,10 +106,11 @@ fn launch_showing_home(engine: &mut Engine, folder: &Path) -> AgentLaunchRequest
     );
     engine.set_launch_secret_for_tests(TAB, SECRET);
     // The pid is the process's own, so the line is signed inside the script.
-    let script = "body=\"DUX1 opencode $$ 100 - 0\"; \
+    let script = format!(
+        "body=\"DUX1 opencode $$ 100 {shown}\"; \
          mac=$(printf '%s:%s' \"$body\" \"$DUX_REPORT_TOKEN\" | sha256sum | cut -c1-32); \
-         printf 'OpenCode home\\n\\033]1;%s %s\\007' \"$body\" \"$mac\"; sleep 5"
-        .to_string();
+         printf 'OpenCode\\n\\033]1;%s %s\\007' \"$body\" \"$mac\"; sleep 5"
+    );
     let env = vec![("DUX_REPORT_TOKEN".to_string(), SECRET.to_string())];
     let client = PtyClient::spawn_with_env_opts(
         "sh",
@@ -128,6 +130,10 @@ fn launch_showing_home(engine: &mut Engine, folder: &Path) -> AgentLaunchRequest
     .expect("spawn sh");
     engine.providers.insert(TabId::new(TAB), client);
     request
+}
+
+fn launch_showing_home(engine: &mut Engine, folder: &Path) -> AgentLaunchRequest {
+    launch_showing(engine, folder, "- 0")
 }
 
 /// Poll the tab's reports until `done` or ten seconds pass.
@@ -178,6 +184,75 @@ fn a_reopen_whose_first_report_shows_home_is_stopped_and_keeps_its_record() {
         }
     );
     assert!(verdict.ending.offers_new_conversation());
+}
+
+#[test]
+fn a_reopen_whose_first_report_names_its_conversation_runs_on_confirmed() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    record(&engine, Held::AMessage);
+    launch_showing(&mut engine, folder.path(), &format!("{ID} 1"));
+    poll_until(&mut engine, "the report", report_taken);
+    assert!(
+        engine.providers.contains_key(TabIdRef::new(TAB)),
+        "still running"
+    );
+    assert!(engine.tab_run_verdict(TAB).is_none());
+    assert_eq!(
+        engine.tracked_reopen_unconfirmed(TabIdRef::new(TAB)),
+        None,
+        "confirmed"
+    );
+    assert_eq!(row(&engine).conversation_id.as_deref(), Some(ID));
+    stop(&mut engine);
+}
+
+#[test]
+fn a_reopen_whose_first_report_names_another_conversation_is_stopped_and_keeps_its_record() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    record(&engine, Held::AMessage);
+    launch_showing(
+        &mut engine,
+        folder.path(),
+        "ses_d854af984ffeOtherConvXYZ12 1",
+    );
+    poll_until(&mut engine, "the stop", |engine| {
+        !engine.providers.contains_key(TabIdRef::new(TAB))
+    });
+    assert_eq!(row(&engine).conversation_id.as_deref(), Some(ID));
+    assert_eq!(
+        engine.tab_run_verdict(TAB).expect("the card").ending,
+        TabRunEnding::ConversationMissing {
+            wording: MissingWording::DidNotOpen
+        }
+    );
+}
+
+#[test]
+fn a_stop_that_finds_no_process_is_tried_once_and_says_why_in_the_log() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    record(&engine, Held::AMessage);
+    let request = launch_request(&mut engine);
+    assert!(engine.begin_tracked_launch(&request).is_none());
+    let home = crate::conversation::Report {
+        origin: crate::conversation::ReportOrigin::Feature,
+        time_ms: 100,
+        pid: None,
+        event: crate::conversation::ReportEvent::NothingOpen,
+    };
+    engine
+        .accept_conversation_report(TabIdRef::new(TAB), request.plan.launch_id, home)
+        .expect("accepted");
+    let ((), lines) = crate::logger::capture_for_test(|| {
+        for _ in 0..3 {
+            engine.poll_conversation_reports();
+        }
+    });
+    let about_tab: Vec<&String> = lines.iter().filter(|line| line.contains(TAB)).collect();
+    assert_eq!(about_tab.len(), 1, "{lines:?}");
+    assert!(about_tab[0].contains("no process"), "{about_tab:?}");
 }
 
 #[test]
@@ -292,6 +367,36 @@ fn opencode_answering_found_not_found_an_error_and_silence_leads_to_launch_card_
         "error"
     );
     assert!(reopen_launches("sleep 30"), "silence");
+}
+
+#[test]
+fn the_existence_question_gets_the_variables_the_launch_gets() {
+    let bin = tempfile::tempdir().expect("bin");
+    let folder = tempfile::tempdir().expect("folder");
+    let seen = bin.path().join("seen");
+    let command = stand_in(
+        bin.path(),
+        &format!("env > '{}'; echo '{{\"id\":\"x\"}}'", seen.display()),
+    );
+    let (mut engine, _tmp) = opencode_engine(folder.path(), &command);
+    engine
+        .config
+        .env
+        .insert("DUX_TEST_ASKED".to_string(), "from-env".to_string());
+    record(&engine, Held::AMessage);
+    let request = launch_request(&mut engine);
+    let (tx, _rx) = mpsc::channel();
+    crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+    let asked = std::fs::read_to_string(&seen).expect("asked");
+    for wanted in [
+        "DUX_TEST_ASKED=from-env",
+        "OPENCODE_DISABLE_AUTOUPDATE=true",
+    ] {
+        assert!(
+            asked.lines().any(|line| line == wanted),
+            "{wanted}: {asked}"
+        );
+    }
 }
 
 #[test]

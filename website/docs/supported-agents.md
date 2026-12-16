@@ -112,25 +112,30 @@ The default provider.
 > From OpenCode 2.4.4 on, each OpenCode tab keeps its own conversation. dux chooses a new
 > conversation's id before OpenCode starts and reopens that conversation by its id. When
 > you switch conversations inside OpenCode (`/new`, `/fork`, or a pick from the session
-> list, idle ones included), the tab follows. A conversation from `/new` counts from its
-> first message, so quitting right after `/new` reopens the conversation before it. An
-> agent that ran OpenCode before this version continues its earlier conversation once,
-> then keeps it by id.
+> list, idle ones included), the tab follows; a fork is a conversation of its own. Looking
+> at a subagent's session keeps the tab on the conversation that started it, however deep
+> the subagent is. A conversation from `/new` counts from its first message, so quitting
+> right after `/new` reopens the conversation before it. An agent that ran OpenCode before
+> this version continues its earlier conversation once, then keeps it by id.
 
 - **How dux follows it:** dux gives each launch a small plugin of its own, written to
   `reporters/opencode/` in dux's folder, and passes it in `OPENCODE_CLI_CONFIG_CONTENT`
   after the plugins your `cli.json` lists, so yours keep loading, and so do the ones
   OpenCode finds in its config and project folders. If you set
   `OPENCODE_CLI_CONFIG_CONTENT` yourself, dux keeps your keys and your plugins and adds
-  its own. If dux cannot read your `cli.json` or that variable, OpenCode starts without
-  dux's plugin, the status line and a browser notice name the file, and the tab keeps the
-  conversation it started with.
+  its own. dux reads `cli.json` from the folder that launch of OpenCode uses, and only
+  the variables `[agent_environment]` lets through reach it. If dux cannot read your
+  `cli.json`, that variable or the path of its plugin folder, OpenCode starts without
+  dux's plugin, the status line and a browser notice name what could not be read, and the
+  tab keeps the conversation it started with.
 - **Reopening:** before reopening, dux asks OpenCode whether the conversation still
-  exists, using your `--server` or `--standalone` if you pass one. When it does not, the
-  tab starts nothing; when OpenCode opens on its home screen instead before you type
-  anything, dux stops it. Either way the tab keeps its conversation, and its card offers
-  **Try again** and **Start a new conversation**. A conversation open in one tab cannot
-  be opened in a second one.
+  exists, with the variables the launch gets and your `--server` or `--standalone` if you
+  pass one. Only OpenCode's own answer that it does not exist counts; any other failure
+  lets the launch go ahead. When OpenCode says it does not exist, the tab starts nothing;
+  when OpenCode opens its home screen or another conversation before you type anything,
+  dux stops it. Either way the tab keeps its conversation, and its card offers **Try
+  again** and **Start a new conversation**. A conversation open in one tab cannot be
+  opened in a second one.
 - **Not followed:** arguments that choose the conversation themselves (`--continue`,
   `--session`) or run OpenCode without a screen (`--prompt`, or a subcommand such as
   `run`) make dux run the provider as configured, and dux says which argument once.

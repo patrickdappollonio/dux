@@ -843,23 +843,32 @@ impl Engine {
     }
 
     /// Stop each run whose reopen showed something other than its conversation
-    /// before anybody typed, keep its record, and show the card.
+    /// before anybody typed, keep its record, and show the card. Each such run
+    /// is tried once.
     fn stop_reopens_that_did_not_open(&mut self) {
         let stopped: Vec<TabId> = self
             .conversations
             .launches
-            .iter()
+            .iter_mut()
             .filter(|(_, launch)| launch.did_not_open)
-            .map(|(tab_id, _)| tab_id.clone())
+            .map(|(tab_id, launch)| {
+                launch.did_not_open = false;
+                tab_id.clone()
+            })
             .collect();
         for tab_id in stopped {
             let excerpt = self.providers.get(&tab_id).map_or_else(Vec::new, |client| {
                 crate::tab_verdict::verdict_excerpt(&client.visible_text_excerpt(usize::MAX))
             });
+            if !self.kill_tab_runtime(tab_id.as_str()).killed {
+                crate::logger::warn(&format!(
+                    "tab {tab_id} reopened a conversation that did not open, but dux found no process running in the tab to stop"
+                ));
+                continue;
+            }
             crate::logger::info(&format!(
                 "tab {tab_id} reopened a conversation that did not open, so dux stopped it and kept its record"
             ));
-            self.kill_tab_runtime(tab_id.as_str());
             self.mark_tab_run_failed(
                 &tab_id,
                 crate::tab_verdict::TabRunEnding::ConversationMissing {

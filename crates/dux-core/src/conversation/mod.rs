@@ -837,13 +837,17 @@ pub(crate) struct LaunchPreparation {
 }
 
 /// The work `request` needs before its CLI starts, done on the launch's worker
-/// because it reads files and may run the CLI.
-pub(crate) fn prepare_launch(request: &crate::worker::AgentLaunchRequest) -> LaunchPreparation {
+/// because it reads files and may run the CLI. `launch_env` is the launch's own
+/// variables, set over what it inherits.
+pub(crate) fn prepare_launch(
+    request: &crate::worker::AgentLaunchRequest,
+    launch_env: &[(String, String)],
+) -> LaunchPreparation {
     if !request.plan.start.is_tracked() {
         return LaunchPreparation::default();
     }
     match request.plan.cli {
-        Some(KnownCli::OpenCode) => opencode::prepare_launch(request),
+        Some(KnownCli::OpenCode) => opencode::prepare_launch(request, launch_env),
         Some(
             KnownCli::Claude | KnownCli::Codex | KnownCli::Copilot | KnownCli::Grok | KnownCli::Agy,
         )

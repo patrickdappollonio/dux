@@ -62,7 +62,7 @@ const PLUGIN_SOURCE: &str = include_str!("opencode_tui.ts");
 /// How long dux waits for `OpenCode` to say whether a conversation exists.
 const EXISTENCE_LIMIT: Duration = Duration::from_secs(5);
 
-/// The text `OpenCode` answers with for a conversation that does not exist.
+/// The `_tag` of `OpenCode`'s answer for a conversation that does not exist.
 const NOT_FOUND: &str = "SessionNotFoundError";
 
 /// The person's arguments that choose the conversation.
@@ -78,7 +78,14 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
 };
 
 /// The root options that take a value as the next word.
-const OPTIONS_WITH_VALUE: &[&str] = &["--server", "--session", "-s", "--prompt"];
+const OPTIONS_WITH_VALUE: &[&str] = &[
+    "--server",
+    "--session",
+    "-s",
+    "--prompt",
+    "--completions",
+    "--log-level",
+];
 
 /// `OpenCode`'s subcommands. The first word of `args` that is not an option is
 /// one of these or the folder to start in.
@@ -90,7 +97,6 @@ const SUBCOMMANDS: &[&str] = &[
     "api",
     "debug",
     "auth",
-    "login",
     "mcp",
     "plugin",
     "models",
@@ -99,6 +105,7 @@ const SUBCOMMANDS: &[&str] = &[
     "run",
     "session",
     "service",
+    "reload",
     "machine",
     "pair",
     "serve",
@@ -199,14 +206,33 @@ pub(super) fn helper_answer(
 
 /// The work a tracked launch needs before `OpenCode` starts, on the launch's
 /// worker: ask whether the conversation it reopens exists, and pass the plugin.
-pub(super) fn prepare_launch(request: &AgentLaunchRequest) -> LaunchPreparation {
-    let lookup = |name: &str| launch_value(&request.env, name);
+/// Both read only the variables the launch gives `OpenCode`, `launch_env` set
+/// over what it inherits.
+pub(super) fn prepare_launch(
+    request: &AgentLaunchRequest,
+    launch_env: &[(String, String)],
+) -> LaunchPreparation {
+    let cwd = Path::new(request.session.directory());
+    let environment = crate::pty::launch_environment(
+        cwd,
+        launch_env,
+        &request.identity,
+        Some(&request.agent_environment),
+    );
+    let lookup = |name: &str| {
+        environment
+            .iter()
+            .find(|(set, _)| set == name)
+            .and_then(|(_, value)| value.to_str())
+            .map(str::to_string)
+    };
     if let TabStart::Reopen(id) = &request.plan.start {
         let existence = conversation_exists(
             &request.provider_config.command,
             &request.provider_config.args,
             id,
-            Path::new(request.session.directory()),
+            cwd,
+            &environment,
             EXISTENCE_LIMIT,
         );
         crate::logger::debug(&format!(
@@ -246,18 +272,9 @@ pub(super) fn prepare_launch(request: &AgentLaunchRequest) -> LaunchPreparation 
     }
 }
 
-/// The value `name` has for the launch: from the person's `[env]` and the
-/// project's, else from dux's own environment.
-fn launch_value(env: &[(String, String)], name: &str) -> Option<String> {
-    env.iter()
-        .rev()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var(name).ok())
-}
-
-/// [`CONFIG_VARIABLE`] for a launch, with dux's plugin written first; or what a
-/// person is told when it cannot be passed.
+/// [`CONFIG_VARIABLE`] for a launch, with dux's plugin written first into the
+/// reporters folder under `home`, dux's own home; or what a person is told when
+/// it cannot be passed. `lookup` answers the launch's variables.
 fn plugin_variable(
     home: Option<PathBuf>,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -281,7 +298,10 @@ fn plugin_variable(
                         .text("."),
                 )
             })?;
-    let config_dir = config_dir(lookup, &home);
+    let launch_home = lookup("HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.clone(), PathBuf::from);
+    let config_dir = config_dir(lookup, &launch_home);
     let cli_json_path = config_dir.join("cli.json");
     let unread = |name: String| {
         not_followed(
@@ -306,11 +326,19 @@ fn plugin_variable(
     .map_err(|which| match which {
         Unread::Variable => unread(CONFIG_VARIABLE.to_string()),
         Unread::File => unread(cli_json_path.display().to_string()),
+        Unread::Folder => not_followed(
+            crate::prose::Prose::new()
+                .text(
+                    "OpenCode starts without dux's plugin, because the path of its plugin folder ",
+                )
+                .name(plugin_dir.display().to_string())
+                .text(" is not text OpenCode can read."),
+        ),
     })
 }
 
 /// `OpenCode`'s config folder: [`CONFIG_DIR_VARIABLE`], else `opencode` in the
-/// XDG config folder, on every system.
+/// XDG config folder, on every system, `home` being the launch's home folder.
 fn config_dir(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
     if let Some(dir) = lookup(CONFIG_DIR_VARIABLE).filter(|dir| !dir.is_empty()) {
         return PathBuf::from(dir);
@@ -328,6 +356,8 @@ enum Unread {
     Variable,
     /// `cli.json`.
     File,
+    /// The path of dux's plugin folder.
+    Folder,
 }
 
 /// The text of [`CONFIG_VARIABLE`] for one launch: the variable's own keys when
@@ -360,7 +390,7 @@ fn cli_config_content(
             },
         },
     };
-    let ours = serde_json::Value::String(plugin_dir.to_str().ok_or(Unread::File)?.to_string());
+    let ours = serde_json::Value::String(plugin_dir.to_str().ok_or(Unread::Folder)?.to_string());
     if !plugins.contains(&ours) {
         plugins.push(ours);
     }
@@ -461,12 +491,15 @@ enum Existence {
 }
 
 /// Ask `command` through its own `api` whether conversation `id` exists, on the
-/// server the person's `args` name if they name one, within `limit`.
+/// server the person's `args` name if they name one, within `limit`. It runs
+/// with exactly `environment`, the variables of the launch, because they
+/// decide which `OpenCode` answers and where it keeps its conversations.
 fn conversation_exists(
     command: &str,
     person_args: &[String],
     id: &ConversationId,
     cwd: &Path,
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
     limit: Duration,
 ) -> Existence {
     // Test builds run only stand-ins a test wrote, never a developer's real CLI.
@@ -479,7 +512,8 @@ fn conversation_exists(
         .args(["api", "GET", &format!("/api/session/{id}")])
         .args(server_args(person_args))
         .current_dir(cwd)
-        .env(NO_UPDATE.0, NO_UPDATE.1)
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)))
         .stdin(std::process::Stdio::null());
     match run_command_with_timeout(
         asking,
@@ -489,18 +523,22 @@ fn conversation_exists(
         command,
     ) {
         CommandOutcome::Completed(output) if output.status.success() => Existence::Found,
-        CommandOutcome::Completed(output)
-            if [&output.stdout, &output.stderr]
-                .iter()
-                .any(|text| String::from_utf8_lossy(text).contains(NOT_FOUND)) =>
-        {
-            Existence::NotFound
-        }
+        CommandOutcome::Completed(output) if says_not_found(&output.stdout) => Existence::NotFound,
         CommandOutcome::Completed(_)
         | CommandOutcome::TimedOut
         | CommandOutcome::Failed(_)
         | CommandOutcome::NotFound(_) => Existence::Unknown,
     }
+}
+
+/// Whether `stdout` holds `OpenCode`'s own answer for a conversation that does
+/// not exist: a JSON object whose `_tag` is [`NOT_FOUND`].
+fn says_not_found(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout).lines().any(|line| {
+        json_object(line).is_some_and(|answer| {
+            answer.get("_tag").and_then(serde_json::Value::as_str) == Some(NOT_FOUND)
+        })
+    })
 }
 
 /// The person's options that pick the server, in the order written.
@@ -627,6 +665,27 @@ mod tests {
         assert_eq!(untracking_arg(&args(&["--auto"])), None);
     }
 
+    #[test]
+    fn the_subcommands_and_valued_options_are_those_of_the_installed_opencode() {
+        assert_eq!(
+            untracking_arg(&args(&["reload"])),
+            Some(UntrackingArg {
+                arg: "reload".to_string(),
+                effect: UntrackingEffect::RunsWithoutScreen,
+            })
+        );
+        assert_eq!(
+            untracking_arg(&args(&["login"])),
+            None,
+            "a folder to start in"
+        );
+        assert_eq!(
+            untracking_arg(&args(&["--log-level", "debug"])),
+            None,
+            "the level's value is not the debug subcommand"
+        );
+    }
+
     fn content(
         existing: Option<&str>,
         cli_json: Option<&str>,
@@ -709,6 +768,81 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cli_json_is_read_from_the_folder_the_launchs_variables_give_opencode() {
+        let dux_home = tempfile::tempdir().expect("dux home");
+        let launch_home = tempfile::tempdir().expect("launch home");
+        let moved = tempfile::tempdir().expect("moved config");
+        let write = |dir: &Path, plugin: &str| {
+            std::fs::create_dir_all(dir).expect("config folder");
+            std::fs::write(
+                dir.join("cli.json"),
+                format!("{{\"plugins\": [\"{plugin}\"]}}"),
+            )
+            .expect("cli.json");
+        };
+        write(&dux_home.path().join(".config/opencode"), "/from-dux-home");
+        write(
+            &launch_home.path().join(".config/opencode"),
+            "/from-launch-home",
+        );
+        write(&moved.path().join("opencode"), "/from-xdg");
+        let plugins = |variables: &[(&str, &Path)]| {
+            let lookup = |name: &str| {
+                variables
+                    .iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| value.display().to_string())
+            };
+            let text =
+                plugin_variable(Some(dux_home.path().to_path_buf()), &lookup).expect("passed");
+            let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            value["plugins"][0].clone()
+        };
+        assert_eq!(
+            plugins(&[("HOME", launch_home.path())]),
+            "/from-launch-home"
+        );
+        assert_eq!(
+            plugins(&[
+                ("HOME", launch_home.path()),
+                ("XDG_CONFIG_HOME", moved.path())
+            ]),
+            "/from-xdg"
+        );
+    }
+
+    #[test]
+    fn the_plugin_imports_nothing_at_its_top_that_a_later_opencode_could_refuse() {
+        assert!(
+            !PLUGIN_SOURCE
+                .lines()
+                .any(|line| line.trim_start().starts_with("import ")),
+            "a failed import shows a notice on the person's screen"
+        );
+        assert!(!PLUGIN_SOURCE.contains("@opencode"));
+    }
+
+    #[test]
+    fn a_plugin_folder_whose_path_is_not_text_is_named_as_the_folder() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = Path::new(std::ffi::OsStr::from_bytes(
+            b"/home/m\xffe/reporters/opencode",
+        ));
+        assert_eq!(
+            cli_config_content(None, None, Path::new("/home/me/.config/opencode"), folder),
+            Err(Unread::Folder)
+        );
+    }
+
+    /// The variables a test's stand-in runs with: a `PATH` to find its tools.
+    fn test_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        std::env::var_os("PATH")
+            .map(|path| ("PATH".into(), path))
+            .into_iter()
+            .collect()
+    }
+
     /// A stand-in `opencode` that answers `api` as `body` says.
     fn stand_in(dir: &Path, body: &str) -> String {
         let path = dir.join("opencode");
@@ -721,8 +855,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let id = ConversationId::parse("ses_d854af984ffeUVp84sjuxNt8Fc").unwrap();
         let limit = Duration::from_millis(500);
+        let environment = test_environment();
         let ask = |body: &str| {
-            conversation_exists(&stand_in(dir.path(), body), &[], &id, dir.path(), limit)
+            conversation_exists(
+                &stand_in(dir.path(), body),
+                &[],
+                &id,
+                dir.path(),
+                &environment,
+                limit,
+            )
         };
         assert_eq!(
             ask("echo '{\"id\":\"ses_d854af984ffeUVp84sjuxNt8Fc\"}'\n"),
@@ -740,6 +882,16 @@ mod tests {
             Existence::Unknown
         );
         assert_eq!(ask("sleep 5\n"), Existence::Unknown);
+        assert_eq!(
+            ask("echo 'Error: proxy answered SessionNotFoundError' >&2\nexit 1\n"),
+            Existence::Unknown,
+            "only OpenCode's own answer counts"
+        );
+        assert_eq!(
+            ask("echo '{\"_tag\":\"SessionNotFoundError\"}'\n"),
+            Existence::Found,
+            "a request that succeeded found it"
+        );
     }
 
     #[test]
@@ -752,7 +904,14 @@ mod tests {
             &format!("printf '%s\\n' \"$@\" > '{}'\n", seen.display()),
         );
         let person = args(&["--auto", "--server", "http://h:1", "--standalone"]);
-        conversation_exists(&command, &person, &id, dir.path(), Duration::from_secs(5));
+        conversation_exists(
+            &command,
+            &person,
+            &id,
+            dir.path(),
+            &test_environment(),
+            Duration::from_secs(5),
+        );
         assert_eq!(
             std::fs::read_to_string(&seen).expect("ran"),
             format!("api\nGET\n/api/session/{id}\n--server\nhttp://h:1\n--standalone\n")

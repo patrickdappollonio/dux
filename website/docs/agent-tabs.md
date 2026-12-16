@@ -67,19 +67,26 @@ it, or when the first tab closes and its place passes on.
 
 ## How resume works
 
-A provider's "continue where we left off" flag is tied to the *directory* **and to that
-provider**, not to a specific conversation. Claude, Codex (on a recent enough build), Grok (its `--continue` is per directory) and
-OpenCode each keep their own history scoped to the worktree, so a Claude tab and a Codex
-tab can both resume at once. Two tabs of the *same* provider would both reopen the
-identical conversation.
+A tab of a CLI whose conversations dux tracks keeps **its own** conversation: dux records
+which conversation each tab has, follows you when you switch conversations inside it, and
+reopens exactly that one, so every tab of that CLI comes back to its own conversation at
+once. [Supported agents](/docs/supported-agents) lists those CLIs and the version each one
+needs. Two tabs cannot have one conversation open at once: the second one's card names the
+agent whose tab has it, and starts nothing.
 
-So dux hands the resume slot to a tab **only when it is the sole tab of its provider
-coming up**, meaning no other tab running that provider is already live or launching.
+Every other provider resumes with its own "continue where we left off" flag, which is tied
+to the *directory* **and to that provider**, not to a specific conversation. Tabs of two
+different providers can both resume at once, but two tabs of the *same* provider would
+both reopen the identical conversation.
+
+So for those providers dux hands the resume slot to a tab **only when it is the sole tab of
+its provider coming up**, meaning no other tab running that provider is already live or
+launching.
 
 - **A different-provider sibling** never blocks it.
 - **Tab position** has nothing to do with it.
 - **Reopening a fully stopped agent:** each provider picks up where it left off.
-- **A second Claude tab** launched on top of a running one starts clean.
+- **A second tab of the same provider** launched on top of a running one starts clean.
 - **A folder shared by several standalone agents:** a provider continues there only
   when no other agent in the folder has run it, or another provider that runs the same
   command or the same CLI, because that flag would reach for the other agent's
@@ -91,15 +98,10 @@ coming up**, meaning no other tab running that provider is already live or launc
 > for tabs coming back up: an agent you reopen, or a dormant tab you launch. Making a new
 > tab never reaches for a previous conversation.
 
-> [!IMPORTANT]
-> A Copilot tab keeps **its own** conversation instead: dux records which conversation
-> each Copilot tab has, follows you when you switch conversations inside it, and
-> reopens exactly that one. Two tabs cannot have one conversation open at once: the
-> second one's card names the agent whose tab has it, and starts nothing.
-
 ### "Resume" reopens the *newest* conversation, not a particular tab
 
-dux does not track which conversation belonged to which tab. When it hands a tab the
+For a provider whose conversations dux does not track, dux does not know which
+conversation belonged to which tab. When it hands a tab the
 resume slot, it passes the provider's own continue flag, and that flag grabs the
 **most-recent** conversation in the worktree.
 
@@ -332,9 +334,9 @@ conversation that is already open somewhere else says so on its way out.
 
 ### When a tab's own conversation does not open
 
-For a tab that keeps its own conversation (Copilot today), a reopen that finds nothing
-never replaces the conversation and never starts anything by itself. The tab's card shows
-the CLI's own last lines and says what dux knows: that the conversation could not be
+For a tab that keeps its own conversation, a reopen that finds nothing never replaces the
+conversation and never starts anything by itself. The tab's card shows the CLI's own last
+lines and says what dux knows: that the conversation could not be
 reopened, when the CLI said it does not exist or is open somewhere else, and otherwise only
 that the run ended before the conversation opened. Both cards offer two buttons: **Try
 again**, and **Start a new conversation**, which starts a new conversation in the tab and

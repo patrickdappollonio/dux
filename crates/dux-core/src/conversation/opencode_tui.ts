@@ -8,24 +8,38 @@
 // "DUX1 opencode <pid> <ms> - 0 <mac>", and <mac> is the first 32 hex digits
 // of the SHA-256 of the text before it, ":" and the launch's secret.
 //
-// No error of it may reach the person's screen, so every step is guarded.
+// No error of it may reach the person's screen. OpenCode shows a notice for a
+// plugin whose import fails or whose setup throws, so the file imports nothing
+// at its top and every step is guarded.
 
-import { Plugin } from "@opencode/plugin/tui"
-import { createHash } from "node:crypto"
-
-export default Plugin.define({
+export default {
   id: "dux.conversation-report",
-  setup(context) {
+  async setup(context) {
     try {
+      const { createHash } = await import("node:crypto")
       const secret = process.env.DUX_REPORT_TOKEN
       if (!secret) return
       let last = ""
+      // The conversation a session on screen belongs to: a subagent's session,
+      // at any depth, names the top one's; a fork names its own. undefined
+      // until OpenCode has loaded the session and every session above it,
+      // which takes up to some hundred ms.
+      const conversation = (id) => {
+        const sessions = context.data?.session
+        if (typeof sessions?.root !== "function" || typeof sessions?.get !== "function") return id
+        if (!sessions.get(id)) return undefined
+        const root = sessions.root(id)
+        const top = sessions.get(root)
+        return top && !top.parentID ? root : undefined
+      }
       const look = () => {
         try {
           const route = context.ui.router.current()
           let shown
           if (route?.type === "session" && typeof route.sessionID === "string") {
-            shown = `${route.sessionID} 1`
+            const id = conversation(route.sessionID)
+            if (!id) return
+            shown = `${id} 1`
           } else if (route?.type === "home") {
             shown = "- 0"
           } else {
@@ -43,4 +57,4 @@ export default Plugin.define({
       timer.unref?.()
     } catch {}
   },
-})
+}
