@@ -990,6 +990,10 @@ pub(crate) struct GitHangs {
 impl GitHangs {
     /// How long after the drop a git that is late to open the pipe still goes on.
     const LATE_GIT: Duration = Duration::from_secs(30);
+    /// How long the pipe is held to write while the text waits to be read.
+    const TAKE: Duration = Duration::from_secs(5);
+    /// How long a git that has read the text has to see the pipe's end.
+    const READ_TO_THE_END: Duration = Duration::from_millis(500);
 
     pub(crate) fn at(repo: &Path) -> Self {
         let config = repo.join(".git").join("config");
@@ -1031,32 +1035,45 @@ impl GitHangs {
         }
     }
 
-    /// Open the pipe for reading and writing and hold it, for at most `longest`,
-    /// until what is written has been read, so that every git waiting on it
-    /// goes on and reads to the end. Whether a git that wakes after the writer
-    /// has gone goes on or waits again depends on the system, so this is
-    /// repeated for a git that is late. Answers whether a git began to take the
-    /// text, as one that reads slowly may still be reading, or `None` when the
-    /// pipe could not be opened.
-    fn let_git_go(pipe: &Path, text: &[u8], longest: Duration) -> Option<bool> {
+    /// Hand the text to whoever has the pipe open, through `writer`, an open of
+    /// the pipe to write that a reader allowed. The text is written only when
+    /// nothing written before is still unread, and `writer` is held until all
+    /// of it is read or `longest` has passed; a git still reads what is in the
+    /// pipe after that, and then sees its end. Answers false when the pipe
+    /// cannot be opened to read.
+    fn serve(pipe: &Path, writer: std::fs::File, text: &[u8], longest: Duration) -> bool {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let held = std::fs::OpenOptions::new()
+        // Only a descriptor open just to read tells how much is unread.
+        let Ok(reader) = std::fs::OpenOptions::new()
             .read(true)
-            .write(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(pipe)
-            .ok()?;
-        let unread = || rustix::io::ioctl_fionread(&held).unwrap_or(0);
-        if (&held).write_all(text).is_err() {
-            return Some(false);
+        else {
+            return false;
+        };
+        if Self::unread(&reader) == 0 {
+            let _ = (&writer).write_all(text);
         }
         let until = Instant::now() + longest;
-        while Instant::now() < until && unread() > 0 {
+        while Instant::now() < until && Self::unread(&reader) > 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
         // Closing it ends the read of whoever has taken the text.
-        Some(usize::try_from(unread()).is_ok_and(|left| left < text.len()))
+        drop(writer);
+        true
+    }
+
+    /// How much written to the pipe is still unread, as macOS answers on every
+    /// system: asked through a descriptor open to write, macOS answers for the
+    /// writing end, which holds nothing, so only a read-only descriptor can tell.
+    fn unread(pipe: &std::fs::File) -> u64 {
+        let read_only = rustix::fs::fcntl_getfl(pipe)
+            .is_ok_and(|mode| (mode & rustix::fs::OFlags::RWMODE).is_empty());
+        if !read_only {
+            return 0;
+        }
+        rustix::io::ioctl_fionread(pipe).unwrap_or(0)
     }
 
     /// Whether a reader has the pipe open or waits to open it, asked by
@@ -1095,33 +1112,26 @@ impl Drop for GitHangs {
         let aside = self.config.with_extension("kept");
         let _ = std::fs::write(&aside, &self.text);
         let _ = std::fs::rename(&aside, &self.config);
-        let held = self.held.take();
-        let opened = Self::let_git_go(&self.pipe, &self.text, Duration::from_millis(200));
-        drop(held);
-        let Some(taken) = opened else {
-            return;
-        };
+        let mut waiting = self.held.take().map(Reader::There);
         let (pipe, text) = (self.pipe.clone(), std::mem::take(&mut self.text));
         // Detached: a git that never turns up must not hold the test back.
         std::thread::spawn(move || {
             let until = Instant::now() + Self::LATE_GIT;
-            // A git that has the text reads to the end only while nothing
-            // writes, so it gets nothing more until it has closed the pipe. When
-            // nobody took the text above, the next reader is the first one.
-            let mut served = taken;
-            while Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(50));
-                match Self::reader_at(&pipe) {
-                    Reader::There(_held) if served => {}
-                    Reader::There(_held) => {
-                        // The open held here wakes the reader, so it has a
-                        // writer until it takes the text.
-                        match Self::let_git_go(&pipe, &text, Duration::from_secs(5)) {
-                            Some(taken) => served = taken,
-                            None => return,
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match waiting.take().unwrap_or_else(|| Self::reader_at(&pipe)) {
+                    Reader::There(writer) => {
+                        if !Self::serve(&pipe, writer, &text, left.min(Self::TAKE)) {
+                            return;
                         }
+                        // Opening the pipe to write before the git that took
+                        // the text has read its end would hand it the text again.
+                        std::thread::sleep(Self::READ_TO_THE_END);
                     }
-                    Reader::Nobody => served = false,
+                    Reader::Nobody => std::thread::sleep(Duration::from_millis(50)),
                     Reader::PipeGone => return,
                 }
             }
@@ -1388,4 +1398,5 @@ mod tests {
             .expect("the pipe read");
         assert_eq!(String::from_utf8_lossy(&read), "text\n");
     }
+
 }
