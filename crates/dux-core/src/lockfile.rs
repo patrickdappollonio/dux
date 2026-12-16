@@ -475,6 +475,62 @@ mod tests {
     }
 
     /// A clean exit takes the socket file and its line in the lock file with it.
+    const REPORT_VARIABLES_ENV: &str = "DUX_TEST_REPORT_VARIABLES";
+
+    /// Run only by
+    /// `opening_the_control_socket_gives_launches_its_path_and_closing_takes_it_away`,
+    /// in a process of its own, because the path a launch gets is the
+    /// process's own and other tests here open sockets of their own.
+    #[test]
+    #[ignore = "helper process for opening_the_control_socket_gives_launches_its_path_and_closing_takes_it_away"]
+    fn launch_variables_follow_the_control_socket() {
+        use crate::conversation::report::{
+            BIN_VARIABLE, SOCKET_VARIABLE, report_variables, set_report_binary,
+        };
+        if std::env::var_os(REPORT_VARIABLES_ENV).is_none() {
+            return;
+        }
+        let named = |name: &str| {
+            report_variables("secret")
+                .into_iter()
+                .find(|(variable, _)| variable == name)
+                .map(|(_, value)| value)
+        };
+        let binary = std::env::current_exe().unwrap();
+        set_report_binary(binary.clone());
+        let tmp = private_tmp();
+        let socket = tmp.path().join("dux.sock");
+        assert_eq!(named(SOCKET_VARIABLE), None);
+        let mut lock = SingleInstanceLock::acquire(&tmp.path().join("dux.lock")).unwrap();
+        lock.open_control_socket(&socket).unwrap();
+        assert_eq!(named(SOCKET_VARIABLE), Some(socket.display().to_string()));
+        assert_eq!(named(BIN_VARIABLE), Some(binary.display().to_string()));
+        drop(lock);
+        assert_eq!(named(SOCKET_VARIABLE), None);
+        assert_eq!(named(BIN_VARIABLE), Some(binary.display().to_string()));
+        println!("launch variables checked");
+    }
+
+    #[test]
+    fn opening_the_control_socket_gives_launches_its_path_and_closing_takes_it_away() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lockfile::tests::launch_variables_follow_the_control_socket",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(REPORT_VARIABLES_ENV, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("launch variables checked"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     #[test]
     fn releasing_the_lock_removes_the_socket_and_its_line() {
         use std::os::unix::fs::PermissionsExt;

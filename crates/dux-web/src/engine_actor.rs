@@ -443,11 +443,9 @@ pub(crate) enum EngineRequest {
     /// counter is persisted, so it never resets across restarts.
     NextChangesRev(String, oneshot::Sender<u64>),
     /// A CLI hook's report of the conversation its tab shows, posted over the
-    /// control socket; answered once the engine has judged it.
-    ConversationReport(
-        Box<dux_core::conversation::report::SocketReport>,
-        oneshot::Sender<()>,
-    ),
+    /// control socket. Nothing answers it: the hook goes on without waiting for
+    /// the engine to judge it.
+    ConversationReport(Box<dux_core::conversation::report::SocketReport>),
     /// The configured preferred editor name for the "open in editor" action; the
     /// detect and launch I/O runs off-thread in the server handler.
     EditorDefault(oneshot::Sender<String>),
@@ -1936,14 +1934,21 @@ impl EngineHandle {
         .await
     }
 
-    /// Hand a hook's conversation report to the engine and wait until it is judged.
-    pub(crate) async fn conversation_report(
+    /// Hand a hook's conversation report to the engine without waiting for it
+    /// to be judged, so a busy engine never holds the CLI's hook. A full channel
+    /// drops the report, and says so in `dux.log`; a closed one is a shutdown.
+    pub(crate) fn hand_conversation_report(
         &self,
         report: dux_core::conversation::report::SocketReport,
-    ) -> Result<(), Unanswered> {
-        let (tx, rx) = oneshot::channel();
-        self.question(EngineRequest::ConversationReport(Box::new(report), tx), rx)
-            .await
+    ) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self
+            .req_tx
+            .try_send(EngineRequest::ConversationReport(Box::new(report)))
+        {
+            dux_core::logger::warn(
+                "engine request channel full: dropped a conversation report from a CLI's hook",
+            );
+        }
     }
 
     /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
@@ -5419,10 +5424,7 @@ fn handle_request(
         EngineRequest::NextChangesRev(session_id, reply) => {
             answer(reply, next_changes_rev(engine, &session_id));
         }
-        EngineRequest::ConversationReport(report, reply) => {
-            engine.accept_socket_report(&report);
-            answer(reply, ());
-        }
+        EngineRequest::ConversationReport(report) => engine.accept_socket_report(&report),
         EngineRequest::EditorDefault(reply) => answer(reply, engine.config.editor.default.clone()),
         EngineRequest::BrowseStartDir(reply) => answer(reply, browse_start_dir(engine)),
         EngineRequest::PullBeforeCreate(reply) => answer(
@@ -11943,17 +11945,16 @@ mod tests {
             ),
             (
                 "ConversationReport",
-                EngineRequest::ConversationReport(
-                    Box::new(dux_core::conversation::report::SocketReport {
+                EngineRequest::ConversationReport(Box::new(
+                    dux_core::conversation::report::SocketReport {
                         token: String::new(),
                         cli: "codex".into(),
                         event: dux_core::conversation::report::SocketEvent::Nothing,
                         id: None,
                         time_ms: 0,
                         transcript_path: None,
-                    }),
-                    dead_reply(),
-                ),
+                    },
+                )),
                 false,
             ),
             (

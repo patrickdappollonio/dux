@@ -725,6 +725,10 @@ impl KnownCli {
         input: &serde_json::Value,
         env: &helper::HelperEnv,
     ) -> helper::HelperAnswer {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(answer) = helper::test_answer(self, input) {
+            return answer;
+        }
         match self {
             Self::Claude => claude::helper_answer(input, env),
             Self::Codex => codex::helper_answer(input, env),

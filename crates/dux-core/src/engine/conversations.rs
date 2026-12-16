@@ -199,6 +199,46 @@ pub struct ConversationRuntime {
     launches: HashMap<TabId, TrackedLaunch>,
     /// Launches waiting for dux to learn which CLI their provider runs.
     parked: Vec<AgentLaunchRequest>,
+    /// How many refused socket reports `dux.log` has had lately.
+    refused_socket_reports: RefusalLog,
+}
+
+/// How many refused socket reports dux writes to `dux.log` in one
+/// [`REFUSAL_WINDOW`]; the rest are only counted.
+const REFUSALS_LOGGED_PER_WINDOW: usize = 5;
+
+/// The span [`REFUSALS_LOGGED_PER_WINDOW`] counts over.
+const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps a stream of refused reports from filling `dux.log`: a few lines per
+/// window, and a count of the rest with the first line of the next window.
+#[derive(Debug, Default)]
+struct RefusalLog {
+    window_start: Option<std::time::Instant>,
+    logged: usize,
+    held: usize,
+}
+
+impl RefusalLog {
+    /// Whether a refusal at `now` is written, answering how many were held back
+    /// before it; `None` holds this one back too.
+    fn admit(&mut self, now: std::time::Instant) -> Option<usize> {
+        let window_over = self
+            .window_start
+            .is_none_or(|start| now.duration_since(start) >= REFUSAL_WINDOW);
+        if window_over {
+            let held = std::mem::take(&mut self.held);
+            self.window_start = Some(now);
+            self.logged = 1;
+            return Some(held);
+        }
+        if self.logged < REFUSALS_LOGGED_PER_WINDOW {
+            self.logged += 1;
+            return Some(0);
+        }
+        self.held += 1;
+        None
+    }
 }
 
 /// One running tracked launch.
@@ -777,9 +817,9 @@ impl Engine {
             crate::conversation::report::same_text(&launch.secret, &body.token)
         });
         let Some((tab_id, launch)) = found else {
-            crate::logger::info(&format!(
+            self.log_refused_socket_report(&format!(
                 "a {} conversation report over the control socket changed nothing: {}",
-                body.cli,
+                crate::conversation::report::loggable(&body.cli),
                 ReportRejection::NoLaunch
             ));
             return Err(ReportRejection::NoLaunch);
@@ -790,11 +830,30 @@ impl Engine {
             .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))
             .and_then(|report| self.accept_conversation_report(&tab_id, launch_id, report));
         if let Err(rejection) = &accepted {
-            crate::logger::info(&format!(
+            self.log_refused_socket_report(&format!(
                 "a conversation report for tab {tab_id} over the control socket changed nothing: {rejection}"
             ));
         }
         accepted
+    }
+
+    /// Write `line` about a refused socket report to `dux.log`, unless this
+    /// window has had its share; the next written line says how many were not.
+    fn log_refused_socket_report(&mut self, line: &str) {
+        let Some(held) = self
+            .conversations
+            .refused_socket_reports
+            .admit(std::time::Instant::now())
+        else {
+            return;
+        };
+        if held == 0 {
+            crate::logger::info(line);
+        } else {
+            crate::logger::info(&format!(
+                "{line} ({held} more refused before it were not written)"
+            ));
+        }
     }
 
     /// Accept one checked report of launch `launch_id` in `tab_id`: reject a late
@@ -1019,6 +1078,27 @@ impl Engine {
                 version: crate::conversation::Version::parse(version).expect("a version"),
             }),
         );
+    }
+
+    /// Begin the launch of agent `session_id`'s first tab as its dispatch does,
+    /// without starting the CLI, and answer the launch's secret.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an unknown agent, or a launch that is blocked or untracked.
+    pub fn begin_first_tab_launch_for_tests(&mut self, session_id: &str) -> String {
+        let session = self.session_by_id(session_id).cloned().expect("the agent");
+        let request = self.build_tab_launch_request(
+            TabId::new(session.slot_tab_id.clone()),
+            None,
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(self.begin_tracked_launch(&request).is_none(), "not blocked");
+        assert!(!request.plan.secret.is_empty(), "a tracked launch");
+        request.plan.secret
     }
 
     /// Record that tab `tab_id` shows the used conversation `id` of `provider`.
@@ -1683,6 +1763,55 @@ mod tests {
         assert_eq!(row(&engine, tab.as_str()), before);
     }
 
+    #[test]
+    fn a_refused_socket_report_is_logged_short_and_clean_and_a_stream_does_not_fill_the_log() {
+        use crate::conversation::report::{SocketEvent, SocketReport};
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        ready_launch(&mut engine, "s1-slot", ConversationStart::Resume);
+        let unknown = |cli: String| SocketReport {
+            token: "anUnknownSecret0123456789abcdefgh".to_string(),
+            cli,
+            event: SocketEvent::Used,
+            id: Some("abc".to_string()),
+            time_ms: 100,
+            transcript_path: None,
+        };
+        let wild = format!(
+            "copilot\u{1b}]0;title\u{7}\nforged line{}",
+            "x".repeat(10_000)
+        );
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            engine.accept_socket_report(&unknown(wild));
+        });
+        let [line] = lines.as_slice() else {
+            panic!("one line: {lines:?}")
+        };
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.chars().count() < 200, "{line:?}");
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            for _ in 0..1000 {
+                engine.accept_socket_report(&unknown("copilot".to_string()));
+            }
+        });
+        assert!(
+            lines.len() <= REFUSALS_LOGGED_PER_WINDOW,
+            "{} lines",
+            lines.len()
+        );
+    }
+
+    #[test]
+    fn a_window_of_refusals_writes_a_few_and_the_next_says_how_many_it_held() {
+        let mut log = RefusalLog::default();
+        let start = Instant::now();
+        let written: Vec<_> = (0..20).map(|_| log.admit(start)).collect();
+        assert_eq!(written.iter().flatten().count(), REFUSALS_LOGGED_PER_WINDOW);
+        assert_eq!(log.admit(start + REFUSAL_WINDOW), Some(15));
+        assert_eq!(log.admit(start + REFUSAL_WINDOW), Some(0));
+    }
+
     /// A script that prints a report signed as Copilot signs it, naming
     /// `id`, from the shell `$$` is, then runs `after`.
     fn reporting_script(id: &str, after: &str) -> String {
@@ -1730,6 +1859,23 @@ mod tests {
             row(&engine, tab.as_str()).and_then(|row| row.conversation_id),
             Some("lastswitch".to_string()),
             "judged by the process as it was when the report arrived"
+        );
+    }
+
+    #[test]
+    fn a_signed_line_printed_just_before_the_cli_exits_is_kept() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        let script = "body=\"DUX1 copilot $$ 100 lastline 1\"; \
+             mac=$(printf '%s:%s' \"$body\" \"$OSC7577_TOKEN\" | sha256sum | cut -c1-32); \
+             printf '\\033]1;%s %s\\007' \"$body\" \"$mac\"; exit 0";
+        run_to_the_end_and_take_reports(&mut engine, &tab, script);
+        assert_eq!(
+            row(&engine, tab.as_str()).and_then(|row| row.conversation_id),
+            Some("lastline".to_string()),
+            "judged by the process as it was when the line arrived"
         );
     }
 

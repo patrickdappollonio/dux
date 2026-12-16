@@ -9,13 +9,17 @@
 //!
 //! Only its owner can write to it or its folder. dux writes it when it is
 //! missing or different, and never uses one somebody else could have changed.
+//! dux sets the reporters folder and the script owner-only, and never changes
+//! the mode of a folder above them.
 
 use std::fs;
-use std::io::{self, Write as _};
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::io::Errno;
 
 use crate::file_modes::{PRIVATE_DIR_MODE, PRIVATE_PROGRAM_MODE, WRITABLE_BY_OTHERS};
 
@@ -23,6 +27,9 @@ use crate::file_modes::{PRIVATE_DIR_MODE, PRIVATE_PROGRAM_MODE, WRITABLE_BY_OTHE
 pub const LAUNCHER_TEXT: &str = "#!/bin/sh\n\
 [ -x \"$DUX_REPORT_BIN\" ] || exit 0\n\
 exec \"$DUX_REPORT_BIN\" report-conversation \"$1\"\n";
+
+/// The launcher's file name inside [`reporters_dir`].
+const SCRIPT_NAME: &str = "report";
 
 /// The folder of dux's reporters for the person whose home is `home`.
 pub fn reporters_dir(home: &Path) -> PathBuf {
@@ -35,7 +42,7 @@ pub fn reporters_dir(home: &Path) -> PathBuf {
 
 /// The launcher's path for the person whose home is `home`.
 pub fn launcher_path(home: &Path) -> PathBuf {
-    reporters_dir(home).join("report")
+    reporters_dir(home).join(SCRIPT_NAME)
 }
 
 /// Why dux does not use the launcher.
@@ -72,31 +79,22 @@ impl std::error::Error for LauncherRefused {}
 /// The launcher for the person whose home is `home`, written first when it is
 /// missing or different.
 ///
+/// Everything inside the reporters folder is reached through the folder once
+/// it is open, so a link put in its place after the check is never followed.
+/// Another dux doing the same at the same moment is no failure: both end with
+/// the one launcher.
+///
 /// # Errors
 ///
 /// Why dux does not use it: a link, another owner, a folder or file others can
 /// write to, or a failed read or write.
 pub fn ensure_launcher(home: &Path) -> Result<PathBuf, LauncherRefused> {
-    let folder = reporters_dir(home);
-    match fs::symlink_metadata(&folder) {
-        Ok(meta) => check_owned(&folder, &meta, Kind::Folder)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => create_folder(&folder)?,
-        Err(err) => return Err(LauncherRefused::Io(folder, err)),
+    let folder_path = reporters_dir(home);
+    let folder = open_folder(&folder_path)?;
+    let script = folder_path.join(SCRIPT_NAME);
+    if !script_is_current(&folder, &script)? {
+        write_script(&folder, &script)?;
     }
-    let script = folder.join("report");
-    match fs::symlink_metadata(&script) {
-        Ok(meta) => {
-            check_owned(&script, &meta, Kind::File)?;
-            let same = fs::read(&script).map_err(|err| LauncherRefused::Io(script.clone(), err))?
-                == LAUNCHER_TEXT.as_bytes();
-            if same && meta.permissions().mode() & 0o777 == PRIVATE_PROGRAM_MODE {
-                return Ok(script);
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(LauncherRefused::Io(script, err)),
-    }
-    write_script(&folder, &script)?;
     Ok(script)
 }
 
@@ -112,63 +110,115 @@ pub fn launcher_for_user() -> Option<PathBuf> {
         .ok()
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Folder,
-    File,
+/// The reporters folder, opened without following a link and created first
+/// when it is missing. One of the person's own that others could only read is
+/// set to [`PRIVATE_DIR_MODE`] through the open folder.
+fn open_folder(path: &Path) -> Result<fs::File, LauncherRefused> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let open = || rustix::fs::open(path, flags, Mode::empty());
+    let opened = match open() {
+        Err(Errno::NOENT) => {
+            create_folder(path)?;
+            open()
+        }
+        other => other,
+    };
+    let folder = fs::File::from(opened.map_err(|errno| refusal_of(path, errno))?);
+    let meta = folder
+        .metadata()
+        .map_err(|err| LauncherRefused::Io(path.to_path_buf(), err))?;
+    check_owned(path, &meta)?;
+    if meta.mode() & 0o777 != PRIVATE_DIR_MODE {
+        folder
+            .set_permissions(fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+            .map_err(|err| LauncherRefused::Io(path.to_path_buf(), err))?;
+    }
+    Ok(folder)
 }
 
-fn check_owned(path: &Path, meta: &fs::Metadata, kind: Kind) -> Result<(), LauncherRefused> {
-    let owned = || path.to_path_buf();
-    if meta.file_type().is_symlink() {
-        return Err(LauncherRefused::Link(owned()));
+/// Make the reporters folder, and the folders above it that are missing. A
+/// folder that exists is left as it is: another dux may have made it a moment
+/// ago, and the open that follows checks it.
+fn create_folder(folder: &Path) -> Result<(), LauncherRefused> {
+    let made = match folder.parent() {
+        Some(root) => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(PRIVATE_DIR_MODE)
+            .create(root),
+        None => Ok(()),
     }
-    let right_kind = match kind {
-        Kind::Folder => meta.is_dir(),
-        Kind::File => meta.is_file(),
-    };
-    if !right_kind {
-        return Err(LauncherRefused::WrongKind(owned()));
+    .and_then(
+        |()| match fs::DirBuilder::new().mode(PRIVATE_DIR_MODE).create(folder) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            other => other,
+        },
+    );
+    made.map_err(|err| LauncherRefused::Io(folder.to_path_buf(), err))
+}
+
+/// Why opening `path` without following a link failed.
+fn refusal_of(path: &Path, errno: Errno) -> LauncherRefused {
+    let owned = path.to_path_buf();
+    match errno {
+        Errno::LOOP | Errno::NOTDIR => match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => LauncherRefused::Link(owned),
+            Ok(_) => LauncherRefused::WrongKind(owned),
+            Err(err) => LauncherRefused::Io(owned, err),
+        },
+        other => LauncherRefused::Io(owned, other.into()),
     }
+}
+
+/// Refuse what another user owns or others can write to.
+fn check_owned(path: &Path, meta: &fs::Metadata) -> Result<(), LauncherRefused> {
     if meta.uid() != crate::control_socket::current_uid() {
-        return Err(LauncherRefused::OtherOwner(owned()));
+        return Err(LauncherRefused::OtherOwner(path.to_path_buf()));
     }
-    if meta.permissions().mode() & WRITABLE_BY_OTHERS != 0 {
-        return Err(LauncherRefused::WritableByOthers(owned()));
+    if meta.mode() & WRITABLE_BY_OTHERS != 0 {
+        return Err(LauncherRefused::WritableByOthers(path.to_path_buf()));
     }
     Ok(())
 }
 
-fn create_folder(folder: &Path) -> Result<(), LauncherRefused> {
-    let io_err = |err| LauncherRefused::Io(folder.to_path_buf(), err);
-    if let Some(root) = folder.parent() {
-        crate::file_modes::create_private_dir_all(root).map_err(io_err)?;
+/// Whether the launcher in `folder` holds [`LAUNCHER_TEXT`] with
+/// [`PRIVATE_PROGRAM_MODE`]; `false` when it is missing.
+fn script_is_current(folder: &fs::File, script: &Path) -> Result<bool, LauncherRefused> {
+    let io_err = |err: io::Error| LauncherRefused::Io(script.to_path_buf(), err);
+    // Non-blocking, so a FIFO in its place is not waited on.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file = match rustix::fs::openat(folder, SCRIPT_NAME, flags, Mode::empty()) {
+        Ok(fd) => fs::File::from(fd),
+        Err(Errno::NOENT) => return Ok(false),
+        Err(Errno::LOOP) => return Err(LauncherRefused::Link(script.to_path_buf())),
+        Err(errno) => return Err(io_err(errno.into())),
+    };
+    let meta = file.metadata().map_err(io_err)?;
+    if !meta.is_file() {
+        return Err(LauncherRefused::WrongKind(script.to_path_buf()));
     }
-    fs::DirBuilder::new()
-        .mode(PRIVATE_DIR_MODE)
-        .create(folder)
-        .map_err(io_err)?;
-    // The umask may have taken bits the mode asked for.
-    fs::set_permissions(folder, fs::Permissions::from_mode(PRIVATE_DIR_MODE)).map_err(io_err)
+    check_owned(script, &meta)?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).map_err(io_err)?;
+    Ok(text == LAUNCHER_TEXT.as_bytes() && meta.mode() & 0o777 == PRIVATE_PROGRAM_MODE)
 }
 
 /// Write the launcher beside `script` and rename it into place, so a CLI never
 /// runs half of it.
-fn write_script(folder: &Path, script: &Path) -> Result<(), LauncherRefused> {
-    let temporary = folder.join(format!(".report.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let written = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(PRIVATE_PROGRAM_MODE)
-            .open(&temporary)?;
+fn write_script(folder: &fs::File, script: &Path) -> Result<(), LauncherRefused> {
+    let temporary = format!(".report.{}.tmp", uuid::Uuid::new_v4().simple());
+    let written = (|| -> io::Result<()> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd: OwnedFd = rustix::fs::openat(folder, temporary.as_str(), flags, Mode::RWXU)?;
+        let mut file = fs::File::from(fd);
         file.write_all(LAUNCHER_TEXT.as_bytes())?;
         file.set_permissions(fs::Permissions::from_mode(PRIVATE_PROGRAM_MODE))?;
         file.sync_all()?;
-        fs::rename(&temporary, script)
+        rustix::fs::renameat(folder, temporary.as_str(), folder, SCRIPT_NAME)?;
+        Ok(())
     })();
     written.map_err(|err| {
-        let _ = fs::remove_file(&temporary);
+        let _ = rustix::fs::unlinkat(folder, temporary.as_str(), AtFlags::empty());
         LauncherRefused::Io(script.to_path_buf(), err)
     })
 }
@@ -241,6 +291,119 @@ mod tests {
             ensure_launcher(home.path()),
             Err(LauncherRefused::Link(path)) if path == script
         ));
+    }
+
+    #[test]
+    fn two_dux_that_set_the_launcher_up_at_the_same_moment_both_use_it() {
+        const WRITERS: usize = 8;
+        for _ in 0..20 {
+            let home = tempfile::tempdir().expect("home");
+            let start = std::sync::Barrier::new(WRITERS);
+            let answers: Vec<_> = std::thread::scope(|scope| {
+                let writers: Vec<_> = (0..WRITERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            ensure_launcher(home.path()).map_err(|refused| refused.to_string())
+                        })
+                    })
+                    .collect();
+                writers
+                    .into_iter()
+                    .map(|writer| writer.join().expect("writer"))
+                    .collect()
+            });
+            for answer in answers {
+                assert_eq!(answer, Ok(launcher_path(home.path())));
+            }
+            assert_eq!(
+                fs::read_to_string(launcher_path(home.path())).expect("read"),
+                LAUNCHER_TEXT
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_reporters_folder_is_tightened_and_never_through_a_link() {
+        let home = tempfile::tempdir().expect("home");
+        let folder = reporters_dir(home.path());
+        let root = folder.parent().expect("a root").to_path_buf();
+        fs::create_dir_all(&root).expect("root");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).expect("chmod");
+        ensure_launcher(home.path()).expect("written");
+        assert_eq!(mode_of(&root), 0o755, "the folder above is left as it was");
+        assert_eq!(mode_of(&folder), 0o700);
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+        ensure_launcher(home.path()).expect("used");
+        assert_eq!(
+            mode_of(&folder),
+            0o700,
+            "one's own readable folder is tightened"
+        );
+
+        fs::remove_dir_all(&folder).expect("remove");
+        let elsewhere = home.path().join("elsewhere");
+        fs::create_dir(&elsewhere).expect("elsewhere");
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::os::unix::fs::symlink(&elsewhere, &folder).expect("link");
+        assert!(matches!(
+            ensure_launcher(home.path()),
+            Err(LauncherRefused::Link(path)) if path == folder
+        ));
+        assert_eq!(
+            mode_of(&elsewhere),
+            0o755,
+            "nothing is changed through the link"
+        );
+        assert!(!elsewhere.join("report").exists());
+    }
+
+    const HOME_CHILD_ENV: &str = "DUX_TEST_LAUNCHER_HOME";
+
+    /// Run only by `every_dux_home_and_config_home_get_the_same_launcher`, in a
+    /// process of its own whose `HOME` it chose.
+    #[test]
+    #[ignore = "helper process for every_dux_home_and_config_home_get_the_same_launcher"]
+    fn print_the_launcher_for_this_user() {
+        if std::env::var_os(HOME_CHILD_ENV).is_none() {
+            return;
+        }
+        let script = launcher_for_user().expect("the launcher");
+        print!("{}", script.display());
+    }
+
+    #[test]
+    fn every_dux_home_and_config_home_get_the_same_launcher() {
+        let home = tempfile::tempdir().expect("home");
+        let mut seen = Vec::new();
+        for (dux_home, config_home) in [("one", "xdg-one"), ("two", "xdg-two")] {
+            let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "conversation::launcher::tests::print_the_launcher_for_this_user",
+                    "--ignored",
+                    "--nocapture",
+                    "--quiet",
+                ])
+                .env(HOME_CHILD_ENV, "1")
+                .env("HOME", home.path())
+                .env("DUX_HOME", home.path().join(dux_home))
+                .env("XDG_CONFIG_HOME", home.path().join(config_home))
+                .output()
+                .expect("run the child");
+            assert!(out.status.success(), "{out:?}");
+            let printed = String::from_utf8_lossy(&out.stdout);
+            let script = launcher_path(home.path());
+            assert!(printed.contains(&script.display().to_string()), "{printed}");
+            seen.push(fs::read(&script).expect("read"));
+            // The next run writes its own instead of finding this one.
+            fs::remove_dir_all(reporters_dir(home.path())).expect("remove");
+            assert!(!home.path().join(dux_home).exists());
+            assert!(!home.path().join(config_home).exists());
+        }
+        assert_eq!(seen[0], LAUNCHER_TEXT.as_bytes());
+        assert_eq!(seen[0], seen[1]);
     }
 
     #[test]

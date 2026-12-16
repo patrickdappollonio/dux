@@ -162,6 +162,20 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// The most characters of a report's own text that `dux.log` gets.
+const LOGGED_TEXT_CHARS: usize = 32;
+
+/// `text` as `dux.log` may carry it: control characters taken out, and cut
+/// to [`LOGGED_TEXT_CHARS`] characters with a mark where it was cut.
+pub(crate) fn loggable(text: &str) -> String {
+    let mut clean = text.chars().filter(|c| !c.is_control());
+    let mut shown: String = clean.by_ref().take(LOGGED_TEXT_CHARS).collect();
+    if clean.next().is_some() {
+        shown.push('…');
+    }
+    shown
+}
+
 /// What a socket report says is on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

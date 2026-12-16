@@ -2,9 +2,10 @@
 //! dux that started it which conversation its tab shows.
 //!
 //! It reads the hook's JSON from standard input, lets that CLI's own code
-//! decide what to report and what to print, posts the report to the control
-//! socket when there is one, and prints only what that CLI's code gives it: a
-//! session-start hook's output becomes text for the model. It never breaks or
+//! decide what to report and what to print, prints only what that CLI's code
+//! gives it, whether or not dux takes the report, and posts the report to the
+//! control socket when there is one: a session-start hook's output becomes
+//! text for the model. It never breaks or
 //! delays the CLI: whatever happens, it exits 0 within [`TIME_LIMIT`], and it
 //! loads no config, writes no log and resolves no remote.
 
@@ -71,55 +72,78 @@ pub fn run(args: &[OsString]) -> ! {
     let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
     let (sender, receiver) = std::sync::mpsc::channel();
     // The work runs beside the clock, so a stdin that never closes or a socket
-    // that never answers is left behind at the deadline.
+    // that never answers is left behind at the deadline. The text goes back
+    // before the report is posted, so it is printed whether or not dux takes
+    // the report; the thread ends, and drops `sender`, once the post is done.
     let _ = std::thread::Builder::new().spawn(move || {
-        let output = std::panic::catch_unwind(|| {
-            cli.and_then(|cli| {
-                answer(
-                    cli,
-                    std::io::stdin().lock(),
-                    &env,
-                    socket.as_deref(),
-                    deadline,
-                )
-            })
-        })
-        .ok()
-        .flatten();
-        let _ = sender.send(output);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(cli) = cli else { return };
+            let Some(input) = read_input(std::io::stdin().lock()) else {
+                return;
+            };
+            let (output, report) = answer(cli, &input, &env);
+            let _ = sender.send(output);
+            if let (Some(report), Some(socket)) = (report, socket) {
+                let _ = post_report(&socket, &report, deadline);
+            }
+        }));
     });
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if let Ok(Some(output)) = receiver.recv_timeout(remaining) {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    if let Ok(Some(output)) = receiver.recv_timeout(remaining()) {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(output.as_bytes());
         let _ = stdout.flush();
     }
+    // Answers at once when the thread has ended, else at the deadline.
+    let _ = receiver.recv_timeout(remaining());
     std::process::exit(0)
 }
 
-/// Read the hook's input, let `cli`'s code answer it, post its report, and
-/// answer the text to print.
+/// What `cli`'s code makes of the hook's `input`: the text to print, and the
+/// report to post when the launch gave the helper a secret.
 fn answer(
     cli: KnownCli,
-    input: impl Read,
+    input: &serde_json::Value,
     env: &HelperEnv,
-    socket: Option<&Path>,
-    deadline: Instant,
-) -> Option<String> {
-    let input = read_input(input)?;
-    let answer = cli.helper_answer(&input, env);
-    if let (Some(report), Some(token), Some(socket)) = (answer.report, &env.token, socket) {
-        let body = SocketReport {
+) -> (Option<String>, Option<SocketReport>) {
+    let answer = cli.helper_answer(input, env);
+    let report = answer
+        .report
+        .zip(env.token.as_ref())
+        .map(|(report, token)| SocketReport {
             token: token.clone(),
             cli: cli.as_str().to_string(),
             event: report.event,
             id: report.id,
             time_ms: env.time_ms,
             transcript_path: report.transcript_path,
-        };
-        let _ = post_report(socket, &body, deadline);
+        });
+    (answer.output, report)
+}
+
+/// The variable that makes the helper answer for one CLI the way a test needs,
+/// naming that CLI. Only a build with `test-support` reads it, so no CLI's hook
+/// reports through it in a normal build.
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_ANSWER_VARIABLE: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
+
+/// The answer of the CLI [`TEST_ANSWER_VARIABLE`] names: the input's
+/// `session_id` reported as used, and a line of text that names it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<HelperAnswer> {
+    let asked = std::env::var(TEST_ANSWER_VARIABLE).ok()?;
+    if KnownCli::parse(&asked) != Some(cli) {
+        return None;
     }
-    answer.output
+    let id = input.get("session_id")?.as_str()?.to_string();
+    Some(HelperAnswer {
+        output: Some(format!("dux knows this conversation as {id}\n")),
+        report: Some(HookReport {
+            event: SocketEvent::Used,
+            id: Some(id),
+            transcript_path: None,
+        }),
+    })
 }
 
 /// The hook's input as JSON, `None` when it is longer than [`INPUT_LIMIT`] or
@@ -211,9 +235,9 @@ mod tests {
 
         let closed = folder.path().join("closed.sock");
         let listener = UnixListener::bind(&closed).expect("bind");
-        let closer = std::thread::spawn(move || drop(listener.accept()));
+        let hang_up = std::thread::spawn(move || drop(listener.accept()));
         assert!(post_report(&closed, &body(), deadline).is_err());
-        closer.join().expect("closer");
+        hang_up.join().expect("hang up");
 
         let silent = folder.path().join("silent.sock");
         let listener = UnixListener::bind(&silent).expect("bind");
