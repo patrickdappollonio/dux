@@ -10,7 +10,7 @@
 //! tab shows. The list works in every folder, so it alone is enough for a new,
 //! reopened, forked or picked conversation.
 //!
-//! A new conversation also gets `--plugin-dir` with a folder of dux's beside the
+//! Every start also gets `--plugin-dir` with a folder of dux's beside the
 //! report launcher, holding two hooks, `SessionStart` and `UserPromptSubmit`,
 //! that run the launcher, which runs `dux report-conversation grok`. Grok runs
 //! them only in a folder the person trusted, and says nothing on the screen
@@ -20,13 +20,15 @@
 //! process session. A hook catches what the list does not show: a return to a
 //! conversation still open in the same Grok, at its next message.
 //!
-//! Grok remembers the plugin folder a conversation was made with and prints a
-//! notice when a reopen gives it again, so a reopen and a "continue once" leave
-//! it out; the folder's path and text are the same for every version and
-//! install, and dux never removes it. A Grok that does not know `--plugin-dir`
-//! refuses to start with it; the tab then starts the same conversation again
-//! without the folder, and this dux leaves it out of Grok's launches from then
-//! on.
+//! A new conversation Grok starts with `/new` inside a reopened one loads the
+//! hooks only of the folders given at that launch, and a reopened conversation
+//! keeps the folders it was made with, so a new conversation, a reopen and a
+//! "continue once" all get the folder; Grok prints one line about it on a new
+//! conversation and none on a reopen. The folder's path and text are the same
+//! for every version and install, and dux never removes it. A Grok that does
+//! not know `--plugin-dir` refuses to start with it; the tab then starts the
+//! same conversation again without the folder, and this dux leaves it out of
+//! Grok's launches from then on.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -216,8 +218,7 @@ pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
     id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
 }
 
-/// dux's arguments to reopen `id`, which keeps the plugin folder it was made
-/// with.
+/// dux's arguments to reopen `id`; its `--plugin-dir` joins on the launch worker.
 pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
     vec!["--resume".to_string(), id.to_string()]
 }
@@ -403,20 +404,11 @@ pub(super) fn leave_out_plugin() {
     }
 }
 
-/// dux's arguments `args` for `start` with its `--plugin-dir` last, or
-/// unchanged when the launch does not start a new conversation, the plugin
-/// folder cannot be used or this dux leaves it out; it may write the folder,
-/// so it runs on the launch worker. A conversation Grok opens again keeps the
-/// folder it was made with, and Grok prints a notice when it is given again.
-pub(super) fn settle_args(start: &super::TabStart, mut args: Vec<String>) -> Vec<String> {
-    let new = match start {
-        super::TabStart::New(_) => true,
-        super::TabStart::Reopen(_)
-        | super::TabStart::ContinueOnce
-        | super::TabStart::AsToday(_)
-        | super::TabStart::Blocked(_) => false,
-    };
-    if !new || LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
+/// dux's arguments `args` with its `--plugin-dir` last, or unchanged when the
+/// plugin folder cannot be used or this dux leaves it out; it may write the
+/// folder, so it runs on the launch worker.
+pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
+    if LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
         return args;
     }
     if let Some(folder) = plugin_for_user() {
@@ -867,10 +859,7 @@ mod tests {
     #[test]
     fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
         let args = words(&["--model", "grok-4"]);
-        assert_eq!(
-            settle_args(&super::super::TabStart::New(None), args.clone()),
-            args
-        );
+        assert_eq!(settle_args(args.clone()), args);
     }
 
     #[test]

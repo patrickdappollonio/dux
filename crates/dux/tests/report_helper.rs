@@ -1,7 +1,8 @@
 //! Runs the built `dux report-conversation` the way a CLI's hook runs it: it
 //! must exit 0 within its limit, whatever its input and whether or not a dux
-//! answers, print only its CLI's text, and touch no config folder. One journey
-//! goes the whole way, from the helper to the record of a running dux.
+//! answers, print only its CLI's text, and touch no config folder; agy's helper
+//! ends with the status of the person's title command, which it becomes. One
+//! journey goes the whole way, from the helper to the record of a running dux.
 
 use std::io::Write as _;
 use std::os::unix::net::UnixListener;
@@ -17,7 +18,7 @@ const AT_ONCE: Duration = Duration::from_millis(1500);
 /// What makes a `test-support` build's helper answer for one CLI.
 const TEST_ANSWER: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
 
-/// The person's own title command, which agy's helper runs beside its report.
+/// The person's own title command, which agy's helper becomes.
 const TITLE_COMMAND: &str = "DUX_REPORT_TITLE_COMMAND";
 
 struct Ran {

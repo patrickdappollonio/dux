@@ -7,7 +7,8 @@
 //! control socket when there is one: a session-start hook's output becomes
 //! text for the model. It never breaks or
 //! delays the CLI: whatever happens, its own work ends within [`TIME_LIMIT`],
-//! it exits 0, and it loads no config, writes no log and resolves no remote.
+//! it exits 0 unless it has become the person's own command, and it loads no
+//! config, writes no log and resolves no remote.
 //! Where dux's hook takes the place of one of the person's own, the helper
 //! leaves its report to a process of its own, which reads the input and
 //! passes the whole of it on, and becomes the person's command through the

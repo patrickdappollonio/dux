@@ -823,12 +823,9 @@ impl KnownCli {
             Self::Codex => {
                 LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
             }
-            Self::Grok => {
-                let start = request.plan.start.clone();
-                LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
-                    grok::settle_args(&start, args)
-                }))
-            }
+            Self::Grok => LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
+                grok::settle_args(args)
+            })),
             Self::OpenCode => {
                 let args = request.plan.launch_args(&request.provider_config);
                 opencode::prepare_launch(args, request, launch_env)

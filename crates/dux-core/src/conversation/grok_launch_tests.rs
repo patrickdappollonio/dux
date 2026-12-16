@@ -206,9 +206,10 @@ fn check_new(dir: &Path, home: &Path) {
     );
 }
 
-/// A reopened conversation and a "continue once" keep the plugin folder their
-/// conversation was made with, so dux passes none.
-fn check_reopen_and_continue(dir: &Path) {
+/// A reopened conversation and a "continue once" get dux's plugin folder too:
+/// Grok loads the hooks of a conversation started with `/new` only from the
+/// folder given at that launch.
+fn check_reopen_and_continue(dir: &Path, home: &Path) {
     let row = |conversation_id: Option<&str>, used, continue_once| TabConversation {
         tab_id: "s1-slot".into(),
         provider: "grok".into(),
@@ -239,8 +240,13 @@ fn check_reopen_and_continue(dir: &Path) {
             WorkerEvent::AgentLaunchReady(ready) => {
                 let (args, _) = received(dir);
                 ready.client.terminate();
+                let plugin = crate::conversation::launcher::reporters_dir(home)
+                    .join(super::PLUGIN_FOLDER)
+                    .to_string_lossy()
+                    .into_owned();
                 assert!(
-                    !args.iter().any(|arg| arg.starts_with("--plugin-dir")),
+                    args.windows(2)
+                        .any(|pair| pair[0] == "--plugin-dir" && pair[1] == plugin),
                     "{start:?}: {args:?}"
                 );
             }
@@ -377,7 +383,7 @@ fn launch_grok_in_a_home_of_its_own() {
     };
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("new") => check_new(&dir, &home),
-        Ok("reopen") => check_reopen_and_continue(&dir),
+        Ok("reopen") => check_reopen_and_continue(&dir, &home),
         Ok("old") => check_old(&dir),
         Ok("their-old") => check_their_old(&dir),
         other => panic!("no launch named: {other:?}"),
@@ -418,7 +424,7 @@ fn a_new_conversation_gets_its_id_duxs_plugin_and_no_trust_answer() {
 }
 
 #[test]
-fn a_reopen_and_a_continue_once_get_no_plugin_folder() {
+fn a_reopen_and_a_continue_once_get_duxs_plugin_folder() {
     in_a_home_of_its_own("reopen");
 }
 

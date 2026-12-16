@@ -291,12 +291,13 @@ does for Claude Code.
   the tab's own Grok opened last; a Grok you start in another terminal never moves the
   tab. When a conversation closes and the one before it is last again, the tab moves to
   that one only if the list still says so at the next look, a quarter of a second later,
-  because Grok writes a fork or an exit in several steps. A new conversation also gets
+  because Grok writes a fork or an exit in several steps. Every start also gets
   `--plugin-dir` with a folder of dux's, `reporters/grok` in `~/.config/dux` (`~/.dux` on
   macOS), whose `SessionStart` and `UserPromptSubmit` hooks tell dux which conversation
-  you are in; Grok shows a one-line notice about the folder when the conversation starts.
-  A reopened conversation keeps the folder it was made with, so dux does not pass it
-  again. The folder's path and content are the same for
+  you are in. On a new conversation Grok shows a one-line notice about the folder, and
+  only the folder's hooks load there. On a reopened conversation Grok says that it keeps
+  the folders the conversation was made with; dux gives the folder on a reopen for the
+  conversations you start there with `/new`. The folder's path and content are the same for
   every version and install of dux, only you can write to it, and dux never removes it,
   because Grok keeps using the folder a conversation was made with. If dux cannot use it,
   Grok starts without it, and `dux.log` says why. dux writes nothing into Grok's own
