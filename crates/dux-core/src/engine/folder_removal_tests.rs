@@ -558,6 +558,7 @@ fn a_delete_right_after_dux_opens_knows_the_agent_behind_a_link() {
     };
     std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
 
+    crate::folder_wait::forget_learned_under(tmp.path());
     let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
     engine.sessions = engine.session_store.load_sessions().unwrap();
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
@@ -1086,8 +1087,16 @@ fn what_dux_last_knew_of_a_silent_folder_decides_a_deletion() {
 
     let (text, kept) = delete_beside_a_silent_shortcut(Learned::Never, elsewhere);
     assert!(kept, "{text}");
-    for said in ["shortcut", "never learned", "network share"] {
+    for said in [
+        "shortcut",
+        "never learned",
+        "network share",
+        "make sure it does not lead into this folder",
+    ] {
         assert!(text.contains(said), "{said}: {text}");
+    }
+    for unsaid in ["try again", "Delete it yourself if"] {
+        assert!(!text.contains(unsaid), "{unsaid}: {text}");
     }
 }
 
@@ -1106,7 +1115,116 @@ fn deleting_an_agent_on_the_dead_drive_ends_with_an_answer() {
     assert!(text.contains("Kept the folder"), "{text}");
     assert!(text.contains("did not answer"), "{text}");
     assert!(text.contains("network share"), "{text}");
+    assert!(text.contains("then delete it yourself"), "{text}");
+    assert!(!text.contains("try again"), "the agent is gone: {text}");
     assert!(folder.join("theirs.txt").exists());
+}
+
+/// The drive of the folder being deleted dies while the deletion waits for
+/// it: the deletion ends with what its own look found, that nothing was
+/// deleted, and no second message follows once the drive answers again.
+#[test]
+fn a_drive_that_dies_during_a_deletion_ends_it_with_one_true_answer() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
+    let dead = crate::folder_wait::silence(&folder);
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::folder_wait::looks_waiting_at(&folder) == 0 {
+        assert!(Instant::now() < deadline, "the deletion never looked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    dead.pass_the_wait();
+    let text = final_of(&engine, "otter");
+    drop(dead);
+    assert!(text.contains("Kept the folder"), "{text}");
+    assert!(!text.contains("only part"), "nothing was deleted: {text}");
+    let later = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < later {
+        if let Ok(WorkerEvent::PollerStatus(status)) =
+            engine.worker_rx.recv_timeout(Duration::from_millis(50))
+        {
+            assert!(!status.message.contains("otter"), "{status:?}");
+        }
+    }
+    assert!(folder.join("theirs.txt").exists());
+}
+
+/// A delete in the Changes pane whose own folder has gone silent is refused
+/// when the worker clears it, with a sentence that says what to do.
+#[test]
+fn a_changes_pane_delete_on_a_silent_folder_is_refused_and_says_what_to_do() {
+    let (engine, tmp) = test_engine();
+    let target = tmp.path().join("work").join("scratch");
+    std::fs::create_dir_all(&target).unwrap();
+    let claim = engine
+        .worktree_ops()
+        .claim_for_destructive_within(&target, Duration::ZERO)
+        .expect("claimed");
+    let check = engine.destructive_check(&target);
+    let silenced = crate::folder_wait::silence(&target);
+    let _waiting = crate::folder_wait::look(&target);
+    silenced.pass_the_wait();
+    let refused = check
+        .clear_prose(&[&claim], "delete")
+        .expect_err("refused")
+        .plain();
+    drop(silenced);
+    assert!(refused.contains("did not answer"), "{refused}");
+    assert!(refused.contains("network share"), "{refused}");
+    assert!(target.exists());
+}
+
+/// A delete in the Changes pane runs while its drive dies: it ends with a
+/// sentence that names the folder and what to do, never a wait without end,
+/// and says how it ended once the drive answers.
+#[test]
+fn a_changes_pane_delete_whose_drive_dies_ends_and_says_later_how() {
+    let (engine, tmp) = test_engine();
+    let folder = tmp.path().join("work");
+    std::fs::create_dir_all(folder.join("scratch")).unwrap();
+    let target = folder.join("scratch");
+    let check = engine.destructive_check(&target);
+    let silenced = crate::folder_wait::silence(&folder);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ended = check.unless_silent("deleting", move || {
+            // Stands in for a delete stuck on the drive.
+            let _ = release_rx.recv();
+            Ok::<(), String>(())
+        });
+        let _ = done_tx.send(ended);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::folder_wait::looks_waiting_at(&folder) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the delete never looked at its folder"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    silenced.pass_the_wait();
+    let ended = done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the delete ended");
+    let said = ended.expect_err("the drive died").plain();
+    assert!(said.contains("stopped answering"), "{said}");
+    assert!(said.contains("network share"), "{said}");
+    drop(silenced);
+    let _ = release_tx.send(());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "how it ended was never said");
+        if let Ok(WorkerEvent::PollerStatus(status)) =
+            engine.worker_rx.recv_timeout(Duration::from_millis(50))
+            && status.message.contains("finished deleting")
+        {
+            break;
+        }
+    }
 }
 
 /// A program working in a folder on a drive that stopped answering does not

@@ -507,6 +507,21 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
 
 /// The sentence when operations in `worktree` outlasted `waited`, carrying the
 /// folder and config names as chips.
+/// Wait at most `wait` for the operations holding `worktree`; the sentence
+/// naming those still there.
+fn holders_still_there(
+    lease: &crate::worktree_ops::RemovalLease,
+    worktree: &Path,
+    wait: std::time::Duration,
+) -> Option<crate::prose::Prose> {
+    let still = lease.wait_for_holders(wait).err()?;
+    Some(wait_expired_prose(
+        worktree,
+        wait,
+        &describe_holders(&still),
+    ))
+}
+
 fn wait_expired_prose(
     worktree: &Path,
     waited: std::time::Duration,
@@ -643,6 +658,9 @@ pub struct AdmittedRemoval {
     /// before git runs, and the registry for the last look after the wait.
     pub(crate) processes: crate::engine::RemovalProcesses,
     pub(crate) registry: crate::process_sessions::AgentProcessRegistry,
+    /// Where the removal says how it ended when a folder stopped answering
+    /// meanwhile and answered again later.
+    pub(crate) told: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
 }
 
 impl AdmittedRemoval {
@@ -673,13 +691,13 @@ impl AdmittedRemoval {
         {
             return Err(silent(folder));
         }
+        let (told, late_worktree) = (self.told.clone(), worktree.clone());
         crate::folder_wait::unless_silent(
             &folders,
             move || self.run_while_it_answers(),
-            |outcome| {
-                crate::logger::info(&format!(
-                    "a worktree removal whose folder stopped answering ended: {outcome:?}"
-                ));
+            move |outcome| {
+                let status = late_removal_status(&late_worktree, outcome);
+                let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
             },
         )
         .unwrap_or_else(|folder| {
@@ -700,6 +718,7 @@ impl AdmittedRemoval {
             wait,
             processes,
             registry,
+            ..
         } = self;
         // Classified FIRST against git's listing: a path that is not a managed
         // worktree is refused before anything is waited for or ended.
@@ -734,8 +753,7 @@ impl AdmittedRemoval {
             drop(lease);
             return refused;
         }
-        if let Err(still) = lease.wait_for_holders(wait) {
-            let prose = wait_expired_prose(&worktree, wait, &describe_holders(&still));
+        if let Some(prose) = holders_still_there(&lease, &worktree, wait) {
             lease.finish(Err(crate::status_text::StatusText::from(prose.clone())));
             return Err(RemovalError::InTheWay(prose));
         }
@@ -750,6 +768,7 @@ impl AdmittedRemoval {
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
+        let processes = chosen_again(&registry, &worktree, processes);
         if let Err(error) =
             end_processes_left_in(&registry, &processes, &worktree, &requested_text, &kept)
         {
@@ -878,6 +897,53 @@ pub struct RemovalReport {
     /// A branch git refused to delete is a warning, not a success: the worktree
     /// went and the branch did not.
     pub warning: bool,
+}
+
+/// `processes` with the programs to end chosen again in `worktree`, from what
+/// fresh looks at their start folders learned. Blocking.
+fn chosen_again(
+    registry: &crate::process_sessions::AgentProcessRegistry,
+    worktree: &Path,
+    processes: crate::engine::RemovalProcesses,
+) -> crate::engine::RemovalProcesses {
+    let _ = crate::engine::look_again_at_folders(&[registry], &[]);
+    crate::engine::RemovalProcesses {
+        sessions: registry.sessions_in(worktree),
+        ..processes
+    }
+}
+
+/// What a removal that went on after its folder stopped answering says once it
+/// ended.
+fn late_removal_status(
+    worktree: &Path,
+    outcome: Result<RemovalOutcome, RemovalError>,
+) -> crate::engine::StatusUpdate {
+    let shown = crate::home_path::shorten_home(worktree);
+    let why = match outcome {
+        Ok(RemovalOutcome::Removed { path, branch }) => {
+            let report = removal_report(&crate::home_path::shorten_home(&path), branch.as_ref());
+            return if report.warning {
+                crate::engine::StatusUpdate::warning(report.message)
+            } else {
+                crate::engine::StatusUpdate::info(report.message)
+            };
+        }
+        Ok(RemovalOutcome::Busy { reason }) => reason.into_prose(),
+        Ok(
+            RemovalOutcome::NotManaged | RemovalOutcome::Attached | RemovalOutcome::BeingRemoved,
+        ) => crate::prose::Prose::from("it is no longer one dux may remove"),
+        Err(RemovalError::Mounted(prose) | RemovalError::InTheWay(prose)) => prose,
+        Err(other) => crate::prose::Prose::from(other.to_string().as_str()),
+    };
+    crate::engine::StatusUpdate::warning(
+        crate::prose::Prose::new()
+            .text("The worktree at ")
+            .name(shown)
+            .text(" answers again, and dux did not finish removing it: ")
+            .then(why)
+            .text(". Open the worktree manager to see what is left."),
+    )
 }
 
 /// The report for a successful removal; its branch half is honest about why a

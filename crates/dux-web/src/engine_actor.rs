@@ -7509,7 +7509,8 @@ mod tests {
             let _ = started_tx.send(());
             (engine, launched)
         });
-        if started_rx.recv_timeout(Duration::from_secs(20)).is_err() {
+        // About two seconds for the folders, and the rest of a start.
+        if started_rx.recv_timeout(Duration::from_secs(5)).is_err() {
             drop(silenced);
             let _ = start.join();
             panic!("the start waited for the folder that does not answer");

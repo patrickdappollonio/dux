@@ -180,16 +180,17 @@ impl ShortcutInputs {
 }
 
 /// Where `folder` is in `directories`: one answer for the create-time refusal and the shortcut
-/// rows, so a row greys out exactly when a create there is refused. Compares canonical paths,
-/// else as written; reads the filesystem.
+/// rows, so a row greys out exactly when a create there is refused. Compares where each really
+/// is, as [`crate::worktree_ops::path_key`] answers: on the engine's or the interface's thread
+/// from what dux last learned, elsewhere from a look.
 pub fn directory_occupant<'a>(
     folder: &Path,
     directories: impl IntoIterator<Item = &'a str>,
 ) -> Option<usize> {
-    let wanted = crate::project_browser::canonical_or_original(folder);
-    directories.into_iter().position(|directory| {
-        crate::project_browser::canonical_or_original(Path::new(directory)) == wanted
-    })
+    let wanted = crate::worktree_ops::path_key(folder);
+    directories
+        .into_iter()
+        .position(|directory| crate::worktree_ops::path_key(Path::new(directory)) == wanted)
 }
 
 /// The rows for `inputs` before any folder is checked: order, names and

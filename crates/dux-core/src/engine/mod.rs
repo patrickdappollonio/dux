@@ -127,7 +127,7 @@ pub use events::{
 pub use events::{FolderFate, FolderOnDelete, KeptReason, ProgramsKept};
 pub(crate) use events::{
     RemovalCoordinationInputs, RemovalPlace, cwd_keeps_reason, end_agent_processes_before_removal,
-    occupant_after_wait, perform_deferred_removal, push_started_in_folders,
+    look_again_at_folders, occupant_after_wait, perform_deferred_removal, push_started_in_folders,
     remove_after_last_look_with, strip_trailing_period, wait_then_last_look_in,
 };
 #[cfg(test)]
@@ -4429,9 +4429,6 @@ impl Engine {
                 remedy: crate::poller_status::REMEDY_NEXT_LOOK_AT_AGENT.into(),
             },
             move |tx| {
-                // Every question about the agent's directory starts here on a worker,
-                // so this is where its spelling joins the directory's lane.
-                crate::changes_lane::record_worktree(&folder);
                 // Where the folder leads first: a start may wait for it, and
                 // git's answer can take long in a large repository.
                 let lead = match crate::folder_wait::look(&folder).wait() {
@@ -4440,6 +4437,11 @@ impl Engine {
                         FolderLead::Unreadable("the look at it ended without an answer".into())
                     }
                 };
+                // Every question about the agent's directory starts here on a worker,
+                // so this is where its spelling joins the directory's lane.
+                if let FolderLead::Real(real) = &lead {
+                    crate::changes_lane::record_worktree(&folder, real.clone());
+                }
                 let _ = tx.send(WorkerEvent::RealFolderFound {
                     written: written.clone(),
                     lead,
@@ -6415,7 +6417,8 @@ impl Engine {
             ));
         }
         // A managed agent's working copy goes with its agent, so it takes no other; any other
-        // folder takes several standalone agents. Paths are compared canonically.
+        // folder takes several standalone agents. Paths are compared by where dux last
+        // learned each leads.
         let working_copies: Vec<&AgentSession> = self
             .sessions
             .iter()
@@ -6475,10 +6478,7 @@ impl Engine {
     /// The agent recorded at the folder a new standalone agent called `name`
     /// would get in `root`, which may be recorded there while it is missing.
     fn agent_recorded_at_new_folder(&self, root: &Path, name: &str) -> Option<&AgentSession> {
-        let resolved = crate::agent_folders::folder_path_for(
-            &crate::project_browser::canonical_or_original(root),
-            name,
-        );
+        let resolved = crate::agent_folders::folder_path_for(root, name);
         crate::standalone_shortcuts::directory_occupant(
             &resolved,
             self.sessions.iter().map(AgentSession::directory),
@@ -9468,6 +9468,49 @@ mod tests {
             chips.contains(&"sa1-title") && chips.iter().any(|chip| chip.contains("plain")),
             "the agent and the folder are chips, not quoted text: {reasoned:?}"
         );
+    }
+
+    /// One managed agent's working copy is on a dead drive, and another's is
+    /// reached through a link dux learned: asked on the surfaces' thread, a
+    /// standalone create elsewhere is planned at once, and one at the link is
+    /// refused as that agent's working copy.
+    #[test]
+    fn a_standalone_create_beside_a_dead_drive_is_planned_from_what_dux_learned() {
+        let (mut engine, tmp) = test_engine();
+        let [dead, alive, free] = ["dead", "alive", "free"].map(|name| tmp.path().join(name));
+        for folder in [&dead, &alive, &free] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&alive, &link).expect("link");
+        for (id, folder) in [("on-dead", &dead), ("on-alive", &link)] {
+            let mut managed = crate::engine::test_support::sample_session(id, "p1", id);
+            managed
+                .workspace
+                .as_managed_mut()
+                .expect("managed")
+                .worktree_path = folder.to_string_lossy().into_owned();
+            engine.sessions.push(managed);
+        }
+        for learned in [&alive, &link, &free] {
+            assert!(crate::folder_wait::place_now(learned).is_some());
+        }
+        let silenced = crate::folder_wait::silence(&dead);
+        let _waiting = crate::folder_wait::look(&dead);
+        silenced.pass_the_wait();
+
+        let quiet = crate::folder_wait::ask_nothing();
+        let began = std::time::Instant::now();
+        let planned = engine.plan_standalone_agent(&free.to_string_lossy(), "", None);
+        let refused = engine.plan_standalone_agent(&alive.to_string_lossy(), "", None);
+        let lookup = engine.new_folder_lookup("fresh");
+        assert!(began.elapsed() < std::time::Duration::from_secs(1));
+        drop(quiet);
+        drop(silenced);
+        assert!(planned.is_ok(), "{planned:?}");
+        let refused = refused.expect_err("the linked working copy is refused");
+        assert!(refused.to_string().contains("on-alive-title"), "{refused}");
+        assert_eq!(lookup.recorded_agent, None);
     }
 
     /// "Nobody has looked yet" reads as a wait, not as a fault on the user's

@@ -61,12 +61,9 @@ impl Lane {
     }
 }
 
-/// Aliases `worktree` to its canonical path's lane when idle so symlinks share
-/// one queue. Calls `canonicalize()`, so run on a worker thread.
-pub fn record_worktree(worktree: &Path) {
-    let Ok(resolved) = worktree.canonicalize() else {
-        return;
-    };
+/// Aliases `worktree` to the lane of `resolved`, the real folder a look found
+/// it leads to, when idle so symlinks share one queue.
+pub fn record_worktree(worktree: &Path, resolved: PathBuf) {
     if resolved == worktree {
         return;
     }
@@ -377,7 +374,7 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        record_worktree(&link);
+        record_worktree(&link, real.canonicalize().unwrap());
 
         let running = ticket(&real.canonicalize().unwrap()).wait();
         assert!(try_turn(&link).is_none(), "the link has a lane of its own");

@@ -1822,6 +1822,65 @@ async fn delete_entry<R: EditorRoot>(
     StatusCode::OK.into_response()
 }
 
+/// The editor op `op` on a worker, behind `check` and the claims of `guard`: its
+/// result and the refusal that stopped it, or the sentence that its folder
+/// stopped answering meanwhile.
+fn cleared_editor_op(
+    check: Option<dux_core::engine::DestructiveCheck>,
+    guard: crate::rest_common::DestructiveGuard,
+    what: &'static str,
+    op: impl for<'c> FnOnce(
+        &mut dyn FnMut()
+            -> Result<dux_core::destructive::Cleared<'c>, dux_core::destructive::Refused>,
+    ) -> anyhow::Result<()>
+    + Send
+    + 'static,
+) -> Result<(anyhow::Result<()>, Option<Prose>), Prose> {
+    let guarded = check.clone();
+    let work = move || {
+        let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = guard.claims.iter().collect();
+        let mut refused_prose: Option<Prose> = None;
+        let mut clear = || match &check {
+            Some(check) => match check.clear_prose(&claims, what) {
+                Ok(cleared) => Ok(cleared),
+                Err(prose) => {
+                    let plain = prose.plain();
+                    refused_prose = Some(prose);
+                    Err(dux_core::destructive::Refused(plain))
+                }
+            },
+            None => Err(dux_core::destructive::Refused(
+                "dux did not touch it: nothing was checked.".to_string(),
+            )),
+        };
+        op(&mut clear).map_err(|error| EditFailed {
+            error,
+            refused: refused_prose,
+        })
+    };
+    let ongoing = if what == "move" { "moving" } else { "deleting" };
+    let bounded = match guarded {
+        Some(guarded) => guarded.unless_silent(ongoing, work),
+        None => Ok(work()),
+    };
+    bounded.map(|ended| match ended {
+        Ok(()) => (Ok(()), None),
+        Err(failed) => (Err(failed.error), failed.refused),
+    })
+}
+
+/// An editor delete or move that failed, with the refusal that stopped it when one did.
+struct EditFailed {
+    error: anyhow::Error,
+    refused: Option<Prose>,
+}
+
+impl std::fmt::Display for EditFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
 /// Run an editor delete or move of `source` (and optional `destination`) behind the
 /// one gate every destructive file operation passes: removing a folder takes everything
 /// under it, while removing or moving a link is judged at the link's own path.
@@ -1876,26 +1935,17 @@ async fn destructive_editor_op(
             None => one,
         });
     }
-    let outcome = tokio::task::spawn_blocking(move || {
-        let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = guard.claims.iter().collect();
-        let mut refused_prose: Option<Prose> = None;
-        let mut clear = || match &check {
-            Some(check) => match check.clear_prose(&claims, what) {
-                Ok(cleared) => Ok(cleared),
-                Err(prose) => {
-                    let plain = prose.plain();
-                    refused_prose = Some(prose);
-                    Err(dux_core::destructive::Refused(plain))
-                }
-            },
-            None => Err(dux_core::destructive::Refused(
-                "dux did not touch it: nothing was checked.".to_string(),
-            )),
-        };
-        let result = op(&mut clear);
-        (result, refused_prose)
-    })
-    .await;
+    let outcome =
+        tokio::task::spawn_blocking(move || cleared_editor_op(check, guard, what, op)).await;
+    let outcome = match outcome {
+        Ok(Err(silent)) => {
+            return Err(Answer::prose(Reason::NoAnswer, silent)
+                .into_response()
+                .into());
+        }
+        Ok(Ok(ended)) => Ok(ended),
+        Err(e) => Err(e),
+    };
     match outcome {
         Ok((Ok(()), _)) => Ok(()),
         Ok((Err(e), refused_prose)) => {

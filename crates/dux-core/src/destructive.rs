@@ -45,6 +45,8 @@ pub struct DestructiveCheck {
     /// rule again at the moment of clearing.
     db_path: PathBuf,
     ops: crate::worktree_ops::WorktreeOps,
+    /// Where an operation that outlived its silent folder says how it ended.
+    told: Option<std::sync::mpsc::Sender<crate::worker::WorkerEvent>>,
 }
 
 impl std::fmt::Debug for DestructiveCheck {
@@ -76,7 +78,76 @@ impl DestructiveCheck {
             registry,
             db_path,
             ops,
+            told: None,
         }
+    }
+
+    /// Says on the surfaces through `told` how an operation that outlived its
+    /// silent folder ended.
+    #[must_use]
+    pub(crate) fn telling(
+        mut self,
+        told: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    ) -> Self {
+        self.told = Some(told);
+        self
+    }
+
+    /// Run `work`, the operation this check guards, as
+    /// [`crate::folder_wait::unless_silent`] runs it: what it answered, or, when a
+    /// target's folder stopped answering meanwhile, the sentence that says so. The
+    /// surfaces hear how it ended once the folder answers. `doing` names the
+    /// operation ("deleting"). Blocking: call it off the engine thread.
+    ///
+    /// # Errors
+    ///
+    /// The sentence naming the folder that stopped answering and what to do.
+    ///
+    /// # Panics
+    ///
+    /// When `work` does.
+    pub fn unless_silent<T, E>(
+        &self,
+        doing: &'static str,
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<Result<T, E>, crate::prose::Prose>
+    where
+        T: Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+    {
+        let folders: Vec<PathBuf> = self.targets.iter().map(|t| t.path.clone()).collect();
+        let Some(target) = folders.first().cloned() else {
+            return Ok(work());
+        };
+        let told = self.told.clone();
+        let shown = crate::home_path::shorten_home(&target);
+        let late = move |ended: Result<T, E>| {
+            let status = match ended {
+                Ok(_) => crate::engine::StatusUpdate::info(
+                    crate::prose::Prose::new()
+                        .text(format!("dux finished {doing} "))
+                        .name(shown)
+                        .text(" once its folder answered again."),
+                ),
+                Err(why) => crate::engine::StatusUpdate::warning(
+                    crate::prose::Prose::new()
+                        .text(format!("dux did not finish {doing} "))
+                        .name(shown)
+                        .text(format!(
+                            " once its folder answered again: {why}. Look at the changes again \
+                             to see what is left."
+                        )),
+                ),
+            };
+            match told {
+                Some(told) => {
+                    let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
+                }
+                None => crate::logger::warn(&status.message),
+            }
+        };
+        crate::folder_wait::unless_silent(&folders, work, late)
+            .map_err(|silent| crate::folder_wait::gave_up(doing, &target, &silent))
     }
 
     /// Says what kind of thing the occupant given to [`Self::new`] is.

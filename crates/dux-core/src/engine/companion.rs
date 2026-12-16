@@ -30,6 +30,66 @@ impl TerminalOwner {
     }
 }
 
+/// How long opening a terminal waits for a fresh look at its folder, enough
+/// for a folder on a healthy disk; a slower one opens and enters it later.
+const TERMINAL_LOOK_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// What a terminal about to open in a folder knows of it now.
+#[derive(Debug, PartialEq, Eq)]
+enum FolderNow {
+    /// A fresh look found it.
+    Answers,
+    /// A fresh look found nothing there.
+    Gone,
+    /// It, or the folder holding it, has gone silent.
+    Silent(PathBuf),
+    /// It has not answered within the short wait.
+    NotYet,
+}
+
+/// What a fresh look at `folder` finds within [`TERMINAL_LOOK_WAIT`]; the wait
+/// is that short, so the engine's thread may ask it.
+fn folder_for_a_terminal(folder: &Path) -> FolderNow {
+    if let Some(silent) = crate::folder_wait::silent_folder_holding(folder) {
+        return FolderNow::Silent(silent);
+    }
+    match crate::folder_wait::place_within(folder, TERMINAL_LOOK_WAIT) {
+        Some(place) if place.is_gone() => FolderNow::Gone,
+        Some(_) => FolderNow::Answers,
+        None => FolderNow::NotYet,
+    }
+}
+
+/// The refusal to open a terminal in `cwd` when a fresh look finds it gone or
+/// silent; see [`folder_for_a_terminal`].
+fn refuse_a_folder_that_does_not_answer(cwd: &Path) -> Result<()> {
+    match folder_for_a_terminal(cwd) {
+        FolderNow::Answers | FolderNow::NotYet => {}
+        FolderNow::Gone => bail!(crate::answer::Refused::prose(
+            crate::prose::Prose::new()
+                .text("The folder ")
+                .name(crate::home_path::shorten_home(cwd))
+                .text(" is gone, so dux did not open a terminal there.")
+        )),
+        FolderNow::Silent(silent) => bail!(crate::answer::Refused::prose(
+            crate::prose::Prose::new()
+                .text("The folder ")
+                .name(crate::home_path::shorten_home(&silent))
+                .text(format!(
+                    " did not answer within {} seconds, so dux did not open a terminal \
+                     in ",
+                    crate::folder_wait::SILENT_AFTER.as_secs()
+                ))
+                .name(crate::home_path::shorten_home(cwd))
+                .text(
+                    ". Check that the drive or network share it is on is connected, then \
+                     open the terminal again."
+                )
+        )),
+    }
+    Ok(())
+}
+
 impl Engine {
     /// Spawn a companion terminal in the session's worktree, running the
     /// configured terminal command, and return its `(terminal_id, label)`.
@@ -203,9 +263,7 @@ impl Engine {
                 crate::answer::Refused::unknown(crate::answer::Subject::Project, "unknown project")
             })?;
 
-        if crate::folder_wait::known_gone(Path::new(&project.path)) {
-            // The folder may be back since, so the next press is judged on a fresh look.
-            crate::folder_wait::look(Path::new(&project.path));
+        if folder_for_a_terminal(Path::new(&project.path)) == FolderNow::Gone {
             bail!(crate::answer::Refused::status(crate::status_text![
                 "the project's path ",
                 q(&project.path),
@@ -250,6 +308,7 @@ impl Engine {
         // tracking; `rows` and `cols` come from the caller to match a visible pane,
         // and the label is chosen before the spawn so the registry names the row.
         let label = self.default_terminal_label(&owner);
+        refuse_a_folder_that_does_not_answer(cwd)?;
         // Held until the session is registered below, so a removal claiming the
         // folder either refuses this spawn or waits to see its session.
         let _spawning = self
@@ -1331,7 +1390,6 @@ mod tests {
         engine
             .projects
             .push(sample_project("p1", gone.to_string_lossy().as_ref()));
-        let _ = crate::folder_wait::place_now(&gone);
 
         let refusal = engine
             .create_project_terminal("p1", 24, 80)
@@ -1503,13 +1561,55 @@ mod tests {
         );
     }
 
+    /// The project's folder was there when dux last looked and is gone now:
+    /// the terminal is refused, never opened in another folder.
+    #[test]
+    fn a_project_folder_deleted_after_dux_looked_is_still_refused() {
+        let (mut engine, tmp) = test_engine();
+        let dir = tmp.path().join("was-here");
+        std::fs::create_dir_all(&dir).unwrap();
+        engine
+            .projects
+            .push(sample_project("p1", dir.to_string_lossy().as_ref()));
+        assert!(crate::folder_wait::place_now(&dir).is_some());
+        std::fs::remove_dir(&dir).unwrap();
+        engine.config.terminal.command = "cat".to_string();
+        engine.config.terminal.args = vec![];
+        let made = engine.create_project_terminal("p1", 24, 80);
+        assert!(made.is_err(), "a terminal opened: {made:?}");
+        assert!(engine.companion_terminals.is_empty());
+    }
+
+    /// The project's folder is on a drive that has been silent ten seconds:
+    /// the terminal is refused at once, and the refusal names the folder.
+    #[test]
+    fn a_project_terminal_on_a_silent_drive_is_refused_and_says_why() {
+        let (mut engine, tmp) = test_engine();
+        let dir = tmp.path().join("far");
+        std::fs::create_dir_all(&dir).unwrap();
+        engine
+            .projects
+            .push(sample_project("p1", dir.to_string_lossy().as_ref()));
+        let silenced = crate::folder_wait::silence(&dir);
+        let _waiting = crate::folder_wait::look(&dir);
+        silenced.pass_the_wait();
+        engine.config.terminal.command = "cat".to_string();
+        engine.config.terminal.args = vec![];
+        let began = std::time::Instant::now();
+        let made = engine.create_project_terminal("p1", 24, 80);
+        assert!(began.elapsed() < std::time::Duration::from_secs(1));
+        let refused = made.expect_err("a terminal opened on a silent drive");
+        assert!(refused.to_string().contains("did not answer"), "{refused}");
+        assert!(engine.companion_terminals.is_empty());
+        drop(silenced);
+    }
+
     #[test]
     fn create_project_terminal_path_missing_errors() {
         let (mut engine, _tmp) = test_engine();
         engine
             .projects
             .push(sample_project("p1", "/definitely/not/a/real/path"));
-        let _ = crate::folder_wait::place_now(std::path::Path::new("/definitely/not/a/real/path"));
         engine.config.terminal.command = "cat".to_string();
         engine.config.terminal.args = vec![];
 

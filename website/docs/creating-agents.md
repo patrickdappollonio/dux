@@ -1223,9 +1223,9 @@ dux learns where each agent's folder leads in the background: a start that would
 a conversation waits until it knows where its own folder and the folders of the agents
 that ran the same provider lead, so a link to the folder counts from the first start
 after dux opens, and a link that now leads elsewhere stops counting once dux has looked.
-A folder that does not answer within ten seconds holds the start no longer: it goes
-ahead with what dux last learned of that folder, and dux names the folder once, saying
-whether the time ran out or dux could not look at all. A folder that cannot be read keeps
+A folder that does not answer within five seconds holds the start no longer: it goes
+ahead with what dux last learned of that folder. dux names the folder once if it stays
+silent for ten seconds, or at once if dux could not look at all. A folder that cannot be read keeps
 what dux last learned of it; only a folder that is gone drops it. Stopping, closing or
 deleting the tab or the agent while its start waits cancels the start.
 
@@ -1320,10 +1320,15 @@ goes away once the folder answers, and a later start where the folder answers sa
 While a folder does not answer, whether since the start or not, the rest of dux keeps
 working: other agents start, stop and are deleted, and a config reload keeps what dux last
 knew of the silent project. A deletion left unfinished in that folder waits until it
-answers.
+answers. A terminal opened in a silent folder is refused and says which folder to
+reconnect; one whose folder is slow to answer opens, says so after ten seconds, and enters
+the folder once it answers. A terminal never starts in another folder instead.
 
 Before dux deletes a folder, it looks again at where every agent and project works. When one
 of their folders does not answer, what dux last knew of it decides: the deletion goes on if
 that folder led elsewhere, and the files stay if it led into the folder being deleted, or if
 dux has never learned where it leads. Deleting something on the silent drive itself ends
-with the files kept. Each time, dux says which folder to reconnect.
+with the files kept; when the drive stops answering halfway through a deletion, dux says so
+and, once the drive answers, says how the deletion ended. Each time, dux says which folder
+to reconnect. The factory reset of the command line goes by what dux last learned too, and
+deletes nothing while a folder it has never learned about does not answer.

@@ -1015,11 +1015,21 @@ impl Occupant {
     /// Why a folder dux created for a deleted agent stays because of this, as the end of a
     /// sentence about `target`. Another agent there is named, never offered for deletion.
     pub(crate) fn created_folder_reason(&self, target: &std::path::Path) -> crate::prose::Prose {
-        let Occupant::Agent {
-            label, directory, ..
-        } = self
-        else {
-            return self.prose_for(Some(target));
+        // The deleted agent leaves nothing to try again, so what to do is the final's.
+        let (label, directory) = match self {
+            Occupant::Agent {
+                label, directory, ..
+            } => (label, directory),
+            Occupant::Silent {
+                kind,
+                name,
+                directory,
+                knew,
+            } => return silent_occupant(kind, name, directory, *knew),
+            Occupant::NoAnswer => return crate::prose::Prose::from("it did not answer"),
+            Occupant::Project { .. } | Occupant::BeingCreated | Occupant::Process(_) => {
+                return self.prose_for(Some(target));
+            }
         };
         let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
         let prose = crate::prose::Prose::new()
@@ -1037,22 +1047,22 @@ impl Occupant {
         &self,
         target: &std::path::Path,
     ) -> crate::agent_folders::FolderKept {
-        let reason = crate::status_text::StatusText::from(self.created_folder_reason(target));
-        if self.is_another_agent() {
-            crate::agent_folders::FolderKept::for_another_agent(reason)
-        } else {
-            crate::agent_folders::FolderKept::untouched(reason)
-        }
+        crate::agent_folders::FolderKept::untouched_then(
+            self.created_folder_reason(target),
+            self.created_folder_next(),
+        )
     }
 
-    pub(crate) fn is_another_agent(&self) -> bool {
+    /// What the person can do about a folder dux created that stays because of this.
+    pub(crate) fn created_folder_next(&self) -> crate::agent_folders::KeptNext {
+        use crate::agent_folders::KeptNext;
         match self {
-            Occupant::Agent { .. } => true,
-            Occupant::Project { .. }
-            | Occupant::BeingCreated
-            | Occupant::Process(_)
-            | Occupant::Silent { .. }
-            | Occupant::NoAnswer => false,
+            Occupant::Agent { .. } => KeptNext::LeaveItForAnotherAgent,
+            Occupant::Silent { .. } => KeptNext::CheckTheSilentFolder,
+            Occupant::NoAnswer => KeptNext::ReconnectThenDeleteYourself,
+            Occupant::Project { .. } | Occupant::BeingCreated | Occupant::Process(_) => {
+                KeptNext::DeleteYourself
+            }
         }
     }
 
@@ -1263,5 +1273,6 @@ impl Engine {
             self.paths.sessions_db_path.clone(),
             self.removal_coordination.ops.clone(),
         )
+        .telling(self.worker_tx.clone())
     }
 }

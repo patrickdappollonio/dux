@@ -1035,18 +1035,18 @@ impl App {
         let _ = thread::Builder::new()
             .name("dux-changes-folder-op".into())
             .spawn(move || {
-                let _hold = hold;
-                let _turn = ticket.wait();
-                let outcome = run_folder_op(
-                    op,
-                    &worktree,
-                    path,
-                    confirmed,
-                    &driven,
-                    &destructive,
-                    claim.as_ref(),
-                );
-                let _ = tx.send(outcome);
+                let _ = tx.send(bounded_folder_op(op, &destructive.clone(), move || {
+                    let (_hold, _turn) = (hold, ticket.wait());
+                    run_folder_op(
+                        op,
+                        &worktree,
+                        path,
+                        confirmed,
+                        &driven,
+                        &destructive,
+                        claim.as_ref(),
+                    )
+                }));
             });
         self.changes_tree.pending_ops.push(PendingFolderOp {
             session_id,
@@ -1127,9 +1127,13 @@ impl App {
         let _ = thread::Builder::new()
             .name("dux-plain-discard".into())
             .spawn(move || {
-                let _hold = hold;
-                let outcome =
-                    run_plain_folder_discard(&folder, &path, &folders, &destructive, &claim);
+                let guarded = destructive.clone();
+                let outcome = guarded
+                    .unless_silent("deleting", move || {
+                        let _hold = hold;
+                        run_plain_folder_discard(&folder, &path, &folders, &destructive, &claim)
+                    })
+                    .unwrap_or_else(|silent| Err(dux_core::status_text::StatusText::from(silent)));
                 let _ = tx.send(outcome);
             });
         self.changes_tree
@@ -1955,6 +1959,21 @@ impl App {
         }
         true
     }
+}
+
+/// `work`, the folder operation `op`, which holds what it needs until it ends: a
+/// delete whose folder stops answering ends with the sentence that says so.
+fn bounded_folder_op(
+    op: FolderOp,
+    check: &dux_core::destructive::DestructiveCheck,
+    work: impl FnOnce() -> anyhow::Result<FolderOpDone> + Send + 'static,
+) -> anyhow::Result<FolderOpDone> {
+    if op != FolderOp::Delete {
+        return work();
+    }
+    check
+        .unless_silent("deleting", work)
+        .unwrap_or_else(|silent| Err(anyhow::Error::new(dux_core::answer::Refused::prose(silent))))
 }
 
 /// The worker's half of a folder operation: stage, unstage or delete `path`

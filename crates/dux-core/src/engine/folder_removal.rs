@@ -404,21 +404,31 @@ fn kept_final(label: &str, path: &Path, kept: &FolderKept) -> Final {
 }
 
 fn kept_message(label: &str, path: &Path, kept: &FolderKept) -> crate::status_text::StatusText {
-    let (opening, closing) = if kept.deleted_some {
-        (
-            "Deleted only part of the folder ",
-            ". Delete the rest yourself if you no longer need it.",
-        )
-    } else if kept.for_another_agent {
-        (
-            "Kept the folder ",
-            ". It stays for that agent, so there is nothing for you to do.",
-        )
-    } else {
-        (
-            "Kept the folder ",
-            ". Delete it yourself if you no longer need it.",
-        )
+    use crate::agent_folders::KeptNext;
+    let opening = match (kept.next, kept.deleted_some) {
+        (KeptNext::WaitForItsDrive, _) => "Stopped deleting the folder ",
+        (_, true) => "Deleted only part of the folder ",
+        (_, false) => "Kept the folder ",
+    };
+    let closing = match (kept.next, kept.deleted_some) {
+        (KeptNext::DeleteYourself, false) => ". Delete it yourself if you no longer need it.",
+        (KeptNext::DeleteYourself, true) => ". Delete the rest yourself if you no longer need it.",
+        (KeptNext::LeaveItForAnotherAgent, _) => {
+            ". It stays for that agent, so there is nothing for you to do."
+        }
+        (KeptNext::ReconnectThenDeleteYourself, _) => {
+            ". Check that the drive or network share it is on is connected, then delete it \
+             yourself if you no longer need it."
+        }
+        (KeptNext::CheckTheSilentFolder, _) => {
+            ". Check that the drive or network share that folder is on is connected; once it \
+             answers, make sure it does not lead into this folder before you delete this \
+             folder yourself."
+        }
+        (KeptNext::WaitForItsDrive, _) => {
+            ". Check that the drive or network share it is on is connected; dux says here how \
+             the deletion ended once the folder answers."
+        }
     };
     crate::status_text![
         opening,
@@ -469,13 +479,10 @@ fn folder_removal_unless_silent(
         let _ = tx.send(WorkerEvent::PollerStatus(status));
     })
     .unwrap_or_else(|_| {
-        Err(FolderKept {
-            deleted_some: true,
-            ..FolderKept::untouched(
-                "it stopped answering while dux was deleting it, and dux goes on once it \
-                 answers; check that the drive or network share it is on is connected",
-            )
-        })
+        Err(FolderKept::untouched_then(
+            "it stopped answering while dux was deleting it, so part of it may already be gone",
+            crate::agent_folders::KeptNext::WaitForItsDrive,
+        ))
     })
 }
 
@@ -504,6 +511,7 @@ fn perform_created_folder_removal(
                 return Err(FolderKept::untouched("dux is already deleting it"));
             }
         };
+        let _ = super::events::look_again_at_folders(&[&registry], &[]);
         if let Some(reason) = super::events::standalone_processes_keep_in(
             &registry,
             &folder_text,
@@ -520,7 +528,7 @@ fn perform_created_folder_removal(
             return Err(crate::status_text::StatusText::from(reason).into());
         }
         let leading: &crate::worktree_ops::RemovalLease = leading;
-        let another_agent = std::cell::Cell::new(false);
+        let next = std::cell::Cell::new(crate::agent_folders::KeptNext::DeleteYourself);
         super::events::wait_then_last_look_in(
             leading,
             &folder_text,
@@ -529,7 +537,7 @@ fn perform_created_folder_removal(
             &[&registry],
             RemovalPlace::CreatedFolder,
             || {
-                created_folder_stored_occupant(leading, &db_path, session_id, &another_agent)
+                created_folder_stored_occupant(leading, &db_path, session_id, &next)
                     .or_else(|| {
                         super::events::occupant_after_wait(
                             leading,
@@ -548,14 +556,7 @@ fn perform_created_folder_removal(
                     })
             },
         )
-        .map_err(|reason| {
-            let reason = crate::status_text::StatusText::from(reason.into_prose());
-            if another_agent.get() {
-                FolderKept::for_another_agent(reason)
-            } else {
-                FolderKept::untouched(reason)
-            }
-        })?;
+        .map_err(|reason| FolderKept::untouched_then(reason.into_prose(), next.get()))?;
         crate::agent_folders::remove_created_folder(folder, identity)
     }))
     .unwrap_or_else(|payload| {
@@ -580,12 +581,12 @@ fn perform_created_folder_removal(
 
 /// The agent or project the database now has in the folder the lease removes, besides
 /// `session_id`, as the reason a created folder stays (an unreadable database keeps it too); sets
-/// `another_agent` for an agent.
+/// `next` to what the person can do about it.
 fn created_folder_stored_occupant(
     lease: &crate::worktree_ops::RemovalLease,
     db_path: &Path,
     session_id: &str,
-    another_agent: &std::cell::Cell<bool>,
+    next: &std::cell::Cell<crate::agent_folders::KeptNext>,
 ) -> Option<super::events::KeptReason> {
     match super::pending_removals::stored_occupant(
         db_path,
@@ -594,7 +595,7 @@ fn created_folder_stored_occupant(
         Some(session_id),
     ) {
         Ok(found) => found.map(|occupant| {
-            another_agent.set(occupant.is_another_agent());
+            next.set(occupant.created_folder_next());
             super::events::KeptReason::AlreadyInstructs(
                 occupant.created_folder_reason(lease.path()),
             )

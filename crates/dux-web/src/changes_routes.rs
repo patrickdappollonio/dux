@@ -344,17 +344,22 @@ async fn discard_plain_folder_entry(
         Err(unanswered) => return unanswered.into_response(),
     };
     let outcome = tokio::task::spawn_blocking(move || {
-        let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = guard.claims.iter().collect();
-        prepared.delete(|| check.clear_prose(&claims, "delete"))
+        let guarded = check.clone();
+        guarded.unless_silent("deleting", move || {
+            let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> =
+                guard.claims.iter().collect();
+            prepared.delete(|| check.clear_prose(&claims, "delete"))
+        })
     })
     .await;
 
     match outcome {
-        Ok(Ok(())) => {
+        Ok(Ok(Ok(()))) => {
             refresh_changed_files_now(&state, id, &folder);
             StatusCode::OK.into_response()
         }
-        Ok(Err(err)) => plain_discard_error_response(&path, err),
+        Ok(Ok(Err(err))) => plain_discard_error_response(&path, err),
+        Ok(Err(silent)) => Answer::prose(Reason::NoAnswer, silent).into_response(),
         Err(e) => crate::answer::task_failed("delete the file", &e).into_response(),
     }
 }

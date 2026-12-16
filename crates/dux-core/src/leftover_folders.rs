@@ -522,6 +522,9 @@ pub struct AdmittedLeftoverRemoval {
     pub(crate) delete_branches: Vec<String>,
     pub(crate) wait: std::time::Duration,
     pub(crate) registry: crate::process_sessions::AgentProcessRegistry,
+    /// Where the deletion says how it ended when a folder stopped answering
+    /// meanwhile and answered again later.
+    pub(crate) told: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
 }
 
 /// Whether `path` is strictly inside `root` and no component from `root` down
@@ -671,14 +674,33 @@ impl AdmittedLeftoverRemoval {
                 prose: crate::folder_wait::kept_because_silent(&requested, folder),
             });
         }
+        let (told, shown) = (
+            self.told.clone(),
+            crate::home_path::shorten_home(&requested),
+        );
         crate::folder_wait::unless_silent(
             &folders,
             move || self.run_while_it_answers(),
-            |outcome| {
-                crate::logger::info(&format!(
-                    "a left-over folder's deletion whose drive stopped answering ended: \
-                     {outcome:?}"
-                ));
+            move |outcome| {
+                let status = match outcome {
+                    Ok(outcome) => {
+                        let report = leftover_removal_report(&shown, &outcome);
+                        if report.warning {
+                            crate::engine::StatusUpdate::warning(report.message)
+                        } else {
+                            crate::engine::StatusUpdate::info(report.message)
+                        }
+                    }
+                    Err(why) => crate::engine::StatusUpdate::warning(
+                        crate::prose::Prose::new()
+                            .text("The left-over folder ")
+                            .name(shown)
+                            .text(" answers again, and dux did not finish deleting it: ")
+                            .text(why)
+                            .text(". Open the worktree manager to see what is left."),
+                    ),
+                };
+                let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
             },
         )
         .unwrap_or_else(|folder| {
@@ -1365,6 +1387,29 @@ mod tests {
             LeftoverAdmission::Refused(outcome) => outcome,
             LeftoverAdmission::Admitted(ticket) => ticket.run().expect("the delete answers"),
         }
+    }
+
+    /// The person deletes a left-over folder whose project's drive is dead:
+    /// the delete ends at once, deletes nothing, and says which folder did not
+    /// answer and what to do.
+    #[test]
+    fn a_leftover_delete_beside_a_dead_drive_ends_and_deletes_nothing() {
+        let fx = fixture();
+        let silenced = crate::folder_wait::silence(&fx.repo);
+        let _waiting = crate::folder_wait::look(&fx.repo);
+        silenced.pass_the_wait();
+        let began = std::time::Instant::now();
+        let outcome = delete(&fx, &["feat"]);
+        drop(silenced);
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+        let said = match outcome {
+            LeftoverRemovalOutcome::NoAnswer { prose } => prose.plain(),
+            LeftoverRemovalOutcome::Busy { reason } => reason.prose().plain(),
+            other => panic!("{other:?}"),
+        };
+        assert!(said.contains("did not answer"), "{said}");
+        assert!(said.contains("network share"), "{said}");
+        assert!(fx.folder.join(".astro").exists());
     }
 
     fn listed(fx: &Fixture) -> Vec<LeftoverFolder> {

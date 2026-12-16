@@ -431,12 +431,23 @@ impl Engine {
     }
 
     fn take_agent_folders(&mut self) {
+        let Self {
+            start_folders,
+            sessions,
+            ..
+        } = self;
         let mut answered = Vec::new();
         let mut never = Vec::new();
         let mut silent = Vec::new();
-        self.start_folders
-            .agents
-            .retain_mut(|awaited| match awaited.look.take() {
+        let mut deleted = Vec::new();
+        start_folders.agents.retain_mut(|awaited| {
+            if !sessions.iter().any(|session| session.id == awaited.of) {
+                if awaited.said == Said::Yes {
+                    deleted.push(awaited.of.clone());
+                }
+                return false;
+            }
+            match awaited.look.take() {
                 Late::Waiting => {
                     if awaited.went_silent() {
                         silent.push(awaited.of.clone());
@@ -451,7 +462,11 @@ impl Engine {
                     never.push(awaited.of.clone());
                     false
                 }
-            });
+            }
+        });
+        for session_id in deleted {
+            self.withdraw_notice(&format!("{AGENT_NOTICE_PREFIX}{session_id}"));
+        }
         for session_id in silent {
             self.say_agent_folder_is_silent(&session_id);
         }
@@ -861,6 +876,41 @@ mod tests {
         assert_eq!(engine.take_late_reopens(), Vec::new());
         let said = notice_about(&engine, "far-title").expect("said").message;
         assert!(said.contains("does not reopen by itself"), "{said}");
+    }
+
+    /// The person deletes an agent whose folder is on the dead drive, one
+    /// before dux called it silent and one after: dux stops waiting for both,
+    /// says nothing of the first, and takes back what it said of the second.
+    #[test]
+    fn a_deleted_agent_on_a_silent_drive_is_waited_for_no_more() {
+        let (mut engine, tmp) = test_engine();
+        let root = tmp.path().join("drive");
+        let (_, early) = agent_on_a_silent_drive(&mut engine, "early", &root, Reopens::No);
+        let (_, late) = agent_on_a_silent_drive(&mut engine, "late", &root, Reopens::No);
+        engine.normalize_restored_sessions();
+        late.pass_the_wait();
+        engine.poll_start_folders();
+        let said = notice_about(&engine, "late-title").expect("said");
+        engine.notice_shown(&said.key.clone().expect("a key"));
+
+        engine
+            .sessions
+            .retain(|session| session.id != "early" && session.id != "late");
+        early.pass_the_wait();
+        engine.poll_start_folders();
+        let mut withdrawn = Vec::new();
+        while let Ok(event) = engine.worker_rx.try_recv() {
+            if let WorkerEvent::PollerStatusWithdrawn(key) = event {
+                withdrawn.push(key);
+            }
+        }
+        assert!(!engine.awaits_agent_start_folder("early"));
+        assert!(!engine.awaits_agent_start_folder("late"));
+        assert!(
+            withdrawn.contains(&said.key.expect("a key")),
+            "{withdrawn:?}"
+        );
+        assert_eq!(engine.unsaid_notices().len(), 0);
     }
 
     /// The projects, as `[[projects]]` writes them.

@@ -1007,6 +1007,7 @@ impl Engine {
                 ..super::RemovalProcesses::none()
             },
             registry: self.process_registry.clone(),
+            told: self.worker_tx.clone(),
         })))
     }
 }
@@ -1069,6 +1070,7 @@ impl Engine {
                 delete_branches,
                 wait: self.removal_wait(),
                 registry: self.process_registry.clone(),
+                told: self.worker_tx.clone(),
             },
         )))
     }
@@ -2677,6 +2679,62 @@ mod tests {
             crate::worktree_manager::RemovalOutcome::Removed { .. }
         ));
         assert!(!worktrees[0].exists());
+    }
+
+    /// The project's drive dies while the person removes a worktree in the
+    /// manager and git waits on it: the removal ends saying so, and once the
+    /// drive answers, the surfaces hear how the removal ended.
+    #[test]
+    fn a_manager_removal_whose_drive_dies_ends_and_says_later_how() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["free"]);
+        engine.sessions.clear();
+        let crate::worktree_manager::RemovalAdmission::Admitted(ticket) = engine
+            .admit_manager_removal(
+                "p1",
+                &worktrees[0],
+                crate::worktree_manager::BranchRemoval::Keep,
+            )
+            .unwrap()
+        else {
+            panic!("a free worktree is admitted");
+        };
+        let hangs = crate::folder_wait::GitHangs::at(&repo);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(ticket.run()).unwrap());
+        assert!(
+            rx.recv_timeout(Duration::from_millis(600)).is_err(),
+            "git hangs"
+        );
+        let silenced = crate::folder_wait::silence(&repo);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while crate::folder_wait::looks_waiting_at(&repo) == 0 {
+            assert!(std::time::Instant::now() < deadline, "nothing looked again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        silenced.pass_the_wait();
+        let ended = rx.recv_timeout(Duration::from_secs(10)).expect("it ended");
+        let Err(crate::worktree_manager::RemovalError::InTheWay(said)) = ended else {
+            panic!("{ended:?}");
+        };
+        let said = said.plain();
+        assert!(said.contains("stopped answering"), "{said}");
+        assert!(said.contains("says here how"), "{said}");
+        drop(silenced);
+        drop(hangs);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "how it ended was never said"
+            );
+            if let Ok(crate::worker::WorkerEvent::PollerStatus(status)) =
+                engine.worker_rx.recv_timeout(Duration::from_millis(50))
+                && status.message.contains("free")
+            {
+                break;
+            }
+        }
     }
 
     #[test]

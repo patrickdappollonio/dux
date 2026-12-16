@@ -953,6 +953,25 @@ fn kept_before_anything_ends(
         .or_else(|| cwd_keeps_reason(live, folder, processes, place))
 }
 
+/// Look again at `folders` and at every folder the programs of `registries` were
+/// started in, so a removal compares them by what these looks learned; the folders
+/// among them that did not answer. Blocking.
+pub(crate) fn look_again_at_folders(
+    registries: &[&crate::process_sessions::AgentProcessRegistry],
+    folders: &[&std::path::Path],
+) -> Vec<std::path::PathBuf> {
+    let started_in: Vec<std::path::PathBuf> = registries
+        .iter()
+        .flat_map(|registry| registry.folders())
+        .collect();
+    crate::folder_wait::unanswered_among(
+        folders
+            .iter()
+            .copied()
+            .chain(started_in.iter().map(std::path::PathBuf::as_path)),
+    )
+}
+
 /// Look again at every folder the checks of a removal compare; the reason to keep
 /// `worktree` when it or its project does not answer. Blocking.
 fn removal_folders_silent(
@@ -961,19 +980,11 @@ fn removal_folders_silent(
     project: &str,
     place: RemovalPlace,
 ) -> Option<KeptReason> {
-    let started_in: Vec<std::path::PathBuf> = registries
-        .iter()
-        .flat_map(|registry| registry.folders())
-        .collect();
     let (worktree, project) = (
         std::path::Path::new(worktree),
         std::path::Path::new(project),
     );
-    let silent = crate::folder_wait::unanswered_among(
-        [worktree, project]
-            .into_iter()
-            .chain(started_in.iter().map(std::path::PathBuf::as_path)),
-    );
+    let silent = look_again_at_folders(registries, &[worktree, project]);
     let reason = if silent.iter().any(|folder| folder == worktree) {
         crate::prose::Prose::from("it did not answer")
     } else if silent.iter().any(|folder| folder == project) {
@@ -1512,6 +1523,7 @@ pub(crate) fn wait_then_last_look_in(
     // moment; nothing new can begin now that the folder is claimed.
     #[cfg(test)]
     removal_steps::note("spawns");
+    let _ = look_again_at_folders(registries, &[]);
     for registry in registries {
         if !registry.wait_for_spawns(
             std::path::Path::new(folder),

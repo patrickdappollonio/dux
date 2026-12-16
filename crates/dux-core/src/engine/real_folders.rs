@@ -24,8 +24,9 @@ const REAL_FOLDER_STATE_PREFIX: &str = "real_folder:";
 const FOLDER_UNANSWERED_NOTICE_PREFIX: &str = "folder_unanswered:";
 
 /// How long a start waits for dux to learn where a folder leads before it goes
-/// ahead with what dux knows.
-pub(super) const FOLDER_LOOK_WAIT: Duration = crate::folder_wait::SILENT_AFTER;
+/// ahead with what dux knows. Shorter than [`crate::folder_wait::SILENT_AFTER`],
+/// so a start goes on before dux calls any drive silent.
+pub(super) const FOLDER_LOOK_WAIT: Duration = Duration::from_secs(5);
 
 /// Why dux stopped waiting for a look at a folder.
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +50,8 @@ pub struct RealFolders {
     /// The spellings whose look did not answer in time or could not start: no
     /// start waits for them again until a look answers.
     unanswered: HashSet<String>,
+    /// The spellings of `unanswered` the person has been told about.
+    told: HashSet<String>,
 }
 
 impl RealFolders {
@@ -140,6 +143,7 @@ impl RealFolders {
     fn answered(&mut self, written: String) {
         self.asked.remove(&written);
         self.unanswered.remove(&written);
+        self.told.remove(&written);
         self.looked.insert(written);
     }
 
@@ -148,6 +152,7 @@ impl RealFolders {
         self.looked.remove(written);
         self.asked.remove(written);
         self.unanswered.remove(written);
+        self.told.remove(written);
         if self.known.remove(written).is_some()
             && let Err(err) =
                 store.remove_app_state(&format!("{REAL_FOLDER_STATE_PREFIX}{written}"))
@@ -376,6 +381,7 @@ impl Engine {
     /// Give up on the folders a waiting start has waited for past the look wait,
     /// so it goes ahead; the tick supplies the clock.
     pub fn poll_folder_look_waits(&mut self) {
+        self.say_silent_unanswered_folders();
         if self.real_folders.asked.is_empty() {
             return;
         }
@@ -402,8 +408,9 @@ impl Engine {
         self.give_up_on_folders(overdue, GaveUp::TimeRanOut);
     }
 
-    /// Stop waiting for the looks at `folders`: say once for each which folder did not answer and
-    /// why, and let the starts that waited go ahead with what dux knows.
+    /// Stop waiting for the looks at `folders` and let the starts that waited go ahead with what
+    /// dux knows. A look that could not start is said at once; one that ran out of time is said
+    /// only once its folder has gone silent, by [`Self::say_silent_unanswered_folders`].
     fn give_up_on_folders(&mut self, folders: Vec<String>, why: GaveUp) {
         if folders.is_empty() {
             return;
@@ -413,43 +420,70 @@ impl Engine {
             if !self.real_folders.unanswered.insert(written.clone()) {
                 continue;
             }
-            let opening = match why {
-                GaveUp::TimeRanOut => {
-                    crate::logger::warn(&format!(
-                        "folder {written} did not say where it leads in time, so the starts \
-                         waiting for it go ahead"
-                    ));
-                    crate::prose::Prose::new()
-                        .text(format!(
-                            "dux waited {} seconds and still could not learn where the folder ",
-                            FOLDER_LOOK_WAIT.as_secs()
-                        ))
-                        .name(written.clone())
-                        .text(" leads")
-                }
+            match why {
+                GaveUp::TimeRanOut => crate::logger::warn(&format!(
+                    "folder {written} did not say where it leads in time, so the starts \
+                     waiting for it go ahead"
+                )),
                 GaveUp::CouldNotLook => {
                     crate::logger::warn(&format!(
                         "dux could not start the look at folder {written}, so the starts \
                          waiting for it go ahead"
                     ));
-                    crate::prose::Prose::new()
+                    let opening = crate::prose::Prose::new()
                         .text("dux could not start looking where the folder ")
                         .name(written.clone())
-                        .text(" leads")
+                        .text(" leads");
+                    self.say_folder_went_unanswered(written, opening);
                 }
-            };
-            let sentence = opening.text(
-                ", so the start that waited for it went ahead with what dux knew of it. \
-                 Check that the folder can be reached; if another agent reaches it through a \
-                 link, check which conversation each agent continued.",
-            );
-            self.warn_this_run(
-                &format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"),
-                sentence,
-            );
+            }
         }
         let _ = self
             .worker_tx
             .send(crate::worker::WorkerEvent::WaitingStartsDue);
+    }
+
+    /// Say which folders a start went ahead without have gone silent, once each,
+    /// unless the start's own message about an agent in that folder says so.
+    fn say_silent_unanswered_folders(&mut self) {
+        let due: Vec<String> = self
+            .real_folders
+            .unanswered
+            .iter()
+            .filter(|written| !self.real_folders.told.contains(*written))
+            .filter(|written| {
+                crate::folder_wait::silent_folder_holding(Path::new(written)).is_some()
+            })
+            .filter(|written| {
+                !self.sessions.iter().any(|session| {
+                    session.directory() == written.as_str()
+                        && self.awaits_agent_start_folder(&session.id)
+                })
+            })
+            .cloned()
+            .collect();
+        for written in due {
+            let opening = crate::prose::Prose::new()
+                .text("The folder ")
+                .name(written.clone())
+                .text(format!(
+                    " did not answer within {} seconds",
+                    crate::folder_wait::SILENT_AFTER.as_secs()
+                ));
+            self.say_folder_went_unanswered(written, opening);
+        }
+    }
+
+    fn say_folder_went_unanswered(&mut self, written: String, opening: crate::prose::Prose) {
+        let sentence = opening.text(
+            ", so the start that waited for it went ahead with what dux knew of it. Check \
+             that the drive or network share it is on is connected; if another agent reaches \
+             it through a link, check which conversation each agent continued.",
+        );
+        self.warn_this_run(
+            &format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"),
+            sentence,
+        );
+        self.real_folders.told.insert(written);
     }
 }

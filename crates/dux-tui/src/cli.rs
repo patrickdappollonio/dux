@@ -12,7 +12,6 @@ use crate::git;
 use crate::keybindings::RuntimeBindings;
 use crate::logger;
 use crate::storage::SessionStore;
-use dux_core::project_browser::canonical_or_original;
 use dux_core::text::{count_of, count_of_with};
 
 // CLI dispatch
@@ -254,6 +253,20 @@ impl ResetRefused {
             unknown: Some(format!(
                 "could not check which programs are still running: {reason}. Fix that and run \
                  the reset again, or delete the files yourself."
+            )),
+        }
+    }
+
+    /// The folder `silent` of an agent or project did not answer, and no run of dux
+    /// learned where it leads, so it may lead into any folder the reset would remove.
+    fn unheard_folder(silent: &Path) -> Self {
+        Self {
+            running: Vec::new(),
+            unknown: Some(format!(
+                "the folder {} did not answer, and dux has never learned where it leads, so it \
+                 may lead into a folder the reset would remove. Check that the drive or network \
+                 share it is on is connected, then run the reset again.",
+                silent.display()
             )),
         }
     }
@@ -1091,6 +1104,8 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
                 error,
             )
         })?;
+        // Where earlier runs learned each folder leads, for a folder that does not answer now.
+        let _ = dux_core::engine::RealFolders::restored(&store);
         sessions = store.load_sessions().map_err(|error| {
             ResetRefused::unreadable_records(
                 format_args!("the agents recorded in {db} could not be read"),
@@ -1101,7 +1116,7 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
         // A standalone agent's folder is never removed, even one under dux's managed root.
         for session in &sessions {
             if session.workspace.as_managed().is_none() {
-                occupied_folders.push(canonical_or_original(Path::new(session.directory())));
+                occupied_folders.push(PathBuf::from(session.directory()));
                 recorded_folders.push(PathBuf::from(session.directory()));
             }
         }
@@ -1114,11 +1129,7 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
                 error,
             )
         })?;
-        occupied_folders.extend(
-            projects
-                .iter()
-                .map(|project| canonical_or_original(Path::new(&project.path))),
-        );
+        occupied_folders.extend(projects.iter().map(|project| PathBuf::from(&project.path)));
         recorded_folders.extend(projects.iter().map(|project| PathBuf::from(&project.path)));
         project_records = projects
             .iter()
@@ -1136,6 +1147,14 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
                 error,
             )
         })?;
+        // A folder no run of dux heard from may lead anywhere, so nothing goes.
+        if let Some(silent) =
+            dux_core::folder_wait::unanswered_among(occupied_folders.iter().map(PathBuf::as_path))
+                .into_iter()
+                .find(|folder| dux_core::folder_wait::known(folder).is_none())
+        {
+            return Err(ResetRefused::unheard_folder(&silent).into());
+        }
         kept_with_leftovers = branches_kept_with_leftovers(&store, &projects, paths)?;
         histories = branch_histories(&store, &sessions);
         recorded = store
@@ -2903,6 +2922,101 @@ mod tests {
             "mine\n",
             "a standalone agent's folder survives even when a managed worktree encloses it"
         );
+    }
+
+    /// A standalone agent recorded at `folder`, as the reset's tests write one.
+    fn standalone_at(store: &SessionStore, id: &str, folder: &std::path::Path) {
+        let now = Utc::now();
+        store
+            .upsert_session(&AgentSession {
+                id: id.to_string(),
+                slot_tab_id: format!("{id}-slot"),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Folder(
+                    dux_core::model::FolderWorkspace::chosen(folder.to_string_lossy().to_string()),
+                ),
+                title: Some(id.to_string()),
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("upsert standalone");
+    }
+
+    /// The reset of `paths` on a thread of its own, or `None` when it has not
+    /// ended within 20 seconds; the drive then answers again so it can end.
+    fn reset_while_silent(
+        paths: &DuxPaths,
+        silenced: dux_core::folder_wait::Silenced,
+    ) -> Option<Result<()>> {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let paths = paths.clone();
+        let worker = std::thread::spawn(move || {
+            let reset = reset_agent_data(&paths, &mut ResetReport::discarding());
+            let _ = done_tx.send(());
+            reset
+        });
+        let ended = done_rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .is_ok();
+        drop(silenced);
+        let reset = worker.join().expect("the reset ends");
+        ended.then_some(reset)
+    }
+
+    /// A standalone agent works in a folder on a drive that is dead when the
+    /// person resets. An earlier run of dux learned where that folder leads: the
+    /// reset ends and removes dux's own worktrees. With nothing learned, the
+    /// folder may lead into any of them, so the reset deletes nothing and says
+    /// which folder did not answer.
+    #[test]
+    fn a_factory_reset_beside_a_dead_drive_goes_by_what_dux_learned() {
+        for learned in [true, false] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let paths = paths_under(tmp.path());
+            let managed = paths.worktrees_root.join("proj").join("feat");
+            let far = tmp.path().join("drive").join("notes");
+            for folder in [&managed, &far] {
+                fs::create_dir_all(folder).expect("folder");
+            }
+            let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+            standalone_at(&store, "sa1", &far);
+            drop(store);
+            if learned {
+                rusqlite::Connection::open(&paths.sessions_db_path)
+                    .expect("db")
+                    .execute(
+                        "insert into app_state (key, value) values (?1, ?2)",
+                        [
+                            format!("real_folder:{}", far.display()),
+                            far.canonicalize().expect("real").display().to_string(),
+                        ],
+                    )
+                    .expect("learned");
+            }
+            let silenced = dux_core::folder_wait::silence(&far);
+            let _waiting = dux_core::folder_wait::look(&far);
+            silenced.pass_the_wait();
+
+            let reset = reset_while_silent(&paths, silenced)
+                .expect("the reset waited for the silent folder");
+            assert!(far.exists(), "the standalone agent's folder went");
+            if learned {
+                reset.expect("the reset ends");
+                assert!(!managed.exists(), "dux's own worktree stayed");
+            } else {
+                let refused = reset
+                    .expect_err("nothing learned, nothing goes")
+                    .to_string();
+                assert!(refused.contains("notes"), "{refused}");
+                assert!(refused.contains("never learned"), "{refused}");
+                assert!(managed.exists(), "a folder went though the reset refused");
+            }
+        }
     }
 
     /// A dux project's repository inside a managed worktree survives a

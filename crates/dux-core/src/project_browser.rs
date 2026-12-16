@@ -96,8 +96,51 @@ fn expand_home_prefix(raw: &str) -> PathBuf {
     }
 }
 
-/// `path` canonicalized, or `path` itself when it cannot be.
+/// The folders whose path starts with `input`, as a person types a path: those in
+/// `input` itself when it ends in `/`, else those in its parent whose name starts
+/// with its last part, each ending in `/`, sorted. Reads the disk: call it on a worker.
+pub fn folder_completions(input: &str) -> Vec<String> {
+    let input_path = PathBuf::from(input);
+    let (search_dir, prefix) = if input_path.is_dir() && input.ends_with('/') {
+        (input_path, String::new())
+    } else {
+        let parent = input_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("/"));
+        let file_name = input_path
+            .file_name()
+            .map_or_default(|f| f.to_string_lossy().to_string());
+        (parent.to_path_buf(), file_name)
+    };
+
+    let Ok(read) = std::fs::read_dir(search_dir.clone()) else {
+        return Vec::new();
+    };
+    let prefix_lower = prefix.to_lowercase();
+    let mut candidates: Vec<String> = read
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            !name.starts_with('.') && name.starts_with(&prefix_lower)
+        })
+        .map(|entry| {
+            let mut full = search_dir
+                .join(entry.file_name())
+                .to_string_lossy()
+                .to_string();
+            full.push('/');
+            full
+        })
+        .collect();
+    candidates.sort();
+    candidates
+}
+
+/// `path` canonicalized, or `path` itself when it cannot be. Reads the disk:
+/// never call it on the engine's or the interface's thread.
 pub fn canonical_or_original(path: &Path) -> PathBuf {
+    crate::folder_wait::reach_disk(path);
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 

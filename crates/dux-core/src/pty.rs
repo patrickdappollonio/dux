@@ -1167,6 +1167,9 @@ impl PtyClient {
 
     /// [`Self::spawn_with_env_opts`] for a caller that may not wait on `cwd`, which can be
     /// on a drive that does not answer: the child enters it, where a spawn waits for that.
+    /// The terminal says so when the folder has not answered within
+    /// [`crate::folder_wait::SILENT_AFTER`], and clears that once it does. A folder
+    /// the child cannot enter starts nothing: the terminal says why and stays open.
     pub(crate) fn spawn_entering(
         command: &str,
         args: &[String],
@@ -1176,18 +1179,52 @@ impl PtyClient {
         opts: PtySpawnOptions<'_>,
     ) -> Result<Self> {
         // The shell gives way to the program, so its pid and session are the program's.
-        const ENTER: &str = r#"cd -- "$1" 2>/dev/null || cd; unset OLDPWD; shift; exec "$@""#;
+        // The watch prints $3 after $2 seconds unless the folder answers first; its
+        // sleep holds no end of the terminal, so it never keeps the terminal open.
+        const ENTER: &str = r#"( trap 'kill $s 2>/dev/null; exit 3' TERM
+  sleep "$2" </dev/null >/dev/null 2>&1 & s=$!
+  wait $s && printf '%s\r\n' "$3" ) &
+w=$!
+if cd -- "$1" 2>/dev/null; then
+  kill $w 2>/dev/null; wait $w 2>/dev/null && printf '\033[H\033[2J'
+  unset OLDPWD; shift 4; exec "$@"
+fi
+kill $w 2>/dev/null; wait $w 2>/dev/null
+printf '%s\r\n' "$4"
+while read -r _; do :; done"#;
         #[cfg(any(test, feature = "test-support"))]
         crate::test_provider::refuse_unlisted_spawn(command)?;
         if !can_be_run(command, opts.env) {
             return Err(spawn_failure(command).into());
         }
         let cwd_text = cwd.to_string_lossy().into_owned();
-        let entering: Vec<String> = ["-c", ENTER, "sh", &cwd_text, command]
-            .into_iter()
-            .map(str::to_string)
-            .chain(args.iter().cloned())
-            .collect();
+        let shown = crate::home_path::shorten_home(cwd);
+        let silent = format!(
+            "The folder {shown} did not answer within {} seconds. Check that the drive or \
+             network share it is on is connected; this terminal opens there once the folder \
+             answers.",
+            crate::folder_wait::SILENT_AFTER.as_secs()
+        );
+        let failed = format!(
+            "dux could not enter the folder {shown}, so it started nothing in this terminal. \
+             Check that the folder is there and that you may enter it, then close this \
+             terminal and open a new one."
+        );
+        let silent_after = crate::folder_wait::SILENT_AFTER.as_secs().to_string();
+        let entering: Vec<String> = [
+            "-c",
+            ENTER,
+            "sh",
+            &cwd_text,
+            &silent_after,
+            &silent,
+            &failed,
+            command,
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .chain(args.iter().cloned())
+        .collect();
         let mut client = Self::spawn_with_env_opts(
             "/bin/sh",
             &entering,
@@ -3391,13 +3428,6 @@ mod tests {
         );
     }
 
-    /// The pgid guard behind `tcgetpgrp`: zero and negative raw values are
-    /// invalid process-group ids and must map to `None`, never reach a
-    /// `Pid`/`NonZero` construction. This is the exact hole that killed the
-    /// engine thread in production: on macOS `tcgetpgrp` returns 0 for a PTY
-    /// whose foreground process group is gone, and rustix 1.1.4 only guards
-    /// that case on Linux before feeding the value to `from_raw_unchecked`
-    /// (a debug-build assertion failure, an invalid `NonZeroI32` in release).
     /// A terminal whose child enters its folder itself is the same terminal: it
     /// opens there, its process is the program asked for, and its environment
     /// names the folder. A program that is not there is still refused at once.
@@ -3445,6 +3475,45 @@ mod tests {
         ));
     }
 
+    /// A terminal whose folder is gone by the time its child enters it starts
+    /// nothing anywhere else, and says why.
+    #[test]
+    fn a_terminal_whose_folder_is_gone_starts_nothing_and_says_why() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let gone = dir.path().join("gone");
+        let said = dir.path().join("said");
+        let opts = PtySpawnOptions {
+            env: &[],
+            track_agent_signals: false,
+            reads_conversation_reports: false,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+            agent_environment: None,
+        };
+        let script = format!("pwd -P > '{}'", said.display());
+        let args: Vec<String> = ["-c", &script].map(str::to_string).into();
+        let client =
+            PtyClient::spawn_entering("bash", &args, &gone, (10, 200), 100, opts).expect("spawned");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !client.visible_text_excerpt(10).contains("could not enter") {
+            assert!(Instant::now() < deadline, "the terminal never said why");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(!said.exists(), "the program ran in another folder");
+        assert!(
+            client.is_live(),
+            "the terminal closed before it could be read"
+        );
+        client.terminate();
+    }
+
+    /// The pgid guard behind `tcgetpgrp`: zero and negative raw values are
+    /// invalid process-group ids and must map to `None`, never reach a
+    /// `Pid`/`NonZero` construction. This is the exact hole that killed the
+    /// engine thread in production: on macOS `tcgetpgrp` returns 0 for a PTY
+    /// whose foreground process group is gone, and rustix 1.1.4 only guards
+    /// that case on Linux before feeding the value to `from_raw_unchecked`
+    /// (a debug-build assertion failure, an invalid `NonZeroI32` in release).
     #[test]
     fn valid_pgid_rejects_zero_and_negative_ids() {
         assert_eq!(valid_pgid(0), None);

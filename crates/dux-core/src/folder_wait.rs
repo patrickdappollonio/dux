@@ -183,8 +183,10 @@ impl<T: Clone> Look<T> {
         self.wait_while_before(|started| started + limit)
     }
 
-    /// Wait for the answer however long it takes.
+    /// Wait for the answer however long it takes. Test builds panic on a
+    /// thread marked by [`ask_nothing`].
     pub fn wait(&self) -> Late<T> {
+        may_reach_disk("a wait for a folder's answer without end");
         let mut state = lock(&self.0.state);
         while matches!(state.found, Late::Waiting) {
             state = self
@@ -359,6 +361,12 @@ impl Place {
     pub fn is_gone(&self) -> bool {
         self.lead == FolderLead::NoSuchFolder
     }
+
+    /// Whether the folder answered with an error, which says nothing of where
+    /// it leads: dux could not hear it.
+    pub fn is_unheard(&self) -> bool {
+        matches!(self.lead, FolderLead::Unreadable(_))
+    }
 }
 
 /// `path` with its nearest existing ancestor resolved, and that ancestor.
@@ -414,11 +422,11 @@ pub fn look(path: &Path) -> Look<Place> {
         let place = Place::find(&path);
         let mut known = lock(&KNOWN);
         let known = known.get_or_insert_with(HashMap::new);
-        // A path that could not be read keeps what an earlier look found.
+        // A path that could not be read keeps what an earlier look found, and
+        // teaches nothing where no look found anything.
         match known.get_mut(&path) {
-            Some(kept) if matches!(place.lead, FolderLead::Unreadable(_)) => {
-                kept.found = Instant::now();
-            }
+            Some(kept) if place.is_unheard() => kept.found = Instant::now(),
+            None if place.is_unheard() => {}
             _ => {
                 known.insert(path, Kept::now(place.clone()));
             }
@@ -440,12 +448,26 @@ pub(crate) fn look_again_after(path: &Path, long: Duration) {
 }
 
 /// What is at `path` now, or `None` when it does not answer. Blocking, for at
-/// most [`SILENT_AFTER`].
+/// most [`SILENT_AFTER`]; test builds panic on a thread marked by [`ask_nothing`].
 pub fn place_now(path: &Path) -> Option<Place> {
+    may_reach_disk(&path.display().to_string());
     if silent_folder_holding(path).is_some() {
         return None;
     }
     match look(path).wait_within(SILENT_AFTER) {
+        Late::Answered(place) => Some(place),
+        Late::Waiting | Late::Never => None,
+    }
+}
+
+/// What a look finds at `path` within `limit`, or `None` when the folder is
+/// silent or has not answered by then. Waits for at most `limit`, so a thread
+/// that asks nothing may call it for a short one.
+pub fn place_within(path: &Path, limit: Duration) -> Option<Place> {
+    if silent_folder_holding(path).is_some() {
+        return None;
+    }
+    match look(path).wait_until(Instant::now() + limit) {
         Late::Answered(place) => Some(place),
         Late::Waiting | Late::Never => None,
     }
@@ -460,9 +482,11 @@ pub(crate) fn real_now(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Look at all of `paths` at once, and answer those that do not answer.
-/// Blocking, for at most [`SILENT_AFTER`] in all.
+/// Look at all of `paths` at once, and answer those that do not answer or
+/// answer with an error. Blocking, for at most [`SILENT_AFTER`] in all; test
+/// builds panic on a thread marked by [`ask_nothing`].
 pub fn unanswered_among<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
+    may_reach_disk("the folders of agents and projects");
     let looks: Vec<(PathBuf, Option<Look<Place>>)> = paths
         .into_iter()
         .filter(|path| !path.as_os_str().is_empty())
@@ -476,7 +500,10 @@ pub fn unanswered_among<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<Pa
         .filter(|(_, look)| {
             !look
                 .as_ref()
-                .is_some_and(|look| matches!(look.wait_within(SILENT_AFTER), Late::Answered(_)))
+                .is_some_and(|look| match look.wait_within(SILENT_AFTER) {
+                    Late::Answered(place) => !place.is_unheard(),
+                    Late::Waiting | Late::Never => false,
+                })
         })
         .map(|(path, _)| path)
         .collect()
@@ -538,9 +565,7 @@ fn known_lexical(path: &Path) -> PathBuf {
 /// `path` with its own last link kept, and with every link followed: as a look finds them
 /// now, or as the last one did, on a thread that asks nothing or for a silent folder.
 pub(crate) fn lexical_and_real(path: &Path) -> (PathBuf, PathBuf) {
-    if !ASKS_NOTHING.get()
-        && let Some(place) = place_now(path)
-    {
+    if let Some(place) = heard_now(path) {
         return (place.lexical, place.real);
     }
     (known_lexical(path), known_real(path))
@@ -548,16 +573,24 @@ pub(crate) fn lexical_and_real(path: &Path) -> (PathBuf, PathBuf) {
 
 /// Whether `path` itself is a symbolic link, asked as [`lexical_and_real`] asks.
 pub(crate) fn is_link(path: &Path) -> bool {
-    let place = if ASKS_NOTHING.get() {
-        known(path)
-    } else {
-        place_now(path).or_else(|| known(path))
-    };
-    place.is_some_and(|place| place.link)
+    heard_now(path)
+        .or_else(|| known(path))
+        .is_some_and(|place| place.link)
+}
+
+/// What a look finds at `path` now, off a thread that asks nothing, when the
+/// folder answers without an error.
+fn heard_now(path: &Path) -> Option<Place> {
+    if ASKS_NOTHING.get() {
+        return None;
+    }
+    place_now(path).filter(|place| !place.is_unheard())
 }
 
 /// Keep that `path` led to `real`, as an earlier run of dux learned, unless
-/// this run has looked already.
+/// this run has looked already. Whether `path` itself is a link waits for a
+/// look: a plain folder below a linked parent leads elsewhere too, and taking
+/// it for a link would narrow what a deletion's claim covers.
 pub(crate) fn remember(path: &Path, real: PathBuf) {
     let path = written(path);
     let lexical = known_lexical(&path);
@@ -566,7 +599,7 @@ pub(crate) fn remember(path: &Path, real: PathBuf) {
         .entry(path)
         .or_insert_with(|| {
             Kept::now(Place {
-                link: lexical != real,
+                link: false,
                 lead: FolderLead::Real(real.clone()),
                 lexical,
                 real,
@@ -601,7 +634,9 @@ pub fn silent_folder_holding(path: &Path) -> Option<PathBuf> {
 
 /// Run `work`, which may hang in `folders`, on a thread of its own and answer
 /// what it answered, or the folder that went silent meanwhile, which leaves
-/// `work` waiting on it and hands `late` its answer when it comes. Blocking.
+/// `work` waiting on it and hands `late` its answer when it comes. Work that
+/// hears the silence itself has [`HEARD_SILENCE_GRACE`] to answer first, so
+/// only work stuck on the drive is given up on. Blocking.
 ///
 /// # Panics
 ///
@@ -611,13 +646,28 @@ pub(crate) fn unless_silent<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     late: impl FnOnce(T) + Send + 'static,
 ) -> Result<T, PathBuf> {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let hand_off = Arc::new(HandOff::<T> {
+        slot: Mutex::new(Handed::Waiting),
+        changed: Condvar::new(),
+    });
     let worker = std::thread::Builder::new()
         .name("dux-folder-work".to_string())
-        .spawn(move || {
-            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-            if let Err(std::sync::mpsc::SendError(Ok(answer))) = tx.send(answer) {
-                late(answer);
+        .spawn({
+            let hand_off = Arc::clone(&hand_off);
+            move || {
+                let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                let mut slot = lock(&hand_off.slot);
+                match (&*slot, answer) {
+                    (Handed::GaveUp, Ok(answer)) => {
+                        drop(slot);
+                        late(answer);
+                    }
+                    (Handed::GaveUp, Err(_)) => {}
+                    (_, answer) => {
+                        *slot = Handed::Answered(answer);
+                        hand_off.changed.notify_all();
+                    }
+                }
             }
         });
     if let Err(err) = worker {
@@ -627,24 +677,85 @@ pub(crate) fn unless_silent<T: Send + 'static>(
     let mut checks: Vec<(Instant, Option<Look<Place>>)> =
         folders.iter().map(|_| (Instant::now(), None)).collect();
     loop {
-        match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(Ok(answer)) => return Ok(answer),
-            Ok(Err(panic)) => std::panic::resume_unwind(panic),
-            Err(_) => {}
+        if let Some(answer) = hand_off.wait_for(Duration::from_millis(250)) {
+            return Ok(answer);
         }
-        for (folder, (asked, check)) in folders.iter().zip(&mut checks) {
-            match check {
-                Some(check) if check.is_silent() => return Err(folder.clone()),
-                Some(check) if matches!(check.take(), Late::Waiting) => {}
-                _ if asked.elapsed() >= check_every() => {
-                    *asked = Instant::now();
-                    *check = Some(look(folder));
+        let silent = folders
+            .iter()
+            .zip(&mut checks)
+            .find_map(|(folder, (asked, check))| {
+                match check {
+                    Some(check) if check.is_silent() => return Some(folder),
+                    Some(check) if matches!(check.take(), Late::Waiting) => {}
+                    _ if asked.elapsed() >= check_every() => {
+                        *asked = Instant::now();
+                        *check = Some(look(folder));
+                    }
+                    _ => {}
                 }
-                _ => {}
+                None
+            });
+        if let Some(silent) = silent {
+            // The work may be waiting on the same look and end with it.
+            if let Some(answer) = hand_off.wait_for(HEARD_SILENCE_GRACE) {
+                return Ok(answer);
             }
+            let mut slot = lock(&hand_off.slot);
+            return match std::mem::replace(&mut *slot, Handed::GaveUp) {
+                Handed::Answered(Ok(answer)) => Ok(answer),
+                Handed::Answered(Err(panic)) => std::panic::resume_unwind(panic),
+                Handed::Waiting | Handed::GaveUp => Err(silent.clone()),
+            };
         }
     }
 }
+
+/// Where the work of [`unless_silent`] leaves its answer, or learns that
+/// nobody waits for it any more.
+struct HandOff<T> {
+    slot: Mutex<Handed<T>>,
+    changed: Condvar,
+}
+
+enum Handed<T> {
+    Waiting,
+    Answered(std::thread::Result<T>),
+    GaveUp,
+}
+
+impl<T> HandOff<T> {
+    /// The work's answer, when it comes within `limit`.
+    ///
+    /// # Panics
+    ///
+    /// When the work did.
+    fn wait_for(&self, limit: Duration) -> Option<T> {
+        let deadline = Instant::now() + limit;
+        let mut slot = lock(&self.slot);
+        loop {
+            if matches!(*slot, Handed::Answered(_)) {
+                return match std::mem::replace(&mut *slot, Handed::Waiting) {
+                    Handed::Answered(Ok(answer)) => Some(answer),
+                    Handed::Answered(Err(panic)) => std::panic::resume_unwind(panic),
+                    Handed::Waiting | Handed::GaveUp => None,
+                };
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            slot = self
+                .changed
+                .wait_timeout(slot, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// How long work that waits on a folder gets to answer after the folder is
+/// called silent, before [`unless_silent`] answers in its place.
+const HEARD_SILENCE_GRACE: Duration = Duration::from_secs(1);
 
 /// The sentence for the folder at `kept` that stays because `silent`, itself or
 /// the folder of its project, does not answer.
@@ -660,14 +771,19 @@ pub(crate) fn kept_because_silent(kept: &Path, silent: &Path) -> crate::prose::P
 /// The sentence for a deletion at `removing` dux no longer waits for because
 /// `silent`, itself or the folder of its project, stopped answering.
 pub(crate) fn gave_up_removing(removing: &Path, silent: &Path) -> crate::prose::Prose {
+    gave_up("deleting", removing, silent)
+}
+
+/// [`gave_up_removing`] for an operation `doing` ("deleting") at `removing`.
+pub(crate) fn gave_up(doing: &str, removing: &Path, silent: &Path) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")
         .name(crate::home_path::shorten_home(silent))
-        .text(" stopped answering while dux was deleting ")
+        .text(format!(" stopped answering while dux was {doing} "))
         .name(crate::home_path::shorten_home(removing))
         .text(
             ", so part of it may already be gone. Check that the drive or network share it is \
-             on is connected; dux goes on once the folder answers.",
+             on is connected; dux says here how the deletion ended once the folder answers.",
         )
 }
 
@@ -791,6 +907,17 @@ impl Drop for GitHangs {
     }
 }
 
+/// Forget what looks learned of `folder` and everything inside it, as a new
+/// process of dux starts knowing nothing; the rest of the test process keeps
+/// what it learned.
+#[cfg(test)]
+pub(crate) fn forget_learned_under(folder: &Path) {
+    let folder = written(folder);
+    if let Some(known) = lock(&KNOWN).as_mut() {
+        known.retain(|path, _| !path.starts_with(&folder));
+    }
+}
+
 /// How many looks at `folder` or inside it are waiting for an answer.
 #[cfg(test)]
 pub(crate) fn looks_waiting_at(folder: &Path) -> usize {
@@ -854,5 +981,114 @@ mod tests {
         assert!(is_link(&link));
         let asked = std::panic::catch_unwind(|| crate::git::is_git_repo(&real));
         assert!(asked.is_err(), "git ran on a thread that asks nothing");
+    }
+
+    /// An agent's folder an earlier run learned, a plain folder below a linked
+    /// parent as /home is on Fedora Atomic, is not a link before a look answers.
+    #[test]
+    fn a_plain_folder_below_a_linked_parent_is_no_link_before_a_look() {
+        let root = ScratchDir::new();
+        let real = folder(&root, "real");
+        let inner = real.join("agent");
+        std::fs::create_dir_all(&inner).expect("inner");
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let via = link.join("agent");
+        remember(&via, inner.canonicalize().expect("real"));
+        let _quiet = ask_nothing();
+        assert!(!is_link(&via));
+    }
+
+    /// A question that waits for a folder, by name.
+    type Wait<'a> = (&'static str, Box<dyn Fn() + 'a>);
+
+    /// Every question that waits for a folder's answer panics in a test on a
+    /// thread that asks nothing, as a direct question does.
+    #[test]
+    fn a_wait_for_a_folder_panics_on_a_thread_that_asks_nothing() {
+        let root = ScratchDir::new();
+        let here = folder(&root, "here");
+        let answered = look(&here);
+        let _ = answered.wait();
+        let _quiet = ask_nothing();
+        let waits: [Wait<'_>; 5] = [
+            ("place_now", Box::new(|| drop(place_now(&here)))),
+            ("real_now", Box::new(|| drop(real_now(&here)))),
+            (
+                "unanswered_among",
+                Box::new(|| drop(unanswered_among([here.as_path()]))),
+            ),
+            (
+                "gone_among",
+                Box::new(|| drop(gone_among(vec![here.clone()]))),
+            ),
+            ("Look::wait", Box::new(|| drop(answered.wait()))),
+        ];
+        for (name, wait) in waits {
+            let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wait));
+            assert!(asked.is_err(), "{name} did not panic");
+        }
+    }
+
+    /// Work that waits on the same folder as its watch ends with its own
+    /// answer when the folder goes silent, a moment after the watch sees it;
+    /// nothing comes later in its place.
+    #[test]
+    fn work_that_hears_the_silence_itself_answers_instead_of_the_watch() {
+        let root = ScratchDir::new();
+        let dead = folder(&root, "dead");
+        let silenced = silence(&dead);
+        let (late_tx, late_rx) = std::sync::mpsc::channel();
+        let watched = {
+            let (dead, asked) = (dead.clone(), dead.clone());
+            std::thread::spawn(move || {
+                unless_silent(
+                    std::slice::from_ref(&dead),
+                    move || {
+                        let heard = place_now(&asked).is_some();
+                        // What the work still does once it has its answer.
+                        std::thread::sleep(Duration::from_millis(300));
+                        heard
+                    },
+                    move |heard| {
+                        let _ = late_tx.send(heard);
+                    },
+                )
+            })
+        };
+        std::thread::sleep(check_every() * 3);
+        silenced.pass_the_wait();
+        let answer = watched.join().expect("the watch ends");
+        drop(silenced);
+        assert_eq!(answer, Ok(false), "the watch answered in the work's place");
+        assert!(late_rx.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    /// A folder that answers with an error is one dux could not hear: its
+    /// place is what dux last learned, never the nearest readable folder above.
+    #[test]
+    fn a_folder_that_answers_with_an_error_is_unheard() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = ScratchDir::new();
+        let locked = folder(&root, "locked");
+        let inside = locked.join("agent");
+        std::fs::create_dir_all(&inside).expect("inside");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("locked");
+        let unreadable = matches!(
+            look(&inside).wait(),
+            Late::Answered(Place {
+                lead: FolderLead::Unreadable(_),
+                ..
+            })
+        );
+        let unanswered = unanswered_among([inside.as_path()]);
+        let learned = known(&inside);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("open");
+        if !unreadable {
+            // Running as root, the folder answers whatever its mode.
+            return;
+        }
+        assert_eq!(unanswered, std::slice::from_ref(&inside));
+        assert_eq!(learned, None, "an error was kept as learned");
     }
 }

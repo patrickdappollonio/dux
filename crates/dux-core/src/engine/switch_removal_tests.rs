@@ -95,6 +95,41 @@ fn switch_never_removes_the_folder_a_dux_process_works_in() {
     drop(job);
 }
 
+/// A standalone agent's folder elsewhere is on a dead drive, and dux never
+/// learned where it leads: a switch that would delete a folder refuses, names
+/// the silent folder, and leaves everything where it is.
+#[test]
+fn a_switch_beside_a_folder_dux_never_heard_from_is_refused() {
+    let (mut engine, tmp) = test_engine();
+    let repo = fixture(tmp.path());
+    let far = tmp.path().join("far");
+    std::fs::create_dir_all(&far).unwrap();
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    engine
+        .sessions
+        .push(crate::engine::test_support::sample_standalone_session(
+            "s-far",
+            far.to_str().unwrap(),
+        ));
+    let silenced = crate::folder_wait::silence(&far);
+    let _waiting = crate::folder_wait::look(&far);
+    silenced.pass_the_wait();
+    let guard = engine.checkout_move_guard();
+    let r = repo.clone();
+    let result = std::thread::spawn(move || {
+        crate::git::switch_branch(&r, "feat", &guard).map_err(|e| format!("{e:#}"))
+    })
+    .join()
+    .unwrap();
+    drop(silenced);
+    let refused = result.expect_err("the switch went ahead");
+    assert!(refused.contains("never learned"), "{refused}");
+    assert!(refused.contains("far"), "{refused}");
+    assert!(repo.join("docs/guide.md").exists());
+}
+
 // ---- pulls, and what stays ----
 
 /// An upstream tracking `docs/guide.md`, a clone registered as project p1,

@@ -16665,7 +16665,7 @@ mod tests {
         let started = std::time::Instant::now();
         app.restore_sessions();
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(15),
+            started.elapsed() < std::time::Duration::from_secs(5),
             "the start waited for the folder that does not answer"
         );
         drain_until(&mut app, "the answering agent's reopen", |app| {
