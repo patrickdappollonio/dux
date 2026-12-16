@@ -39,6 +39,13 @@ pub fn as_folder_read<T>(read: impl FnOnce() -> T) -> T {
     listing_child::with_purpose(listing_child::Purpose::Neutral, read)
 }
 
+/// The git program, the one way dux starts it: no thread that asks no folder
+/// anything (see [`crate::folder_wait::ask_nothing`]) may.
+fn git_program() -> Command {
+    crate::folder_wait::may_reach_disk("git");
+    Command::new("git")
+}
+
 /// One entry of `git worktree list`: a working tree and what it has checked out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitWorktree {
@@ -129,7 +136,7 @@ pub(crate) const UNTRACKED_STATS_MAX_FILES: usize = 2000;
 /// `git symbolic-ref --quiet HEAD`, the full ref; callers derive the name with
 /// [`branch_name_from_head_ref`], because `--short` misnames a tag of that name.
 fn symbolic_head(repo_path: &Path) -> Result<std::process::Output> {
-    Command::new("git")
+    git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -198,7 +205,7 @@ pub fn current_branch_opt(repo_path: &Path) -> Result<Option<String>> {
 /// `refs/remotes/origin/HEAD`, or `None` when that ref is absent (a repo made by
 /// `git init` plus a manual remote), which callers read as "unknown".
 pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -225,7 +232,7 @@ pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
 ///
 /// When git cannot be run or fails, with git's own words.
 pub(crate) fn remote_default_branch_checked(repo_path: &Path) -> Result<Option<String>> {
-    let output = Command::new("git")
+    let output = git_program()
         .arg("-C")
         .arg(repo_path)
         .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
@@ -272,7 +279,7 @@ pub(crate) fn branch_status_from_warning(
 /// Whether git finds a repository at or above `path` (`git rev-parse --git-dir` succeeds);
 /// deliberately loose, a bare repository or a `.git` directory included.
 pub fn is_git_repo(path: &Path) -> bool {
-    Command::new("git")
+    git_program()
         .args([
             "-C",
             path.to_string_lossy().as_ref(),
@@ -291,7 +298,7 @@ pub fn is_git_repo(path: &Path) -> bool {
 /// When git cannot be run, or stops for any reason other than finding no
 /// repository (the folder unreadable, for one), with git's own words.
 pub fn probe_git_repo(path: &Path) -> Result<bool> {
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--git-dir"])
@@ -526,7 +533,7 @@ fn path_from_git_output(stdout: &[u8]) -> PathBuf {
 /// `--show-toplevel` exits 128 (measured), which would otherwise read Indeterminate.
 pub fn repo_path_kind(path: &Path) -> RepoPathKind {
     let run = |args: &[&str]| -> Option<std::process::Output> {
-        Command::new("git")
+        git_program()
             .arg("-C")
             .arg(path)
             .args(args)
@@ -605,7 +612,7 @@ pub fn repo_path_kind(path: &Path) -> RepoPathKind {
 ///
 /// Fails when git cannot be run or `git init` fails, with git's own reason.
 pub fn init_repo(path: &Path) -> Result<()> {
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(path)
         .arg("init")
@@ -649,7 +656,7 @@ pub fn repo_commit_state(path: &Path) -> CommitState {
 ///
 /// When git cannot be run or fails, so the state is not known.
 pub fn repo_commit_state_checked(path: &Path) -> Result<CommitState> {
-    let out = Command::new("git")
+    let out = git_program()
         .args([
             "-C",
             path.to_string_lossy().as_ref(),
@@ -705,7 +712,7 @@ fn is_identity_failure(stderr: &str) -> bool {
 /// Whether the repo can already tell git a `user.name`. An unreadable or empty
 /// value counts as none, so the retry supplies one.
 fn has_configured_user_name(repo: &Path) -> bool {
-    Command::new("git")
+    git_program()
         .arg("-C")
         .arg(repo)
         .args(["config", "--get", "user.name"])
@@ -735,7 +742,7 @@ fn commit_tree(
 }
 
 fn commit_tree_command(path: &Path, tree: &str, overrides: &[String]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.arg("-C").arg(path);
     command.args([
         "-c",
@@ -783,7 +790,7 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
     }
     // Courtesy refuse-if-staged: the commit uses an empty tree, so this cannot
     // leak staged content, it only avoids adding a project over pending work.
-    let staged = Command::new("git")
+    let staged = git_program()
         .args([
             "-C",
             repo.as_ref(),
@@ -854,7 +861,7 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
     };
     // Land it atomically: an empty old-value requires the branch not to exist yet,
     // and hooksPath at /dev/null keeps the ref update from running a hook.
-    let update = Command::new("git")
+    let update = git_program()
         .args([
             "-C",
             repo.as_ref(),
@@ -920,7 +927,7 @@ fn run_git_capture(
     what: impl Into<crate::prose::Prose>,
 ) -> Result<String> {
     let what = what.into();
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(path)
         .args(args)
@@ -939,7 +946,7 @@ fn run_git_capture(
 ///
 /// Fails when git cannot be run or `git worktree list` fails.
 pub fn list_worktrees(repo_path: &Path) -> Result<Vec<GitWorktree>> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -1057,7 +1064,7 @@ pub(crate) fn switch_branch_if_needed(
 /// True when the repo has an `origin` remote. Exit-status only, per the
 /// git-safety rules for imperative commands.
 pub(crate) fn has_origin_remote(repo_path: &Path) -> Result<bool> {
-    let status = Command::new("git")
+    let status = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -1092,7 +1099,7 @@ enum TreeMove {
 /// worktrees, deleting a `worktree add`'s admin folder before it is locked. The
 /// race is narrowed, not closed, so a lost `worktree add` is retried once.
 fn git_without_auto_maintenance() -> Command {
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args(["-c", "maintenance.auto=false"]);
     command
 }
@@ -1377,7 +1384,7 @@ fn commits_not_in(repo_path: &Path, have: &str, want: &str) -> Result<u32> {
 /// Whether commit `ancestor` is an ancestor of commit `descendant` (both
 /// object ids). Exit status only.
 fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = Command::new("git")
+    let status = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -1438,7 +1445,7 @@ fn tracking_remote(repo_path: &Path, branch: &str) -> Result<String> {
 /// start point is fully qualified and the name follows `--`, defusing a dash.
 fn create_tracking_branch_from(repo_path: &Path, name: &str, remote: &str) -> Result<()> {
     let start = format!("refs/remotes/{remote}/{name}");
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -1503,7 +1510,7 @@ fn remove_created_branch(repo_path: &Path, name: &str, created_at: &str) {
     if !still_there {
         return;
     }
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -1552,7 +1559,7 @@ pub fn branch_exists(repo_path: &Path, name: &str) -> Option<BranchLocation> {
         return Some(BranchLocation::Local);
     }
     let remote_ref = format!("refs/remotes/origin/{name}");
-    let remote = Command::new("git")
+    let remote = git_program()
         .args([
             "-C",
             repo.as_ref(),
@@ -1638,7 +1645,7 @@ fn run_git_capture_bounded(
     timeout: std::time::Duration,
     what: &crate::prose::Prose,
 ) -> Result<String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = git_program();
     cmd.arg("-C").arg(path).args(args);
     let output = match crate::bounded_command::run_command_with_timeout(
         cmd,
@@ -1723,7 +1730,7 @@ pub struct BranchChoice {
 ///
 /// Fails when git cannot be run or `for-each-ref` fails.
 pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
-    let output = Command::new("git")
+    let output = git_program()
         .arg("-C")
         .arg(repo_path)
         .args([
@@ -1802,7 +1809,7 @@ pub(crate) fn is_valid_branch_name(repo_path: &Path, name: &str) -> bool {
     if !(name.starts_with('-') || name == "HEAD" || name.contains('@')) {
         return true;
     }
-    Command::new("git")
+    git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -1949,7 +1956,7 @@ pub struct UnpushedCommits {
 /// prints nothing for an empty namespace, so no output is the whole answer.
 pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> bool {
     let repo = repo_path.to_string_lossy();
-    Command::new("git")
+    git_program()
         .args([
             "-C",
             repo.as_ref(),
@@ -2020,7 +2027,7 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
     args.push("--not".to_string());
     args.push("--remotes".to_string());
     args.push("--".to_string());
-    let output = Command::new("git")
+    let output = git_program()
         .args(&args)
         .output()
         .map_err(|err| anyhow!("git could not be run: {err}"))?;
@@ -2114,7 +2121,7 @@ pub(crate) fn branch_is_ancestor(
 ) -> Result<bool> {
     let ancestor_ref = format!("refs/heads/{ancestor}");
     let descendant_ref = format!("refs/heads/{descendant}");
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(repo_path)
         .args([
@@ -2173,7 +2180,7 @@ pub(crate) fn branch_contains_commit(repo_path: &Path, commit: &str, branch: &st
         return Err(anyhow!("\"{commit}\" is not a full commit id"));
     }
     let branch_ref = format!("refs/heads/{branch}");
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(repo_path)
         .args(["merge-base", "--is-ancestor", commit, &branch_ref, "--"])
@@ -2209,7 +2216,7 @@ pub(crate) fn commit_is_ancestor_of(repo_path: &Path, ancestor: &str, descendant
     if !is_object_id(ancestor) || !is_object_id(descendant) {
         return false;
     }
-    Command::new("git")
+    git_program()
         .arg("-C")
         .arg(repo_path)
         .args(["merge-base", "--is-ancestor", ancestor, descendant, "--"])
@@ -2241,7 +2248,7 @@ pub(crate) fn branch_tip(repo_path: &Path, branch: &str) -> Result<String> {
 /// only; nothing is fetched.
 pub(crate) fn commit_is_present(repo_path: &Path, commit: &str) -> bool {
     is_object_id(commit)
-        && Command::new("git")
+        && git_program()
             .arg("-C")
             .arg(repo_path)
             .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
@@ -2269,7 +2276,7 @@ pub(crate) fn branch_behind_commit(
     if tip == commit {
         return Ok(None);
     }
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(repo_path)
         .args(["merge-base", "--is-ancestor", &tip, commit, "--"])
@@ -2430,7 +2437,7 @@ pub(crate) fn fast_forward_branch(
         return Err(anyhow!("a branch moves between full commit ids only"));
     }
     let branch_ref = format!("refs/heads/{branch}");
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(repo_path)
         .args([
@@ -2618,7 +2625,7 @@ fn admin_dir_reserves_branch(admin_dir: &Path, name: &str) -> bool {
 
 fn ref_exists(repo_path: &Path, ref_name: &str) -> bool {
     let repo = repo_path.to_string_lossy();
-    Command::new("git")
+    git_program()
         .args([
             "-C",
             repo.as_ref(),
@@ -2780,7 +2787,7 @@ pub(crate) fn forget_missing_worktree_registration(
     worktree_path: &Path,
 ) -> Result<()> {
     let repo = repo_path.to_string_lossy();
-    let listed = Command::new("git")
+    let listed = git_program()
         .args(["-C", repo.as_ref(), "worktree", "list", "--porcelain", "-z"])
         .output()
         .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
@@ -2811,7 +2818,7 @@ pub(crate) fn forget_missing_worktree_registration(
         ));
     }
     let path = target.path.to_string_lossy();
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args(["-C", repo.as_ref(), "worktree", "remove", "--force"]);
     if gone_but_locked {
         command.arg("--force");
@@ -2913,7 +2920,7 @@ pub(crate) fn fetch_pull_request_head_commit(
         ),
     };
     // A fetch may write the ref and then fail, so the ref goes on every path.
-    let deleted = Command::new("git")
+    let deleted = git_program()
         .args(["-C", repo.as_ref(), "update-ref", "-d", &check_ref])
         .stdin(Stdio::null())
         .output();
@@ -3081,7 +3088,7 @@ fn remove_branch_minted_for_failed_add(repo_path: &Path, refname: &str, created_
             "dux kept {refname}, which it created for a worktree add that failed, because {why}"
         ));
     };
-    let listed = match Command::new("git")
+    let listed = match git_program()
         .arg("-C")
         .arg(repo_path)
         .args(["worktree", "list", "--porcelain", "-z"])
@@ -3358,7 +3365,7 @@ fn worktree_is_readable(worktree_path: &Path) -> bool {
 /// bytes; `None` when git fails or prints nothing.
 fn git_printed_path(dir: &Path, args: &[&str]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    let out = Command::new("git")
+    let out = git_program()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -3594,7 +3601,7 @@ fn lost_the_prune_race(admin_roots: &[String], git_error: &str) -> bool {
 
 /// Whether git has a worktree registered at `worktree_path`.
 fn registration_at(repo_path: &Path, worktree_path: &Path) -> Result<bool> {
-    let listed = Command::new("git")
+    let listed = git_program()
         .arg("-C")
         .arg(repo_path)
         .args(["worktree", "list", "--porcelain", "-z"])
@@ -3624,7 +3631,7 @@ fn registration_at(repo_path: &Path, worktree_path: &Path) -> Result<bool> {
 ///
 /// Fails when git cannot be run or `git rev-parse HEAD` fails.
 pub fn head_commit(repo_path: &Path) -> Result<String> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -3724,7 +3731,7 @@ fn uncommitted_status_within(source: &Path, timeout: std::time::Duration) -> Res
 
 fn uncommitted_status_command(source: &Path) -> Command {
     // Read only, so it never takes the source's index lock.
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args([
         "--no-optional-locks",
         "-C",
@@ -4044,7 +4051,7 @@ fn run_branch_delete(
     repo_path: &Path,
     branch_name: &str,
 ) -> Result<(BranchDeletion, Option<crate::command_output::CommandFailed>)> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -4093,7 +4100,7 @@ pub(crate) fn delete_created_branch_best_effort(repo_path: &Path, branch_name: &
 /// never "no such branch".
 pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<String>> {
     let reference = format!("refs/heads/{branch_name}");
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -4178,7 +4185,7 @@ pub fn delete_kept_branch(repo_path: &Path, kept: &KeptBranch) -> Result<KeptBra
         });
     }
     let reference = format!("refs/heads/{}", kept.name);
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -4223,7 +4230,7 @@ pub fn delete_kept_branches_after_folder(repo_path: &Path, leftover: &LeftoverWo
 /// Whether `refs/heads/<branch_name>` still resolves; best effort, so a git that
 /// cannot answer reads as "gone".
 fn branch_still_exists(repo_path: &Path, branch_name: &str) -> bool {
-    Command::new("git")
+    git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -4383,7 +4390,7 @@ impl std::fmt::Display for RemovalWorthRetrying {
 impl std::error::Error for RemovalWorthRetrying {}
 
 fn run_worktree_remove(repo_path: &Path, worktree_path: &Path) -> Result<std::process::Output> {
-    Ok(Command::new("git")
+    Ok(git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -4461,7 +4468,7 @@ pub(crate) fn worktree_registration_checked(
 /// Whether git still lists `worktree_path` among the repository's worktrees; a git
 /// that cannot answer reads as "not registered", which only skips the retry.
 pub(crate) fn worktree_is_registered(repo_path: &Path, worktree_path: &Path) -> bool {
-    let Ok(output) = Command::new("git")
+    let Ok(output) = git_program()
         .args([
             "-C",
             repo_path.to_string_lossy().as_ref(),
@@ -4650,7 +4657,7 @@ pub(crate) fn worktree_is_dirty(worktree_path: &Path) -> Result<bool> {
 
 fn worktree_is_dirty_within(worktree_path: &Path, timeout: std::time::Duration) -> Result<bool> {
     // A scan that only reads: it never takes the index lock.
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args([
         "--no-optional-locks",
         "-C",
@@ -4757,7 +4764,7 @@ fn uncommitted_file_count_within(
         return Ok(0);
     }
     // A scan that only reads: it never takes the index lock.
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args([
         "--no-optional-locks",
         "-C",
@@ -5342,7 +5349,7 @@ fn status_porcelain(
     submodules: Submodules,
     locks: ListingLocks,
 ) -> Result<Vec<u8>> {
-    let mut command = Command::new("git");
+    let mut command = git_program();
     if locks != ListingLocks::Refresh {
         command.arg("--no-optional-locks");
     }
@@ -5446,7 +5453,7 @@ fn list_changed_files(
 /// plumbing `git diff-files` instead; the two config settings that change what it
 /// counts, `diff.algorithm` and `diff.renames`, are passed to it as flags.
 fn unstaged_numstat(worktree: &str, locks: ListingLocks) -> HashMap<String, DiffStat> {
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args(["-C", worktree]);
     if locks == ListingLocks::LockFree {
         command.args(["diff-files", "--numstat", "-z"]);
@@ -5463,7 +5470,7 @@ fn unstaged_numstat(worktree: &str, locks: ListingLocks) -> HashMap<String, Diff
 /// The flags that make a plumbing diff in `worktree` count what `git diff` counts:
 /// the configured `diff.algorithm`, and rename detection as `diff.renames` sets it.
 fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args([
         "-C",
         worktree,
@@ -5505,7 +5512,7 @@ fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
 /// the exclusion is dropped and everything counted, which costs time only.
 fn staged_numstat(worktree: &str, skip: &[String]) -> HashMap<String, DiffStat> {
     const MAX_SKIPPED_FOLDERS: usize = 256;
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args(["-C", worktree, "diff", "--cached", "--numstat", "-z"]);
     if !skip.is_empty() && skip.len() <= MAX_SKIPPED_FOLDERS {
         command.args(["--", "."]);
@@ -5549,7 +5556,7 @@ fn paths_excluded_from_diffs(worktree: &str, paths: &[String]) -> HashSet<String
     // The input is fed from its own thread: check-attr answers three records per
     // path, so a large batch could fill the output pipe and deadlock the writer.
     let output = listing_child::output_with_input(
-        Command::new("git").args(["-C", worktree, "check-attr", "-z", "--stdin", "diff"]),
+        git_program().args(["-C", worktree, "check-attr", "-z", "--stdin", "diff"]),
         payload,
         "git check-attr",
     );
@@ -5639,7 +5646,7 @@ fn index_blob_prefix(worktree_path: &Path, rel_path: &str) -> Option<Vec<u8>> {
     // Only the sniff is read: the pipe is dropped after it, so a blob larger than
     // the sniff gets EPIPE and exits; a listing child, held to the listing deadline.
     let output = listing_child::output_prefix(
-        Command::new("git").args([
+        git_program().args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
             "cat-file",
@@ -5807,7 +5814,7 @@ fn count_file_lines(file: fs::File, max_bytes: Option<u64>) -> Option<DiffStat> 
 /// parity test measures against. Never called outside tests.
 #[cfg(test)]
 fn untracked_file_diff_stat(worktree_path: &Path, rel_path: &str) -> Option<DiffStat> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
@@ -5876,7 +5883,7 @@ pub(crate) fn file_status(worktree: &Path, rel_path: &str) -> Result<Option<File
     let wt = worktree.to_string_lossy();
     // No index lock: one file's status, read outside the worktree's lane, must
     // not refuse a commit somebody starts meanwhile.
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "--no-optional-locks",
             "-C",
@@ -5928,10 +5935,10 @@ pub(crate) fn file_status(worktree: &Path, rel_path: &str) -> Result<Option<File
 ///
 /// A spawn failure propagates rather than answering `false`, because "git is not
 /// installed" and "not a repository" are different facts. That propagation is
-/// untested by construction: `Command::new("git")` has no seam, and a global `PATH`
+/// untested by construction: `git_program()` has no seam, and a global `PATH`
 /// change would affect every git test in the one test binary, so no seam is added.
 fn is_inside_work_tree(path: &Path) -> Result<bool> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             path.to_string_lossy().as_ref(),
@@ -5951,7 +5958,7 @@ fn is_inside_work_tree(path: &Path) -> Result<bool> {
 /// failure is untested by construction, for the same reason as [`is_inside_work_tree`].
 pub(crate) fn repository_root(dir: &Path) -> Result<Option<PathBuf>> {
     use std::os::unix::ffi::OsStrExt;
-    let output = Command::new("git")
+    let output = git_program()
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--show-toplevel"])
@@ -5978,7 +5985,7 @@ pub(crate) fn repository_root(dir: &Path) -> Result<Option<PathBuf>> {
 /// file matching an ignore rule answers "not ignored".
 pub(crate) fn path_is_ignored(worktree: &Path, rel_path: &str) -> Result<bool> {
     let wt = worktree.to_string_lossy();
-    let output = Command::new("git")
+    let output = git_program()
         .args(["-C", wt.as_ref(), "check-ignore", "-q", "--"])
         .arg(rel_path)
         .output()?;
@@ -6282,7 +6289,7 @@ fn exclude_spec(rel: &[u8]) -> Vec<u8> {
 
 /// True when the index holds any entry inside the folder `path`.
 fn index_holds_anything_in(worktree_path: &Path, path: &str) -> Result<bool> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "--literal-pathspecs",
             "-C",
@@ -6445,7 +6452,7 @@ fn run_pathspecs_output<P: AsRef<[u8]>>(
     args.extend_from_slice(&["-C", wt.as_ref()]);
     args.extend_from_slice(subcommand);
     args.extend_from_slice(&["--pathspec-from-file=-", "--pathspec-file-nul"]);
-    let mut child = Command::new("git")
+    let mut child = git_program()
         .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -6493,7 +6500,7 @@ pub fn unstage_file(worktree_path: &Path, file_path: &str) -> Result<()> {
     refuse_unplain_path(file_path, "unstage")?;
     let wt = worktree_path.to_string_lossy();
     let lock = IndexLockWait::before_change(worktree_path);
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "--literal-pathspecs",
             "-C",
@@ -6546,7 +6553,7 @@ fn clean_untracked_folder(
     if !inside.bare.is_empty() {
         return delete_counted_files(worktree_path, dir, inside);
     }
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "--literal-pathspecs",
             "-C",
@@ -7354,7 +7361,7 @@ fn index_lock_path(worktree: &Path) -> Option<PathBuf> {
 
 /// The lock's path as `git rev-parse --git-path` resolves it.
 fn git_index_lock_path(worktree: &Path) -> Option<PathBuf> {
-    let output = Command::new("git")
+    let output = git_program()
         .args(["-C"])
         .arg(worktree)
         .args([
@@ -7882,7 +7889,7 @@ fn push_in(
 ///
 /// Fails when git cannot be run; a path absent at HEAD is `Ok(None)`.
 pub fn file_bytes_at_head(worktree_path: &Path, path: &str) -> Result<Option<Vec<u8>>> {
-    let output = Command::new("git")
+    let output = git_program()
         .args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
@@ -7919,7 +7926,7 @@ fn blob_size_at_head_within(
     path: &str,
     timeout: std::time::Duration,
 ) -> Result<Option<u64>> {
-    let mut command = Command::new("git");
+    let mut command = git_program();
     command.args([
         "-C",
         worktree_path.to_string_lossy().as_ref(),
@@ -7976,7 +7983,7 @@ pub(crate) fn file_prefix_at_head(
     }
     // A listing child, so a git that does not answer is stopped at its deadline.
     let output = listing_child::output_prefix(
-        Command::new("git").args([
+        git_program().args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
             "cat-file",
@@ -8391,7 +8398,7 @@ fn wait_child_or_kill(
 /// Fails when git cannot be started, does not finish within [`RENAME_BRANCH_TIMEOUT`], or `git
 /// branch -m` fails.
 pub fn rename_branch(worktree_path: &Path, old_name: &str, new_name: &str) -> Result<()> {
-    let mut child = Command::new("git")
+    let mut child = git_program()
         .args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
@@ -8801,7 +8808,7 @@ pub(crate) fn resolve_remote_github_repo(
     worktree_path: &Path,
     policy: &crate::gh::GithubHostPolicy,
 ) -> RemoteResolution {
-    let Ok(output) = Command::new("git")
+    let Ok(output) = git_program()
         .args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
@@ -8832,7 +8839,7 @@ pub(crate) enum OriginRead {
 /// The host and `owner/repo` a checkout's `origin` names, on any host and
 /// whatever the GitHub host policy says. Spawns git, so it runs on a worker.
 pub(crate) fn origin_repository(worktree_path: &Path) -> OriginRead {
-    let output = match Command::new("git")
+    let output = match git_program()
         .args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),

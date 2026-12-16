@@ -1780,35 +1780,8 @@ impl Engine {
     /// exists is `Detached`, one whose worktree vanished is `Exited`, and one whose
     /// folder does not answer in time is `Detached` until it does; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
-        let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        let removal_folders = self.pending_removal_folders();
-        let mut looked = crate::folder_wait::ask_each(
-            self.sessions
-                .iter()
-                .map(|s| std::path::PathBuf::from(s.directory()))
-                .chain(removal_folders.iter().map(std::path::PathBuf::from))
-                .collect(),
-            crate::folder_wait::START_WAIT,
-            std::path::Path::exists,
-        );
-        let removals_looked = looked.split_off(ids.len());
-        let mut moved = false;
-        for (id, asked) in ids.into_iter().zip(looked) {
-            match asked {
-                crate::folder_wait::Asked::Answered(true) => {
-                    moved |= self.mark_session_status(&id, SessionStatus::Detached);
-                }
-                crate::folder_wait::Asked::Answered(false) => {
-                    moved |= self.mark_session_status(&id, SessionStatus::Exited);
-                }
-                crate::folder_wait::Asked::Waiting(answer) => {
-                    moved |= self.mark_session_status(&id, SessionStatus::Detached);
-                    self.await_agent_start_folder(&id, answer);
-                }
-            }
-        }
-        self.await_removal_start_folders(removal_folders, removals_looked);
-        self.say_silent_project_folders();
+        let _quiet = crate::folder_wait::ask_nothing();
+        let moved = self.look_at_start_folders();
         // ONCE, after the whole workspace has been normalized. A rebuild per
         // agent would read the pull-request table once per agent at every boot.
         if moved {
@@ -2922,11 +2895,20 @@ mod recreate_tests {
             .collect()
     }
 
-    /// An engine with one managed agent whose working copy has been deleted.
+    /// An engine with one managed agent whose working copy was last seen deleted;
+    /// the folder is there, as a recreate these tests only report leaves it.
     fn engine_with_a_missing_working_copy() -> (Engine, crate::test_scratch::ScratchDir) {
         let (mut engine, tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/tmp/p1"));
-        engine.sessions.push(sample_session("s1", "p1", "feat"));
+        let worktree = tmp.path().join("s1-worktree");
+        std::fs::create_dir(&worktree).expect("the working copy");
+        let mut session = sample_session("s1", "p1", "feat");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = worktree.to_string_lossy().into_owned();
+        engine.sessions.push(session);
         engine
             .folder_repo_statuses
             .insert("s1".to_string(), crate::git::FolderRepoStatus::Missing);
@@ -2937,15 +2919,12 @@ mod recreate_tests {
     /// surfaces leave it out rather than offering a disabled row.
     #[test]
     fn the_recreate_action_exists_only_for_a_managed_copy_that_is_gone() {
-        let (mut engine, _tmp) = engine_with_a_missing_working_copy();
+        let (mut engine, tmp) = engine_with_a_missing_working_copy();
         let inputs = engine
             .recreate_working_copy_inputs("s1")
             .expect("a managed agent whose copy is gone");
         assert_eq!(inputs.branch_name, "feat");
-        assert_eq!(
-            inputs.worktree_path,
-            std::path::Path::new("/tmp/s1-worktree")
-        );
+        assert_eq!(inputs.worktree_path, tmp.path().join("s1-worktree"));
 
         engine
             .folder_repo_statuses

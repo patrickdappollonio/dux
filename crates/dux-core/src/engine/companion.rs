@@ -203,7 +203,9 @@ impl Engine {
                 crate::answer::Refused::unknown(crate::answer::Subject::Project, "unknown project")
             })?;
 
-        if !Path::new(&project.path).is_dir() {
+        if crate::folder_wait::known_gone(Path::new(&project.path)) {
+            // The folder may be back since, so the next press is judged on a fresh look.
+            crate::folder_wait::look(Path::new(&project.path));
             bail!(crate::answer::Refused::status(crate::status_text![
                 "the project's path ",
                 q(&project.path),
@@ -254,12 +256,11 @@ impl Engine {
             .spawn_gate()
             .enter(cwd)
             .map_err(|refused| anyhow::anyhow!("{}", refused.sentence("open a terminal there")))?;
-        let client = PtyClient::spawn_with_env_opts(
+        let client = PtyClient::spawn_entering(
             &self.config.terminal.command,
             &self.config.terminal.args,
             cwd,
-            rows,
-            cols,
+            (rows, cols),
             self.config.ui.agent_scrollback_lines,
             crate::pty::PtySpawnOptions {
                 env,
@@ -1330,6 +1331,7 @@ mod tests {
         engine
             .projects
             .push(sample_project("p1", gone.to_string_lossy().as_ref()));
+        let _ = crate::folder_wait::place_now(&gone);
 
         let refusal = engine
             .create_project_terminal("p1", 24, 80)
@@ -1507,6 +1509,7 @@ mod tests {
         engine
             .projects
             .push(sample_project("p1", "/definitely/not/a/real/path"));
+        let _ = crate::folder_wait::place_now(std::path::Path::new("/definitely/not/a/real/path"));
         engine.config.terminal.command = "cat".to_string();
         engine.config.terminal.args = vec![];
 

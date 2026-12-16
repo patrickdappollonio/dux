@@ -178,6 +178,13 @@ impl DestructiveCheck {
                     ),
                 ));
             }
+            // What the engine asked of memory alone is asked of the disk here.
+            if crate::folder_wait::place_now(&target.path).is_none() {
+                return Err(refused(
+                    Blocker::Unreadable,
+                    crate::prose::Prose::from("it did not answer").text(crate::engine::RECONNECT),
+                ));
+            }
             // A spawn that began before the claim registers its session in a
             // moment; the look below must see it.
             if !self
@@ -213,13 +220,17 @@ impl DestructiveCheck {
                     }
                 })
                 .or_else(|| {
-                    if target.sessions.is_empty() {
+                    let mut sessions = target.sessions.clone();
+                    if !crate::engine::is_symlink(&target.path) {
+                        sessions.extend(self.registry.sessions_in(&target.path));
+                        sessions.extend(self.registry.standalone_sessions_in(&target.path));
+                        sessions.sort_by_key(|session| (session.sid, session.started_at));
+                        sessions.dedup();
+                    }
+                    if sessions.is_empty() {
                         return None;
                     }
-                    match self
-                        .registry
-                        .running_members(&target.sessions, &target.known)
-                    {
+                    match self.registry.running_members(&sessions, &target.known) {
                         Ok(running) => (!running.is_empty()).then(|| {
                             (
                                 Blocker::Occupied,

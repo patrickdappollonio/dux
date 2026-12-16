@@ -674,12 +674,10 @@ impl Engine {
             .is_some_and(|tab| self.owning_session_for_tab(tab).is_none())
     }
 
-    /// Take back the one-time message `name` when no surface has shown it yet.
+    /// Take back the one-time message `name`, also from a surface that shows it.
     pub(super) fn withdraw_notice(&mut self, name: &str) {
         let key = format!("{ONCE_NOTICE_KEY_PREFIX}{name}");
-        if self.conversations.unsaid.shift_remove(&key).is_none() {
-            return;
-        }
+        self.conversations.unsaid.shift_remove(&key);
         if let Err(err) = self
             .session_store
             .remove_app_state(&format!("{UNSAID_STATE_PREFIX}{name}"))
@@ -801,7 +799,9 @@ impl Engine {
         let tabs_here: Vec<(TabId, &AgentSession)> = self
             .sessions
             .iter()
-            .filter(|other| self.same_agent_folder(other.directory(), folder))
+            .filter(|other| {
+                crate::engine::real_folders::same_known_folder(other.directory(), folder)
+            })
             .flat_map(|other| {
                 self.tab_ids_for_session(&other.id)
                     .into_iter()

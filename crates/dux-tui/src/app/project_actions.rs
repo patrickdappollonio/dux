@@ -32,7 +32,7 @@ pub(crate) fn resolve_branch_holders(
     agents: &[(String, String)],
 ) -> HashMap<String, BranchHolder> {
     let canonical =
-        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        |path: &Path| dux_core::project_browser::resolve_path_key(&path.to_string_lossy());
     let agents: Vec<(&str, PathBuf)> = agents
         .iter()
         .map(|(label, dir)| (label.as_str(), canonical(Path::new(dir))))

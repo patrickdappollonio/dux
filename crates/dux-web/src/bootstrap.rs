@@ -139,6 +139,7 @@ impl ConfigSurface for WebConfigSurface {
     reason = "most of the body is the one Engine literal, which names each engine field once and cannot be split"
 )]
 pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     // The single-instance lock must be held before any config read, DB open, or
     // config write, matching the TUI's invariant.
     let single_instance_lock = SingleInstanceLock::acquire(&paths.lock_path)?;
@@ -179,10 +180,12 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
     let slot_tab_positions = session_store.load_slot_tab_positions()?;
     let tabs_wanted_running = session_store.load_tabs_wanted_running()?;
     let slot_tab_created_ms = session_store.load_slot_tab_created_ms()?;
-    let (projects, late_projects) = dux_core::project_browser::load_projects_at_start(
+    let mut start_folders = dux_core::engine::StartFolders::default();
+    let projects = dux_core::project_browser::load_projects_at_start(
         &session_store.load_projects()?,
         &session_store.load_project_created_ats()?,
         &config,
+        &mut start_folders,
     );
     let (worker_tx, worker_rx): (mpsc::Sender<WorkerEvent>, mpsc::Receiver<WorkerEvent>) =
         mpsc::channel();
@@ -298,7 +301,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         tabs_wanted_running,
         conversations,
         real_folders,
-        start_folders: dux_core::engine::StartFolders::new(late_projects),
+        start_folders,
         pending_deletions: HashSet::new(),
         folder_repo_statuses: HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),

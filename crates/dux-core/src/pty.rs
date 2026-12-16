@@ -1095,6 +1095,26 @@ fn spawn_failure(command: &str) -> crate::answer::Refused {
     )
 }
 
+/// Whether `command` names a program a spawn would find, on the `PATH` that `env`
+/// or dux's own environment gives. One named from its start folder is left to the child.
+fn can_be_run(command: &str, env: &[(String, String)]) -> bool {
+    let runs = |path: &Path| {
+        path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    };
+    if command.contains('/') {
+        let path = Path::new(command);
+        return path.is_relative() || runs(path);
+    }
+    let path = env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| runs(&dir.join(command)))
+}
+
 impl PtyClient {
     /// Spawn a CLI command in a new PTY with the given size.
     ///
@@ -1143,6 +1163,42 @@ impl PtyClient {
                 agent_environment: None,
             },
         )
+    }
+
+    /// [`Self::spawn_with_env_opts`] for a caller that may not wait on `cwd`, which can be
+    /// on a drive that does not answer: the child enters it, where a spawn waits for that.
+    pub(crate) fn spawn_entering(
+        command: &str,
+        args: &[String],
+        cwd: &Path,
+        (rows, cols): (u16, u16),
+        scrollback_lines: usize,
+        opts: PtySpawnOptions<'_>,
+    ) -> Result<Self> {
+        // The shell gives way to the program, so its pid and session are the program's.
+        const ENTER: &str = r#"cd -- "$1" 2>/dev/null || cd; unset OLDPWD; shift; exec "$@""#;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_provider::refuse_unlisted_spawn(command)?;
+        if !can_be_run(command, opts.env) {
+            return Err(spawn_failure(command).into());
+        }
+        let cwd_text = cwd.to_string_lossy().into_owned();
+        let entering: Vec<String> = ["-c", ENTER, "sh", &cwd_text, command]
+            .into_iter()
+            .map(str::to_string)
+            .chain(args.iter().cloned())
+            .collect();
+        let mut client = Self::spawn_with_env_opts(
+            "/bin/sh",
+            &entering,
+            Path::new("/"),
+            rows,
+            cols,
+            scrollback_lines,
+            opts,
+        )?;
+        client.spawn_dir = cwd.to_path_buf();
+        Ok(client)
     }
 
     /// Spawn with an explicit environment, signal-tracking and identity choice. With
@@ -3342,6 +3398,53 @@ mod tests {
     /// whose foreground process group is gone, and rustix 1.1.4 only guards
     /// that case on Linux before feeding the value to `from_raw_unchecked`
     /// (a debug-build assertion failure, an invalid `NonZeroI32` in release).
+    /// A terminal whose child enters its folder itself is the same terminal: it
+    /// opens there, its process is the program asked for, and its environment
+    /// names the folder. A program that is not there is still refused at once.
+    #[test]
+    fn a_terminal_that_enters_its_folder_itself_opens_there() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let folder = dir.path().join("it's here");
+        std::fs::create_dir(&folder).expect("the folder");
+        let opts = PtySpawnOptions {
+            env: &[],
+            track_agent_signals: false,
+            reads_conversation_reports: false,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+            agent_environment: None,
+        };
+        let script =
+            r#"printf '%s\n' "$(pwd -P)" "$PWD" "${OLDPWD-none}" "$1" > said; exec sleep 30"#;
+        let args: Vec<String> = ["-c", script, "name", "an arg"].map(str::to_string).into();
+        let client =
+            PtyClient::spawn_entering("bash", &args, &folder, (5, 40), 100, opts).expect("spawned");
+        assert_eq!(client.spawn_dir(), folder);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let said = loop {
+            match std::fs::read_to_string(folder.join("said")) {
+                Ok(said) if said.lines().count() == 4 => break said,
+                _ => assert!(Instant::now() < deadline, "the program never ran"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let real = folder.canonicalize().expect("real");
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                real.to_str().expect("utf-8"),
+                folder.to_str().expect("utf-8"),
+                "none",
+                "an arg"
+            ]
+        );
+        assert!(!can_be_run("no-such-program-for-dux", &[]));
+        assert!(can_be_run("sh", &[]));
+        assert!(!can_be_run(
+            "sh",
+            &[("PATH".into(), folder.display().to_string())]
+        ));
+    }
+
     #[test]
     fn valid_pgid_rejects_zero_and_negative_ids() {
         assert_eq!(valid_pgid(0), None);

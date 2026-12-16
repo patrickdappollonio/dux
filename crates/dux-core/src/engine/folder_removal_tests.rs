@@ -781,6 +781,8 @@ fn a_removal_left_at_a_quit_waits_for_its_folder_to_answer_without_holding_up_th
     let mut next = start.join().expect("the start");
     assert!(folder.is_dir());
     assert_eq!(pending_rows(&next), vec!["otter".to_string()]);
+    silenced.pass_the_wait();
+    next.poll_start_folders();
     assert!(
         next.unsaid_notices()
             .iter()
@@ -914,7 +916,7 @@ fn final_of(engine: &Engine, id: &str) -> String {
 }
 
 /// A standalone agent `id` whose folder, `root/id`, sits on a drive that
-/// stopped answering, as a start of dux finds it.
+/// stopped answering after dux had learned where the folder leads.
 fn agent_on_a_silent_drive(
     engine: &mut Engine,
     id: &str,
@@ -925,6 +927,7 @@ fn agent_on_a_silent_drive(
     let session = sample_standalone_session(id, &folder.to_string_lossy());
     engine.session_store.upsert_session(&session).unwrap();
     engine.sessions.push(session);
+    assert!(crate::folder_wait::place_now(&folder).is_some());
     (folder.clone(), crate::folder_wait::silence(&folder))
 }
 
@@ -993,57 +996,116 @@ fn a_removal_left_at_a_quit_goes_ahead_while_another_agents_folder_does_not_answ
     drop(silenced);
 }
 
-/// An agent reaches a folder through a link on a drive that stopped answering:
-/// only that link's real folder could tell whether it leads into the folder,
-/// so deleting the folder keeps it, naming the silent folder and saying what
-/// to do. The drive is a stand-in that holds every look dux takes at the link,
-/// not a mount.
+/// Whether dux had learned where a folder leads before its drive died.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Learned {
+    Yes,
+    Never,
+}
+
+/// Delete the agent whose folder dux created while the agent "other" works in
+/// `root/shortcut`, a link to `target` whose drive dies, with dux running, just
+/// before the delete; answers the deletion's final and whether the folder is there.
+fn delete_beside_a_silent_shortcut(
+    learned: Learned,
+    target: impl FnOnce(&Path, &Path) -> PathBuf,
+) -> (String, bool) {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
+    let link = tmp.path().join("shortcut");
+    std::os::unix::fs::symlink(target(tmp.path(), &folder), &link).unwrap();
+    let other = sample_standalone_session("other", &link.to_string_lossy());
+    engine.session_store.upsert_session(&other).unwrap();
+    engine.sessions.push(other);
+    if learned == Learned::Yes {
+        assert!(crate::folder_wait::place_now(&link).is_some());
+    }
+    let dead = crate::folder_wait::silence(&link);
+    // The delete's own look begins the wait, which then passes.
+    let _waiting = crate::folder_wait::look(&link);
+    dead.pass_the_wait();
+    let began = Instant::now();
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "the key press waited for the drive"
+    );
+    let text = final_of(&engine, "otter");
+    (text, folder.join("theirs.txt").exists())
+}
+
+/// A drive dies while dux runs. An agent dux last knew to work, through a link,
+/// inside the folder being deleted keeps that folder, and the person is told
+/// which folder did not answer and what to do.
 #[test]
 fn a_folder_an_agent_reached_through_a_silent_link_is_kept_and_said_so() {
     let (mut engine, tmp) = test_engine();
     let folder = tmp.path().join("work");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
     let link = tmp.path().join("shortcut");
     std::os::unix::fs::symlink(&folder, &link).unwrap();
     let other = sample_standalone_session("other", &link.to_string_lossy());
     engine.session_store.upsert_session(&other).unwrap();
     engine.sessions.push(other);
-    engine.spawn_folder_repo_probe("other");
-    loop {
-        let event = engine
-            .worker_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the probe answers");
-        let probed = matches!(event, WorkerEvent::FolderRepoStatusReady { .. });
-        let _ = engine.process_worker_event(event);
-        if probed {
-            break;
-        }
+    for known in [&folder, &link] {
+        assert!(crate::folder_wait::place_now(known).is_some());
     }
+    let dead = crate::folder_wait::silence(&link);
+    let _waiting = crate::folder_wait::look(&link);
+    dead.pass_the_wait();
+    // The link is silent, and so is the folder it leads to; only the rule that
+    // reads what dux last knew is asked here, as the engine's thread asks it.
+    let refused = engine
+        .destructive_check(&folder)
+        .refused_now_prose("delete")
+        .expect("the delete is refused")
+        .plain();
+    for said in [
+        "shortcut",
+        "did not answer",
+        "lead inside it",
+        "network share",
+    ] {
+        assert!(refused.contains(said), "{said}: {refused}");
+    }
+}
 
-    let mut silenced = vec![crate::folder_wait::silence(&link)];
-    let engine = ends_while_drives_are_silent(&mut silenced, "the start waited", move || {
-        engine.normalize_restored_sessions();
-        engine
-    });
-    let refused = ends_while_drives_are_silent(
-        &mut silenced,
-        "deleting the folder waited for the link that does not answer",
-        {
-            let folder = folder.clone();
-            move || {
-                engine
-                    .destructive_check(&folder)
-                    .refused_now_prose("delete")
-                    .map(|prose| prose.plain())
-            }
-        },
-    );
-    let refused = refused.expect("the delete is refused");
-    assert!(refused.contains("shortcut"), "{refused}");
-    assert!(refused.contains("did not answer"), "{refused}");
-    assert!(refused.contains("network share"), "{refused}");
+/// A drive dies while dux runs: an agent there that dux knows to work elsewhere
+/// holds no deletion up, and one dux never learned about keeps the files.
+#[test]
+fn what_dux_last_knew_of_a_silent_folder_decides_a_deletion() {
+    let elsewhere = |root: &Path, _: &Path| {
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        elsewhere
+    };
+    let (text, kept) = delete_beside_a_silent_shortcut(Learned::Yes, elsewhere);
+    assert!(!kept, "{text}");
+    assert!(text.contains("Deleted the folder"), "{text}");
+
+    let (text, kept) = delete_beside_a_silent_shortcut(Learned::Never, elsewhere);
+    assert!(kept, "{text}");
+    for said in ["shortcut", "never learned", "network share"] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+}
+
+/// Deleting an agent whose own folder is on the dead drive ends with an answer
+/// that says so, and its files stay.
+#[test]
+fn deleting_an_agent_on_the_dead_drive_ends_with_an_answer() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
+    let dead = crate::folder_wait::silence(&folder);
+    let _waiting = crate::folder_wait::look(&folder);
+    dead.pass_the_wait();
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let text = final_of(&engine, "otter");
+    assert!(text.contains("Kept the folder"), "{text}");
+    assert!(text.contains("did not answer"), "{text}");
+    assert!(text.contains("network share"), "{text}");
     assert!(folder.join("theirs.txt").exists());
 }
 

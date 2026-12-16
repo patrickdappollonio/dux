@@ -4124,6 +4124,43 @@ fn launch_variables(
     variables
 }
 
+/// The refusal when the folder `request` starts in does not answer, or is gone when an
+/// agent comes back to it, which the engine is told too. Blocking.
+fn folder_to_start_in(
+    request: &AgentLaunchRequest,
+    worker_tx: &Sender<WorkerEvent>,
+) -> Result<(), crate::status_text::StatusText> {
+    let session = &request.session;
+    let comes_back = matches!(
+        request.kind,
+        AgentLaunchKind::Reconnect { .. }
+            | AgentLaunchKind::ForceReconnect { .. }
+            | AgentLaunchKind::StartupAutoReopen
+    );
+    match crate::folder_wait::place_now(Path::new(session.directory())) {
+        Some(place) if place.is_gone() && comes_back => {
+            let _ = worker_tx.send(WorkerEvent::FolderRepoStatusReady {
+                session_id: session.id.clone(),
+                status: git::FolderRepoStatus::Missing,
+            });
+            Err(crate::engine::reconnect_directory_missing_message(session))
+        }
+        Some(_) => Ok(()),
+        None => Err(crate::prose::Prose::new()
+            .text("The folder ")
+            .name(crate::home_path::shorten_home(Path::new(
+                session.directory(),
+            )))
+            .text(" of agent ")
+            .name(session.display_label())
+            .text(
+                " did not answer, so dux did not start the agent. Check that the drive or \
+                 network share it is on is connected, then start it again.",
+            )
+            .into()),
+    }
+}
+
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
 /// worktree back if the launch fails.
 fn run_agent_launch_job_with(
@@ -4148,6 +4185,11 @@ fn run_agent_launch_job_with(
             "provider availability check failed for {}: {message}",
             request.session.id
         ));
+        fail(request, message);
+        return;
+    }
+
+    if let Err(message) = folder_to_start_in(&request, worker_tx) {
         fail(request, message);
         return;
     }

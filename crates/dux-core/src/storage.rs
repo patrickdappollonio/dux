@@ -48,6 +48,41 @@ const LAST_SEEN_VERSION_KEY: &str = "last_seen_version";
 /// [`SessionStore::instance_id`].
 const INSTANCE_ID_KEY: &str = "instance_id";
 
+/// The `app_state` key present until a start has read where the branches the
+/// branch list upgrade recorded point.
+const BRANCH_TIPS_UNREAD_KEY: &str = "branch_tips_unread";
+
+/// A branch the branch list upgrade recorded, and where git can be asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UntippedBranch {
+    pub(crate) session_id: String,
+    pub(crate) name: String,
+    pub(crate) worktree: String,
+    pub(crate) project: String,
+}
+
+impl UntippedBranch {
+    /// The commit the branch points at, asked of its worktree, then of its
+    /// project. Blocks for as long as their drives take.
+    pub(crate) fn read_tip(&self) -> Option<String> {
+        [&self.worktree, &self.project]
+            .into_iter()
+            .map(std::path::Path::new)
+            .filter(|dir| {
+                !dir.as_os_str().is_empty()
+                    && matches!(
+                        crate::folder_wait::look(dir).wait(),
+                        crate::folder_wait::Late::Answered(place) if !place.is_gone()
+                    )
+            })
+            .find_map(|dir| {
+                crate::git::resolve_branch_oid(dir, &self.name)
+                    .ok()
+                    .flatten()
+            })
+    }
+}
+
 /// The `app_state` key recording that the one-time tab position migration ran.
 const TAB_POSITIONS_KEY: &str = "tab_positions_renumbered";
 
@@ -928,8 +963,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Every branch each agent's worktree has been on, derived runtime state. The
-    /// table and its seed are one transaction, seeded only by the open that creates
+    /// Every branch each agent's worktree has been on, derived runtime state; a start reads
+    /// where each points. The table and its seed are one transaction, seeded only by the open that creates
     /// it: `initial_branch` never changes, so seeding again would revive a renamed name.
     fn migrate_branch_history(&self) -> Result<()> {
         let tx =
@@ -974,72 +1009,64 @@ impl SessionStore {
                  where workspace_kind = 'managed' and branch_name <> ''",
                 params![now],
             )?;
-            Self::seed_branch_tips(&tx)?;
+            tx.execute(
+                "insert or replace into app_state (key, value) values (?1, '1')",
+                params![BRANCH_TIPS_UNREAD_KEY],
+            )?;
         }
         tx.commit()
             .context("failed to commit the branch history migration")?;
         Ok(())
     }
 
-    /// Where each seeded row's branch points now, read from git once while the table
-    /// is created, one agent folder per thread; a row git cannot answer for, or whose
-    /// folder is not reached within [`crate::folder_wait::START_WAIT`], keeps no tip. A
-    /// folder reached in time is read to the end, however long git takes.
-    fn seed_branch_tips(conn: &Connection) -> Result<()> {
-        let rows: Vec<(String, String, String, String)> = {
-            let mut stmt = conn.prepare(
-                "select h.session_id, h.branch_name, s.worktree_path, \
-                 coalesce(s.project_path, '') \
-                 from session_branch_history h join agent_sessions s on s.id = h.session_id",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        let mut by_folder: HashMap<std::path::PathBuf, Vec<(String, String, String)>> =
-            HashMap::new();
-        for (session_id, name, worktree, project) in rows {
-            by_folder
-                .entry(std::path::PathBuf::from(worktree))
-                .or_default()
-                .push((session_id, name, project));
+    /// The branches the upgrade recorded whose commit no start has read yet:
+    /// empty once [`Self::note_branch_tips_read`] noted that all were asked for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database read fails.
+    pub(crate) fn branches_without_a_tip(&self) -> Result<Vec<UntippedBranch>> {
+        if self.app_state(BRANCH_TIPS_UNREAD_KEY)?.is_none() {
+            return Ok(Vec::new());
         }
-        let folders: Vec<std::path::PathBuf> = by_folder.keys().cloned().collect();
-        let asked = crate::folder_wait::ask_each_reached(
-            folders,
-            crate::folder_wait::START_WAIT,
-            move |worktree| {
-                by_folder
-                    .get(worktree)
-                    .into_iter()
-                    .flatten()
-                    .map(|(session_id, name, project)| {
-                        let tip = [worktree, std::path::Path::new(project)]
-                            .iter()
-                            .filter(|dir| !dir.as_os_str().is_empty() && dir.is_dir())
-                            .find_map(|dir| {
-                                crate::git::resolve_branch_oid(dir, name).ok().flatten()
-                            });
-                        (session_id.clone(), name.clone(), tip)
-                    })
-                    .collect::<Vec<_>>()
-            },
-        );
-        for asked in asked {
-            let crate::folder_wait::Asked::Answered(tips) = asked else {
-                continue;
-            };
-            for (session_id, name, tip) in tips {
-                let Some(tip) = tip else { continue };
-                conn.execute(
-                    "update session_branch_history set tip_oid = ?3 \
-                     where session_id = ?1 and branch_name = ?2",
-                    params![session_id, name, tip],
-                )?;
-            }
-        }
+        let mut stmt = self.conn.prepare(
+            "select h.session_id, h.branch_name, s.worktree_path, coalesce(s.project_path, '') \
+             from session_branch_history h join agent_sessions s on s.id = h.session_id \
+             where h.tip_oid is null",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(UntippedBranch {
+                session_id: row.get(0)?,
+                name: row.get(1)?,
+                worktree: row.get(2)?,
+                project: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("failed to read the branches without a commit")
+    }
+
+    /// Record that `branch` points at `tip`, unless a commit is recorded already.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn record_first_branch_tip(&self, branch: &UntippedBranch, tip: &str) -> Result<()> {
+        self.conn.execute(
+            "update session_branch_history set tip_oid = ?3 \
+             where session_id = ?1 and branch_name = ?2 and tip_oid is null",
+            params![branch.session_id, branch.name, tip],
+        )?;
         Ok(())
+    }
+
+    /// Note that every branch the upgrade recorded has been asked for its commit.
+    pub(crate) fn note_branch_tips_read(&self) {
+        if let Err(err) = self.remove_app_state(BRANCH_TIPS_UNREAD_KEY) {
+            crate::logger::error(&format!(
+                "could not note that the branches' commits are read: {err:#}"
+            ));
+        }
     }
 
     /// Record branches an agent's worktree has been on. A name already
@@ -4507,85 +4534,6 @@ mod tests {
         drop(store);
         let store = SessionStore::open(&path).unwrap();
         assert_eq!(history_names(&store, "s1"), Vec::new(), "not seeded again");
-    }
-
-    /// Opening a database from before the branch list does not wait for an
-    /// agent whose worktree sits on a drive that stopped answering: the other
-    /// agent's branch gets its tip, and the silent one's row keeps none. The
-    /// drive is a stand-in that holds dux's own question about the folder.
-    #[test]
-    fn seeding_the_branch_list_goes_on_without_a_worktree_that_does_not_answer() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("sessions.sqlite3");
-        let store = SessionStore::open(&path).unwrap();
-        let now = Utc::now();
-        for id in ["alive", "dead"] {
-            let worktree = tmp.path().join(id);
-            std::fs::create_dir_all(&worktree).unwrap();
-            for args in [
-                &["init", "--quiet", "-b", "branch-x"][..],
-                &[
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t.invalid",
-                    "commit",
-                    "--quiet",
-                    "--allow-empty",
-                    "-m",
-                    "x",
-                ][..],
-                &["branch", "--", &format!("branch-{id}")][..],
-            ] {
-                let ran = std::process::Command::new("git")
-                    .args(args)
-                    .current_dir(&worktree)
-                    .status()
-                    .unwrap();
-                assert!(ran.success());
-            }
-            let mut session = test_session(id, now, now);
-            session.workspace.as_managed_mut().unwrap().worktree_path =
-                worktree.to_string_lossy().into_owned();
-            store.upsert_session(&session).unwrap();
-        }
-        store
-            .conn
-            .execute_batch("drop table session_branch_history")
-            .unwrap();
-        drop(store);
-
-        let silenced = crate::folder_wait::silence(&tmp.path().join("dead"));
-        let (opened_tx, opened_rx) = std::sync::mpsc::channel();
-        let open_path = path.clone();
-        let open = std::thread::spawn(move || {
-            let store = SessionStore::open(&open_path).unwrap();
-            let _ = opened_tx.send(());
-            store
-        });
-        if opened_rx
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .is_err()
-        {
-            drop(silenced);
-            let _ = open.join();
-            panic!("opening the database waited for the worktree that does not answer");
-        }
-        let store = open.join().unwrap();
-        drop(silenced);
-        let tip = |id: &str| -> Option<String> {
-            store
-                .conn
-                .query_row(
-                    "select tip_oid from session_branch_history \
-                     where session_id = ?1 and born_here = 1",
-                    params![id],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
-        assert!(tip("alive").is_some());
-        assert_eq!(tip("dead"), None);
     }
 
     /// A dux rename renames the row in place, birth flag and identity with it.

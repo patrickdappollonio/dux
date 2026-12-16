@@ -87,6 +87,7 @@ cast_sign_loss = "warn"
 
 # Pedantic lints that are mostly noise in practice.
 module_name_repetitions = "allow"
+disallowed_methods = "allow"             # clippy.toml's list; the engine and the interfaces turn it on
 must_use_candidate = "allow"
 
 [profile.release]

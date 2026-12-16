@@ -560,6 +560,10 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "browsing the folder the person types, which runs on a worker"
+    )]
     fn path_editor_completion_candidates(input: &str) -> Vec<String> {
         let input_path = PathBuf::from(input);
         let (search_dir, prefix) = if input_path.is_dir() && input.ends_with('/') {

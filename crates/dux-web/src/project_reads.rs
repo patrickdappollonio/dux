@@ -2072,6 +2072,7 @@ fn leftover_outcome_response(
         | LeftoverRemovalOutcome::Symlink
         | LeftoverRemovalOutcome::Registered
         | LeftoverRemovalOutcome::Mounted { .. }
+        | LeftoverRemovalOutcome::NoAnswer { .. }
         | LeftoverRemovalOutcome::HoldsCheckout { .. } => {
             Answer::status_text(Reason::Refused, report.message).into_response()
         }

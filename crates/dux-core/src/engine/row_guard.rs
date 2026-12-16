@@ -188,9 +188,7 @@ impl DrivenFolders {
         if self.is_empty() {
             return None;
         }
-        let is_link =
-            std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
-        if is_link {
+        if crate::folder_wait::is_link(path) {
             self.refusal_unlinking_link(path)
         } else {
             self.refusal_touching(path)

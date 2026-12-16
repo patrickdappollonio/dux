@@ -692,7 +692,7 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     let refused = {
         let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
         ticket
-            .run()
+            .run_while_it_answers()
             .expect_err("a worktree with a mount inside it is kept")
     };
     let text = refused.to_string();

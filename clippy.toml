@@ -9,3 +9,24 @@ max-fn-params-bools = 0
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-print-in-tests = true
+
+# For the modules that run on the engine's or the interface's thread, which turn this on:
+# a folder can be on a drive that never answers, and folder_wait looks on another thread.
+disallowed-methods = [
+    { path = "std::path::Path::canonicalize", replacement = "dux_core::folder_wait::place_now" },
+    { path = "std::path::Path::exists", replacement = "dux_core::folder_wait::known_gone" },
+    { path = "std::path::Path::is_dir", replacement = "dux_core::folder_wait::known" },
+    { path = "std::path::Path::is_file", replacement = "dux_core::folder_wait::known" },
+    { path = "std::path::Path::is_symlink", replacement = "dux_core::folder_wait::known" },
+    { path = "std::path::Path::metadata", replacement = "dux_core::folder_wait::known" },
+    { path = "std::path::Path::read_dir", replacement = "dux_core::folder_wait::look" },
+    { path = "std::path::Path::read_link", replacement = "dux_core::folder_wait::look" },
+    { path = "std::path::Path::symlink_metadata", replacement = "dux_core::folder_wait::known" },
+    { path = "std::path::Path::try_exists", replacement = "dux_core::folder_wait::known_gone" },
+    { path = "std::fs::canonicalize", replacement = "dux_core::folder_wait::place_now" },
+    { path = "std::fs::exists", replacement = "dux_core::folder_wait::known_gone" },
+    { path = "std::fs::metadata", replacement = "dux_core::folder_wait::known" },
+    { path = "std::fs::read_dir", replacement = "dux_core::folder_wait::look" },
+    { path = "std::fs::read_link", replacement = "dux_core::folder_wait::look" },
+    { path = "std::fs::symlink_metadata", replacement = "dux_core::folder_wait::known" },
+]

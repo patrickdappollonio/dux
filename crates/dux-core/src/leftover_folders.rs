@@ -453,6 +453,11 @@ pub enum LeftoverRemovalOutcome {
         /// The refusal, naming the mount.
         prose: crate::prose::Prose,
     },
+    /// The folder or its project does not answer, or stopped answering meanwhile.
+    NoAnswer {
+        /// The sentence naming the folder and what to do.
+        prose: crate::prose::Prose,
+    },
     /// The path is reached through a symbolic link.
     Symlink,
     /// git could not say whether the path is, or holds, a worktree.
@@ -657,6 +662,34 @@ impl AdmittedLeftoverRemoval {
     ///
     /// Fails with the reason when the session database cannot be read.
     pub fn run(self) -> Result<LeftoverRemovalOutcome, String> {
+        let requested = self.requested.clone();
+        let folders = [requested.clone(), PathBuf::from(&self.project.path)];
+        if let Some(folder) =
+            crate::folder_wait::unanswered_among(folders.iter().map(PathBuf::as_path)).first()
+        {
+            return Ok(LeftoverRemovalOutcome::NoAnswer {
+                prose: crate::folder_wait::kept_because_silent(&requested, folder),
+            });
+        }
+        crate::folder_wait::unless_silent(
+            &folders,
+            move || self.run_while_it_answers(),
+            |outcome| {
+                crate::logger::info(&format!(
+                    "a left-over folder's deletion whose drive stopped answering ended: \
+                     {outcome:?}"
+                ));
+            },
+        )
+        .unwrap_or_else(|folder| {
+            Ok(LeftoverRemovalOutcome::NoAnswer {
+                prose: crate::folder_wait::gave_up_removing(&requested, &folder),
+            })
+        })
+    }
+
+    /// [`Self::run`], for as long as the folders answer.
+    fn run_while_it_answers(self) -> Result<LeftoverRemovalOutcome, String> {
         let db_path = self.paths.sessions_db_path.clone();
         let store = crate::storage::SessionStore::open_live(&db_path)
             .map_err(|e| format!("dux could not read its left-over folders ({e:#})"))?;
@@ -1026,7 +1059,7 @@ pub fn leftover_removal_report(
             n(path),
             " is reached through a symbolic link, and dux deletes only a real folder it made."
         ]),
-        LeftoverRemovalOutcome::Mounted { prose } => {
+        LeftoverRemovalOutcome::Mounted { prose } | LeftoverRemovalOutcome::NoAnswer { prose } => {
             warning(crate::status_text::StatusText::from(prose.clone()))
         }
         LeftoverRemovalOutcome::GitUnknown { reason } => logged_warning(
@@ -1456,7 +1489,14 @@ mod tests {
         std::fs::write(fx.folder.join("deep/mnt/theirs.txt"), "keep").unwrap();
         let outcome = {
             let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
-            delete(&fx, &["feat"])
+            let admitted = fx
+                .engine
+                .admit_leftover_removal("p1", &fx.folder, vec!["feat".to_string()])
+                .expect("a known project");
+            let LeftoverAdmission::Admitted(ticket) = admitted else {
+                panic!("a free folder is admitted");
+            };
+            ticket.run_while_it_answers().expect("the delete answers")
         };
         assert!(
             matches!(outcome, LeftoverRemovalOutcome::Mounted { .. }),

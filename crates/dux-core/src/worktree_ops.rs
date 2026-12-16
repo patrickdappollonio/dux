@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::engine::{InFlightKey, RemovedBranches};
+use crate::folder_wait::LockedQuietly;
 
 /// What is holding a worktree. Each kind names itself in the sentence a waiting
 /// removal shows, so the user is told what dux is waiting for.
@@ -355,35 +356,49 @@ struct Removal {
     renames: Vec<(String, String)>,
 }
 
-/// A path as the registry compares it: both spellings (see [`spellings`]), or
-/// the lexical one only for a destructive claim on a link.
+/// A path as the registry compares it: every spelling (see [`spellings`]), or
+/// without the canonical one for a destructive claim on a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Spelled {
     lexical: PathBuf,
     canonical: PathBuf,
+    written: PathBuf,
     lexical_only: bool,
 }
 
 impl Spelled {
     fn of(path: &Path) -> Self {
+        let (lexical, canonical) = crate::folder_wait::lexical_and_real(path);
         Self {
-            lexical: lexical_key(path),
-            canonical: path_key(path),
+            lexical,
+            canonical,
+            written: path.components().collect(),
             lexical_only: false,
         }
     }
 
-    /// The forms this path is compared under.
-    fn forms(&self) -> impl Iterator<Item = &PathBuf> {
-        std::iter::once(&self.lexical).chain((!self.lexical_only).then_some(&self.canonical))
+    /// The forms this path is compared under: as it was registered, and as dux
+    /// has learned since, for a path registered before any look at it.
+    fn forms(&self) -> Vec<PathBuf> {
+        let _quiet = crate::folder_wait::ask_nothing();
+        let (lexical, canonical) = crate::folder_wait::lexical_and_real(&self.written);
+        let mut forms = vec![self.lexical.clone(), self.written.clone(), lexical];
+        if !self.lexical_only {
+            forms.extend([self.canonical.clone(), canonical]);
+        }
+        forms.sort();
+        forms.dedup();
+        forms
     }
 
     /// THE registry comparison, the same rule as [`folder_contains`]: some
     /// spelling of `inner` is some spelling of `self` or under it.
     fn contains(&self, inner: &Spelled) -> bool {
+        let outers = self.forms();
         inner
             .forms()
-            .any(|inner| self.forms().any(|outer| spelled_under(inner, outer)))
+            .iter()
+            .any(|inner| outers.iter().any(|outer| spelled_under(inner, outer)))
     }
 
     /// Whether the two name the same folder (each contains the other).
@@ -550,64 +565,45 @@ impl std::fmt::Debug for WorktreeOps {
     }
 }
 
-/// The key a path is registered under: the nearest existing ancestor
-/// canonicalized plus the rest as spelled, so it matches before and after the folder exists.
-/// A path in a folder that has not answered (see
-/// [`crate::folder_wait::unanswered_folder_holding`]) is its own key, read from nothing.
+/// The key a path is registered under: its nearest existing ancestor resolved
+/// plus the rest as spelled, so it matches before and after the folder exists.
+/// Answered as [`crate::folder_wait::lexical_and_real`] answers.
 pub(crate) fn path_key(path: &Path) -> PathBuf {
-    if crate::folder_wait::unanswered_folder_holding(path).is_some() {
-        return path.components().collect();
-    }
-    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
-    let mut existing = path;
-    loop {
-        crate::folder_wait::reach_disk(existing);
-        if let Ok(canonical) = existing.canonicalize() {
-            let mut key = canonical;
-            for component in rest.iter().rev() {
-                key.push(component);
-            }
-            return key;
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name);
-                existing = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
+    crate::folder_wait::lexical_and_real(path).1
 }
 
-/// The lexical key: as written, its parent resolved (like [`path_key`]) and its
-/// own last component kept and never followed, so a link names itself, not its target.
+/// The lexical key: its parent resolved (like [`path_key`]) and its own last
+/// component kept and never followed, so a link names itself, not its target.
 pub fn lexical_key(path: &Path) -> PathBuf {
-    let normalized: PathBuf = path.components().collect();
-    if crate::folder_wait::unanswered_folder_holding(path).is_some() {
-        return normalized;
-    }
-    match (normalized.parent(), normalized.file_name()) {
-        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => path_key(parent).join(name),
-        _ => path_key(&normalized),
-    }
+    crate::folder_wait::lexical_and_real(path).0
 }
 
-/// Every spelling a recorded path stands for: lexical and canonical, which
-/// differ only for a symbolic link.
+/// Every spelling a recorded path stands for: as written, lexical and
+/// canonical. The written one matches whatever dux knows of the links in it.
 pub fn spellings(path: &Path) -> Vec<PathBuf> {
-    let lexical = lexical_key(path);
-    let canonical = path_key(path);
-    if lexical == canonical {
-        vec![lexical]
-    } else {
-        vec![lexical, canonical]
+    let (lexical, canonical) = crate::folder_wait::lexical_and_real(path);
+    let mut spellings = vec![lexical];
+    for other in [canonical, path.components().collect()] {
+        if !spellings.contains(&other) {
+            spellings.push(other);
+        }
     }
+    spellings
 }
 
 /// Whether `inner` is `outer` or inside it, under every spelling of both and by
 /// components, so `/w/agent` does not contain `/w/agent-two`.
 pub fn folder_contains(outer: &Path, inner: &Path) -> bool {
     let outers = spellings(outer);
+    spellings(inner)
+        .iter()
+        .any(|inner| outers.iter().any(|outer| spelled_under(inner, outer)))
+}
+
+/// Whether `inner`, a folder the system reported resolved or one dux keeps, is
+/// one of `outers` ([`spellings`]) or inside it. Reads nothing from disk.
+pub(crate) fn known_under(outers: &[PathBuf], inner: &Path) -> bool {
+    let _quiet = crate::folder_wait::ask_nothing();
     spellings(inner)
         .iter()
         .any(|inner| outers.iter().any(|outer| spelled_under(inner, outer)))
@@ -687,34 +683,36 @@ impl WorktreeOps {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> LockedQuietly<'_, State> {
+        LockedQuietly::lock(&self.inner.state)
     }
 
     /// Records that checking `folder` failed and said `said`; answers `false`
     /// when that is what the last check of it said too.
     pub(crate) fn note_failed_check(&self, folder: &Path, said: &str) -> bool {
         let key = path_key(folder);
-        let mut failed = self
-            .inner
-            .failed_checks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let remembered = || {
+            self.inner
+                .failed_checks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         // A worktree that no longer exists has nothing left to be remembered about.
-        failed.forget_gone_except(&key, |other| !other.exists());
+        let others = remembered().subjects();
+        let gone = crate::folder_wait::gone_among(others);
+        let mut failed = remembered();
+        failed.forget_gone_except(&key, |other| gone.contains(other));
         failed.failed(key, said)
     }
 
     /// Records that checking `folder` worked.
     pub(crate) fn note_good_check(&self, folder: &Path) {
+        let key = path_key(folder);
         self.inner
             .failed_checks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recovered(&path_key(folder));
+            .recovered(&key);
     }
 
     /// Register an operation on `path` for as long as the returned guard lives.
@@ -801,7 +799,8 @@ impl WorktreeOps {
     /// The operations holding `path`, or any folder inside it, right now: a
     /// removal of `path` deletes those folders too.
     pub fn holders(&self, path: impl AsRef<Path>) -> Vec<WorktreeOpKind> {
-        self.lock().kinds_within(&Spelled::of(path.as_ref()))
+        let spelled = Spelled::of(path.as_ref());
+        self.lock().kinds_within(&spelled)
     }
 
     /// Every path an operation holds that `pick` accepts, with what holds it.
@@ -821,15 +820,15 @@ impl WorktreeOps {
     /// The refusal for starting something in `path` while a removal of it or
     /// of a folder containing it is under way; `None` when nothing covers it.
     pub(crate) fn removal_refusal(&self, path: impl AsRef<Path>) -> Option<HoldRefused> {
-        self.lock().removal_covering(&Spelled::of(path.as_ref()))
+        let spelled = Spelled::of(path.as_ref());
+        self.lock().removal_covering(&spelled)
     }
 
     /// Whether a removal of `path`, or of a folder containing it, has been
     /// announced and not yet finished.
     pub fn is_being_removed(&self, path: impl AsRef<Path>) -> bool {
-        self.lock()
-            .removal_covering(&Spelled::of(path.as_ref()))
-            .is_some()
+        let spelled = Spelled::of(path.as_ref());
+        self.lock().removal_covering(&spelled).is_some()
     }
 
     /// Announce a removal of `path`; from now on new holds on it are refused.
@@ -920,8 +919,7 @@ impl WorktreeOps {
         // A claim on a link covers the link alone: deleting or moving one
         // leaves its target where it is.
         let mut spelled = Spelled::of(path);
-        spelled.lexical_only =
-            std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+        spelled.lexical_only = crate::folder_wait::is_link(path);
         let claim = {
             let mut state = self.lock();
             if let Some(covering) = state.removal_covering(&spelled) {
@@ -973,12 +971,7 @@ impl WorktreeOps {
             if now >= deadline {
                 return false;
             }
-            state = self
-                .inner
-                .changed
-                .wait_timeout(state, deadline - now)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            state = state.wait_timeout(&self.inner.changed, deadline - now);
         }
     }
 }
@@ -1004,7 +997,7 @@ impl DestructiveClaim {
 
     /// Whether this claim is on exactly `path`.
     pub fn covers(&self, path: &Path) -> bool {
-        spelled_same(&lexical_key(path), &self.key)
+        self.spelled.same(&Spelled::of(path))
     }
 }
 
@@ -1140,13 +1133,7 @@ impl RemovalLease {
             if now >= deadline {
                 return Err(kinds);
             }
-            state = self
-                .ops
-                .inner
-                .changed
-                .wait_timeout(state, deadline - now)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            state = state.wait_timeout(&self.ops.inner.changed, deadline - now);
         }
     }
 

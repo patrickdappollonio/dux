@@ -121,6 +121,23 @@ impl CheckoutMoveGuard {
                 })?;
             claims.push(claim);
         }
+        // Where a folder dux has never learned about leads decides nothing here
+        // but its own answer, so without one nothing is replaced.
+        if !locations.is_empty()
+            && let Some(silent) = crate::engine::silent_among(&self.agents, &self.projects)
+                .into_iter()
+                .find(|folder| crate::folder_wait::known(folder).is_none())
+        {
+            return Err(anyhow::Error::new(Refusal {
+                text: format!(
+                    "dux did not {what}: the folder {} did not answer, and dux has never learned \
+                     where it leads; check that the drive or network share it is on is \
+                     connected, then try again",
+                    crate::home_path::shorten_home(&silent)
+                ),
+                blocker: Blocker::Unreadable,
+            }));
+        }
         // Wait for in-flight spawns started before the claims to register before checking.
         if !locations.is_empty()
             && !self
@@ -271,6 +288,7 @@ impl CheckoutMoveGuard {
             ops: &self.ops,
             // Removing a link spares its target and any PTY working there.
             ptys: if link { Vec::new() } else { self.ptys.clone() },
+            silent: crate::engine::silent_among(&self.agents, &self.projects),
         };
         let occupant = if link {
             crate::engine::link_occupant_in(folder, None, &facts)

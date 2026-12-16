@@ -662,6 +662,35 @@ impl AdmittedRemoval {
     /// not finish in time, processes cannot be ended, git leaves the folder
     /// behind, or the removal itself fails.
     pub fn run(self) -> Result<RemovalOutcome, RemovalError> {
+        let worktree = self.requested.clone();
+        let project = PathBuf::from(&self.project.path);
+        let silent = |silent: &Path| {
+            RemovalError::InTheWay(crate::folder_wait::kept_because_silent(&worktree, silent))
+        };
+        let folders = [worktree.clone(), project];
+        if let Some(folder) =
+            crate::folder_wait::unanswered_among(folders.iter().map(PathBuf::as_path)).first()
+        {
+            return Err(silent(folder));
+        }
+        crate::folder_wait::unless_silent(
+            &folders,
+            move || self.run_while_it_answers(),
+            |outcome| {
+                crate::logger::info(&format!(
+                    "a worktree removal whose folder stopped answering ended: {outcome:?}"
+                ));
+            },
+        )
+        .unwrap_or_else(|folder| {
+            Err(RemovalError::InTheWay(
+                crate::folder_wait::gave_up_removing(&worktree, &folder),
+            ))
+        })
+    }
+
+    /// [`Self::run`], for as long as the folders answer.
+    pub(crate) fn run_while_it_answers(self) -> Result<RemovalOutcome, RemovalError> {
         let Self {
             ops,
             project,

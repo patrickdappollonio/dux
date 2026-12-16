@@ -62,10 +62,7 @@ pub(crate) fn clone_destination_for(
     // A start folder spelled relative to the working directory would be read
     // against the server's directory by the clone, not this one.
     let start_folder = if start_folder.is_relative() {
-        start_folder
-            .canonicalize()
-            .or_else(|_| std::path::absolute(start_folder))
-            .unwrap_or_else(|_| start_folder.to_path_buf())
+        std::path::absolute(start_folder).unwrap_or_else(|_| start_folder.to_path_buf())
     } else {
         start_folder.to_path_buf()
     };
@@ -16664,16 +16661,7 @@ mod tests {
         let running =
             |app: &App, slot: &str| app.engine.providers.contains_key(TabIdRef::new(slot));
 
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let (silenced_tx, silenced_rx) = std::sync::mpsc::channel();
-        let silent_folder = dead.clone();
-        let drive = std::thread::spawn(move || {
-            let silenced = dux_core::folder_wait::silence(&silent_folder);
-            let _ = silenced_tx.send(());
-            let _ = released.recv_timeout(std::time::Duration::from_secs(20));
-            drop(silenced);
-        });
-        silenced_rx.recv().unwrap();
+        let silenced = dux_core::folder_wait::silence(&dead);
         let started = std::time::Instant::now();
         app.restore_sessions();
         assert!(
@@ -16685,7 +16673,13 @@ mod tests {
         });
         assert!(!running(&app, &slots[1]));
         assert_eq!(app.engine.sessions[1].status, SessionStatus::Detached);
-        app.tell_unsaid_notices();
+        app.run_tick_work();
+        assert!(
+            !app.status.text().contains("did not answer"),
+            "too early to call the drive silent"
+        );
+        silenced.pass_the_wait();
+        app.run_tick_work();
         assert!(
             app.status.text().contains("did not answer"),
             "{:?}",
@@ -16699,8 +16693,7 @@ mod tests {
         app.pty_sizes.insert(focused, (31, 101));
         assert_eq!(app.pty_size_for_launch(), (31, 101));
 
-        release.send(()).unwrap();
-        drive.join().unwrap();
+        drop(silenced);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !running(&app, &slots[1]) {
             assert!(
@@ -16717,6 +16710,11 @@ mod tests {
             .get(TabIdRef::new(&slots[1]))
             .expect("running");
         assert_eq!(late.grid_size(), Some((31, 101)));
+        assert!(
+            !app.status.text().contains("did not answer"),
+            "the message on screen goes once the folder answers: {:?}",
+            app.status.text()
+        );
     }
 
     #[test]

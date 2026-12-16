@@ -157,7 +157,11 @@ fn add_project_command(body: AddProjectBody) -> WireCommand {
             review_copy: dux_core::clone_project::UpfrontReviewCopy::default(),
         }
     } else if init_repo {
-        WireCommand::AddProjectInitRepo { path, name }
+        WireCommand::AddProjectInitRepo {
+            path,
+            name,
+            checked: None,
+        }
     } else if create_initial_commit {
         WireCommand::AddProjectCreateInitialCommit {
             path,
@@ -213,6 +217,11 @@ async fn check_add_command(
                     name,
                 }
             }
+            WireCommand::AddProjectInitRepo { path, name, .. } => WireCommand::AddProjectInitRepo {
+                checked: Some(checks::check_add_project_init_repo(&path, &registered)?),
+                path,
+                name,
+            },
             other => other,
         })
     })

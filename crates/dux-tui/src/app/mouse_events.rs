@@ -217,6 +217,7 @@ impl App {
     }
 
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         self.in_input_pass(false, |app| app.route_mouse(mouse))
     }
 

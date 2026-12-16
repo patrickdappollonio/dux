@@ -533,8 +533,11 @@ fn the_next_start_of_dux_knows_a_link_is_the_folder_before_any_probe() {
         agent_in(&mut engine, "second", &link, "mycli");
         probe_folders(&mut engine, &["first", "second"]);
     }
-    let engine = crate::engine::test_support::test_engine_at(tmp.path());
-    assert!(engine.same_agent_folder(&folder.to_string_lossy(), &link.to_string_lossy()));
+    let _engine = crate::engine::test_support::test_engine_at(tmp.path());
+    assert!(crate::engine::real_folders::same_known_folder(
+        &folder.to_string_lossy(),
+        &link.to_string_lossy()
+    ));
 }
 
 /// A link that now leads elsewhere, or a folder that is gone, leaves no old
@@ -554,26 +557,28 @@ fn a_link_that_moves_or_a_folder_that_goes_leaves_no_old_answer() {
     agent_in(&mut engine, "first", Path::new(&folder), "mycli");
     agent_in(&mut engine, "second", Path::new(&link), "mycli");
     probe_folders(&mut engine, &["first", "second"]);
-    assert!(engine.same_agent_folder(&folder, &link));
+    assert!(crate::engine::real_folders::same_known_folder(
+        &folder, &link
+    ));
 
     std::fs::remove_file(&link).expect("unlink");
     std::os::unix::fs::symlink(&elsewhere, &link).expect("relink");
     probe_folders(&mut engine, &["second"]);
     assert!(
-        !engine.same_agent_folder(&folder, &link),
+        !crate::engine::real_folders::same_known_folder(&folder, &link),
         "the link leads elsewhere now"
     );
 
     std::fs::remove_file(&link).expect("unlink");
     probe_folders(&mut engine, &["second"]);
     assert!(
-        !engine.same_agent_folder(&link, &elsewhere.to_string_lossy()),
+        !crate::engine::real_folders::same_known_folder(&link, &elsewhere.to_string_lossy()),
         "a link that is gone leads nowhere"
     );
     drop(engine);
-    let engine = crate::engine::test_support::test_engine_at(tmp.path());
+    let _engine = crate::engine::test_support::test_engine_at(tmp.path());
     assert!(
-        !engine.same_agent_folder(&link, &elsewhere.to_string_lossy()),
+        !crate::engine::real_folders::same_known_folder(&link, &elsewhere.to_string_lossy()),
         "nor in the next run"
     );
 }
@@ -919,7 +924,7 @@ fn a_folder_that_never_answers_lets_the_start_go_with_the_kept_answer_and_is_nam
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(&format!("{}", root.path().join("link").display())));
     assert!(
-        said[0].contains("dux waited 5 seconds and still could not learn where the folder"),
+        said[0].contains("dux waited 10 seconds and still could not learn where the folder"),
         "the time ran out: {}",
         said[0]
     );
@@ -1361,13 +1366,15 @@ fn a_folder_that_cannot_be_read_keeps_where_it_leads() {
         link.to_string_lossy().to_string(),
     );
     probe_folders(&mut engine, &["first", "second"]);
-    assert!(engine.same_agent_folder(&folder, &link));
+    assert!(crate::engine::real_folders::same_known_folder(
+        &folder, &link
+    ));
 
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock");
     probe_folders(&mut engine, &["second"]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("unlock");
     assert!(
-        engine.same_agent_folder(&folder, &link),
+        crate::engine::real_folders::same_known_folder(&folder, &link),
         "an unreadable folder keeps the earlier answer"
     );
 }
@@ -1385,10 +1392,10 @@ fn kept_spellings(engine: &Engine) -> Vec<String> {
     kept
 }
 
-/// dux keeps where a folder leads only for a folder several agents can
-/// share, and its next start drops what belongs to no agent any more.
+/// dux keeps where the folder of every agent leads, a managed one's too, and
+/// its next start drops what belongs to no agent any more.
 #[test]
-fn where_a_folder_leads_is_kept_only_for_a_folder_agents_can_share() {
+fn where_a_folder_leads_is_kept_only_for_an_agents_folder() {
     use crate::engine::test_support::{sample_project, sample_session};
     let tmp = crate::test_scratch::ScratchDir::new();
     let root = tempfile::tempdir().expect("root");
@@ -1396,6 +1403,7 @@ fn where_a_folder_leads_is_kept_only_for_a_folder_agents_can_share() {
     let worktree = root.path().join("worktree");
     std::fs::create_dir(&worktree).expect("worktree");
     let folder_text = folder.to_string_lossy().to_string();
+    let worktree_text = worktree.to_string_lossy().to_string();
     {
         let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
         engine
@@ -1420,14 +1428,17 @@ fn where_a_folder_leads_is_kept_only_for_a_folder_agents_can_share() {
         probe_folders(&mut engine, &["managed", "first"]);
         assert_eq!(
             kept_spellings(&engine),
-            vec!["/gone/agent".to_string(), folder_text.clone()],
-            "a managed agent's worktree is not kept"
+            vec![
+                "/gone/agent".to_string(),
+                folder_text.clone(),
+                worktree_text.clone()
+            ]
         );
     }
     let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
     engine.sessions = engine.session_store.load_sessions().expect("agents");
     engine.normalize_restored_sessions();
-    assert_eq!(kept_spellings(&engine), vec![folder_text]);
+    assert_eq!(kept_spellings(&engine), vec![folder_text, worktree_text]);
     drain(&mut engine, std::time::Duration::from_millis(300));
 }
 

@@ -114,7 +114,7 @@ pub(crate) fn network_git_command(
 ) -> std::process::Command {
     use std::os::unix::process::CommandExt as _;
 
-    let mut command = std::process::Command::new("git");
+    let mut command = super::git_program();
     for (key, value) in env {
         command.env(key, value);
     }

@@ -349,10 +349,17 @@ impl Engine {
         // A folder, nested repository or untracked link is removed whole through the
         // destructive protocol: claim in memory, ask occupancy under the claim, then
         // clear and delete on a worker; the engine thread never touches the session DB.
-        let destructive = !matches!(confirmed, crate::git::ConfirmedEntry::File)
-            || crate::engine::is_symlink(&target);
-        if !destructive {
-            return Ok(self.discard_file(hold, driven, worktree_path, path, untracked, confirmed));
+        // A link confirmed as a file is found to be one on the worker.
+        if matches!(confirmed, crate::git::ConfirmedEntry::File) {
+            let check = self.destructive_check(&target);
+            if untracked != Some(false)
+                && let Some(refused) = check.refused_now_prose("delete")
+            {
+                return Err(anyhow::Error::new(
+                    crate::answer::Refused::in_the_way_prose(refused),
+                ));
+            }
+            return Ok(self.discard_file(hold, driven, worktree_path, path, untracked, check));
         }
         let claim = self
             .worktree_ops()
@@ -415,8 +422,10 @@ impl Engine {
         worktree_path: PathBuf,
         path: String,
         untracked: Option<bool>,
-        confirmed: crate::git::ConfirmedEntry,
+        check: crate::destructive::DestructiveCheck,
     ) -> EventReaction {
+        let confirmed = crate::git::ConfirmedEntry::File;
+        let ops = self.worktree_ops().clone();
         let target = worktree_path.join(&path);
         let op = crate::engine::status_op(crate::status_text![
             "Discarding the changes to ",
@@ -439,19 +448,34 @@ impl Engine {
             }
             let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
             let mut refused_prose = None;
+            let claim = std::cell::OnceCell::new();
             let res = crate::git::discard_confirmed(
                 &worktree_path,
                 &path,
                 tracking,
                 Some(confirmed),
                 || {
-                    let prose = crate::prose::Prose::new()
-                        .text("dux did not delete ")
-                        .name(crate::home_path::shorten_home(&target))
-                        .text(": it was confirmed as a file.");
-                    let plain = prose.plain();
-                    refused_prose = Some(prose);
-                    Err(crate::destructive::Refused(plain))
+                    let cleared = if crate::engine::is_symlink(&target) {
+                        ops.claim_for_destructive_as(
+                            &target,
+                            std::time::Duration::ZERO,
+                            "a changes-pane delete",
+                        )
+                        .map_err(|reason| reason.prose("delete", &target))
+                        .and_then(|taken| {
+                            check.clear_prose(&[claim.get_or_init(|| taken)], "delete")
+                        })
+                    } else {
+                        Err(crate::prose::Prose::new()
+                            .text("dux did not delete ")
+                            .name(crate::home_path::shorten_home(&target))
+                            .text(": it was confirmed as a file."))
+                    };
+                    cleared.map_err(|prose| {
+                        let plain = prose.plain();
+                        refused_prose = Some(prose);
+                        crate::destructive::Refused(plain)
+                    })
                 },
             );
             if let Err(err) = res {
@@ -565,6 +589,7 @@ impl Engine {
     /// When the command is refused, or when carrying it out fails; the error is
     /// the sentence the surfaces show.
     pub fn apply(&mut self, command: Command) -> anyhow::Result<EventReaction> {
+        let _quiet = crate::folder_wait::ask_nothing();
         // Count every command taken, deferred ones included: the reader only
         // asks whether anything happened this iteration.
         self.command_applies = self.command_applies.wrapping_add(1);

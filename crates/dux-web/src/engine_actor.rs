@@ -1,6 +1,8 @@
 //! The engine runs on its own thread, being `!Send`. Async code talks to it
 //! through [`EngineHandle`]: requests over a bounded channel, replies over oneshots.
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -2605,6 +2607,7 @@ pub(crate) struct FirstLoadInputs {
 /// Relaunch auto-reopen candidates once at server startup (fresh-server path only,
 /// after `bootstrap_engine`); returns the number of launches dispatched.
 pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     let candidates = engine.auto_reopen_candidates();
     reopen_at_startup(engine, candidates)
 }
@@ -3485,6 +3488,7 @@ impl EngineService {
     /// The shared maintenance sweeps, run by whoever drains `worker_rx`: exactly one runner
     /// per process, since calling them twice would reap PTYs and dispatch removals twice.
     pub(crate) fn run_maintenance(&mut self, engine: &mut Engine) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         // Consume each provider's received-data flag once per tick and stamp the
         // engine's activity map, the single poll site for the web surface.
         engine.poll_pty_activity();
@@ -3891,6 +3895,7 @@ pub(crate) fn run_engine_loop(
     surface: ServeSurface,
     mut control: impl FnMut() -> LoopControl,
 ) -> Engine {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     let tick = ends.tick;
     let mut svc = EngineService::new(&engine, ends, shutdown_echo);
     svc.surface = surface;
@@ -5262,6 +5267,7 @@ fn handle_request(
     // the same `input_owner` overlay the cached document does.
     input_owners: &PtySizeOwners,
 ) {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     match req {
         EngineRequest::ApplyWire(cmd, reply, origin, operation, asker) => {
             handle_apply_wire_request(
@@ -7545,6 +7551,13 @@ mod tests {
             "silence is not a missing folder"
         );
         assert_eq!(dead_project.current_branch, "");
+        assert_eq!(
+            said_silent(&engine),
+            0,
+            "too early to call the drive silent"
+        );
+        silenced.pass_the_wait();
+        engine.poll_start_folders();
         assert_eq!(
             said_silent(&engine),
             2,

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::conversation::KnownCli;
+use crate::folder_wait::FolderLead;
 use crate::ids::TabIdRef;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::SessionStore;
@@ -24,58 +25,7 @@ const FOLDER_UNANSWERED_NOTICE_PREFIX: &str = "folder_unanswered:";
 
 /// How long a start waits for dux to learn where a folder leads before it goes
 /// ahead with what dux knows.
-pub(super) const FOLDER_LOOK_WAIT: Duration = Duration::from_secs(5);
-
-/// The real folder each written spelling names, as [`RealFolders`] last
-/// learned it, for the occupancy rule a removal worker asks too.
-static KEPT: std::sync::Mutex<Option<HashMap<String, PathBuf>>> = std::sync::Mutex::new(None);
-
-fn keep(written: &str, real: Option<&Path>) {
-    let mut kept = KEPT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let kept = kept.get_or_insert_with(HashMap::new);
-    match real {
-        Some(real) => kept.insert(written.to_string(), real.to_path_buf()),
-        None => kept.remove(written),
-    };
-}
-
-/// The real folder dux last learned the agent folder written `written` to
-/// name, kept for the folders several agents can share. Reads nothing from disk.
-pub(crate) fn kept_real_folder(written: &str) -> Option<PathBuf> {
-    KEPT.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|kept| kept.get(written).cloned())
-}
-
-/// What a look found about where an agent's folder, as its record writes
-/// it, leads.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FolderLead {
-    /// The real folder it names.
-    Real(PathBuf),
-    /// Nothing is there.
-    NoSuchFolder,
-    /// The look could not read it, for the reason given.
-    Unreadable(String),
-}
-
-impl FolderLead {
-    /// Where `folder` leads, read from disk.
-    pub fn of(folder: &Path) -> Self {
-        match folder.canonicalize() {
-            Ok(real) => Self::Real(real),
-            Err(err) => match err.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-                    Self::NoSuchFolder
-                }
-                _ => Self::Unreadable(err.to_string()),
-            },
-        }
-    }
-}
+pub(super) const FOLDER_LOOK_WAIT: Duration = crate::folder_wait::SILENT_AFTER;
 
 /// Why dux stopped waiting for a look at a folder.
 #[derive(Clone, Copy, Debug)]
@@ -85,14 +35,13 @@ enum GaveUp {
     CouldNotLook,
 }
 
-/// What dux knows of where agents' written folders lead: the probe's last answers, kept in the
-/// database so a start knows them early; which spellings this run's probe answered; and the
-/// starts' waits for the rest.
+/// Where the folders of agents and projects lead, as the database keeps it for the next run;
+/// which spellings a look of this run answered; and the starts' waits for the rest.
 #[derive(Debug, Default)]
 pub struct RealFolders {
-    /// The real folder of each written spelling that names one.
+    /// The real folder of each written spelling that names one, as saved.
     known: HashMap<String, PathBuf>,
-    /// The spellings a probe of this run answered, whether or not they name a
+    /// The spellings a look of this run answered, whether or not they name a
     /// folder.
     looked: HashSet<String>,
     /// When a waiting start first asked about each spelling not answered yet.
@@ -125,19 +74,12 @@ impl RealFolders {
             })
             .collect();
         for (written, real) in &known {
-            keep(written, Some(real));
+            crate::folder_wait::remember(Path::new(written), real.clone());
         }
         Self {
             known,
             ..Self::default()
         }
-    }
-
-    /// The real folder `written` names, as last resolved, else `written`.
-    fn real<'a>(&'a self, written: &'a str) -> &'a Path {
-        self.known
-            .get(written)
-            .map_or_else(|| Path::new(written), PathBuf::as_path)
     }
 
     /// Whether a start that reads `written` waits for a look at it: no look of
@@ -154,7 +96,7 @@ impl RealFolders {
         }
     }
 
-    /// Keep a probe's answer for `written`: the folder it names, or that it
+    /// Keep a look's answer for `written`: the folder it names, or that it
     /// names none, which drops an earlier answer. A folder that could not be
     /// read keeps the earlier answer.
     fn learn(&mut self, store: &SessionStore, written: String, lead: FolderLead) {
@@ -188,7 +130,6 @@ impl RealFolders {
                 "could not save the real folder of {written}: {err:#}"
             ));
         }
-        keep(&written, real.as_deref());
         match real {
             Some(real) => self.known.insert(written.clone(), real),
             None => self.known.remove(&written),
@@ -202,12 +143,11 @@ impl RealFolders {
         self.looked.insert(written);
     }
 
-    /// Drop what is kept about `written`, which no agent's folder is any more.
+    /// Drop what is saved about `written`, which no agent or project names any more.
     fn forget(&mut self, store: &SessionStore, written: &str) {
         self.looked.remove(written);
         self.asked.remove(written);
         self.unanswered.remove(written);
-        keep(written, None);
         if self.known.remove(written).is_some()
             && let Err(err) =
                 store.remove_app_state(&format!("{REAL_FOLDER_STATE_PREFIX}{written}"))
@@ -219,47 +159,52 @@ impl RealFolders {
     }
 }
 
+/// Whether two folders, as the records of their agents write them, are one, compared by where
+/// dux last learned each leads. Reads nothing from disk.
+pub(crate) fn same_known_folder(a: &str, b: &str) -> bool {
+    crate::worktree_ops::spelled_same(&known_folder(a), &known_folder(b))
+}
+
+/// Whether the agent folder written `inner` is the folder written `outer`
+/// or inside it, compared as [`same_known_folder`] compares.
+pub(crate) fn known_folder_holds(outer: &str, inner: &str) -> bool {
+    crate::worktree_ops::spelled_under(&known_folder(inner), &known_folder(outer))
+}
+
+fn known_folder(written: &str) -> PathBuf {
+    crate::folder_wait::known_real(Path::new(written))
+}
+
 impl Engine {
-    /// Whether two agents' folders, as their records write them, are one folder: compared by the
-    /// real folder the probe resolved for each, else as written. Reads nothing from disk.
-    pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
-        self.real_folders.real(a) == self.real_folders.real(b)
-    }
-
-    /// Whether the agent folder written `inner` is the folder written `outer`
-    /// or inside it, compared as [`Self::same_agent_folder`] compares.
-    pub(crate) fn agent_folder_holds(&self, outer: &str, inner: &str) -> bool {
-        self.real_folders
-            .real(inner)
-            .starts_with(self.real_folders.real(outer))
-    }
-
-    /// Keep what the folder probe found for the agent folder written
-    /// `written`, when it is a folder several agents can share.
+    /// Save what a look found for `written`, when an agent or a project names
+    /// it, and take back the message that it did not answer.
     pub(crate) fn learn_real_folder(&mut self, written: String, lead: FolderLead) {
-        if !self.folder_agents_can_share(&written) {
+        if self.real_folders.unanswered.contains(&written) {
+            self.withdraw_notice(&format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"));
+        }
+        if !self.is_a_known_folder(&written) {
             self.real_folders.forget(&self.session_store, &written);
             return;
         }
         self.real_folders.learn(&self.session_store, written, lead);
     }
 
-    /// Whether an agent that takes other agents beside it has its folder
-    /// written `written`.
-    fn folder_agents_can_share(&self, written: &str) -> bool {
+    /// Whether an agent or a project has its folder written `written`.
+    fn is_a_known_folder(&self, written: &str) -> bool {
         self.sessions
             .iter()
-            .any(|session| session.workspace.takes_other_agents() && session.directory() == written)
+            .any(|session| session.directory() == written)
+            || self.projects.iter().any(|project| project.path == written)
     }
 
-    /// Drop what earlier runs kept about folders that no agent which takes
-    /// others beside it has any more.
+    /// Drop what earlier runs kept about folders that no agent or project has
+    /// any more.
     pub(crate) fn forget_folders_of_no_agent(&mut self) {
         let unowned: Vec<String> = self
             .real_folders
             .known
             .keys()
-            .filter(|written| !self.folder_agents_can_share(written))
+            .filter(|written| !self.is_a_known_folder(written))
             .cloned()
             .collect();
         for written in unowned {
@@ -267,15 +212,16 @@ impl Engine {
         }
     }
 
-    /// Drop what is kept about the folder of `session`, an agent being deleted, unless another
-    /// agent that takes others beside it writes it the same way.
+    /// Drop what is saved about the folder of `session`, an agent being deleted, unless another
+    /// agent or a project writes it the same way.
     pub(crate) fn forget_real_folder_of(&mut self, session: &AgentSession) {
         let written = session.directory();
-        if self.sessions.iter().any(|other| {
-            other.id != session.id
-                && other.workspace.takes_other_agents()
-                && other.directory() == written
-        }) {
+        if self
+            .sessions
+            .iter()
+            .any(|other| other.id != session.id && other.directory() == written)
+            || self.projects.iter().any(|project| project.path == written)
+        {
             return;
         }
         self.real_folders.forget(&self.session_store, written);
@@ -327,8 +273,8 @@ impl Engine {
                     .collect()
             }
         };
-        // A managed agent's folder is compared as written: dux keeps no look
-        // at it, so a start never waits for one.
+        // A managed agent's folder is compared as dux last learned it: its own
+        // looks refresh that, and a start never waits for one.
         let readers: Vec<&AgentSession> = readers
             .into_iter()
             .filter(|agent| agent.workspace.takes_other_agents())

@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use crate::app::background_server::ReloadListenerChanges;
 use crate::numeric::u128_to_usize_wrapping;
 use crate::numeric::usize_to_i64;
@@ -5132,6 +5134,7 @@ impl App {
         paths: DuxPaths,
         mut single_instance_lock: SingleInstanceLock,
     ) -> Result<Self> {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         let mut config = ensure_config(&paths)?;
 
         let log_warning = logger::init(&config.logging, &paths);
@@ -5158,10 +5161,12 @@ impl App {
 
         let session_store = SessionStore::open(&paths.sessions_db_path)?;
         sync_config_projects_with_store(&mut config, &paths, &session_store)?;
-        let (projects, late_projects) = dux_core::project_browser::load_projects_at_start(
+        let mut start_folders = dux_core::engine::StartFolders::default();
+        let projects = dux_core::project_browser::load_projects_at_start(
             &session_store.load_projects()?,
             &session_store.load_project_created_ats()?,
             &config,
+            &mut start_folders,
         );
         persist_runtime_projects_to_config_and_store(
             &projects,
@@ -5281,7 +5286,7 @@ impl App {
             tabs_wanted_running,
             conversations,
             real_folders,
-            start_folders: dux_core::engine::StartFolders::new(late_projects),
+            start_folders,
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -5663,6 +5668,7 @@ impl App {
     }
 
     pub(crate) fn run(&mut self) -> Result<RunExit> {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         let mode = self.begin_extended_keys();
         self.start_run_services();
         install_terminal_restore_panic_hook();
@@ -5856,6 +5862,7 @@ impl App {
     }
 
     fn run_tick_work(&mut self) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         self.drain_events();
         // A `dux config set`, or a hand-run `kill -USR1`, asks for a reload.
         if self.reload_config_on_signal() {
@@ -6321,6 +6328,7 @@ impl App {
     }
 
     fn restore_sessions(&mut self) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         logger::info(&format!(
             "restoring {} persisted sessions",
             self.engine.sessions.len()

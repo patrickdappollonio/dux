@@ -43,6 +43,8 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
     };
     std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
     let session_store = SessionStore::open(&paths.sessions_db_path).expect("session store");
+    // As every start does, so the links above a managed worktree are known.
+    let _ = crate::folder_wait::place_now(&paths.worktrees_root);
     let real_folders = crate::engine::RealFolders::restored(&session_store);
     let single_instance_lock =
         SingleInstanceLock::acquire(&paths.lock_path).expect("single-instance lock");

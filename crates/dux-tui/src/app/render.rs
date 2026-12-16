@@ -2274,6 +2274,7 @@ impl App {
     }
 
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         self.in_row_pass(|app| app.render_pass(frame));
     }
 

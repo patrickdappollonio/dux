@@ -955,6 +955,7 @@ impl Engine {
         branch: crate::worktree_manager::BranchRemoval,
     ) -> Option<crate::worktree_manager::RemovalAdmission> {
         use crate::worktree_manager::{AdmittedRemoval, RemovalAdmission, RemovalOutcome};
+        let _quiet = crate::folder_wait::ask_nothing();
         let delete_branch = branch == crate::worktree_manager::BranchRemoval::Delete;
         let project = self
             .projects
@@ -1022,6 +1023,7 @@ impl Engine {
         use crate::leftover_folders::{
             AdmittedLeftoverRemoval, LeftoverAdmission, LeftoverRemovalOutcome,
         };
+        let _quiet = crate::folder_wait::ask_nothing();
         let project = self
             .projects
             .iter()
@@ -1439,6 +1441,61 @@ mod tests {
         let _ = sleeper.wait();
         assert!(worktree.join("deep/mnt/theirs.txt").exists(), "{text}");
         assert!(branch_exists(&repo, "agent"), "its branch is kept too");
+    }
+
+    /// git hangs on a worktree that is being removed, as when its drive dies
+    /// half way, and the drive then stays silent: the delete ends with an answer
+    /// that names the folder, not a busy status that stays, and once git answers
+    /// the removal goes on and says so.
+    #[test]
+    fn a_removal_whose_drive_dies_half_way_ends_with_an_answer() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        let hangs = crate::folder_wait::GitHangs::at(&repo);
+        let _ = engine.dispatch_deferred_worktree_removal(crate::engine::DeferredWorktreeRemoval {
+            session_id: "s-agent".to_string(),
+            project_path: engine.projects[0].path.clone(),
+            branches: crate::branch_history::BranchPlan::legacy(&managed, None, None),
+            managed,
+            busy_message: "Removing\u{2026}".into(),
+            processes: crate::engine::RemovalProcesses::none(),
+        });
+        // Let the removal reach git, which hangs, before the drive goes silent.
+        std::thread::sleep(Duration::from_millis(1500));
+        let dead = crate::folder_wait::silence(&worktrees[0]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let ended = loop {
+            dead.pass_the_wait();
+            match engine.worker_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. }) => {
+                    break result;
+                }
+                _ => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the removal stayed busy"
+                ),
+            }
+        };
+        let said = ended.expect_err("it did not finish").message().to_string();
+        assert!(said.contains("stopped answering"), "{said}");
+        assert!(said.contains("network share"), "{said}");
+
+        drop((dead, hangs));
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(crate::worker::WorkerEvent::PollerStatus(status)) =
+                engine.worker_rx.recv_timeout(Duration::from_millis(100))
+            {
+                assert!(status.message.contains("Finished removing"), "{status:?}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the removal never went on"
+            );
+        }
+        assert!(!worktrees[0].exists());
     }
 
     /// Deleting an agent while dux cannot tell whether a mount is inside its

@@ -899,7 +899,7 @@ pub enum WorkerEvent {
     /// A start whose decision waits may go ahead now: dux stopped waiting for
     /// a folder that did not answer.
     WaitingStartsDue,
-    /// A folder that did not answer while dux started has answered.
+    /// A folder dux went on without has answered.
     StartFolderAnswered(crate::engine::StartFolderAnswer),
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.
@@ -1304,8 +1304,8 @@ pub struct ReloadedConfig {
     /// for another reload, and `dux server` builds the list when the reload
     /// applies.
     pub projects: Option<Vec<crate::model::Project>>,
-    /// The ids of the projects in `projects` whose folder did not answer the
-    /// worker, which keep what dux knew of them.
+    /// The ids of the projects in `projects` whose folder had not answered the
+    /// worker yet, which the engine reads once it does.
     pub silent_projects: Vec<String>,
 }
 
