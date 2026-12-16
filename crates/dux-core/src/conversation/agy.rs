@@ -438,15 +438,13 @@ static SAID_NO_PATH: AtomicBool = AtomicBool::new(false);
 
 /// The work a tracked launch needs before agy starts, on the launch's worker:
 /// merge dux's title into the person's settings, and read agy's settings file
-/// in the launch's home when their `--settings` has no title of its own. The
-/// person's arguments lose their `--settings`, and dux's value comes after
-/// dux's other arguments.
+/// in the launch's home when their `--settings` has no title of its own. dux's
+/// value joins dux's other arguments in `request`'s plan, and the person's
+/// arguments run without their `--settings`.
 pub(super) fn prepare_launch(
-    request: &AgentLaunchRequest,
+    request: &mut AgentLaunchRequest,
     launch_env: &[(String, String)],
 ) -> LaunchPreparation {
-    let mut config = request.provider_config.clone();
-    let mut plan = request.plan.clone();
     let Some(dux) = super::report::report_binary() else {
         if !SAID_NO_PATH.swap(true, Ordering::Relaxed) {
             crate::logger::warn(
@@ -454,7 +452,7 @@ pub(super) fn prepare_launch(
                  switch of conversation: this dux does not know its own path.",
             );
         }
-        return LaunchPreparation::with_args(plan.launch_args(&config));
+        return LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config));
     };
     let environment = crate::pty::launch_environment(
         Path::new(request.session.directory()),
@@ -467,8 +465,9 @@ pub(super) fn prepare_launch(
         .find(|(name, _)| name == "HOME")
         .map(|(_, value)| PathBuf::from(value))
         .filter(|home| !home.as_os_str().is_empty());
-    let Some((settled, trouble)) = settle(&config.args, dux, home.as_deref()) else {
-        return LaunchPreparation::with_args(plan.launch_args(&config));
+    let Some((settled, trouble)) = settle(&request.provider_config.args, dux, home.as_deref())
+    else {
+        return LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config));
     };
     match trouble {
         Some(TitleTrouble::FileUnread(path, why)) => crate::logger::warn(&format!(
@@ -484,16 +483,21 @@ pub(super) fn prepare_launch(
         )),
         None => {}
     }
-    config.args = settled.persons_args;
-    plan.args
+    request
+        .plan
+        .args
         .extend([format!("--{SETTINGS_OPTION}"), settled.settings]);
+    let config = crate::config::ProviderCommandConfig {
+        args: settled.persons_args,
+        ..request.provider_config.clone()
+    };
     LaunchPreparation {
         env: settled
             .title_command
             .map(|command| (TITLE_COMMAND_VARIABLE.to_string(), command))
             .into_iter()
             .collect(),
-        ..LaunchPreparation::with_args(plan.launch_args(&config))
+        ..LaunchPreparation::with_args(request.plan.launch_args(&config))
     }
 }
 

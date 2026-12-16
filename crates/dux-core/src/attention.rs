@@ -21,7 +21,8 @@
 //!   Notify; a notification body that begins `4;<one-or-two-digits>` is read as
 //!   progress, an ambiguity inherent to the shared OSC 9 prefix.
 //! - For a launch whose conversation dux tracks, a conversation report: `OSC 7577`,
-//!   or a title or icon name (`OSC 0`, `1`, `2`) whose text starts `DUX1 `.
+//!   a title or icon name (`OSC 0`, `1`, `2`) whose text starts `DUX1 `, or a
+//!   title (`OSC 0`, `2`) that is a Codex title with its conversation's id.
 //! - tmux passthrough, `ESC P tmux ; <payload with every ESC doubled> ESC \`:
 //!   unwrapped, and the inner content scanned.
 //! - A sequence split across reads: the unterminated tail is carried to the next
@@ -325,16 +326,18 @@ fn scan_buf(
 
 /// The conversation report an OSC payload carries: the bytes after `7577;`, or
 /// the whole text of a title or icon name (`OSC 0`, `1` or `2`) that is a signed
-/// line, read here because the CLI may overwrite the title moments later.
+/// line or a Codex title, read here because the CLI may overwrite the title
+/// moments later.
 fn report_in_osc(payload: &[u8]) -> Option<&[u8]> {
     if let Some(report) = payload.strip_prefix(REPORT_OSC) {
         return Some(report);
     }
     let (cmd, text) = split_once(payload, b';');
     let text = text?;
-    (matches!(cmd, b"0" | b"1" | b"2")
-        && text.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes()))
-    .then_some(text)
+    let signed = matches!(cmd, b"0" | b"1" | b"2")
+        && text.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes());
+    let codex_title = matches!(cmd, b"0" | b"2") && crate::conversation::codex::is_title(text);
+    (signed || codex_title).then_some(text)
 }
 
 /// Whether a carried tail is the start of a conversation report, plain or in a
@@ -686,6 +689,17 @@ mod tests {
     fn a_title_that_merely_contains_the_signed_prefix_is_not_a_report() {
         let stream = b"\x1b]0;build DUX1 claude 7 10 abc 1 0123\x07\x1b]3;DUX1 claude 7 10 abc 1 0123\x07\x1b]2;DUX1\x07";
         assert_eq!(reports_from(&[stream]), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_codex_title_with_an_id_is_read_and_other_titles_are_not() {
+        let named = b"01a27d29-197b-7ae1-a1cf-7b80a... | Reply ok";
+        let mut stream = b"\x1b]0;".to_vec();
+        stream.extend_from_slice(named);
+        stream.extend_from_slice(b"\x07\x1b]0;\x07\x1b]0;~/work: vim\x07\x1b]1;");
+        stream.extend_from_slice(named);
+        stream.push(0x07);
+        assert_eq!(reports_from(&[&stream]), vec![named.to_vec()]);
     }
 
     #[test]

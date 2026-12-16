@@ -423,13 +423,13 @@ The confirmation spells out all three cases, and the message afterwards names th
 
 A few rules apply:
 
-- Only one tab per CLI can get its conversation back, so with two Codex tabs the second starts a fresh one.
+- A CLI whose tabs keep their own conversations, such as Codex, gets each tab's own back. For any other CLI only one tab can get its conversation back, so a second tab of it starts a fresh one.
 - Each tab comes back with the CLI it was running, even if you picked a different one for its next start, because the conversation belongs to that CLI.
 - Restarting stops tabs, so if another device is driving one of them, or lost its connection while driving it, the confirmation names it first, the same way stopping a tab does.
 - Nothing is restarted if the recreate fails, and nothing at all when the box is unticked.
 
 **While a tab waits to be restarted**, starting it yourself is refused with a message saying dux is restarting it. Stopping or closing that tab, stopping the agent, or deleting it means it is not started again. A tab that only started after you confirmed is left running, and the message says so.
 
-**The message afterwards** waits until every restarted tab has actually started and, for one picking its conversation back up, until it has shown it did. Then it says which continued, which started fresh (including one whose conversation could not be picked back up), which were stopped, and which could not be started and why.
+**The message afterwards** waits until every restarted tab has actually started and, for one picking its conversation back up, until it has shown it did. Then it says which continued, which started fresh (including one whose conversation could not be picked back up), which were stopped, which were held back by another tab's conversation (the tab says which), and which could not be started and why.
 
 While the working copy is gone, the editor and a new terminal for that agent are refused with the same sentence: there is no directory for either to open.

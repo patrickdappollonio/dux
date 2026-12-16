@@ -86,6 +86,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
+          approval_hook: true,
         },
         shipped: {
           command: "claude",
@@ -97,6 +98,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
+          approval_hook: true,
         },
         usage: { is_default: true, projects: [], agents: [], tabs: [] },
       },
@@ -113,6 +115,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "double_quoted",
           cli: null,
           track_conversations: true,
+          approval_hook: true,
         },
         shipped: {
           command: "codex",
@@ -124,6 +127,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "double_quoted",
           cli: null,
           track_conversations: true,
+          approval_hook: true,
         },
         usage: { is_default: false, projects: [], agents: [], tabs: [] },
       },
@@ -140,6 +144,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "backslash_escaped",
           cli: null,
           track_conversations: true,
+          approval_hook: true,
         },
         shipped: null,
         usage: {
@@ -162,6 +167,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "bare",
           cli: null,
           track_conversations: true,
+          approval_hook: true,
         },
         shipped: null,
         usage: { is_default: false, projects: [], agents: [], tabs: [] },

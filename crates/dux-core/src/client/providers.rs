@@ -38,6 +38,8 @@ pub struct Settings {
     pub cli: Option<Option<String>>,
     /// Whether each tab of a known CLI keeps its own conversation.
     pub track_conversations: Option<bool>,
+    /// Codex only: whether dux passes its conversation hook.
+    pub approval_hook: Option<bool>,
 }
 
 impl Settings {
@@ -68,6 +70,9 @@ impl Settings {
         }
         if let Some(track) = self.track_conversations {
             settings.track_conversations = track;
+        }
+        if let Some(hook) = self.approval_hook {
+            settings.approval_hook = hook;
         }
     }
 }
@@ -260,6 +265,7 @@ fn plan_add(
         web_dragdrop_paste: None,
         cli: None,
         track_conversations: true,
+        approval_hook: true,
     };
     settings.apply_to(&mut new);
     let question = format!("Add provider {name}, which runs {}", new.command.trim());

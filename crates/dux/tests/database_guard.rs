@@ -313,6 +313,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "checks a variable's name",
     ),
     (
+        "dux_core::conversation::KnownCli::parse",
+        Vetted::Function("crates/dux-core/src/conversation/mod.rs", "parse"),
+        "matches a word against the names of the CLIs dux knows",
+    ),
+    (
         "dux_core::answer::Reason",
         Vetted::Type("crates/dux-core/src/answer.rs", "Reason"),
         "why a dux answered with something other than a 2xx: its header token, its HTTP status, and the reason a token names",

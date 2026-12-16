@@ -26,6 +26,7 @@ const SAMPLE_SNAPSHOT: ProvidersSnapshot = {
         web_dragdrop_paste: "bare",
         cli: null,
         track_conversations: true,
+        approval_hook: true,
       },
       shipped: {
         command: "claude",
@@ -37,6 +38,7 @@ const SAMPLE_SNAPSHOT: ProvidersSnapshot = {
         web_dragdrop_paste: "bare",
         cli: null,
         track_conversations: true,
+        approval_hook: true,
       },
       usage: {
         is_default: true,

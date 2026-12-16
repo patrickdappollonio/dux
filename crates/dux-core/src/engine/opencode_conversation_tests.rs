@@ -487,11 +487,11 @@ fn check_held_back(check: &str) {
         passthrough: Vec::new(),
     };
     record(&engine, Held::AMessage);
-    let request = launch_request(&mut engine);
+    let mut request = launch_request(&mut engine);
     assert!(matches!(request.plan.start, TabStart::Reopen(_)));
     let mut launch_env = request.env.clone();
     launch_env.extend(request.plan.env.iter().cloned());
-    let preparation = crate::conversation::prepare_launch(&request, &launch_env);
+    let preparation = crate::conversation::prepare_launch(&mut request, &launch_env);
 
     if check == HELD_FROM_QUESTION {
         let asked = std::fs::read_to_string(&seen).expect("asked");

@@ -65,7 +65,7 @@ full story, and [what plain HTTP costs](/docs/tailscale#plain-http-costs-you-a-f
 A CLI's "continue" picks up the newest conversation in the folder, not a particular tab's,
 so two tabs of the same CLI would both open the same one. A tab of a CLI whose
 conversations dux tracks keeps its own conversation, so this is about the CLIs dux does
-not track yet (Codex and Grok) and any other command. dux gives the resume to a tab
+not track yet (Grok) and any other command. dux gives the resume to a tab
 only when it is the only tab of its CLI coming up, and any tab you create starts fresh. To
 reach an older conversation, use the CLI's own history or resume command in a fresh tab.
 See [how resume works](/docs/agent-tabs#how-resume-works).

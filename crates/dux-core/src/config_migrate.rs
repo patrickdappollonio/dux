@@ -445,6 +445,7 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
         web_dragdrop_paste: None,
         cli: None,
         track_conversations: None,
+        approval_hook: None,
     }
 }
 
