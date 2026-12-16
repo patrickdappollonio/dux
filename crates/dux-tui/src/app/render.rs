@@ -4006,24 +4006,24 @@ impl App {
         self.publish_dormant_card_acts(rects, acts);
     }
 
+    /// The agent that owns the tab `tab_id`.
+    fn session_of_tab(&self, tab_id: &str) -> Option<&dux_core::model::AgentSession> {
+        self.engine
+            .owning_session_for_tab(tab_id)
+            .and_then(|id| self.engine.session_by_id(&id))
+    }
+
     /// What starting the stopped agent tab `tab_id` does instead of continuing,
     /// when another agent in its folder makes it start new.
     pub(super) fn tab_start_note(&self, tab_id: &str) -> Option<dux_core::prose::Prose> {
-        let session = self
-            .engine
-            .owning_session_for_tab(tab_id)
-            .and_then(|id| self.engine.session_by_id(&id))?;
+        let session = self.session_of_tab(tab_id)?;
         self.engine
             .stopped_tab_start_note(session, dux_core::ids::TabIdRef::new(tab_id))
     }
 
     /// Whether dux keeps the conversation of the agent tab `tab_id`.
     fn tab_conversation_tracked(&self, tab_id: &str) -> bool {
-        let Some(session) = self
-            .engine
-            .owning_session_for_tab(tab_id)
-            .and_then(|id| self.engine.session_by_id(&id))
-        else {
+        let Some(session) = self.session_of_tab(tab_id) else {
             return false;
         };
         let provider = self
