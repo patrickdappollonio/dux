@@ -84,7 +84,7 @@ coming up**, meaning no other tab running that provider is already live or launc
   when no other agent in the folder has run it, or another provider that runs the same
   command or the same CLI, because that flag would reach for the other agent's
   conversation. Otherwise it starts fresh, and the status line or toast names the other
-  agent.
+  agent; a stopped tab's card says so, and names it, before you start it.
 
 > [!NOTE]
 > A tab you **create** always starts fresh, whatever else is running. The resume slot is
