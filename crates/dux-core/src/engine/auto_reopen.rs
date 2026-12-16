@@ -105,15 +105,24 @@ impl Engine {
         ))
     }
 
-    /// Whether a startup reopen that waited for dux to learn its provider's
-    /// CLI, or the folders beside it, still returns now that it knows; any
-    /// other launch does.
+    /// Whether a launch that waited for dux to learn its provider's CLI, or
+    /// the folders beside it, still starts now that it knows: its tab is still
+    /// its agent's and the agent is not being deleted, and a startup reopen
+    /// still returns.
     pub(super) fn parked_launch_still_wanted(&self, request: &AgentLaunchRequest) -> bool {
-        if !matches!(request.kind, AgentLaunchKind::StartupAutoReopen) {
-            return true;
+        let Some(session) = self.session_by_id(&request.session.id) else {
+            return false;
+        };
+        if self.closing_sessions.contains(&session.id)
+            || self
+                .owning_session_for_tab(request.tab_id.as_str())
+                .as_deref()
+                != Some(session.id.as_str())
+        {
+            return false;
         }
-        self.session_by_id(&request.session.id)
-            .is_some_and(|session| self.tab_returns_at_startup(session, &request.tab_id))
+        !matches!(request.kind, AgentLaunchKind::StartupAutoReopen)
+            || self.tab_returns_at_startup(session, &request.tab_id)
     }
 
     /// Whether the agent, its project and its folder let its tabs come back.
@@ -343,6 +352,39 @@ mod tests {
                 "forced: {forced}"
             );
         }
+    }
+
+    /// Stopping a tab that no longer runs, as after a crash, keeps it from
+    /// returning while its running neighbours still do, and says so.
+    #[test]
+    fn stopping_a_tab_that_no_longer_runs_keeps_it_from_returning() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = tempfile::tempdir().expect("folder");
+        three_running_tabs(root.path(), folder.path());
+        let mut engine = restarted(root.path(), folder.path());
+        let said = engine
+            .apply_wire(crate::wire::WireCommand::StopAgentTab {
+                session_id: "s1".to_string(),
+                tab_id: "t2".to_string(),
+            })
+            .expect("answered")
+            .status
+            .expect("a status")
+            .message;
+        drop(engine);
+
+        let engine = restarted(root.path(), folder.path());
+        let returning: Vec<String> = engine
+            .auto_reopen_candidates()
+            .into_iter()
+            .map(|tab| tab.tab_id.into_string())
+            .collect();
+        assert_eq!(returning, ["s1-slot", "t3"]);
+        assert_eq!(
+            said,
+            "The Copilot 2 tab is not running. It stays stopped, and it does not come back \
+             when dux starts again."
+        );
     }
 
     #[test]

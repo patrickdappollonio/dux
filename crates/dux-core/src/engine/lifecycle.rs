@@ -1306,6 +1306,8 @@ impl Engine {
         // So is stopping a start that waits for its decision: it never launches.
         let start_stopped = self.stop_waiting_start(tab_id);
         if !self.providers.contains_key(tab_id) && !restart_stopped && !start_stopped {
+            // Nothing runs, but the stop still means the tab does not return.
+            self.mark_tab_desired_running(tab_id, crate::model::DesiredRunning::Stopped);
             return KillTabRuntimeOutcome {
                 killed: false,
                 session_id,
@@ -1761,6 +1763,8 @@ impl Engine {
         }
         // A message an earlier run kept about a tab deleted since goes unsaid.
         self.forget_notices_of_gone_tabs();
+        // So does where a folder of an agent deleted since leads.
+        self.forget_folders_of_no_agent();
         // Classify every restored agent's directory off-thread now, because an unprobed
         // folder reads as Indeterminate, which fails closed for mutations and seeding.
         self.probe_agent_directories();

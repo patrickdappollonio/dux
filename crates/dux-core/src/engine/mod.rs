@@ -154,7 +154,7 @@ pub use pending_removals::{
 pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
 pub use provider_commands::{ProviderCliKey, ProviderCommandProbe, ProviderCommandWarning};
-pub use real_folders::RealFolders;
+pub use real_folders::{FolderLead, RealFolders};
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,
@@ -4382,7 +4382,7 @@ impl Engine {
                 // git's answer can take long in a large repository.
                 let _ = tx.send(WorkerEvent::RealFolderFound {
                     written: written.clone(),
-                    real: folder.canonicalize().ok(),
+                    lead: crate::engine::FolderLead::of(&folder),
                 });
                 let status = if managed {
                     crate::git::managed_worktree_status(&folder)

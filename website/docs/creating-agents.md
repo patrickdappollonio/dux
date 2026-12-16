@@ -1218,8 +1218,10 @@ a conversation waits until it knows where its own folder and the folders of the 
 that ran the same provider lead, so a link to the folder counts from the first start
 after dux opens, and a link that now leads elsewhere stops counting once dux has looked.
 A folder that does not answer within five seconds holds the start no longer: it goes
-ahead with what dux last learned of that folder, and dux names the folder once. Stopping
-the tab or the agent while its start waits cancels the start.
+ahead with what dux last learned of that folder, and dux names the folder once, saying
+whether the time ran out or dux could not look at all. A folder that cannot be read keeps
+what dux last learned of it; only a folder that is gone drops it. Stopping, closing or
+deleting the tab or the agent while its start waits cancels the start.
 
 The agents share the folder's files: their Changes panes show the same changes, and git
 run from one changes what the others see. Each agent's row is still driven from one

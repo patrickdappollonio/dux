@@ -17,7 +17,7 @@ use crate::conversation::{
 use crate::ids::{TabId, TabIdRef};
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
-use crate::worker::{AgentLaunchRequest, LaunchPlan};
+use crate::worker::{AgentLaunchKind, AgentLaunchRequest, LaunchPlan};
 
 use super::{Engine, ResumeStart};
 
@@ -907,10 +907,11 @@ impl Engine {
                 self.conversations.parked.push(request);
                 continue;
             }
-            self.clear_in_flight(&super::InFlightKey::AgentLaunch(request.tab_id.clone()));
             if !self.parked_launch_still_wanted(&request) {
+                self.end_waiting_start(&request);
                 continue;
             }
+            self.clear_in_flight(&super::InFlightKey::AgentLaunch(request.tab_id.clone()));
             match self.apply(super::Command::DispatchAgentLaunch {
                 request: Box::new(request),
             }) {
@@ -940,13 +941,23 @@ impl Engine {
     /// never launches, and a client or browser following it learns it ended.
     /// Answers whether there was one.
     pub(super) fn stop_waiting_start(&mut self, tab_id: &TabIdRef) -> bool {
-        let parked = self.conversations.parked.len();
-        self.conversations
+        let Some(at) = self
+            .conversations
             .parked
-            .retain(|request| request.tab_id.as_ref_id() != tab_id);
-        if self.conversations.parked.len() == parked {
+            .iter()
+            .position(|request| request.tab_id.as_ref_id() == tab_id)
+        else {
             return false;
-        }
+        };
+        let request = self.conversations.parked.remove(at);
+        self.end_waiting_start(&request);
+        true
+    }
+
+    /// Tell whoever follows `request`, a start that waited and never
+    /// launches, that it ended.
+    fn end_waiting_start(&mut self, request: &AgentLaunchRequest) {
+        let tab_id = request.tab_id.as_ref_id();
         self.clear_in_flight(&super::InFlightKey::AgentLaunch(tab_id.to_owned()));
         let key = crate::operations::launch_binding_key(tab_id.as_str());
         self.finish_launch_operations(
@@ -957,8 +968,17 @@ impl Engine {
             None,
         );
         self.attachments.finish_key(&key);
-        if let Some(session_id) = self.owning_session_for_tab(tab_id.as_str())
-            && let Some(op) = self.pending_web_launch_ops.remove(&session_id)
+        // A browser keeps its busy by agent, for the reconnect of the agent's
+        // first tab alone.
+        let followed_by_browser = match request.kind {
+            AgentLaunchKind::Reconnect { .. } | AgentLaunchKind::ForceReconnect { .. } => true,
+            AgentLaunchKind::Create { .. }
+            | AgentLaunchKind::ResumeFallback { .. }
+            | AgentLaunchKind::StartupAutoReopen
+            | AgentLaunchKind::Tab { .. } => false,
+        };
+        if followed_by_browser
+            && let Some(op) = self.pending_web_launch_ops.remove(&request.session.id)
         {
             let _ = self
                 .worker_tx
@@ -966,15 +986,12 @@ impl Engine {
                     op.id().to_string(),
                 ));
         }
-        true
     }
 
     /// Forget the tracked launch of `tab_id`, with its secret.
     pub(super) fn forget_tracked_launch(&mut self, tab_id: &TabIdRef) {
         self.conversations.launches.remove(tab_id);
-        self.conversations
-            .parked
-            .retain(|request| request.tab_id.as_ref_id() != tab_id);
+        self.stop_waiting_start(tab_id);
     }
 
     /// Whether the tracked launch of `tab_id` reopened a conversation that no

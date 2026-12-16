@@ -757,3 +757,51 @@ fn a_folder_recorded_without_a_mark_is_kept_and_said_so() {
     assert!(text.contains("no mark on record"), "{text}");
     assert!(folder.is_dir());
 }
+
+/// The chip that names agent `other-title` as a name, not in quotes.
+fn names_other(segments: &[crate::prose::ProseSegment]) -> bool {
+    segments.contains(&crate::prose::ProseSegment::Name {
+        name: "other-title".to_string(),
+        quoted: false,
+    })
+}
+
+/// A folder kept because another agent uses it names that agent as a name,
+/// and never tells the person to delete it.
+#[test]
+fn a_folder_kept_for_another_agent_names_it_and_never_says_to_delete_it() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    let other = sample_standalone_session("other", &folder.to_string_lossy());
+    engine.session_store.upsert_session(&other).unwrap();
+    engine.sessions.push(other);
+    let status = delete_over_wire(&mut engine, "otter", Some(true))
+        .expect("deleted")
+        .status
+        .expect("a status");
+    assert!(
+        names_other(status.segments.as_deref().unwrap_or_default()),
+        "{status:?}"
+    );
+    assert!(!status.message.contains("elete that agent"), "{status:?}");
+}
+
+/// When only the removal's own last look finds another agent in the folder,
+/// its message names that agent as a name and never says to delete it.
+#[test]
+fn the_removals_late_look_names_the_other_agent_and_never_says_to_delete_it() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    // Recorded after this run read its agents, so only the database has it.
+    let other = sample_standalone_session("other", &folder.to_string_lossy());
+    engine.session_store.upsert_session(&other).unwrap();
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let text = folder_final(&engine);
+    assert!(text.contains("Kept the folder"), "{text}");
+    assert!(
+        text.contains("Name { name: \"other-title\", quoted: false }"),
+        "{text}"
+    );
+    assert!(!text.contains("elete that agent"), "{text}");
+    assert!(folder.is_dir());
+}

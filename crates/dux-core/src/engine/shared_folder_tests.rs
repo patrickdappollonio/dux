@@ -747,7 +747,7 @@ fn unanswered_sentences(engine: &Engine) -> Vec<String> {
         .unsaid_notices()
         .into_iter()
         .map(|status| status.message)
-        .filter(|message| message.contains("could not learn where the folder"))
+        .filter(|message| message.contains("so the start that waited for it went ahead"))
         .collect()
 }
 
@@ -885,6 +885,11 @@ fn a_folder_that_never_answers_lets_the_start_go_with_the_kept_answer_and_is_nam
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(&format!("{}", root.path().join("link").display())));
     assert!(
+        said[0].contains("dux waited 5 seconds and still could not learn where the folder"),
+        "the time ran out: {}",
+        said[0]
+    );
+    assert!(
         neighbour_sentences(&engine)
             .iter()
             .any(|message| message.contains("first-title")),
@@ -917,6 +922,11 @@ fn a_look_that_cannot_start_lets_the_start_go_at_once() {
     assert!(engine.parked_launches().is_empty(), "nothing holds it");
     let said = unanswered_sentences(&engine);
     assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("dux could not start looking where the folder"),
+        "dux could not look: {}",
+        said[0]
+    );
 }
 
 /// The probe says where a folder leads before it asks git about it.
@@ -987,4 +997,404 @@ fn stopping_a_waiting_start_cancels_it() {
         assert!(!engine.tab_is_live(&tab), "{stop}: it never launched");
         assert!(neighbour_sentences(&engine).is_empty(), "{stop}");
     }
+}
+
+/// Why a start in [`parked_start`] waits.
+#[derive(Clone, Copy, Debug)]
+enum WaitReason {
+    /// A folder beside it has not answered yet.
+    Folder,
+    /// dux has not learned which CLI its provider runs.
+    Cli,
+}
+
+/// An agent `second` with an extra tab `t2`, whose start of `kind` on `tab`
+/// waits for `reason`, with a client following the start as `op-<tab>`.
+fn parked_start(
+    engine: &mut Engine,
+    root: &Path,
+    reason: WaitReason,
+    tab: &str,
+    kind: crate::worker::AgentLaunchKind,
+) {
+    let provider = match reason {
+        WaitReason::Folder => {
+            link_pair(engine, root);
+            "mycli"
+        }
+        WaitReason::Cli => {
+            // Named like Copilot and not asked about yet; the look that would
+            // ask is held, so nothing runs a real CLI.
+            engine
+                .config
+                .providers
+                .commands
+                .get_mut("copilot")
+                .expect("copilot")
+                .command = "copilot".to_string();
+            engine.mark_in_flight(crate::engine::InFlightKey::ProviderCommandCheck);
+            let mut second = agent_in(engine, "second", root, "copilot");
+            second.started_providers = vec!["copilot".to_string()];
+            engine.sessions = vec![second];
+            "copilot"
+        }
+    };
+    let tab_row = crate::engine::test_support::sample_tab("t2", "second", provider, 1);
+    engine
+        .session_store
+        .insert_agent_tab(&tab_row)
+        .expect("the tab");
+    engine
+        .agent_tabs
+        .insert(crate::ids::TabId::new("t2"), tab_row);
+    let session = engine.session_by_id("second").cloned().expect("agent");
+    let request = engine.build_tab_launch_request(
+        crate::ids::TabId::new(tab),
+        (tab == "t2").then(|| ProviderKind::new(provider)),
+        session,
+        ConversationStart::Resume,
+        (24, 80),
+        kind,
+    );
+    follow(engine, tab);
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    assert!(
+        engine
+            .parked_launches()
+            .iter()
+            .any(|parked| parked.tab_id.as_str() == tab),
+        "{reason:?}: the start of {tab} waits"
+    );
+}
+
+/// A client following the start of `tab`, as `op-<tab>`.
+fn follow(engine: &Engine, tab: &str) {
+    let id = format!("op-{tab}");
+    engine.operations.open(
+        &id,
+        crate::operations::OperationKind::TabStart,
+        crate::operations::OperationPolicy {
+            unknown_after: std::time::Duration::from_secs(60),
+            retention: std::time::Duration::from_secs(60),
+        },
+        std::time::Instant::now(),
+    );
+    engine
+        .operations
+        .await_key(&id, &crate::operations::launch_binding_key(tab));
+}
+
+/// What the client following the start of `tab` was last told.
+fn followed(engine: &Engine, tab: &str) -> crate::operations::OperationState {
+    engine
+        .operations
+        .view(&format!("op-{tab}"), std::time::Instant::now())
+        .expect("followed")
+        .state
+}
+
+/// A browser's busy for the reconnect of `session_id`, as the web keeps it.
+fn web_reconnect_busy(engine: &mut Engine, session_id: &str) -> String {
+    let op = crate::engine::status_op("Reconnecting\u{2026}").resolve_in_handler(
+        |o: &crate::engine::LaunchOutcome| crate::engine::launch_outcome_final(o),
+    );
+    let id = op.id().to_string();
+    engine
+        .pending_web_launch_ops
+        .insert(session_id.to_string(), op);
+    id
+}
+
+/// Whether the busy `id` a browser shows was taken back.
+fn withdrawn(engine: &Engine, id: &str) -> bool {
+    std::iter::from_fn(|| engine.worker_rx.try_recv().ok()).any(|event| {
+        matches!(event, crate::worker::WorkerEvent::PollerStatusWithdrawn(ref key) if key == id)
+    })
+}
+
+fn tab_kind() -> crate::worker::AgentLaunchKind {
+    crate::worker::AgentLaunchKind::Tab {
+        is_fresh: false,
+        status_message: "Started the tab.".into(),
+    }
+}
+
+/// Closing a tab whose start waits, for either reason, ends the start: it
+/// never launches, and the client that followed it learns it ended.
+#[test]
+fn closing_a_tab_whose_start_waits_ends_the_start_and_tells_who_followed_it() {
+    for reason in [WaitReason::Folder, WaitReason::Cli] {
+        let (mut engine, _tmp) = test_engine();
+        let root = tempfile::tempdir().expect("root");
+        parked_start(&mut engine, root.path(), reason, "t2", tab_kind());
+
+        engine.close_tab("second", "t2").expect("closed");
+        assert!(engine.parked_launches().is_empty(), "{reason:?}");
+        assert_eq!(
+            followed(&engine, "t2"),
+            crate::operations::OperationState::Failed,
+            "{reason:?}"
+        );
+        drain(&mut engine, std::time::Duration::from_millis(300));
+        assert!(
+            !engine.tab_is_live(crate::ids::TabIdRef::new("t2")),
+            "{reason:?}: it never launched"
+        );
+    }
+}
+
+/// Deleting an agent whose start waits, of any kind and for either reason,
+/// ends the start, and a browser or client that followed it learns it ended.
+#[test]
+fn deleting_an_agent_whose_start_waits_ends_the_start_and_tells_who_followed_it() {
+    type Kind = fn() -> crate::worker::AgentLaunchKind;
+    let kinds: [(&str, Kind); 3] = [
+        ("second-slot", || {
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: "Resumed.".into(),
+            }
+        }),
+        ("second-slot", || {
+            crate::worker::AgentLaunchKind::StartupAutoReopen
+        }),
+        ("t2", tab_kind),
+    ];
+    for reason in [WaitReason::Folder, WaitReason::Cli] {
+        for (tab, kind) in kinds {
+            let (mut engine, _tmp) = test_engine();
+            let root = tempfile::tempdir().expect("root");
+            parked_start(&mut engine, root.path(), reason, tab, kind());
+            let busy = web_reconnect_busy(&mut engine, "second");
+            let reconnect = matches!(kind(), crate::worker::AgentLaunchKind::Reconnect { .. });
+
+            engine.finish_delete_session("second").expect("deleted");
+            assert!(engine.parked_launches().is_empty(), "{reason:?} {tab}");
+            assert_eq!(
+                followed(&engine, tab),
+                crate::operations::OperationState::Failed,
+                "{reason:?} {tab}"
+            );
+            if reconnect {
+                assert!(
+                    withdrawn(&engine, &busy),
+                    "{reason:?}: the browser's busy goes"
+                );
+            }
+            drain(&mut engine, std::time::Duration::from_millis(300));
+            assert!(
+                !engine.tab_is_live(crate::ids::TabIdRef::new(tab)),
+                "{reason:?} {tab}: it never launched"
+            );
+        }
+    }
+}
+
+/// A start that waits whose agent is being deleted when it may go ahead never
+/// launches, and the client that followed it learns it ended.
+#[test]
+fn a_start_that_may_go_ahead_while_its_agent_is_deleted_ends() {
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    parked_start(
+        &mut engine,
+        root.path(),
+        WaitReason::Folder,
+        "t2",
+        tab_kind(),
+    );
+    engine.closing_sessions.insert("second".to_string());
+
+    probe_folders(&mut engine, &["first", "second"]);
+    assert!(engine.parked_launches().is_empty());
+    assert_eq!(
+        followed(&engine, "t2"),
+        crate::operations::OperationState::Failed
+    );
+    assert!(!engine.tab_is_live(crate::ids::TabIdRef::new("t2")));
+}
+
+/// Stopping one tab's waiting start leaves alone what the agent's other
+/// starting tab shows, in a browser and to a client.
+#[test]
+fn stopping_one_waiting_start_leaves_the_other_tabs_start_alone() {
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    parked_start(
+        &mut engine,
+        root.path(),
+        WaitReason::Folder,
+        "second-slot",
+        crate::worker::AgentLaunchKind::Reconnect {
+            status_message: "Resumed.".into(),
+        },
+    );
+    let busy = web_reconnect_busy(&mut engine, "second");
+    let session = engine.session_by_id("second").cloned().expect("agent");
+    let request = engine.build_tab_launch_request(
+        crate::ids::TabId::new("t2"),
+        Some(ProviderKind::new("mycli")),
+        session,
+        ConversationStart::Resume,
+        (24, 80),
+        tab_kind(),
+    );
+    follow(&engine, "t2");
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    assert_eq!(engine.parked_launches().len(), 2);
+
+    assert!(engine.kill_tab_runtime("t2").killed);
+    assert!(
+        engine.pending_web_launch_ops.contains_key("second"),
+        "the first tab's start keeps its browser busy"
+    );
+    assert!(!withdrawn(&engine, &busy));
+    assert_eq!(
+        followed(&engine, "second-slot"),
+        crate::operations::OperationState::Running
+    );
+    assert_eq!(
+        followed(&engine, "t2"),
+        crate::operations::OperationState::Failed
+    );
+}
+
+/// A folder that cannot be read keeps what dux learned of where it leads;
+/// only a folder that is gone drops it.
+#[test]
+fn a_folder_that_cannot_be_read_keeps_where_it_leads() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    let folder = root.path().join("real");
+    std::fs::create_dir(&folder).expect("folder");
+    let locked = root.path().join("locked");
+    std::fs::create_dir(&locked).expect("locked");
+    let link = locked.join("link");
+    std::os::unix::fs::symlink(&folder, &link).expect("link");
+    agent_in(&mut engine, "first", &folder, "mycli");
+    agent_in(&mut engine, "second", &link, "mycli");
+    let (folder, link) = (
+        folder.to_string_lossy().to_string(),
+        link.to_string_lossy().to_string(),
+    );
+    probe_folders(&mut engine, &["first", "second"]);
+    assert!(engine.same_agent_folder(&folder, &link));
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock");
+    probe_folders(&mut engine, &["second"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("unlock");
+    assert!(
+        engine.same_agent_folder(&folder, &link),
+        "an unreadable folder keeps the earlier answer"
+    );
+}
+
+/// The spellings dux keeps where they lead, as the next start of dux reads them.
+fn kept_spellings(engine: &Engine) -> Vec<String> {
+    let mut kept: Vec<String> = engine
+        .session_store
+        .app_states_with_prefix("real_folder:")
+        .expect("kept")
+        .into_iter()
+        .map(|(key, _)| key["real_folder:".len()..].to_string())
+        .collect();
+    kept.sort();
+    kept
+}
+
+/// dux keeps where a folder leads only for a folder several agents can
+/// share, and its next start drops what belongs to no agent any more.
+#[test]
+fn where_a_folder_leads_is_kept_only_for_a_folder_agents_can_share() {
+    use crate::engine::test_support::{sample_project, sample_session};
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let root = tempfile::tempdir().expect("root");
+    let (folder, _) = folder_and_link(root.path());
+    let worktree = root.path().join("worktree");
+    std::fs::create_dir(&worktree).expect("worktree");
+    let folder_text = folder.to_string_lossy().to_string();
+    {
+        let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+        engine
+            .projects
+            .push(sample_project("p1", &root.path().to_string_lossy()));
+        let mut managed = sample_session("managed", "p1", "feat");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = worktree.to_string_lossy().to_string();
+        engine
+            .session_store
+            .create_session(&managed)
+            .expect("persist");
+        engine.sessions.push(managed);
+        agent_in(&mut engine, "first", &folder, "mycli");
+        engine
+            .session_store
+            .set_app_state("real_folder:/gone/agent", "/gone/real")
+            .expect("kept by an agent deleted since");
+        probe_folders(&mut engine, &["managed", "first"]);
+        assert_eq!(
+            kept_spellings(&engine),
+            vec!["/gone/agent".to_string(), folder_text.clone()],
+            "a managed agent's worktree is not kept"
+        );
+    }
+    let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+    engine.sessions = engine.session_store.load_sessions().expect("agents");
+    engine.normalize_restored_sessions();
+    assert_eq!(kept_spellings(&engine), vec![folder_text]);
+    drain(&mut engine, std::time::Duration::from_millis(300));
+}
+
+/// A folder that never answers holds back only the starts that read it: an
+/// agent that has nothing to do with it starts as soon as its own folders
+/// answer.
+#[test]
+fn a_folder_that_never_answers_does_not_hold_back_an_unrelated_agent() {
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    let elsewhere = tempfile::tempdir().expect("elsewhere");
+    let (_, second) = link_pair(&mut engine, root.path());
+    untracked(&mut engine, "other", "othercli", Some(&["--continue"]));
+    for id in ["stranger", "neighbour"] {
+        let mut agent = agent_in(&mut engine, id, elsewhere.path(), "other");
+        agent.started_providers = vec!["other".to_string()];
+        engine.sessions.retain(|session| session.id != id);
+        engine.sessions.push(agent);
+    }
+    // The look at the link hangs, as on a dead network drive.
+    engine.mark_in_flight(crate::engine::InFlightKey::FolderRepoProbe(
+        "second".to_string(),
+    ));
+    reopen_parked(&mut engine, second);
+
+    let stranger = engine.session_by_id("stranger").cloned().expect("agent");
+    let request = engine.build_agent_launch_request(
+        stranger,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    drain(&mut engine, std::time::Duration::from_millis(500));
+    let waiting: Vec<&str> = engine
+        .parked_launches()
+        .iter()
+        .map(|request| request.session.id.as_str())
+        .collect();
+    assert_eq!(waiting, ["second"], "the stranger went ahead");
 }

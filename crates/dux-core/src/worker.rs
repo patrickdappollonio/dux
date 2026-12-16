@@ -819,8 +819,8 @@ pub enum WorkerEvent {
     RealFolderFound {
         /// The folder as the agent's record writes it.
         written: String,
-        /// The real folder that spelling names, `None` when it names none.
-        real: Option<PathBuf>,
+        /// Where that spelling leads.
+        lead: crate::engine::FolderLead,
     },
     /// A start whose decision waits may go ahead now: dux stopped waiting for
     /// a folder that did not answer.

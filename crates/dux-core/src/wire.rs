@@ -1934,7 +1934,7 @@ pub fn delete_session_status_message(
                 ". Its folder ",
                 q(folder_label),
                 ", which dux created for it, was kept because agent ",
-                q(agent),
+                n(agent),
                 " still uses it."
             ],
             crate::engine::FolderFate::Deleting => crate::status_text![
@@ -3813,7 +3813,8 @@ impl Engine {
             crate::status_text![
                 "The ",
                 n(label),
-                " tab is not running, so there was nothing to stop."
+                " tab is not running. It stays stopped, and it does not come back when dux \
+                 starts again."
             ]
         } else if outcome.detached {
             crate::status_text![
@@ -8875,7 +8876,8 @@ mod tests {
         let again = stop(&mut engine, "s1", "t2").expect("stop it again");
         assert_eq!(
             again.status.expect("a status").message,
-            "The Codex tab is not running, so there was nothing to stop."
+            "The Codex tab is not running. It stays stopped, and it does not come back when \
+             dux starts again."
         );
 
         let last = stop(&mut engine, "s1", "s1-slot").expect("stop the last running tab");

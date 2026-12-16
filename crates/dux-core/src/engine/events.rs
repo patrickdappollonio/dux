@@ -5895,7 +5895,7 @@ impl Engine {
                     .flatten()
                     .map(|session| session.directory().to_string());
                 if let Some(written) = &gone {
-                    self.learn_real_folder(written.clone(), None);
+                    self.learn_real_folder(written.clone(), super::FolderLead::NoSuchFolder);
                 }
                 let reaction = self.process_folder_repo_status_ready(&session_id, status);
                 if gone.is_some() {
@@ -5904,8 +5904,8 @@ impl Engine {
                     reaction
                 }
             }
-            WorkerEvent::RealFolderFound { written, real } => {
-                self.learn_real_folder(written, real);
+            WorkerEvent::RealFolderFound { written, lead } => {
+                self.learn_real_folder(written, lead);
                 // A launch that waited for this answer is decided now.
                 self.with_parked_launches_dispatched(EventReaction::Nothing)
             }

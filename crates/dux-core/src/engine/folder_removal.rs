@@ -262,7 +262,9 @@ impl Engine {
                 Some(&removal.session_id),
                 crate::engine::StoppingProcesses::Occupy,
             )
-            .map(|occupant| occupant.reason());
+            .map(|occupant| {
+                crate::status_text::StatusText::from(occupant.created_folder_reason(&removal.path))
+            });
         let key = op.status_key().to_string();
         let tx = self.worker_tx.clone();
         let inputs = FolderRemovalInputs {
@@ -458,20 +460,23 @@ fn perform_created_folder_removal(
             &[&registry],
             RemovalPlace::CreatedFolder,
             || {
-                super::events::occupant_after_wait(
-                    leading,
-                    &registry,
-                    &registry,
-                    &nothing_ended,
-                    Some((&db_path, Some(session_id))),
-                )
-                .or_else(|| {
-                    program_working_in(folder).map(|reason| {
-                        super::events::KeptReason::NeedsInstruction(crate::prose::Prose::from(
-                            reason.as_str(),
-                        ))
+                created_folder_stored_occupant(leading, &db_path, session_id)
+                    .or_else(|| {
+                        super::events::occupant_after_wait(
+                            leading,
+                            &registry,
+                            &registry,
+                            &nothing_ended,
+                            None,
+                        )
                     })
-                })
+                    .or_else(|| {
+                        program_working_in(folder).map(|reason| {
+                            super::events::KeptReason::NeedsInstruction(crate::prose::Prose::from(
+                                reason.as_str(),
+                            ))
+                        })
+                    })
             },
         )
         .map_err(|reason| crate::status_text::StatusText::from(reason.into_prose()))?;
@@ -495,6 +500,31 @@ fn perform_created_folder_removal(
         );
     }
     result
+}
+
+/// The agent or project the session database now has in the folder the
+/// lease removes, other than `session_id`, as the reason a created folder
+/// stays; a database that cannot be read keeps it too.
+fn created_folder_stored_occupant(
+    lease: &crate::worktree_ops::RemovalLease,
+    db_path: &Path,
+    session_id: &str,
+) -> Option<super::events::KeptReason> {
+    match super::pending_removals::stored_occupant(
+        db_path,
+        lease.ops(),
+        lease.path(),
+        Some(session_id),
+    ) {
+        Ok(found) => found.map(|occupant| {
+            super::events::KeptReason::AlreadyInstructs(
+                occupant.created_folder_reason(lease.path()),
+            )
+        }),
+        Err(message) => Some(super::events::KeptReason::NeedsInstruction(
+            crate::prose::Prose::from(message.as_str()),
+        )),
+    }
 }
 
 /// The reason to keep `folder`: any program of this user, dux-started or not,

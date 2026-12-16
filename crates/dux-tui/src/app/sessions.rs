@@ -2279,8 +2279,9 @@ impl App {
         }
     }
 
-    /// Stop the selected agent's focused tab: one with nothing running gets only
-    /// a line saying so, a running one is confirmed first.
+    /// Stop the selected agent's focused tab: one with no process is stopped at
+    /// once, so it does not come back when dux starts again and a start of it
+    /// that waits never runs; a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {
         let Some(session) = self.selected_session() else {
             return;
@@ -2292,9 +2293,19 @@ impl App {
             .tab_prose_label(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id))
             .unwrap_or_else(|| Self::title_case_word(session.provider.as_str()));
         if !self.engine.providers.contains_key(TabIdRef::new(&tab_id)) {
-            self.set_info(format!(
-                "The {provider_label} tab is not running, so there is nothing to stop."
-            ));
+            match self.row_stop_tab(&session_id, &tab_id) {
+                Some(Ok(outcome)) => {
+                    self.rebuild_left_items();
+                    if let Some(status) = outcome.status {
+                        self.set_info(dux_core::status_text::StatusText::from_parts(
+                            status.message,
+                            status.segments,
+                        ));
+                    }
+                }
+                Some(Err(error)) => self.set_error(format!("{error:#}")),
+                None => {}
+            }
             return;
         }
         let last_running = self
@@ -11837,7 +11848,8 @@ mod tests {
         );
         assert_eq!(
             app.status.text(),
-            "The Claude tab is not running, so there is nothing to stop."
+            "The Claude tab is not running. It stays stopped, and it does not come back when \
+             dux starts again."
         );
     }
 

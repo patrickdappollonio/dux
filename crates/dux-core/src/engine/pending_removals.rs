@@ -846,6 +846,27 @@ impl Occupant {
         }
     }
 
+    /// Why a folder dux created for a deleted agent stays because of this,
+    /// as the end of a sentence about the folder `target`. Another agent that
+    /// works there is named, never offered up for deletion.
+    pub(crate) fn created_folder_reason(&self, target: &std::path::Path) -> crate::prose::Prose {
+        let Occupant::Agent {
+            label, directory, ..
+        } = self
+        else {
+            return self.prose_for(Some(target));
+        };
+        let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
+        let prose = crate::prose::Prose::new()
+            .text("agent ")
+            .name(label.clone());
+        if dir == crate::home_path::shorten_home(target) {
+            prose.text(" still works in it")
+        } else {
+            prose.text(" still works in ").name(dir).text(", inside it")
+        }
+    }
+
     /// What is in the way, as a phrase for the manager's row and refusal.
     pub(crate) fn reason(&self) -> String {
         self.prose_for(None).plain()

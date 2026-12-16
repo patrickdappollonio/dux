@@ -260,8 +260,10 @@ then ends the tab's process; the tab stays in the strip, dormant, ready to start
 - **From the command line:** `dux agents tabs stop <agent> <tab>`.
 
 Stopping the agent's **last running** tab detaches the agent, the same as closing it
-would. Any tab can be stopped, an agent's only tab included. A tab that is not running has
-nothing to stop, so the web menu leaves the entry out for it.
+would. Any tab can be stopped, an agent's only tab included. The web menu leaves the entry
+out for a tab that is not running. In the terminal UI and from the command line, stopping
+such a tab, for example one that was running when dux last exited, keeps it from coming
+back when dux starts again, and a start of it that is still waiting never runs.
 
 ### Closing a tab is one-way
 
