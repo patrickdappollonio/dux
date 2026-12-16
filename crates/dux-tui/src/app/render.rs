@@ -9707,6 +9707,13 @@ impl App {
                 body_lines.push(Line::from(Span::styled(row, style)));
             }
         }
+        let text_style = Style::default().fg(self.theme.text_fg);
+        for (index, paragraph) in prompt.paragraphs.iter().enumerate() {
+            if index > 0 || !prompt.lines.is_empty() {
+                body_lines.push(Line::from(""));
+            }
+            body_lines.extend(prose_lines(paragraph, " ", text_style, &self.theme));
+        }
         let body_height = wrapped_rows(&body_lines, inner_width);
         let area = self.centered_modal_exact(
             dialog_width,
@@ -32312,6 +32319,7 @@ mod tests {
                 (LONG_BODY_LINE.to_string(), AgentInfoTone::Neutral),
                 (PADDED_BODY_LINE.to_string(), AgentInfoTone::Neutral),
             ],
+            paragraphs: Vec::new(),
         });
         let screen = rendered_screen(&mut app);
         assert_body_rows_hang_indented(&screen, "alpha bravo", "zulu");

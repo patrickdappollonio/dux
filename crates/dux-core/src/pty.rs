@@ -3101,9 +3101,7 @@ fn pty_command(
     identity: &crate::term_identity::TerminalIdentity,
     agent_environment: Option<&crate::agent_environment::AgentEnvironment>,
 ) -> (CommandBuilder, Vec<String>) {
-    let inherited: Vec<String> = env::vars_os()
-        .map(|(name, _)| name.to_string_lossy().into_owned())
-        .collect();
+    let inherited: Vec<std::ffi::OsString> = env::vars_os().map(|(name, _)| name).collect();
     pty_command_from(
         CommandBuilder::new(command),
         args,
@@ -3126,19 +3124,21 @@ fn pty_command_from(
     env: &[(String, String)],
     identity: &crate::term_identity::TerminalIdentity,
     agent_environment: Option<&crate::agent_environment::AgentEnvironment>,
-    inherited: &[String],
+    inherited: &[std::ffi::OsString],
 ) -> (CommandBuilder, Vec<String>) {
     for arg in args {
         cmd.arg(arg);
     }
     cmd.cwd(cwd);
-    let marks = crate::conversation::marks_to_remove(inherited.iter().map(String::as_str));
+    let marks =
+        crate::conversation::marks_to_remove(inherited.iter().filter_map(|name| name.to_str()));
     let mut held_back = Vec::new();
     if let Some(allowed) = agent_environment {
-        held_back = allowed.held_back(inherited.iter().map(String::as_str));
-        for name in &held_back {
+        let held = allowed.held_back(inherited.iter().map(std::ffi::OsString::as_os_str));
+        for name in &held {
             cmd.env_remove(name);
         }
+        held_back = crate::agent_environment::shown_names(&held);
         // What the person sets below, or dux's own removal of a mark, is not held back.
         held_back.retain(|name| !marks.contains(name) && !env.iter().any(|(set, _)| set == name));
     }
@@ -5640,7 +5640,7 @@ mod tests {
             &env,
             &crate::term_identity::TerminalIdentity::default(),
             None,
-            &["DUX_REPORT_SOCKET".to_string()],
+            &["DUX_REPORT_SOCKET".into()],
         );
         let seen = |name: &str| cmd.get_env(name).and_then(|value| value.to_str());
         assert_eq!(seen("OSC7577_TOKEN"), None);
@@ -5660,7 +5660,8 @@ mod tests {
             ("CLAUDE_CODE_SESSION_ID", "value-m"),
         ];
         let mut inherited = CommandBuilder::new("printf");
-        let names: Vec<String> = seeded.iter().map(|(name, _)| (*name).to_string()).collect();
+        let names: Vec<std::ffi::OsString> =
+            seeded.iter().map(|(name, _)| (*name).into()).collect();
         for (name, value) in seeded {
             inherited.env(name, value);
         }
@@ -5697,6 +5698,65 @@ mod tests {
             !held.iter().any(|name| name.contains("value-")),
             "names only"
         );
+    }
+
+    /// A Codex launch inheriting `names`, with the default groups: what it got
+    /// and the names dux shows as held back.
+    fn codex_launch(names: &[std::ffi::OsString]) -> (CommandBuilder, Vec<String>) {
+        let mut inherited = CommandBuilder::new("printf");
+        for name in names {
+            inherited.env(name, "value");
+        }
+        let provider = crate::config::ProviderCommandConfig {
+            command: "codex".to_string(),
+            ..Default::default()
+        };
+        let allowed = crate::agent_environment::AgentEnvironment::new(
+            &crate::config::AgentEnvironmentConfig::default(),
+            &provider,
+        );
+        pty_command_from(
+            inherited,
+            &[],
+            Path::new("/"),
+            &[],
+            &crate::term_identity::TerminalIdentity::default(),
+            Some(&allowed),
+            names,
+        )
+    }
+
+    #[test]
+    fn a_held_back_name_that_is_not_utf8_does_not_reach_the_cli() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = OsStr::from_bytes(b"AWS_\xff");
+        let (cmd, held) = codex_launch(&[name.to_os_string()]);
+        assert_eq!(cmd.get_env(name), None);
+        assert_eq!(held.len(), 1, "{held:?}");
+    }
+
+    #[test]
+    fn a_conversation_mark_is_removed_and_never_named_as_held_back() {
+        let marks = [
+            "CLAUDE_CODE_SESSION_ID",
+            "OSC7577_TOKEN",
+            "DUX_REPORT_SOCKET",
+        ];
+        let (cmd, held) = codex_launch(&marks.map(std::ffi::OsString::from));
+        for mark in marks {
+            assert_eq!(cmd.get_env(mark), None, "{mark}");
+        }
+        assert_eq!(held, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_names_a_shell_sets_for_itself_are_removed_and_not_named() {
+        let names = ["_", "SHLVL", "OLDPWD", "AWS_SECRET"];
+        let (cmd, held) = codex_launch(&names.map(std::ffi::OsString::from));
+        for name in names {
+            assert_eq!(cmd.get_env(name), None, "{name}");
+        }
+        assert_eq!(held, ["AWS_SECRET"]);
     }
 
     #[test]

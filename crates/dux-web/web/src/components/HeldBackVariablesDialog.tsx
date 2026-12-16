@@ -1,7 +1,12 @@
 import { Modal, useHeldWhileClosed } from "@/components/modal"
-import { InlineCode } from "@/components/ui/inline-code"
-import { tabLabels } from "@/lib/agentTabs"
+import { tabProseLabel } from "@/lib/agentTabs"
 import { sessionLabel } from "@/lib/agentWorkspace"
+import {
+  heldBackFromTabProse,
+  heldBackNothingRunningProse,
+  heldBackPassOneOnProse,
+  renderProse,
+} from "@/lib/prose"
 import { closeHeldBackVariables, useDux } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 
@@ -20,41 +25,25 @@ export function HeldBackVariablesDialog() {
 
   let body: React.ReactNode = null
   if (session) {
-    const labels = tabLabels(session.tabs)
-    const running = session.tabs
-      .map((tab, index) => ({ tab, label: labels[index] ?? tab.provider }))
-      .filter(({ tab }) => tab.has_live_process)
+    const tabs = session.tabs
+    const running = tabs.filter((tab) => tab.has_live_process)
     body =
       running.length === 0 ? (
-        <p className="text-sm">
-          No tab of this agent is running, so nothing is held back right now.
-          Start a tab to see what dux left out of its environment.
-        </p>
+        <p className="text-sm">{renderProse(heldBackNothingRunningProse())}</p>
       ) : (
         <div className="flex flex-col gap-4 text-sm">
-          {running.map(({ tab, label }) => {
-            const held = tab.held_back_variables ?? []
-            return (
-              <section key={tab.id} className="flex flex-col gap-1.5">
-                <h3 className="font-medium">{label}</h3>
-                {held.length === 0 ? (
-                  <p className="text-muted-foreground">Nothing was held back.</p>
-                ) : (
-                  <ul className="flex flex-wrap gap-1.5">
-                    {held.map((name) => (
-                      <li key={name}>
-                        <InlineCode>{name}</InlineCode>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            )
-          })}
+          {running.map((tab) => (
+            <p key={tab.id}>
+              {renderProse(
+                heldBackFromTabProse(
+                  tabProseLabel(tabs, tab.id) ?? tab.provider,
+                  tab.held_back_variables ?? [],
+                ),
+              )}
+            </p>
+          ))}
           <p className="text-muted-foreground">
-            To pass one on, list its name in <InlineCode>passthrough</InlineCode>{" "}
-            under <InlineCode>[agent_environment]</InlineCode> in config.toml,
-            then reopen the tab.
+            {renderProse(heldBackPassOneOnProse())}
           </p>
         </div>
       )

@@ -17,15 +17,26 @@ use crate::config_write::{ensure_table, remove_table_key_item};
 ///
 /// Fails when a deprecated key cannot be migrated.
 pub fn apply_load_migrations(doc: &mut DocumentMut) -> Result<bool> {
+    let others_changed = apply_load_migrations_but_agent_environment(doc)?;
+    let environment_changed = add_agent_environment(doc);
+    Ok(others_changed || environment_changed)
+}
+
+/// [`apply_load_migrations`] without [`add_agent_environment`], for a start that
+/// runs without the table when the file cannot take it.
+///
+/// # Errors
+///
+/// Fails when a deprecated key cannot be migrated.
+pub fn apply_load_migrations_but_agent_environment(doc: &mut DocumentMut) -> Result<bool> {
     let deprecations_changed = apply_config_deprecations(doc)?;
     let retired_changed = prune_retired_providers(doc);
-    let environment_changed = add_agent_environment(doc);
-    Ok(deprecations_changed || retired_changed || environment_changed)
+    Ok(deprecations_changed || retired_changed)
 }
 
 /// A file written before `[agent_environment]` existed keeps passing every
-/// variable until the person shortens the list.
-fn add_agent_environment(doc: &mut DocumentMut) -> bool {
+/// variable until the person shortens the list. Returns whether it added the table.
+pub fn add_agent_environment(doc: &mut DocumentMut) -> bool {
     if doc.contains_key("agent_environment") {
         return false;
     }
@@ -49,7 +60,7 @@ fn add_agent_environment(doc: &mut DocumentMut) -> bool {
     add(
         "desktop",
         true.into(),
-        "# Display, session bus and XDG_* variables.\n",
+        "# Display and session bus variables.\n",
     );
     add(
         "passthrough",

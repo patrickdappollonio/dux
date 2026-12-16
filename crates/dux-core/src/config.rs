@@ -1861,7 +1861,7 @@ pub struct AgentEnvironmentConfig {
     pub cli_variables: bool,
     /// Whether the proxy, certificate and SSH agent variables pass.
     pub connection: bool,
-    /// Whether the display, session bus and `XDG_*` variables pass.
+    /// Whether the display and session bus variables pass.
     pub desktop: bool,
     /// Further names that pass, or beginnings such as `AWS_*`; `*` passes everything.
     pub passthrough: Vec<String>,
@@ -1874,6 +1874,18 @@ impl Default for AgentEnvironmentConfig {
             connection: true,
             desktop: true,
             passthrough: Vec::new(),
+        }
+    }
+}
+
+impl AgentEnvironmentConfig {
+    /// What a config file without the table means: an install from before the
+    /// table existed, which keeps passing every variable. A file dux creates
+    /// holds the table, so this never reaches a new install.
+    pub fn without_the_table() -> Self {
+        Self {
+            passthrough: vec!["*".to_string()],
+            ..Self::default()
         }
     }
 }
@@ -2889,7 +2901,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// The `[startup_command_terminal]` table.
     pub startup_command_terminal: StartupCommandTerminalConfig,
-    /// The `[agent_environment]` table.
+    /// The `[agent_environment]` table; a file without it passes everything.
+    #[serde(default = "AgentEnvironmentConfig::without_the_table")]
     pub agent_environment: AgentEnvironmentConfig,
     /// The `[logging]` table.
     pub logging: LoggingConfig,
@@ -5366,7 +5379,17 @@ fn recover_config_table(doc: toml::Table, raw: &str, report: Report) -> Config {
                     problem_kind(&e)
                 ),
             );
-            Config::default()
+            // An existing file that cannot be read is still not a new install:
+            // its own table counts when that alone reads.
+            let agent_environment = pruned
+                .get("agent_environment")
+                .cloned()
+                .and_then(|table| table.try_into().ok())
+                .unwrap_or_else(AgentEnvironmentConfig::without_the_table);
+            Config {
+                agent_environment,
+                ..Config::default()
+            }
         }
     }
 }
@@ -8249,6 +8272,33 @@ auth = { minimum_password_score = 9 }
         let config = load_config(&paths).expect("config loads");
         assert_eq!(config.server.host, "0.0.0.0");
         assert_eq!(config.server.port, 9000);
+    }
+
+    /// `dux server` reads an older file whose other settings do not migrate or
+    /// do not read as one that keeps passing every variable, at a start and at a
+    /// reload, and the person's own table still counts.
+    #[test]
+    fn an_older_file_dux_server_cannot_fully_read_keeps_passing_everything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = make_test_paths(dir.path());
+        for body in [
+            "[defaults]\nprompt_for_name = \"yes\"\n",
+            "[ui]\nleft_width_pct = \"wide\"\n",
+        ] {
+            std::fs::write(&paths.config_path, body).expect("write config");
+            let start = load_config(&paths).expect("loads");
+            assert_eq!(start.agent_environment.passthrough, ["*"], "{body}");
+            let reload = load_config_for_reload(&paths).expect("reloads");
+            assert_eq!(reload.agent_environment.passthrough, ["*"], "{body}");
+            let own = format!("{body}[agent_environment]\npassthrough = []\n");
+            std::fs::write(&paths.config_path, &own).expect("write config");
+            let reload = load_config_for_reload(&paths).expect("reloads");
+            assert_eq!(
+                reload.agent_environment.passthrough,
+                Vec::<String>::new(),
+                "{own}"
+            );
+        }
     }
 
     /// An untouched stock block for a retired provider (gemini) must be

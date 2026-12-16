@@ -62,9 +62,21 @@ describe("HeldBackVariablesDialog", () => {
     expect(screen.queryByText("NEVER_SHOWN")).toBeNull()
   })
 
+  it("tells two tabs of one provider apart and names the settings as chips", () => {
+    open([
+      { ...tab("t1", true, ["AWS_SECRET_ACCESS_KEY"]), created_at_ms: 1 },
+      { ...tab("t2", true, []), created_at_ms: 2 },
+    ])
+    expect(screen.getByText("Claude", { selector: "code" })).toBeTruthy()
+    expect(screen.getByText("Claude 2", { selector: "code" })).toBeTruthy()
+    for (const name of ["passthrough", "[agent_environment]", "config.toml"]) {
+      expect(screen.getByText(name, { selector: "code" })).toBeTruthy()
+    }
+  })
+
   it("says so when a running tab lost nothing, and when no tab runs", () => {
     open([tab("t1", true, [])])
-    expect(screen.getByText("Nothing was held back.")).toBeTruthy()
+    expect(screen.getByText(/Nothing was held back from/)).toBeTruthy()
     cleanup()
     open([tab("t1", false)])
     expect(screen.getByText(/No tab of this agent is running/)).toBeTruthy()

@@ -680,6 +680,17 @@ mod tests {
                 build_delete_agent_box(delete_box, args)
             }
             "close_terminal_confirm" => build_close_terminal(args),
+            "held_back_nothing_running" => crate::agent_environment::nothing_running_prose(),
+            "held_back_from_tab" => crate::agent_environment::held_back_from_tab_prose(
+                args["tab"].as_str().expect("tab"),
+                &args["held"]
+                    .as_array()
+                    .expect("held")
+                    .iter()
+                    .map(|name| name.as_str().expect("a name").to_string())
+                    .collect::<Vec<_>>(),
+            ),
+            "held_back_pass_one_on" => crate::agent_environment::pass_one_on_prose(),
             "terminal_running_confirm" => build_terminal_running(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => build_attached_entry(args),

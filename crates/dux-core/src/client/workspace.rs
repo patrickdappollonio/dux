@@ -6501,10 +6501,15 @@ mod pull_request_tests {
              "held_back_variables": ["AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"]},
             {"id": "t2", "provider": "codex", "has_live_process": true}
         ]);
-        let agent: Agent = serde_json::from_value(listed[1].clone()).unwrap();
+        let dux = dux_holding(Value::Array(listed).to_string(), |_| Reply::json(404, "{}"));
+        let shown = agents_show(&dux.client, "notes").unwrap();
+        let line = shown
+            .lines()
+            .find_map(|line| line.strip_prefix("held_back_variables: "))
+            .unwrap_or_else(|| panic!("no held_back_variables in {shown}"));
         assert_eq!(
-            held_back_lines(&agent),
-            ["t1: AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY"]
+            serde_json::from_str::<Value>(line).unwrap(),
+            json!(["t1: AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY"])
         );
     }
 
@@ -6524,9 +6529,16 @@ mod pull_request_tests {
     }
 
     fn dux(answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Dux {
+        dux_holding(agents(), answer)
+    }
+
+    /// [`dux`] holding `sessions` in place of [`agents`].
+    fn dux_holding(
+        sessions: String,
+        answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> Dux {
         let dir = private_dir();
         let socket = dir.path().join("dux.sock");
-        let sessions = agents();
         let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
             "/api/v1/projects" => {

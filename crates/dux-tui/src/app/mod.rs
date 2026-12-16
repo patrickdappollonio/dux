@@ -1762,6 +1762,8 @@ pub(crate) struct AgentInfoPrompt {
     pub(crate) title: &'static str,
     pub(crate) session_label: String,
     pub(crate) lines: Vec<(String, AgentInfoTone)>,
+    /// Sentences after the lines, a blank line before each, names drawn as chips.
+    pub(crate) paragraphs: Vec<dux_core::prose::Prose>,
 }
 
 // The branch-drift predicate is core's `agent_tabs::branch_drifted`, the web's
@@ -1808,44 +1810,19 @@ fn recorded_branch(branch: &str) -> &str {
     if branch.is_empty() { "Unknown" } else { branch }
 }
 
-/// The body of the held-back variables modal: each running tab, then the names
-/// dux held back from it, one to a line. Never a value.
-pub(crate) fn held_back_variable_lines(
-    running: &[(&str, &[String])],
-) -> Vec<(String, AgentInfoTone)> {
+/// The body of the held-back variables modal: a paragraph per running tab,
+/// named by its prose label, then how to pass a variable on. Never a value.
+pub(crate) fn held_back_paragraphs(running: &[(String, &[String])]) -> Vec<dux_core::prose::Prose> {
     if running.is_empty() {
-        return vec![(
-            "No tab of this agent is running, so nothing is held back right now. Start a tab to see what dux left out of its environment.".to_string(),
-            AgentInfoTone::Neutral,
-        )];
+        return vec![dux_core::agent_environment::nothing_running_prose()];
     }
-    let mut lines = Vec::new();
-    for (provider, held) in running {
-        if !lines.is_empty() {
-            lines.push((String::new(), AgentInfoTone::Neutral));
-        }
-        if held.is_empty() {
-            lines.push((
-                format!("{provider}: nothing was held back."),
-                AgentInfoTone::Neutral,
-            ));
-            continue;
-        }
-        lines.push((
-            format!("{provider}: held back at launch"),
-            AgentInfoTone::Neutral,
-        ));
-        lines.extend(
-            held.iter()
-                .map(|name| (format!("  {name}"), AgentInfoTone::Neutral)),
-        );
-    }
-    lines.push((String::new(), AgentInfoTone::Neutral));
-    lines.push((
-        "To pass one on, list its name in passthrough under [agent_environment] in config.toml, then reopen the tab.".to_string(),
-        AgentInfoTone::Neutral,
-    ));
-    lines
+    running
+        .iter()
+        .map(|(tab, held)| dux_core::agent_environment::held_back_from_tab_prose(tab, held))
+        .chain(std::iter::once(
+            dux_core::agent_environment::pass_one_on_prose(),
+        ))
+        .collect()
 }
 
 /// Build the body lines of the Agent Info modal from a session, each with its
@@ -8701,6 +8678,7 @@ impl App {
                 title: "Agent Info",
                 session_label: label,
                 lines,
+                paragraphs: Vec::new(),
             });
         } else {
             self.set_error("No agent session selected. Select an agent to see its info.");
@@ -8718,17 +8696,25 @@ impl App {
             .engine
             .session_view(&session.id)
             .map_or_else(Vec::new, |view| view.tabs);
-        let running: Vec<(&str, &[String])> = tabs
+        let session_id = SessionIdRef::new(&session.id);
+        let running: Vec<(String, &[String])> = tabs
             .iter()
             .filter(|tab| tab.has_live_process)
-            .map(|tab| (tab.provider.as_str(), tab.held_back_variables.as_slice()))
+            .map(|tab| {
+                let label = self
+                    .engine
+                    .tab_prose_label(session_id, TabIdRef::new(&tab.id))
+                    .unwrap_or_else(|| tab.provider.clone());
+                (label, tab.held_back_variables.as_slice())
+            })
             .collect();
         self.input_target = InputTarget::None;
         self.fullscreen_overlay = FullscreenOverlay::None;
         self.prompt = PromptState::AgentInfo(AgentInfoPrompt {
             title: "Held-back variables",
             session_label: session.display_label(),
-            lines: held_back_variable_lines(&running),
+            lines: Vec::new(),
+            paragraphs: held_back_paragraphs(&running),
         });
     }
 
@@ -13232,22 +13218,50 @@ leading_branch = "main"
     }
 
     #[test]
-    fn held_back_variable_lines_name_each_running_tab_and_never_a_value() {
-        let held = vec!["AWS_SECRET_ACCESS_KEY".to_string()];
-        let text = |running: &[(&str, &[String])]| {
-            held_back_variable_lines(running)
-                .into_iter()
-                .map(|(line, _)| line)
-                .collect::<Vec<_>>()
-                .join("\n")
+    fn show_held_back_variables_tells_two_tabs_of_one_provider_apart() {
+        let mut app = test_app(default_bindings());
+        let session = app
+            .selected_session()
+            .cloned()
+            .expect("an agent is selected");
+        let tab = dux_core::model::AgentTab {
+            id: "tab-2".to_string(),
+            session_id: session.id.clone(),
+            provider: session.provider.clone(),
+            sort_order: 1,
+            created_at: chrono::Utc::now(),
         };
-        let some = text(&[("claude", held.as_slice()), ("codex", &[])]);
-        assert!(
-            some.contains("claude: held back at launch\n  AWS_SECRET_ACCESS_KEY"),
-            "{some}"
-        );
-        assert!(some.contains("codex: nothing was held back."), "{some}");
-        assert!(text(&[]).contains("No tab of this agent is running"));
+        app.engine.agent_tabs.insert(TabId::new("tab-2"), tab);
+        for id in [session.slot_tab_id().as_str(), "tab-2"] {
+            let client = dux_core::pty::PtyClient::spawn(
+                "sh",
+                &["-c".to_string(), "sleep 5".to_string()],
+                std::path::Path::new("."),
+                10,
+                10,
+                100,
+            )
+            .expect("spawn pty");
+            app.engine.providers.insert(TabId::new(id), client);
+        }
+        app.show_held_back_variables();
+        let PromptState::AgentInfo(info) = &app.prompt else {
+            panic!("{:?}", app.prompt);
+        };
+        let first_names: Vec<&str> = info.paragraphs[..2]
+            .iter()
+            .filter_map(|paragraph| {
+                paragraph
+                    .segments()
+                    .iter()
+                    .find_map(|segment| match segment {
+                        dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                        dux_core::prose::ProseSegment::Text(_) => None,
+                    })
+            })
+            .collect();
+        assert_eq!(first_names.len(), 2, "{:?}", info.paragraphs);
+        assert_eq!(first_names[1], format!("{} 2", first_names[0]));
     }
 
     #[test]
@@ -13267,7 +13281,10 @@ leading_branch = "main"
             panic!("{:?}", app.prompt);
         };
         assert_eq!(info.title, "Held-back variables");
-        assert!(info.lines[0].0.contains("No tab of this agent is running"));
+        assert_eq!(
+            info.paragraphs,
+            [dux_core::agent_environment::nothing_running_prose()]
+        );
     }
 
     #[test]

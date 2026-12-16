@@ -7354,6 +7354,34 @@ mod tests {
         }
     }
 
+    /// The launch's log line names the variables dux held back, never a value.
+    #[test]
+    fn a_launch_logs_the_names_it_held_back_and_never_a_value() {
+        let repo = init_test_repo();
+        // Cargo gives every test process this variable, and no group passes it.
+        let value = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+        let (run, logged) = crate::logger::capture_for_test(|| {
+            drive_create_job_run(
+                repo.path(),
+                new_project_request(
+                    repo.path(),
+                    PreCreatePull::Skip,
+                    UncommittedCopy::LeaveInProject,
+                ),
+            )
+        });
+        assert!(run.failure.is_none(), "creation must succeed");
+        let line = logged
+            .iter()
+            .find(|line| line.contains("started without"))
+            .unwrap_or_else(|| panic!("no line names what was held back: {logged:?}"));
+        assert!(line.contains("CARGO_MANIFEST_DIR"), "{line}");
+        assert!(
+            logged.iter().all(|line| !line.contains(&value)),
+            "{logged:?}"
+        );
+    }
+
     /// A plain create says only what the new row and its streaming pane already say, so
     /// the web stays quiet and the terminal UI gets the sentence; an attach speaks on both.
     #[test]

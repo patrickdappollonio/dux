@@ -754,13 +754,13 @@ unless you list it:
 [agent_environment]
 cli_variables = true   # the launched CLI's own variables
 connection = true      # proxy, certificate and SSH agent variables
-desktop = true         # display, session bus and XDG_* variables
+desktop = true         # display and session bus variables
 passthrough = []       # names, or beginnings such as "AWS_*"; "*" passes everything
 ```
 
 - The basics always pass: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `PWD`, `TMPDIR`,
-  `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TERM`, `COLORTERM`, the variables that identify your
-  terminal, and `DUX_HOME`.
+  `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TERM`, `COLORTERM`, `XDG_*`, the variables that
+  identify your terminal, and `DUX_HOME`.
 - `cli_variables` passes the variables of the CLI being launched, and only that CLI's:
   `ANTHROPIC_*` and `CLAUDE_*` for Claude, `OPENAI_*` and `CODEX_*` for Codex,
   `OPENCODE_*` for OpenCode, `COPILOT_*`, `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` for
@@ -769,19 +769,23 @@ passthrough = []       # names, or beginnings such as "AWS_*"; "*" passes everyt
   companies' keys; name those in `passthrough`.
 - `connection` passes `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, the proxy variables
   (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and their lower-case forms),
-  `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`.
-- `desktop` passes `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_*`, `DBUS_*`,
-  `BROWSER` and `__CF*`.
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO`.
+- `desktop` passes `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_*`, `BROWSER` and
+  `__CF*`.
 - A variable you set in `[env]`, or in a project's `env`, always reaches the agent, even
   one such as `GH_TOKEN = "${GH_TOKEN}"` that the groups would hold back.
 - Companion terminals and startup commands run your login shell and keep getting
   everything.
 
-A config file written before this table existed gets it the next time dux reads the file,
-with `passthrough = ["*"]`, so nothing changes until you shorten the list to `[]` or to
-the names you want.
+A config file written before this table existed gets it the next time the terminal UI
+reads the file, with `passthrough = ["*"]`, so nothing changes until you shorten the list
+to `[]` or to the names you want. `dux server` and a file the terminal UI cannot write,
+such as one your dotfiles manager keeps read-only, pass everything without the table;
+the terminal UI then logs a warning that it could not add it.
 
-dux never shows a value, only names. It writes the names it held back from a launch to
+dux never shows a value, only names. The shell's own `_`, `SHLVL` and `OLDPWD` are held
+back without being named. dux writes the names it held back from a launch to
 `dux.log`, and shows them for a running agent in the terminal UI with the
 `show-held-back-variables` palette command, in the web UI from the agent menu's
 **Held-back variables…**, and on the command line in the `held_back_variables` line of

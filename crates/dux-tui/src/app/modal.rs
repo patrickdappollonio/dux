@@ -842,6 +842,7 @@ pub(super) mod tests {
                     title: "Agent Info",
                     session_label: "my cool agent".to_string(),
                     lines: vec![("Name: agent".to_string(), AgentInfoTone::Neutral)],
+                    paragraphs: Vec::new(),
                 }),
             ),
             (

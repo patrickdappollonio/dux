@@ -2,10 +2,15 @@
 //!
 //! An agent starts with the basics, the groups `[agent_environment]` switches on,
 //! and the names its `passthrough` list gives. A variable held back is reported by
-//! name, never by value.
+//! name, never by value, in sentences both surfaces print, built here once and
+//! pinned by `tests/fixtures/prose_cross_language.json`.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 
 use crate::config::{AgentEnvironmentConfig, ProviderCommandConfig};
 use crate::conversation::KnownCli;
+use crate::prose::Prose;
 
 /// Variables every agent gets: the terminal identity, `DUX_HOME` and the usual
 /// login environment. A trailing `*` marks a beginning.
@@ -23,6 +28,7 @@ const BASICS: &[&str] = &[
     "TZ",
     "TERM",
     "COLORTERM",
+    "XDG_*",
     "DUX_HOME",
 ];
 
@@ -40,13 +46,15 @@ const CONNECTION: &[&str] = &[
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
 ];
 
 const DESKTOP: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "XAUTHORITY",
-    "XDG_*",
     "DBUS_*",
     "BROWSER",
     "__CF*",
@@ -64,12 +72,19 @@ const fn own_variables(cli: KnownCli) -> &'static [&'static str] {
     }
 }
 
-fn matches_any(patterns: impl IntoIterator<Item = impl AsRef<str>>, name: &str) -> bool {
+/// Names a shell sets for itself, held back like any other but left out of the
+/// list dux shows, where they would only be noise.
+const UNREPORTED: &[&str] = &["_", "SHLVL", "OLDPWD"];
+
+/// Whether `name` is one of `patterns`, compared byte for byte so a name that is
+/// not valid UTF-8 is judged like any other.
+fn matches_any(patterns: impl IntoIterator<Item = impl AsRef<str>>, name: &OsStr) -> bool {
+    let name = name.as_bytes();
     patterns.into_iter().any(|pattern| {
         let pattern = pattern.as_ref();
         match pattern.strip_suffix('*') {
-            Some(prefix) => name.starts_with(prefix),
-            None => pattern == name,
+            Some(prefix) => name.starts_with(prefix.as_bytes()),
+            None => pattern.as_bytes() == name,
         }
     })
 }
@@ -95,7 +110,8 @@ impl AgentEnvironment {
     }
 
     /// Whether a variable called `name` reaches the CLI.
-    pub fn allows(&self, name: &str) -> bool {
+    pub fn allows(&self, name: impl AsRef<OsStr>) -> bool {
+        let name = name.as_ref();
         let identity = crate::term_identity::IDENTITY_SCRUB_VARS;
         matches_any(BASICS, name)
             || matches_any(identity, name)
@@ -108,17 +124,67 @@ impl AgentEnvironment {
             || matches_any(&self.groups.passthrough, name)
     }
 
-    /// The names among `inherited` that do not reach the CLI, sorted and without repeats.
-    pub fn held_back<'a>(&self, inherited: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-        let mut held: Vec<String> = inherited
+    /// The names among `inherited` that do not reach the CLI.
+    pub fn held_back<'a>(&self, inherited: impl IntoIterator<Item = &'a OsStr>) -> Vec<&'a OsStr> {
+        inherited
             .into_iter()
             .filter(|name| !self.allows(name))
-            .map(str::to_string)
-            .collect();
-        held.sort();
-        held.dedup();
-        held
+            .collect()
     }
+}
+
+/// The held-back names dux shows, sorted and without repeats: every name in
+/// `held` but those a shell sets for itself.
+pub(crate) fn shown_names(held: &[&OsStr]) -> Vec<String> {
+    let mut shown: Vec<String> = held
+        .iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !UNREPORTED.contains(&name.as_str()))
+        .collect();
+    shown.sort();
+    shown.dedup();
+    shown
+}
+
+/// What the held-back list says when none of the agent's tabs is running.
+pub fn nothing_running_prose() -> Prose {
+    Prose::new().text(
+        "No tab of this agent is running, so nothing is held back right now. Start a tab to see \
+         what dux left out of its environment.",
+    )
+}
+
+/// The names dux held back from the running tab called `tab`, as prose names a
+/// tab, or that it held back nothing.
+pub fn held_back_from_tab_prose(tab: &str, held: &[String]) -> Prose {
+    if held.is_empty() {
+        return Prose::new()
+            .text("Nothing was held back from ")
+            .name(tab)
+            .text(".");
+    }
+    let count = match held.len() {
+        1 => "1 variable".to_string(),
+        n => format!("{n} variables"),
+    };
+    let mut prose = Prose::new()
+        .text(format!("dux held back {count} from "))
+        .name(tab)
+        .text(": ");
+    prose.push_names(&held.iter().map(String::as_str).collect::<Vec<_>>());
+    prose.text(".")
+}
+
+/// How to let a held-back variable through.
+pub fn pass_one_on_prose() -> Prose {
+    Prose::new()
+        .text("To pass one on, list its name in ")
+        .name("passthrough")
+        .text(" under ")
+        .name("[agent_environment]")
+        .text(" in ")
+        .name("config.toml")
+        .text(", then reopen the tab.")
 }
 
 #[cfg(test)]
@@ -150,6 +216,9 @@ mod tests {
         for (name, group) in [
             ("ANTHROPIC_API_KEY", "cli_variables"),
             ("HTTPS_PROXY", "connection"),
+            ("REQUESTS_CA_BUNDLE", "connection"),
+            ("CURL_CA_BUNDLE", "connection"),
+            ("GIT_SSL_CAINFO", "connection"),
             ("WAYLAND_DISPLAY", "desktop"),
         ] {
             let mut on = off();
@@ -163,8 +232,8 @@ mod tests {
                 "{name} passes with {group}"
             );
             assert_eq!(
-                env(&off(), "claude").held_back([name]),
-                vec![name.to_string()],
+                env(&off(), "claude").held_back([OsStr::new(name)]),
+                [OsStr::new(name)],
                 "{name} is held back without {group}"
             );
         }
@@ -182,7 +251,16 @@ mod tests {
     #[test]
     fn the_basics_pass_with_every_group_off_and_other_names_need_the_list() {
         let bare = env(&off(), "claude");
-        for name in ["PATH", "HOME", "LC_ALL", "TERM", "TERM_PROGRAM", "DUX_HOME"] {
+        for name in [
+            "PATH",
+            "HOME",
+            "LC_ALL",
+            "TERM",
+            "TERM_PROGRAM",
+            "DUX_HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+        ] {
             assert!(bare.allows(name), "{name}");
         }
         assert!(!bare.allows("AWS_SECRET_ACCESS_KEY"));
@@ -199,5 +277,24 @@ mod tests {
             ..off()
         };
         assert!(env(&all, "claude").allows("ANYTHING"));
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_judged_by_its_bytes() {
+        let name = OsStr::from_bytes(b"AWS_\xff");
+        assert_eq!(env(&off(), "claude").held_back([name]), [name]);
+        let listed = AgentEnvironmentConfig {
+            passthrough: vec!["AWS_*".to_string()],
+            ..off()
+        };
+        assert!(env(&listed, "claude").allows(name));
+    }
+
+    #[test]
+    fn the_names_a_shell_sets_for_itself_are_held_back_but_not_shown() {
+        let inherited = ["_", "SHLVL", "OLDPWD", "AWS_SECRET", "AWS_SECRET"].map(OsStr::new);
+        let held = env(&off(), "claude").held_back(inherited);
+        assert_eq!(held.len(), 5, "all of them stay out of the launch");
+        assert_eq!(shown_names(&held), ["AWS_SECRET"]);
     }
 }

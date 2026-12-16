@@ -59,79 +59,53 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
         .with_context(|| format!("failed to write {}", paths.config_path.display()))?;
     }
 
-    // An unreadable [server.auth] stops the start before migrations, which write
-    // the file, and stops a reload rather than load as "no password".
-    let load_error = |problem| dux_core::config::ConfigLoadError {
-        path: paths.config_path.clone(),
-        problem,
-    };
-    // Read the file and run the migrations on it: the text to write when
-    // they changed something, and what was read and what it became.
-    let migrate =
-        |read: std::io::Result<String>| -> Result<(Option<String>, (String, String, bool))> {
-            let raw = read.map_err(|error| {
-                load_error(
-                    if purpose == ConfigRead::Reload && error.kind() == std::io::ErrorKind::NotFound
-                    {
-                        dux_core::config::ConfigLoadProblem::Missing
-                    } else {
-                        dux_core::config::ConfigLoadProblem::Unreadable(error.to_string())
-                    },
-                )
-            })?;
-            if purpose == ConfigRead::Reload && raw.trim().is_empty() {
-                return Err(load_error(dux_core::config::ConfigLoadProblem::Empty).into());
-            }
-            dux_core::config::auth_section_of(&raw).map_err(load_error)?;
-            let mut doc: DocumentMut = raw.parse().map_err(|e: toml_edit::TomlError| {
-                anyhow::anyhow!(
-                    "failed to parse {}: {}",
-                    paths.config_path.display(),
-                    dux_core::config::describe_toml_edit_error(&raw, &e)
-                )
-            })?;
-            // The core migrations also run in memory for `dux server`; the TUI
-            // persists them and prunes retired keybindings for its own key check.
-            let migrations_changed = dux_core::config_migrate::apply_load_migrations(&mut doc)?;
-            let retired_keys_changed = prune_retired_key_actions(&mut doc);
-            let folded_keys_changed = fold_legacy_key_actions(&mut doc);
-            let text = doc.to_string();
-            let migrated = migrations_changed || retired_keys_changed || folded_keys_changed;
-            Ok((migrated.then(|| text.clone()), (raw, text, migrated)))
-        };
+    let migrate = |read| migrate_read(paths, purpose, read);
     // Only a migration takes the write lock, and it re-reads under it so a
     // concurrent `dux config set` is migrated rather than overwritten.
     let (_, unlocked) = migrate(std::fs::read_to_string(&paths.config_path))?;
-    let (raw, text, migrated) = if unlocked.2 {
-        dux_core::config_write::migrate_config_file(&paths.config_path, migrate)?
+    let migrated = if unlocked.changed {
+        // Whether the read under the lock found the new table the only change;
+        // `None` when the lock was never taken. A refusal is never covered below.
+        let only_table_added = std::cell::Cell::new(None);
+        let written = dux_core::config_write::migrate_config_file(&paths.config_path, |read| {
+            let decided = migrate(read);
+            only_table_added.set(Some(
+                decided
+                    .as_ref()
+                    .is_ok_and(|(_, migrated)| migrated.only_table_added),
+            ));
+            decided
+        });
+        match written {
+            Ok(migrated) => migrated,
+            // A file that cannot take the new table still starts, as it ran before
+            // the table existed: with every variable passed on, for this run.
+            Err(error) if only_table_added.get().unwrap_or(unlocked.only_table_added) => {
+                dux_core::logger::warn(&format!(
+                    "{}: dux could not add the [agent_environment] table ({error:#}), so every \
+                     agent's CLI gets every variable dux inherited, for this run. Make the file \
+                     writable, or add the table yourself, to choose what agents receive.",
+                    paths.config_path.display()
+                ));
+                Migrated {
+                    changed: false,
+                    ..unlocked
+                }
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         unlocked
     };
-
-    // The parse error names a position and kind, never the file text, which may
-    // hold a token; the position is in the user's own text where the problem is.
-    let mut config: Config = toml::from_str(&text).map_err(|e| {
-        let position = match toml::from_str::<Config>(&raw) {
-            Err(original) => dux_core::config::describe_toml_error(&raw, &original),
-            Ok(_) => dux_core::config::describe_toml_error(&text, &e),
-        };
-        anyhow::anyhow!(
-            "failed to parse {}: {}",
-            paths.config_path.display(),
-            position
-        )
-    })?;
+    let Migrated {
+        mut config,
+        raw,
+        text,
+        changed,
+        ..
+    } = migrated;
     // The text the file holds now: what the config writer compares saves with.
-    config.source_text = dux_core::config::SourceText::of(if migrated { &text } else { &raw });
-    config.providers.ensure_defaults();
-    // The one list of start checks every surface asks, the TUI's own `[keys]`
-    // check included.
-    if let Some(refusal) =
-        dux_core::config::start_refusal(&raw, dux_core::config::Surface::TerminalUi)
-            .or_else(|| dux_core::config::log_path_refusal(&config, paths))
-    {
-        anyhow::bail!("{}: {refusal}", paths.config_path.display());
-    }
+    config.source_text = dux_core::config::SourceText::of(if changed { &text } else { &raw });
     // A binding that loads but never runs is warned about once per read.
     let extended_keys =
         dux_core::config::ExtendedKeysMode::parse(&config.ui.extended_keys).unwrap_or_default();
@@ -143,6 +117,101 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
     let source_text = config.source_text.clone();
     let mut config = dux_core::config::apply_load_corrections(config);
     config.source_text = source_text;
+    Ok(config)
+}
+
+/// Read config.toml as `read` gives it, run the migrations on it and judge what
+/// it became, all before anything is written: a start dux refuses leaves the
+/// file as it was.
+fn migrate_read(
+    paths: &DuxPaths,
+    purpose: ConfigRead,
+    read: std::io::Result<String>,
+) -> Result<(Option<String>, Migrated)> {
+    // An unreadable [server.auth] stops the start before migrations, which write
+    // the file, and stops a reload rather than load as "no password".
+    let load_error = |problem| dux_core::config::ConfigLoadError {
+        path: paths.config_path.clone(),
+        problem,
+    };
+    let raw = read.map_err(|error| {
+        load_error(
+            if purpose == ConfigRead::Reload && error.kind() == std::io::ErrorKind::NotFound {
+                dux_core::config::ConfigLoadProblem::Missing
+            } else {
+                dux_core::config::ConfigLoadProblem::Unreadable(error.to_string())
+            },
+        )
+    })?;
+    if purpose == ConfigRead::Reload && raw.trim().is_empty() {
+        return Err(load_error(dux_core::config::ConfigLoadProblem::Empty).into());
+    }
+    dux_core::config::auth_section_of(&raw).map_err(load_error)?;
+    let mut doc: DocumentMut = raw.parse().map_err(|e: toml_edit::TomlError| {
+        anyhow::anyhow!(
+            "failed to parse {}: {}",
+            paths.config_path.display(),
+            dux_core::config::describe_toml_edit_error(&raw, &e)
+        )
+    })?;
+    // The core migrations also run in memory for `dux server`; the TUI
+    // persists them and prunes retired keybindings for its own key check.
+    let migrations_changed =
+        dux_core::config_migrate::apply_load_migrations_but_agent_environment(&mut doc)?;
+    let retired_keys_changed = prune_retired_key_actions(&mut doc);
+    let folded_keys_changed = fold_legacy_key_actions(&mut doc);
+    let table_added = dux_core::config_migrate::add_agent_environment(&mut doc);
+    let others_changed = migrations_changed || retired_keys_changed || folded_keys_changed;
+    let text = doc.to_string();
+    let config = started_config(paths, &raw, &text)?;
+    let migrated = Migrated {
+        config,
+        raw,
+        text,
+        changed: others_changed || table_added,
+        only_table_added: table_added && !others_changed,
+    };
+    Ok((migrated.changed.then(|| migrated.text.clone()), migrated))
+}
+
+/// One read of config.toml at a start or reload, migrated in memory.
+struct Migrated {
+    /// What the migrated text loads as, the start checks passed.
+    config: Config,
+    /// The file's text as read.
+    raw: String,
+    /// The text after the migrations.
+    text: String,
+    /// Whether the migrations changed the text.
+    changed: bool,
+    /// Whether adding `[agent_environment]` was their only change.
+    only_table_added: bool,
+}
+
+/// The config `text` loads as, read from `raw`, refused when a start check
+/// fails. A parse error names a position and kind, never the file text, which
+/// may hold a token; the position is in the person's own text where the problem is.
+fn started_config(paths: &DuxPaths, raw: &str, text: &str) -> Result<Config> {
+    let mut config: Config = toml::from_str(text).map_err(|e| {
+        let position = match toml::from_str::<Config>(raw) {
+            Err(original) => dux_core::config::describe_toml_error(raw, &original),
+            Ok(_) => dux_core::config::describe_toml_error(text, &e),
+        };
+        anyhow::anyhow!(
+            "failed to parse {}: {}",
+            paths.config_path.display(),
+            position
+        )
+    })?;
+    config.providers.ensure_defaults();
+    // The one list of start checks every surface asks, the TUI's own `[keys]`
+    // check included.
+    if let Some(refusal) =
+        dux_core::config::start_refusal(raw, dux_core::config::Surface::TerminalUi)
+            .or_else(|| dux_core::config::log_path_refusal(&config, paths))
+    {
+        anyhow::bail!("{}: {refusal}", paths.config_path.display());
+    }
     Ok(config)
 }
 
@@ -518,8 +587,8 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Section("agent_environment"),
         ConfigEntry::Comment(
             "# Which of dux's own environment variables an agent's CLI receives. The basics\n\
-             # (PATH, HOME, USER, SHELL, TMPDIR, the locale, TERM and the terminal identity)\n\
-             # always pass, and so does everything under [env] and a project's environment.\n\
+             # (PATH, HOME, USER, SHELL, TMPDIR, the locale, TERM, XDG_* and the terminal\n\
+             # identity) always pass, and so does everything under [env] and a project's environment.\n\
              # Companion terminals and startup commands are your login shells and get everything.\n\
              # dux lists the names it held back, never their values: the show-held-back-variables\n\
              # palette command in the terminal UI, the web agent menu and `dux agents show`.",
@@ -538,15 +607,15 @@ fn config_schema() -> Vec<ConfigEntry> {
             key: "connection",
             comment: Some(CommentSource::Static(
                 "# SSH_AUTH_SOCK, SSH_AGENT_PID, the proxy variables (HTTP_PROXY, HTTPS_PROXY,\n\
-                 # ALL_PROXY, NO_PROXY and their lower-case forms), SSL_CERT_FILE, SSL_CERT_DIR\n\
-                 # and NODE_EXTRA_CA_CERTS.",
+                 # ALL_PROXY, NO_PROXY and their lower-case forms), SSL_CERT_FILE, SSL_CERT_DIR,\n\
+                 # NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE and GIT_SSL_CAINFO.",
             )),
             value_fn: |c| FieldValue::Bool(c.agent_environment.connection),
         },
         ConfigEntry::Field {
             key: "desktop",
             comment: Some(CommentSource::Static(
-                "# DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, XDG_*, DBUS_*, BROWSER and __CF*.",
+                "# DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, DBUS_*, BROWSER and __CF*.",
             )),
             value_fn: |c| FieldValue::Bool(c.agent_environment.desktop),
         },
@@ -5505,6 +5574,103 @@ args = [\"-l\"]
         }
     }
 
+    /// Makes a folder writable again when dropped, failed assertion or not, so
+    /// its temporary parent can be removed.
+    struct Writable<'a>(&'a Path);
+
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    fn agent_environment_paths(root: &Path) -> DuxPaths {
+        DuxPaths {
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+            worktrees_root: root.join("worktrees"),
+            root: root.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn a_freshly_created_file_passes_only_the_groups() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = agent_environment_paths(dir.path());
+        let config = ensure_config(&paths).expect("first start");
+        assert_eq!(config.agent_environment.passthrough, Vec::<String>::new());
+        let written = fs::read_to_string(&paths.config_path).unwrap();
+        assert!(
+            written.contains("[agent_environment]") && written.contains("passthrough = []"),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn a_list_shortened_to_nothing_stays_empty_through_a_reload() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = agent_environment_paths(dir.path());
+        fs::write(&paths.config_path, "[ui]\nleft_width_pct = 30\n").expect("seed");
+        let first = ensure_config(&paths).expect("start");
+        assert_eq!(first.agent_environment.passthrough, ["*"]);
+        let gained = fs::read_to_string(&paths.config_path).unwrap();
+        assert!(gained.contains("passthrough = [\"*\"]"), "{gained}");
+        let shortened = gained.replace("passthrough = [\"*\"]", "passthrough = []");
+        fs::write(&paths.config_path, &shortened).unwrap();
+        let reloaded = ensure_config_for_reload(&paths).expect("reload");
+        assert_eq!(reloaded.agent_environment.passthrough, Vec::<String>::new());
+        assert_eq!(fs::read_to_string(&paths.config_path).unwrap(), shortened);
+    }
+
+    /// An older file that cannot take the new table starts all the same, with
+    /// every variable passed on and a warning, and is left as it was: once when
+    /// its config lock cannot be taken, once when the file cannot be written.
+    #[test]
+    fn an_older_file_that_cannot_take_the_table_starts_passing_everything() {
+        use std::os::unix::fs::PermissionsExt;
+        let old = "[ui]\nleft_width_pct = 30\n";
+
+        let locked = tempfile::TempDir::new().expect("tempdir");
+        let paths = agent_environment_paths(locked.path());
+        fs::write(&paths.config_path, old).expect("seed");
+        let lock = dux_core::config_write::ConfigFileLock::lock_path(&paths.config_path);
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&lock).is_ok() {
+            // Running as root: every file opens, so there is nothing to show.
+            return;
+        }
+        let read_only = tempfile::TempDir::new().expect("tempdir");
+        let target_dir = read_only.path().join("store");
+        fs::create_dir(&target_dir).unwrap();
+        let target = target_dir.join("config.toml");
+        fs::write(&target, old).unwrap();
+        fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let _writable = Writable(&target_dir);
+        let linked = agent_environment_paths(&read_only.path().join("dux"));
+        fs::create_dir(&linked.root).unwrap();
+        std::os::unix::fs::symlink(&target, &linked.config_path).unwrap();
+
+        for (paths, file) in [(&paths, &paths.config_path), (&linked, &target)] {
+            let (config, logged) =
+                dux_core::logger::capture_for_test(|| ensure_config(paths).expect("starts"));
+            assert_eq!(config.agent_environment.passthrough, ["*"], "{file:?}");
+            assert_eq!(config.ui.left_width_pct, 30);
+            assert!(
+                logged
+                    .iter()
+                    .any(|line| line.starts_with("WARN ") && line.contains("[agent_environment]")),
+                "{logged:?}"
+            );
+            assert_eq!(fs::read_to_string(file).unwrap(), old);
+            let reloaded = ensure_config_for_reload(paths).expect("reloads");
+            assert_eq!(reloaded.agent_environment.passthrough, ["*"]);
+        }
+    }
+
     #[test]
     fn ensure_config_refuses_a_file_it_cannot_start_with_and_writes_nothing() {
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -5538,11 +5704,10 @@ args = [\"-l\"]
                 "[server] log_path",
             ),
         ] {
-            // The table every older file gains is already there, so the one change a
-            // start could make is the one this test forbids.
-            let body = format!("{body}\n[agent_environment]\npassthrough = []\n");
-            fs::write(&paths.config_path, &body).expect("seed config");
-            let err = ensure_config(&paths).expect_err(&body);
+            // Without [agent_environment], as a file from before the table: the
+            // start would add it, and a refused start must not.
+            fs::write(&paths.config_path, body).expect("seed config");
+            let err = ensure_config(&paths).expect_err(body);
             let text = format!("{err:#}");
             assert!(text.contains(about), "{body:?}: {text}");
             assert!(

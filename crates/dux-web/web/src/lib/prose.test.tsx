@@ -66,6 +66,9 @@ import {
   cloneOfferIncompleteProse,
   cloneOfferProse,
   closeTerminalProse,
+  heldBackFromTabProse,
+  heldBackNothingRunningProse,
+  heldBackPassOneOnProse,
   terminalRunningProse,
 } from "./prose"
 import {
@@ -294,6 +297,12 @@ describe("the sentences both surfaces print", () => {
         )
       case "delete_protected_branches":
         return protectedBranchesProse(args.branches as string[])
+      case "held_back_nothing_running":
+        return heldBackNothingRunningProse()
+      case "held_back_from_tab":
+        return heldBackFromTabProse(args.tab as string, args.held as string[])
+      case "held_back_pass_one_on":
+        return heldBackPassOneOnProse()
       case "close_terminal_confirm":
         return closeTerminalProse(args.label as string, args.tabs as number)
       case "terminal_running_confirm":
