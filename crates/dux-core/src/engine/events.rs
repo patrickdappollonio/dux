@@ -4121,6 +4121,7 @@ impl Engine {
             conversation_missing,
             launch_error,
         );
+        self.forget_launch_that_never_came_up(&tab_id, request.plan.launch_id);
         // A failure reported by agent, not tab: move the records following the
         // failed tab to the agent's failure key now, while this is known to be the
         // tab, so a promotion cannot hand them another tab's report.
@@ -4141,7 +4142,7 @@ impl Engine {
 
     /// Mark agent `session_id` stopped once none of its tabs runs or launches: a tab that started
     /// again at once kept its agent running, and a failed launch of it leaves nothing.
-    fn detach_when_nothing_runs(&mut self, session_id: &str) {
+    pub(super) fn detach_when_nothing_runs(&mut self, session_id: &str) {
         if !self.any_tab_active(session_id)
             && self.mark_session_status(session_id, SessionStatus::Detached)
         {

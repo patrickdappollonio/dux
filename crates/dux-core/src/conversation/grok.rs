@@ -482,7 +482,8 @@ fn look_at_list(
 }
 
 /// The list at `path` when its modification time differs from `seen`, which
-/// then becomes it; `Ok(None)` when it is unchanged or does not exist.
+/// becomes it once the list parses; `Ok(None)` when it is unchanged or does not
+/// exist.
 fn read_list(path: &Path, seen: &mut Option<SystemTime>) -> Result<Option<ListSnapshot>, String> {
     let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     let modified = match std::fs::metadata(path).and_then(|meta| meta.modified()) {
@@ -498,8 +499,10 @@ fn read_list(path: &Path, seen: &mut Option<SystemTime>) -> Result<Option<ListSn
         Err(err) if absent(&err) => return Ok(None),
         Err(err) => return Err(err.to_string()),
     };
-    *seen = Some(modified);
+    // Marked seen only once it parses: a list read while Grok was still writing
+    // it can keep the same time when the write ends.
     let rows = list_rows(&text).ok_or_else(|| "it is not a list".to_string())?;
+    *seen = Some(modified);
     let mtime_ms = modified
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -1052,5 +1055,30 @@ mod tests {
         assert_eq!(look(Some("{")), 0, "a missing list is no read");
         assert_eq!(look(Some("[]")), 0);
         assert_eq!(look(Some("{")), 1, "read in between");
+    }
+
+    /// A list read while Grok was still writing it is read again, though its
+    /// time did not move since.
+    #[test]
+    fn a_list_read_half_written_is_read_again_at_the_same_time() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join(LIST_FILE);
+        let at = UNIX_EPOCH + Duration::from_secs(1);
+        let write_at = |text: &str| {
+            std::fs::write(&path, text).expect("write");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(at))
+                .expect("the same time");
+        };
+        let mut seen = None;
+        write_at("[");
+        assert!(read_list(&path, &mut seen).is_err(), "half written");
+        write_at("[]");
+        assert!(
+            matches!(read_list(&path, &mut seen), Ok(Some(_))),
+            "the whole list is read"
+        );
     }
 }

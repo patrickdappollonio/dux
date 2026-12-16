@@ -165,6 +165,8 @@ fn a_reopen_whose_first_report_shows_home_is_stopped_and_keeps_its_record() {
     let folder = tempfile::tempdir().expect("folder");
     let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
     record(&engine, Held::AMessage);
+    engine.mark_session_desired_running("s1", crate::model::DesiredRunning::Running);
+    engine.mark_tab_desired_running(TabIdRef::new(TAB), crate::model::DesiredRunning::Running);
     let request = launch_showing_home(&mut engine, folder.path());
     assert_eq!(
         request.plan.start,
@@ -173,6 +175,14 @@ fn a_reopen_whose_first_report_shows_home_is_stopped_and_keeps_its_record() {
     poll_until(&mut engine, "the stop", |engine| {
         !engine.providers.contains_key(TabIdRef::new(TAB))
     });
+    assert!(
+        engine.tabs_wanted_running.contains(TabIdRef::new(TAB)),
+        "the next start of dux tries the tab again"
+    );
+    assert!(
+        engine.session_by_id("s1").expect("agent").desired_running,
+        "and its agent"
+    );
     let kept = row(&engine);
     assert_eq!(kept.conversation_id.as_deref(), Some(ID));
     assert!(kept.used);

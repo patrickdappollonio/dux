@@ -275,8 +275,13 @@ pub mod test_scripts {
         wait_until_runnable(path);
     }
 
-    /// Run `path` with the warm-up argument until it is not busy.
-    fn wait_until_runnable(path: &Path) {
+    /// Run `path` with the warm-up argument until it is not busy: a program dux
+    /// itself wrote, which must exit quietly on an argument it does not know.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the program stays busy for ten seconds or cannot be run.
+    pub fn wait_until_runnable(path: &Path) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match std::process::Command::new(path).arg(WARMUP_ARG).status() {
@@ -573,13 +578,10 @@ pub(crate) fn process_session_of(pid: u32) -> Option<u32> {
 pub(crate) fn new_secret() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut raw = [0u8; 32];
-    if getrandom::fill(&mut raw).is_err() {
-        // Without the system's randomness a launch still gets a secret no
-        // earlier launch had, from a fresh UUID's own randomness.
-        let fallback = uuid::Uuid::new_v4();
-        raw[..16].copy_from_slice(fallback.as_bytes());
-        raw[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    }
+    // A secret others could guess would let them move a tab's record, and nothing
+    // else gives randomness when the system does not.
+    getrandom::fill(&mut raw)
+        .expect("Linux and macOS always give randomness to a process that asks");
     raw.iter()
         .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
         .collect()
@@ -1013,7 +1015,7 @@ impl KnownCli {
         };
         sentences
             .iter()
-            .find(|(text, _)| excerpt.iter().any(|line| line.contains(text)))
+            .find(|(text, _)| excerpt_says(excerpt, text))
             .map_or(MissingWording::DidNotOpen, |(_, wording)| *wording)
     }
 }

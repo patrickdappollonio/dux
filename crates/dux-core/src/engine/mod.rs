@@ -3231,6 +3231,9 @@ impl Engine {
             .collect();
         self.start_folders.await_projects(late);
         for project in &mut built {
+            if !reload.silent.contains(&project.id) {
+                self.start_folders.project_answered(&project.id);
+            }
             let Some(live) = self.projects.iter().find(|live| live.id == project.id) else {
                 continue;
             };
@@ -6470,7 +6473,10 @@ impl Engine {
                 // which this thread cannot ask.
                 working_copies: working_copies
                     .iter()
-                    .map(|session| (session.directory().to_string(), session.display_label()))
+                    .map(|session| crate::worker::WorkingCopy {
+                        directory: session.directory().to_string(),
+                        agent_label: session.display_label(),
+                    })
                     .collect(),
             },
             busy_message,

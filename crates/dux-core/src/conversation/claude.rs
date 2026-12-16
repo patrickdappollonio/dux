@@ -380,6 +380,9 @@ mod tests {
     fn plugin_home() -> (tempfile::TempDir, PathBuf, Value) {
         let home = tempfile::tempdir().expect("home");
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
+        crate::conversation::test_scripts::wait_until_runnable(
+            &super::super::launcher::launcher_path(home.path()),
+        );
         let dux = home.path().join("dux");
         crate::conversation::test_scripts::write(&dux, "echo \"$PPID $*\"\n");
         let hooks = serde_json::from_slice(
@@ -588,6 +591,14 @@ mod tests {
                 "That session is running in the background (c4449b8f). Run `claude attach c4449b8f` to open it"
             )),
             MissingWording::OpenElsewhere
+        );
+        assert_eq!(
+            KnownCli::Claude.missing_wording(&[
+                "That session is running in the".to_string(),
+                "background (c4449b8f).".to_string(),
+            ]),
+            MissingWording::OpenElsewhere,
+            "a sentence wrapped on a narrow pane"
         );
     }
 }

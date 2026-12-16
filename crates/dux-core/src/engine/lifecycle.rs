@@ -2778,16 +2778,17 @@ impl Engine {
                 start.conversation_start(),
             ),
             crate::worker::StartWording::Tab => {
-                let provider = provider.as_str();
-                match (start.is_tracked(), start.is_resume()) {
-                    (true, true) => format!("Reopened this tab's {provider} conversation."),
-                    (true, false) => format!("Started a new {provider} conversation in this tab."),
-                    (false, true) => format!("Resumed the {provider} conversation in this tab."),
-                    (false, false) => {
-                        format!("Started a fresh {provider} conversation in this tab.")
-                    }
-                }
-                .into()
+                let (before, after) = match (start.is_tracked(), start.is_resume()) {
+                    (true, true) => ("Reopened this tab's ", " conversation."),
+                    (true, false) => ("Started a new ", " conversation in this tab."),
+                    (false, true) => ("Resumed the ", " conversation in this tab."),
+                    (false, false) => ("Started a fresh ", " conversation in this tab."),
+                };
+                crate::prose::Prose::new()
+                    .text(before)
+                    .name(provider.as_str())
+                    .text(after)
+                    .into()
             }
         };
         let (requested, resume_start) = asked;

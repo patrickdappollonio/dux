@@ -2932,7 +2932,7 @@ fn run_create_standalone_agent_job(
     folder: &Path,
     title: &str,
     provider: &crate::model::ProviderKind,
-    working_copies: &[(String, String)],
+    working_copies: &[crate::worker::WorkingCopy],
     _paths: DuxPaths,
     config: &Config,
     worker_tx: &Sender<WorkerEvent>,
@@ -2962,16 +2962,14 @@ fn run_create_standalone_agent_job(
         let _quiet = crate::folder_wait::ask_nothing();
         crate::standalone_shortcuts::directory_occupant(
             folder,
-            working_copies
-                .iter()
-                .map(|(directory, _)| directory.as_str()),
+            working_copies.iter().map(|copy| copy.directory.as_str()),
         )
     };
-    if let Some((_, label)) = occupant.and_then(|index| working_copies.get(index)) {
+    if let Some(copy) = occupant.and_then(|index| working_copies.get(index)) {
         send_create_failed(
             worker_tx,
             &create_key,
-            working_copy_refusal(folder, label).into(),
+            working_copy_refusal(folder, &copy.agent_label).into(),
         );
         return;
     }
@@ -4118,17 +4116,6 @@ fn ready_launch(
     launch_env: &mut Vec<(String, String)>,
     worker_tx: &Sender<WorkerEvent>,
 ) -> Result<Vec<String>, crate::status_text::StatusText> {
-    // Which known CLI this is decides the command line, so the launch waits for the answer.
-    if request.provider_config.tracks_conversations() {
-        let recognition = crate::conversation::recognise::recognise(
-            &request.provider_config.command,
-            request.provider_config.cli_setting(),
-        );
-        logger::debug(&format!(
-            "tab {} of {} runs {:?}",
-            request.tab_id, request.session.id, recognition
-        ));
-    }
     let preparation = crate::conversation::prepare_launch(request, launch_env);
     if let Some(warning) = preparation.warning {
         let _ = worker_tx.send(WorkerEvent::PollerStatus(
@@ -4174,12 +4161,7 @@ fn folder_to_start_in(
     worker_tx: &Sender<WorkerEvent>,
 ) -> Result<(), crate::status_text::StatusText> {
     let session = &request.session;
-    let comes_back = matches!(
-        request.kind,
-        AgentLaunchKind::Reconnect { .. }
-            | AgentLaunchKind::ForceReconnect { .. }
-            | AgentLaunchKind::StartupAutoReopen
-    );
+    let comes_back = request.kind.comes_back();
     match crate::folder_wait::place_now(Path::new(session.directory())) {
         Some(place) if place.is_gone() && comes_back => {
             let _ = worker_tx.send(WorkerEvent::FolderRepoStatusReady {
