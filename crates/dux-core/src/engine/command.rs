@@ -386,39 +386,41 @@ impl Engine {
                 }
             });
         let key = op.key().to_string();
-        Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
-            let _hold = hold;
-            if let Some(refused) = driven.refusal_deleting(&target) {
-                return Err(GitOpError::Prose(refused.prose()));
-            }
-            let watch = check.clone();
-            watch
-                .unless_silent(crate::folder_wait::Doing::Deleting, Some(key), move || {
-                    let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
-                    // The discard refuses anything no longer what was confirmed, so a
-                    // success is the kind the user confirmed.
-                    let mut refused_prose = None;
-                    let went = crate::git::discard_confirmed(
-                        &worktree_path,
-                        &path,
-                        tracking,
-                        Some(confirmed),
-                        || {
-                            check.clear_prose(&[&claim], "delete").map_err(|prose| {
-                                let plain = prose.plain();
-                                refused_prose = Some(prose);
-                                crate::destructive::Refused(plain)
-                            })
-                        },
-                    )
-                    .map_err(|err| match refused_prose {
-                        Some(prose) => GitOpError::Prose(prose),
-                        None => GitOpError::from(err),
-                    })?;
-                    Ok(discard_message(&path, tracking, confirmed)(went))
-                })
-                .unwrap_or_else(|silent| Err(GitOpError::Prose(silent)))
-        }))
+        Ok(
+            self.spawn_changes_op(&worktree_path.clone(), op, move |turn| {
+                if let Some(refused) = driven.refusal_deleting(&target) {
+                    return Err(GitOpError::Prose(refused.prose()));
+                }
+                let watch = check.clone();
+                watch
+                    .unless_silent(crate::folder_wait::Doing::Deleting, Some(key), move || {
+                        let _held = (hold, turn);
+                        let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
+                        // The discard refuses anything no longer what was confirmed, so a
+                        // success is the kind the user confirmed.
+                        let mut refused_prose = None;
+                        let went = crate::git::discard_confirmed(
+                            &worktree_path,
+                            &path,
+                            tracking,
+                            Some(confirmed),
+                            || {
+                                check.clear_prose(&[&claim], "delete").map_err(|prose| {
+                                    let plain = prose.plain();
+                                    refused_prose = Some(prose);
+                                    crate::destructive::Refused(plain)
+                                })
+                            },
+                        )
+                        .map_err(|err| match refused_prose {
+                            Some(prose) => GitOpError::Prose(prose),
+                            None => GitOpError::from(err),
+                        })?;
+                        Ok(discard_message(&path, tracking, confirmed)(went))
+                    })
+                    .unwrap_or_else(|silent| Err(GitOpError::Prose(silent)))
+            }),
+        )
     }
 
     fn discard_file(
@@ -448,8 +450,7 @@ impl Engine {
             }
         });
         let key = op.key().to_string();
-        self.spawn_changes_op(&worktree_path.clone(), op, move || {
-            let _hold = hold;
+        self.spawn_changes_op(&worktree_path.clone(), op, move |turn| {
             if let Some(refused) = driven.refusal_deleting(&target) {
                 return Err(GitOpError::Prose(refused.prose()));
             }
@@ -459,6 +460,7 @@ impl Engine {
                     crate::folder_wait::Doing::Discarding,
                     Some(key),
                     move || {
+                        let _held = (hold, turn);
                         let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
                         let mut refused_prose = None;
                         let claim = std::cell::OnceCell::new();
@@ -951,10 +953,12 @@ impl Engine {
                     }
                 })
                 .on_failure(git_change_failed("stage", &path));
-        Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
-            let _hold = hold;
-            crate::git::stage_with_report(&worktree_path, &[path]).map_err(GitOpError::from)
-        }))
+        Ok(
+            self.spawn_changes_op(&worktree_path.clone(), op, move |_turn| {
+                let _hold = hold;
+                crate::git::stage_with_report(&worktree_path, &[path]).map_err(GitOpError::from)
+            }),
+        )
     }
 
     /// [`Command::UnstageFile`]: unstage one file off the engine thread,
@@ -972,10 +976,12 @@ impl Engine {
         ])
         .on_success(|(): &()| crate::engine::Final::clear())
         .on_failure(git_change_failed("unstage", &path));
-        Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
-            let _hold = hold;
-            crate::git::unstage_file(&worktree_path, &path).map_err(GitOpError::from)
-        }))
+        Ok(
+            self.spawn_changes_op(&worktree_path.clone(), op, move |_turn| {
+                let _hold = hold;
+                crate::git::unstage_file(&worktree_path, &path).map_err(GitOpError::from)
+            }),
+        )
     }
 
     /// [`Command::DeleteTerminal`]: close a terminal gracefully, sending it
@@ -1542,7 +1548,7 @@ impl Engine {
             .on_failure(|error: &crate::status_text::StatusText| {
                 crate::engine::Final::error(error.clone())
             });
-        self.spawn_changes_op(&worktree_path.clone(), op, move || {
+        self.spawn_changes_op(&worktree_path.clone(), op, move |_turn| {
             let _hold = hold;
             match crate::git::commit_preflight(&worktree_path, &message) {
                 crate::git::CommitPreflight::EmptyMessage => {
@@ -5163,6 +5169,81 @@ mod tests {
             late.message
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
+    }
+
+    /// A discard dux stopped waiting for on a dead drive still holds the
+    /// worktree and its turn in the worktree's lane until git has ended.
+    fn a_given_up_discard_holds_the_worktree_until_git_ends(
+        command: impl FnOnce(&std::path::Path) -> Command,
+    ) {
+        let repo = discard_test_repo();
+        let (mut engine, _tmp) = test_engine();
+        let hangs = crate::folder_wait::GitHangs::at(repo.path());
+        let reaction = engine.apply(command(repo.path())).expect("apply");
+        assert!(
+            matches!(&reaction, EventReaction::Status(s) if s.tone == StatusTone::Busy),
+            "a busy"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let dead = crate::folder_wait::silence(repo.path());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            dead.pass_the_wait();
+            if let Ok(WorkerEvent::StatusOpCompleted { .. }) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the discard stayed busy"
+            );
+        }
+        drop(dead);
+        assert!(
+            !engine.worktree_ops().holders(repo.path()).is_empty(),
+            "the worktree was let go while git still ran"
+        );
+        assert!(
+            crate::changes_lane::try_turn(repo.path()).is_none(),
+            "the next change could start while git still ran"
+        );
+        drop(hangs);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !engine.worktree_ops().holders(repo.path()).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worktree stayed held after git ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(crate::changes_lane::try_turn(repo.path()).is_some());
+    }
+
+    #[test]
+    fn a_given_up_file_discard_holds_the_worktree_until_git_ends() {
+        a_given_up_discard_holds_the_worktree_until_git_ends(|repo| {
+            std::fs::write(repo.join("a.txt"), "edited\n").expect("edit");
+            Command::DiscardFileLive {
+                worktree_path: repo.to_path_buf(),
+                path: "a.txt".to_string(),
+            }
+        });
+    }
+
+    #[test]
+    fn a_given_up_folder_discard_holds_the_worktree_until_git_ends() {
+        a_given_up_discard_holds_the_worktree_until_git_ends(|repo| {
+            std::fs::create_dir_all(repo.join("scratch")).expect("folder");
+            std::fs::write(repo.join("scratch/x.txt"), "x\n").expect("write");
+            Command::DiscardFile {
+                worktree_path: repo.to_path_buf(),
+                path: "scratch".to_string(),
+                is_untracked: true,
+                confirmed: crate::git::ConfirmedEntry::Folder { files: 1 },
+            }
+        });
     }
 
     #[test]

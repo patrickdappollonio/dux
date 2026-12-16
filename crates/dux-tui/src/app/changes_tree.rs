@@ -5290,4 +5290,60 @@ mod tests {
             );
         }
     }
+
+    /// A folder delete dux stopped waiting for on a dead drive ends with the
+    /// sentence about the drive, and keeps its turn in the worktree's lane
+    /// until the work has really ended.
+    #[test]
+    fn a_given_up_folder_delete_keeps_its_turn_until_the_work_ends() {
+        let app = test_app(default_bindings());
+        let worktree = tempfile::tempdir().expect("worktree");
+        let target = worktree.path().join("scratch");
+        std::fs::create_dir_all(&target).expect("folder");
+        let check = app.engine.destructive_check(&target);
+        let ticket = dux_core::changes_lane::ticket(worktree.path());
+        let (tx, rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (ended_tx, ended_rx) = mpsc::channel::<()>();
+        spawn_folder_op(
+            FolderOp::Delete,
+            check,
+            ticket,
+            "delete-key".to_string(),
+            tx,
+            move |turn| {
+                let _turn = turn;
+                // Stands in for a delete stuck on the drive.
+                let _ = release_rx.recv();
+                let _ = ended_tx.send(());
+                Ok(FolderOpDone::default())
+            },
+        );
+        let dead = dux_core::folder_wait::silence(worktree.path());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let answered = loop {
+            dead.pass_the_wait();
+            if let Ok(answered) = rx.recv_timeout(Duration::from_millis(100)) {
+                break answered;
+            }
+            assert!(Instant::now() < deadline, "the delete stayed busy");
+        };
+        drop(dead);
+        let said = answered.expect_err("the drive died").to_string();
+        assert!(said.contains("stopped answering"), "{said}");
+        assert!(
+            dux_core::changes_lane::try_turn(worktree.path()).is_none(),
+            "the next change could start while the delete still ran"
+        );
+
+        release_tx.send(()).expect("the work waits");
+        ended_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the work ended");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while dux_core::changes_lane::try_turn(worktree.path()).is_none() {
+            assert!(Instant::now() < deadline, "the turn stayed taken");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
