@@ -20635,6 +20635,59 @@ mod tests {
         );
     }
 
+    /// A stopped tab of a provider whose conversations dux keeps says that
+    /// starting it reopens the tab's conversation; one of a provider it does not
+    /// keep says what a launch picks up instead.
+    #[test]
+    fn dormant_tab_card_says_whether_starting_it_reopens_its_conversation() {
+        use dux_core::conversation::KnownCli;
+        use dux_core::model::{AgentWorkspace, FolderWorkspace, ProviderKind, SessionStatus};
+        let folder = tempfile::tempdir().expect("folder");
+        let mut app = test_app(default_bindings());
+        for (provider, command) in [("tracked", "claude"), ("untracked", "mycli")] {
+            app.engine.config.providers.commands.insert(
+                provider.to_string(),
+                dux_core::config::ProviderCommandConfig {
+                    command: command.to_string(),
+                    ..Default::default()
+                },
+            );
+            let now = chrono::Utc::now();
+            app.engine.sessions.push(dux_core::model::AgentSession {
+                id: format!("{provider}-agent"),
+                slot_tab_id: format!("{provider}-slot"),
+                provider: ProviderKind::new(provider),
+                title: None,
+                started_providers: vec![provider.to_string()],
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: AgentWorkspace::Folder(FolderWorkspace::chosen(
+                    folder.path().join(provider).to_string_lossy().into_owned(),
+                )),
+            });
+        }
+        app.engine
+            .know_provider_cli_for_tests("tracked", KnownCli::Claude, "2.1.400");
+        let tracked = card_prose(&dormant_card_rows(&mut app, Some("tracked-slot"), 80, 24));
+        assert!(
+            tracked.contains("Starting it reopens this tab's conversation."),
+            "got:\n{tracked}"
+        );
+        let untracked = card_prose(&dormant_card_rows(&mut app, Some("untracked-slot"), 80, 24));
+        assert!(
+            untracked.contains("Launching picks up this provider's most recent conversation"),
+            "got:\n{untracked}"
+        );
+        assert!(
+            !untracked.contains("reopens this tab's conversation"),
+            "got:\n{untracked}"
+        );
+    }
+
     /// At 60x16 the card must drop the standing resume rule before the run's
     /// last output: the excerpt is the one thing on this card that cannot be
     /// learned anywhere else, so it must outlive the paragraph that is
