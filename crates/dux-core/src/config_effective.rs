@@ -973,10 +973,16 @@ fn capability_provider_and_editor_corrections(found: &mut Corrections, config: &
             continue;
         }
         found.note(&["providers", name, "cli"], &json(&cli), json(&""), &|| {
-            "dux does not recognise this value, which is none of claude, codex, opencode, \
-             copilot, grok and agy, so it runs this provider's command as configured, never \
-             asks it for its version and does not go by the command's name"
-                .to_string()
+            let known: Vec<String> = crate::conversation::KnownCli::ALL
+                .iter()
+                .map(|cli| cli.as_str().to_string())
+                .collect();
+            format!(
+                "dux does not recognise this value, which is none of {}, so it runs this \
+                 provider's command as configured, never asks it for its version and does not \
+                 go by the command's name",
+                crate::model::join_words(&known)
+            )
         });
     }
 
