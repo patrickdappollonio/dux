@@ -120,12 +120,24 @@ impl DuxOptions {
         self
     }
 
-    /// An environment variable for the container (and so for dux and the
-    /// providers it spawns).
+    /// An environment variable for the container, and so for dux; an agent's
+    /// CLI gets it only where `[agent_environment]` allows.
     #[must_use]
     pub fn with_env(mut self, key: &str, value: &str) -> Self {
         self.env.insert(key.to_string(), value.to_string());
         self
+    }
+
+    /// A variable in dux's global `[env]` table, which every agent's CLI starts
+    /// with, set before dux starts through `dux env set`.
+    #[must_use]
+    pub fn with_agent_env(self, name: &str, value: &str) -> Self {
+        let script = format!(
+            "set -e\nprintf %s {} | dux env set {} --stdin --yes\n",
+            shell_quote(value),
+            shell_quote(name)
+        );
+        self.with_hook(&script)
     }
 
     /// A shell hook run before dux starts, after the canonical config exists.

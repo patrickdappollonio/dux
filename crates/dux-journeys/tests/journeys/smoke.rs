@@ -59,7 +59,8 @@ async fn assert_dux_sees(dux: &Dux, local: Option<&str>, peer: &str, what: &str)
 async fn smoke_add_a_project_start_an_agent_and_say_hello() {
     journey("smoke", Duration::from_secs(240), async {
         let dux =
-            Dux::start(DuxOptions::exposed().with_env("DUX_FAKE_FIXTURE", "quit-on-command")).await;
+            Dux::start(DuxOptions::exposed().with_agent_env("DUX_FAKE_FIXTURE", "quit-on-command"))
+                .await;
         let client = dux.client().await;
 
         let health = client.get("/healthz").await;

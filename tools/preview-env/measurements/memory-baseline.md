@@ -40,7 +40,8 @@ about 2 MiB is heap.
   child's own `stty size` through `/proc/<child>/fd/0`.
 - Scrollback was filled with a measurement-only fixture added to
   `tools/preview-env/fake-agent.sh` (`DUX_FAKE_FIXTURE=burst`, with
-  `DUX_FAKE_BURST_LINES`, `DUX_FAKE_BURST_COLS` and `DUX_FAKE_BURST_DELAY`). It
+  `DUX_FAKE_BURST_LINES`, `DUX_FAKE_BURST_COLS` and `DUX_FAKE_BURST_DELAY`, set in
+  dux's `[env]` table, since `[agent_environment]` holds back dux's own). It
   prints a stated number of lines of a stated width and then idles. The shipped
   `live` fixture prints under two lines a second and cannot fill a 10,000-line
   scrollback in any reasonable time. That fixture is a tools change, committed
