@@ -2277,7 +2277,7 @@ impl App {
             Some(Ok(_)) => {
                 self.tui_launched_ptys.insert(tab_id);
             }
-            Some(Err(error)) => self.set_error(format!("{error:#}")),
+            Some(Err(error)) => self.set_engine_error(&error),
             None => {}
         }
     }
@@ -2305,7 +2305,7 @@ impl App {
                         ));
                     }
                 }
-                Some(Err(error)) => self.set_error(format!("{error:#}")),
+                Some(Err(error)) => self.set_engine_error(&error),
                 None => {}
             }
             return;
@@ -11793,6 +11793,25 @@ mod tests {
             app.tui_launched_ptys.contains("session-1-slot"),
             "the claim is armed on the tab; status: {}",
             app.status.message()
+        );
+    }
+
+    /// The refusal of a new conversation for a provider whose conversations dux
+    /// does not keep names the provider as a chip.
+    #[test]
+    fn a_refused_new_conversation_names_the_provider_as_a_chip() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        app.engine.sessions[0].provider = ProviderKind::from_str("mycli");
+
+        app.start_new_conversation_in_focused_tab();
+
+        assert_eq!(app.status.tone(), dux_core::statusline::StatusTone::Error);
+        assert!(
+            status_chip_names(&app).contains(&"mycli".to_string()),
+            "the provider must be a chip: {}",
+            app.status.text()
         );
     }
 
