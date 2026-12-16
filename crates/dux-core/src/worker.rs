@@ -1304,6 +1304,9 @@ pub struct ReloadedConfig {
     /// for another reload, and `dux server` builds the list when the reload
     /// applies.
     pub projects: Option<Vec<crate::model::Project>>,
+    /// The ids of the projects in `projects` whose folder did not answer the
+    /// worker, which keep what dux knew of them.
+    pub silent_projects: Vec<String>,
 }
 
 /// How a successful (non-erroring) pull worker run ended. `current_branch` is

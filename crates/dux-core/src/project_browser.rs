@@ -353,12 +353,18 @@ pub fn probe_add_path(raw_path: &str, registered: &[String]) -> AddPathProbe {
 pub fn reload_project_list(
     store: &crate::storage::SessionStore,
     config: &Config,
-) -> Option<Vec<Project>> {
+) -> Option<ReloadedProjects> {
     let read = store
         .load_projects()
         .and_then(|projects| Ok((projects, store.load_project_created_ats()?)));
     match read {
-        Ok((projects, created_ats)) => Some(load_projects(&projects, &created_ats, config)),
+        Ok((projects, created_ats)) => {
+            let (projects, late) = load_projects_at_start(&projects, &created_ats, config);
+            Some(ReloadedProjects {
+                projects,
+                silent: late.into_iter().map(|late| late.project_id).collect(),
+            })
+        }
         Err(error) => {
             crate::logger::warn(&format!(
                 "the config reload could not read the projects from the session database, so \
@@ -390,15 +396,68 @@ pub fn load_projects<S: std::hash::BuildHasher>(
         .collect()
 }
 
+/// The project list a config reload built, and the projects whose folder did
+/// not answer, which the reload leaves as dux last knew them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReloadedProjects {
+    /// The runtime projects.
+    pub projects: Vec<Project>,
+    /// The ids of the projects whose folder did not answer.
+    pub silent: Vec<String>,
+}
+
 /// [`load_projects`] for a start of dux: each project's folder is read on a
-/// thread of its own, and a project whose folder has not answered within
+/// thread of its own, and a project whose folder is not reached within
 /// [`crate::folder_wait::START_WAIT`] is loaded from what the database holds,
-/// with its late answer returned beside it by project id.
+/// with its late answer returned beside it by project id. A folder reached in
+/// time is read to the end, however long that takes.
 pub fn load_projects_at_start<S: std::hash::BuildHasher>(
     project_configs: &[ProjectConfig],
     created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
     config: &Config,
 ) -> (Vec<Project>, Vec<LateProject>) {
+    load_projects_asking(project_configs, created_ats, config, |folders, question| {
+        crate::folder_wait::ask_each_reached(folders, crate::folder_wait::START_WAIT, question)
+    })
+}
+
+/// [`load_projects`] that reads no folder on the calling thread: each project
+/// takes what `known` holds for it (nothing for a project `known` lacks) with
+/// its look returned beside it by project id, to adopt once it answers.
+pub fn load_projects_later<S: std::hash::BuildHasher>(
+    project_configs: &[ProjectConfig],
+    created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
+    config: &Config,
+    known: &[Project],
+) -> (Vec<Project>, Vec<LateProject>) {
+    let (mut projects, late) =
+        load_projects_asking(project_configs, created_ats, config, |folders, question| {
+            crate::folder_wait::ask_each_later(folders, question)
+                .into_iter()
+                .map(crate::folder_wait::Asked::Waiting)
+                .collect()
+        });
+    for project in &mut projects {
+        if let Some(known) = known.iter().find(|known| known.id == project.id) {
+            project.keep_what_was_known(known);
+        }
+    }
+    (projects, late)
+}
+
+fn load_projects_asking<S, A>(
+    project_configs: &[ProjectConfig],
+    created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
+    config: &Config,
+    ask: A,
+) -> (Vec<Project>, Vec<LateProject>)
+where
+    S: std::hash::BuildHasher,
+    A: FnOnce(
+        Vec<PathBuf>,
+        Box<dyn Fn(&Path) -> ProjectLook + Send + Sync>,
+    ) -> Vec<crate::folder_wait::Asked<ProjectLook>>,
+{
     let readable: Vec<(usize, PathBuf)> = project_configs
         .iter()
         .enumerate()
@@ -408,10 +467,11 @@ pub fn load_projects_at_start<S: std::hash::BuildHasher>(
         .iter()
         .map(|(index, path)| (path.clone(), project_configs[*index].leading_branch.clone()))
         .collect();
-    let asked = crate::folder_wait::ask_each(
+    let asked = ask(
         readable.iter().map(|(_, path)| path.clone()).collect(),
-        crate::folder_wait::START_WAIT,
-        move |path| ProjectLook::of(path, stored_leading.get(path).cloned().flatten().as_deref()),
+        Box::new(move |path| {
+            ProjectLook::of(path, stored_leading.get(path).cloned().flatten().as_deref())
+        }),
     );
     let mut looks: HashMap<usize, crate::folder_wait::Asked<ProjectLook>> = readable
         .iter()
@@ -435,6 +495,19 @@ pub fn load_projects_at_start<S: std::hash::BuildHasher>(
         projects.push(project_from(project, look, created_ats, config));
     }
     (projects, late)
+}
+
+impl Project {
+    /// Take what reading the folder found from `known`, the same project as
+    /// dux last knew it, for a list built without reading the folder.
+    pub fn keep_what_was_known(&mut self, known: &Project) {
+        self.current_branch.clone_from(&known.current_branch);
+        self.branch_status = known.branch_status;
+        self.path_missing = known.path_missing;
+        if self.leading_branch.is_none() {
+            self.leading_branch.clone_from(&known.leading_branch);
+        }
+    }
 }
 
 /// A project whose folder did not answer while dux started, and its answer
@@ -462,6 +535,8 @@ impl ProjectLook {
     /// Read the project folder at `path`, and its leading branch when none is
     /// `stored`. Blocking: runs git.
     pub fn of(path: &Path, stored: Option<&str>) -> Self {
+        crate::folder_wait::reach_disk(path);
+        crate::folder_wait::read_folder(path);
         let missing = !path.exists() || !git::is_git_repo(path);
         let current_branch = if missing {
             String::new()
@@ -871,13 +946,128 @@ mod tests {
         let store = crate::storage::SessionStore::open(&db).unwrap();
         assert_eq!(
             reload_project_list(&store, &Config::default()),
-            Some(Vec::new())
+            Some(ReloadedProjects {
+                projects: Vec::new(),
+                silent: Vec::new(),
+            })
         );
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute_batch("drop table projects")
             .unwrap();
         assert_eq!(reload_project_list(&store, &Config::default()), None);
+    }
+
+    /// A project `id` at `path`, as `[[projects]]` writes it.
+    fn project_at(id: &str, path: &Path) -> ProjectConfig {
+        ProjectConfig {
+            id: id.to_string(),
+            path: path.to_string_lossy().into_owned(),
+            name: Some(id.to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// A repository at `path` with one commit on `trunk`.
+    fn repo_on_trunk(path: &Path) {
+        fs::create_dir_all(path).unwrap();
+        for args in [
+            &["init", "--quiet", "-b", "trunk"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "x",
+            ][..],
+        ] {
+            let ran = std::process::Command::new("git")
+                .args(args)
+                .current_dir(path)
+                .status()
+                .unwrap();
+            assert!(ran.success());
+        }
+    }
+
+    /// A config reload, which the commands that change the config wait for,
+    /// finishes while one project's folder sits on a drive that stopped
+    /// answering: the other project reads its branch, and the silent one is
+    /// named so the engine keeps what it knew of it. The drive is a stand-in
+    /// that holds every look dux takes at the folder, not a mount.
+    #[test]
+    fn a_reload_goes_on_without_a_project_folder_that_does_not_answer() {
+        let dir = tempdir().unwrap();
+        let (alive, dead) = (dir.path().join("alive"), dir.path().join("dead"));
+        repo_on_trunk(&alive);
+        repo_on_trunk(&dead);
+        let db = dir.path().join("sessions.sqlite3");
+        let store = crate::storage::SessionStore::open(&db).unwrap();
+        store
+            .upsert_project(&project_at("p-alive", &alive))
+            .unwrap();
+        store.upsert_project(&project_at("p-dead", &dead)).unwrap();
+        drop(store);
+
+        let silenced = crate::folder_wait::silence(&dead);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reload = std::thread::spawn(move || {
+            let store = crate::storage::SessionStore::open_live(&db).unwrap();
+            let reloaded = reload_project_list(&store, &Config::default());
+            let _ = done_tx.send(());
+            reloaded
+        });
+        if done_rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .is_err()
+        {
+            drop(silenced);
+            let _ = reload.join();
+            panic!("the reload waited for the project folder that does not answer");
+        }
+        let reloaded = reload.join().unwrap().expect("a list");
+        drop(silenced);
+        assert_eq!(reloaded.silent, vec!["p-dead".to_string()]);
+        let alive = reloaded
+            .projects
+            .iter()
+            .find(|project| project.id == "p-alive")
+            .expect("listed");
+        assert_eq!(alive.current_branch, "trunk");
+    }
+
+    /// A project folder that is there but slow to read, like a large repository
+    /// on a cold disk, is not taken for a drive that stopped answering: the
+    /// start reads it to the end and has its branch and leading branch. The
+    /// slowness is a stand-in that holds the read of the folder, not the folder.
+    #[test]
+    fn a_slow_project_folder_is_read_to_the_end_at_the_start() {
+        let dir = tempdir().unwrap();
+        let slow = dir.path().join("slow");
+        repo_on_trunk(&slow);
+        let held = crate::folder_wait::slow(&slow);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(crate::folder_wait::START_WAIT + std::time::Duration::from_secs(1));
+            drop(held);
+        });
+        let (projects, late) = load_projects_at_start(
+            &[project_at("p-slow", &slow)],
+            &HashMap::new(),
+            &Config::default(),
+        );
+        release.join().unwrap();
+        assert!(late.is_empty(), "the slow folder was called silent");
+        assert_eq!(projects[0].current_branch, "trunk");
+        assert_eq!(projects[0].leading_branch.as_deref(), Some("trunk"));
+        assert!(!projects[0].path_missing);
     }
 
     fn checkout_action() -> NonDefaultBranchAction {

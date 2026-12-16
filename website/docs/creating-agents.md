@@ -1306,9 +1306,18 @@ If an agent's provider command is not found at reopen time, the worktree is left
 and the error is reported. The agent still appears in the list, and you can reconnect it
 once the CLI is available.
 
-dux waits up to two seconds for each agent's and project's folder when it starts. A folder
-that does not answer in that time, such as one on a network drive that stopped
+dux waits up to two seconds to reach each agent's and project's folder when it starts. A
+folder it cannot reach in that time, such as one on a network drive that stopped
 responding, does not hold up the start: its agent stays in the list, stopped and not
-reopened, its project shows no branch yet, and the status line or a toast says which
-folder did not answer. Once the folder answers, the tabs that would have reopened start
-and the project reads its branch, without restarting dux.
+reopened, its project shows no branch yet, and a warning on the status line or a toast
+says which folder did not answer. A folder that is reached but slow to read, like a large
+repository on a cold disk, is read to the end as usual. Once a silent folder answers, the
+tabs that would have reopened start at the size a start gives them, and the project reads
+its branch, without restarting dux. The warning is about that run only: a later start
+where the folder answers says nothing.
+
+While a folder does not answer, the rest of dux keeps working: other agents start, stop
+and are deleted, and a config reload keeps what dux last knew of the silent project. A
+deletion left unfinished in that folder waits until it answers. dux deletes nothing it
+cannot check: when the silent folder is a link that dux last saw lead into the folder
+being deleted, the folder stays and dux says which folder to reconnect.

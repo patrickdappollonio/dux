@@ -813,13 +813,20 @@ pub fn occupants_of(
     }
     let pids: Vec<u32> = mine.iter().map(|row| row.pid).collect();
     let report = crate::file_drop::process_cwds(&pids);
+    // The system reports each folder already resolved, so it is compared as
+    // reported: resolving it again would wait on a drive that stopped answering.
+    let folders: Vec<Vec<std::path::PathBuf>> = folders
+        .iter()
+        .map(|folder| crate::worktree_ops::spellings(folder))
+        .collect();
     Ok(mine
         .into_iter()
         .filter_map(|row| {
             let cwd = report.found.get(&row.pid)?;
             folders
                 .iter()
-                .any(|folder| crate::worktree_ops::folder_contains(folder, cwd))
+                .flatten()
+                .any(|folder| crate::worktree_ops::spelled_under(cwd, folder))
                 .then(|| Occupant {
                     pid: row.pid,
                     command: row.name.clone(),

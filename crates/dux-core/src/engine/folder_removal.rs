@@ -205,6 +205,12 @@ impl Engine {
     }
 
     pub(crate) fn resume_pending_folder_removals(&mut self) {
+        self.resume_pending_folder_removals_in(|_| true);
+    }
+
+    /// [`Self::resume_pending_folder_removals`] for the folders `wanted` takes,
+    /// leaving those dux still waits to hear from.
+    pub(crate) fn resume_pending_folder_removals_in(&mut self, wanted: impl Fn(&str) -> bool) {
         let rows = match self.session_store.load_pending_folder_removals() {
             Ok(rows) => rows,
             Err(err) => {
@@ -214,6 +220,10 @@ impl Engine {
                 return;
             }
         };
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|row| wanted(&row.path) && !self.removal_waits_for_its_folder(&row.path))
+            .collect();
         for row in rows {
             // Written in the transaction that deleted the record, so an agent
             // with this id is a different one, and its folder is not this

@@ -102,8 +102,14 @@ impl ConfigSurface for WebConfigSurface {
                     ))
                 });
             match reconciled {
-                Ok(projects) => {
-                    guard.complete_with_projects(Ok(ReloadedConfig { config, projects }));
+                Ok(reloaded) => {
+                    guard.complete_with_projects(Ok(ReloadedConfig {
+                        config,
+                        silent_projects: reloaded
+                            .as_ref()
+                            .map_or_else(Vec::new, |reloaded| reloaded.silent.clone()),
+                        projects: reloaded.map(|reloaded| reloaded.projects),
+                    }));
                 }
                 Err(e) => guard.complete(Err(e)),
             }

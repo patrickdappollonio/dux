@@ -3,7 +3,9 @@
 //! asker waits only until a deadline.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// How long a start of dux waits for the answers about the folders it knows
@@ -35,6 +37,12 @@ pub enum Late<T> {
 }
 
 impl<T> LateAnswer<T> {
+    /// An answer that will never come, as when its look could not start.
+    #[cfg(test)]
+    pub(crate) fn never() -> Self {
+        Self(mpsc::channel().1)
+    }
+
     /// The answer, when it has come. Never blocks.
     pub fn take(&self) -> Late<T> {
         match self.0.try_recv() {
@@ -47,14 +55,36 @@ impl<T> LateAnswer<T> {
 
 /// Ask `question` about each of `folders` at once, each on a detached thread of
 /// its own that nothing joins, and wait up to `wait` for all of them. Answers
-/// come back in the order of `folders`.
+/// come back in the order of `folders`. A folder whose answer misses the
+/// deadline is unanswered (see [`unanswered_folder_holding`]) until it comes.
 pub fn ask_each<T, F>(folders: Vec<PathBuf>, wait: Duration, question: F) -> Vec<Asked<T>>
 where
     T: Send + 'static,
     F: Fn(&Path) -> T + Send + Sync + 'static,
 {
+    ask(folders, wait, Reach::InTheQuestion, question)
+}
+
+/// [`ask_each`] where only reaching each folder is held to `wait`: a folder
+/// reached in time is waited for until `question` answers, however long that takes.
+pub fn ask_each_reached<T, F>(folders: Vec<PathBuf>, wait: Duration, question: F) -> Vec<Asked<T>>
+where
+    T: Send + 'static,
+    F: Fn(&Path) -> T + Send + Sync + 'static,
+{
+    ask(folders, wait, Reach::First, question)
+}
+
+/// Ask `question` about each of `folders`, each on a detached thread of its
+/// own, and return at once with the answers still on their way, in the order of
+/// `folders`. Nothing waits, so no folder counts as unanswered.
+pub fn ask_each_later<T, F>(folders: Vec<PathBuf>, question: F) -> Vec<LateAnswer<T>>
+where
+    T: Send + 'static,
+    F: Fn(&Path) -> T + Send + Sync + 'static,
+{
     let question = std::sync::Arc::new(question);
-    let receivers: Vec<Receiver<T>> = folders
+    folders
         .into_iter()
         .map(|folder| {
             let (tx, rx) = mpsc::channel();
@@ -62,28 +92,133 @@ where
             let spawned = std::thread::Builder::new()
                 .name("dux-folder-look".to_string())
                 .spawn(move || {
-                    wait_while_silent(&folder);
+                    reach_disk(&folder);
                     let _ = tx.send(question(&folder));
+                });
+            if let Err(err) = spawned {
+                crate::logger::error(&format!("could not start a look at a folder: {err}"));
+            }
+            LateAnswer(rx)
+        })
+        .collect()
+}
+
+/// Whether reaching a folder is a step of its own before the question.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    First,
+    InTheQuestion,
+}
+
+fn ask<T, F>(folders: Vec<PathBuf>, wait: Duration, reach: Reach, question: F) -> Vec<Asked<T>>
+where
+    T: Send + 'static,
+    F: Fn(&Path) -> T + Send + Sync + 'static,
+{
+    let question = std::sync::Arc::new(question);
+    let asks: Vec<(PathBuf, Ask, Receiver<()>, Receiver<T>)> = folders
+        .into_iter()
+        .map(|folder| {
+            let (reached_tx, reached_rx) = mpsc::channel();
+            let (tx, rx) = mpsc::channel();
+            let ask = Ask::new();
+            let question = std::sync::Arc::clone(&question);
+            let (thread_folder, thread_ask) = (folder.clone(), ask.clone());
+            let spawned = std::thread::Builder::new()
+                .name("dux-folder-look".to_string())
+                .spawn(move || {
+                    let folder = thread_folder;
+                    reach_disk(&folder);
+                    if reach == Reach::First {
+                        let _ = std::fs::metadata(&folder);
+                        thread_ask.heard();
+                        let _ = reached_tx.send(());
+                        let _ = tx.send(question(&folder));
+                    } else {
+                        let answer = question(&folder);
+                        thread_ask.heard();
+                        let _ = reached_tx.send(());
+                        let _ = tx.send(answer);
+                    }
                 });
             if let Err(err) = spawned {
                 crate::logger::error(&format!(
                     "could not start a look at a folder, so dux treats it as not answering: {err}"
                 ));
             }
-            rx
+            (folder, ask, reached_rx, rx)
         })
         .collect();
     let deadline = Instant::now() + wait;
-    receivers
-        .into_iter()
-        .map(|rx| {
+    asks.into_iter()
+        .map(|(folder, ask, reached, rx)| {
             let left = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
-                Ok(answer) => Asked::Answered(answer),
-                Err(_) => Asked::Waiting(LateAnswer(rx)),
+            match reached.recv_timeout(left) {
+                Ok(()) => match rx.recv() {
+                    Ok(answer) => Asked::Answered(answer),
+                    Err(_) => Asked::Waiting(LateAnswer(rx)),
+                },
+                Err(RecvTimeoutError::Timeout) => {
+                    ask.unanswered(folder);
+                    Asked::Waiting(LateAnswer(rx))
+                }
+                Err(RecvTimeoutError::Disconnected) => Asked::Waiting(LateAnswer(rx)),
             }
         })
         .collect()
+}
+
+/// The folders whose look missed its deadline and has not answered since,
+/// each with the look that waits on it.
+static UNANSWERED: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+fn unanswered() -> std::sync::MutexGuard<'static, Vec<(PathBuf, u64)>> {
+    UNANSWERED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One look at one folder, as [`UNANSWERED`] tracks it.
+#[derive(Clone)]
+struct Ask {
+    id: u64,
+    heard: std::sync::Arc<AtomicBool>,
+}
+
+impl Ask {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            heard: std::sync::Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The folder answered: it is no longer unanswered for this look.
+    fn heard(&self) {
+        let mut unanswered = unanswered();
+        self.heard.store(true, Ordering::SeqCst);
+        unanswered.retain(|(_, id)| *id != self.id);
+    }
+
+    /// The deadline passed: `folder` is unanswered until this look hears it.
+    fn unanswered(&self, folder: PathBuf) {
+        let mut unanswered = unanswered();
+        if !self.heard.load(Ordering::SeqCst) {
+            unanswered.push((folder, self.id));
+        }
+    }
+}
+
+/// The folder that is `path` or holds it whose look missed its deadline and has
+/// not answered since, compared as written. Reads nothing from disk, so a
+/// caller asks it before anything that would wait for such a folder.
+pub fn unanswered_folder_holding(path: &Path) -> Option<PathBuf> {
+    let path: PathBuf = path.components().collect();
+    unanswered()
+        .iter()
+        .map(|(folder, _)| folder.components().collect::<PathBuf>())
+        .find(|folder| path.starts_with(folder))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -91,56 +226,96 @@ mod silent {
     use std::path::{Path, PathBuf};
     use std::sync::{Condvar, Mutex};
 
-    static SILENT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// The folders made silent, and those made slow to read.
+    static HELD: Mutex<(Vec<PathBuf>, Vec<PathBuf>)> = Mutex::new((Vec::new(), Vec::new()));
     static SPOKE: Condvar = Condvar::new();
 
-    pub(super) fn wait_while_silent(folder: &Path) {
-        let mut silent = SILENT
+    fn wait_while(folder: &Path, held: impl Fn(&(Vec<PathBuf>, Vec<PathBuf>)) -> &Vec<PathBuf>) {
+        let mut guard = HELD
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while silent.iter().any(|dead| folder.starts_with(dead)) {
-            silent = SPOKE
-                .wait(silent)
+        while held(&guard).iter().any(|dead| folder.starts_with(dead)) {
+            guard = SPOKE
+                .wait(guard)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
-    /// Stands in for a drive that stopped answering at `folder`: every question
-    /// [`super::ask_each`] asks about it or anything inside it waits until the
-    /// guard drops. Compiled only for tests and the `test-support` feature.
-    #[must_use]
-    pub fn silence(folder: &Path) -> Silenced {
-        SILENT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(folder.to_path_buf());
-        Silenced(folder.to_path_buf())
+    pub(super) fn reach_disk(folder: &Path) {
+        wait_while(folder, |held| &held.0);
     }
 
-    /// A folder made silent by [`silence`]; it answers again when this drops.
+    pub(super) fn read_slowly(folder: &Path) {
+        wait_while(folder, |held| &held.1);
+    }
+
+    /// Stands in for a drive that stopped answering at `folder`: every
+    /// [`super::reach_disk`] at it or inside it waits until the guard drops.
+    #[must_use]
+    pub fn silence(folder: &Path) -> Silenced {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .push(folder.to_path_buf());
+        Silenced(folder.to_path_buf(), false)
+    }
+
+    /// Stands in for a folder that is reached at once but slow to read: every
+    /// [`super::read_folder`] of it waits until the guard drops.
+    #[must_use]
+    pub fn slow(folder: &Path) -> Silenced {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .push(folder.to_path_buf());
+        Silenced(folder.to_path_buf(), true)
+    }
+
+    /// A folder made silent by [`silence`] or slow by [`slow`]; it answers
+    /// again when this drops.
     #[derive(Debug)]
-    pub struct Silenced(PathBuf);
+    pub struct Silenced(PathBuf, bool);
 
     impl Drop for Silenced {
         fn drop(&mut self) {
-            let mut silent = SILENT
+            let mut held = HELD
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(at) = silent.iter().position(|dead| *dead == self.0) {
-                silent.remove(at);
+            let list = if self.1 { &mut held.1 } else { &mut held.0 };
+            if let Some(at) = list.iter().position(|dead| *dead == self.0) {
+                list.remove(at);
             }
             SPOKE.notify_all();
         }
     }
 }
 
+/// Where a look at `path` reaches the disk. Waits while a test holds the folder
+/// silent; does nothing without the `test-support` feature.
 #[cfg(any(test, feature = "test-support"))]
-use silent::wait_while_silent;
-#[cfg(any(test, feature = "test-support"))]
-pub use silent::{Silenced, silence};
+pub fn reach_disk(path: &Path) {
+    silent::reach_disk(path);
+}
 
+/// Where a look at `path` reaches the disk. Waits while a test holds the folder
+/// silent; does nothing without the `test-support` feature.
 #[cfg(not(any(test, feature = "test-support")))]
-fn wait_while_silent(_folder: &Path) {}
+pub fn reach_disk(_path: &Path) {}
+
+/// Where reading what is inside `path` begins. Waits while a test holds the
+/// folder slow; does nothing without the `test-support` feature.
+#[cfg(any(test, feature = "test-support"))]
+pub fn read_folder(path: &Path) {
+    silent::read_slowly(path);
+}
+
+/// Where reading what is inside `path` begins. Waits while a test holds the
+/// folder slow; does nothing without the `test-support` feature.
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn read_folder(_path: &Path) {}
+
+#[cfg(any(test, feature = "test-support"))]
+pub use silent::{Silenced, silence, slow};
 
 #[cfg(test)]
 mod tests {

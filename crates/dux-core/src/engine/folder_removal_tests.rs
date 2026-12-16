@@ -874,3 +874,255 @@ fn the_removals_late_look_names_the_other_agent_and_never_says_to_delete_it() {
     assert!(!text.contains("quoted: true"), "{text}");
     assert!(folder.is_dir());
 }
+
+/// Run `work` on a thread of its own and wait for it; when it has not ended
+/// within 20 seconds, let the drives answer again so it can, and fail with `what`.
+fn ends_while_drives_are_silent<T: Send + 'static>(
+    silenced: &mut Vec<crate::folder_wait::Silenced>,
+    what: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let answer = work();
+        let _ = done_tx.send(());
+        answer
+    });
+    if done_rx.recv_timeout(Duration::from_secs(20)).is_err() {
+        silenced.clear();
+        let _ = worker.join();
+        panic!("{what}");
+    }
+    worker.join().expect("the work ends")
+}
+
+/// The final the folder removal of `id` ends on, as text, read past the
+/// messages the start raised.
+fn final_of(engine: &Engine, id: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(WorkerEvent::StatusOpCompleted { resolved }) =
+            engine.worker_rx.recv_timeout(Duration::from_millis(50))
+        {
+            let text = format!("{resolved:?}");
+            if text.contains(id) {
+                return text;
+            }
+        }
+        assert!(Instant::now() < deadline, "the folder removal never ended");
+    }
+}
+
+/// A standalone agent `id` whose folder, `root/id`, sits on a drive that
+/// stopped answering, as a start of dux finds it.
+fn agent_on_a_silent_drive(
+    engine: &mut Engine,
+    id: &str,
+    root: &Path,
+) -> (PathBuf, crate::folder_wait::Silenced) {
+    let folder = root.join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = sample_standalone_session(id, &folder.to_string_lossy());
+    engine.session_store.upsert_session(&session).unwrap();
+    engine.sessions.push(session);
+    (folder.clone(), crate::folder_wait::silence(&folder))
+}
+
+/// One agent's folder sits on a drive that stopped answering when dux starts;
+/// deleting another agent with the folder dux created for it goes on and
+/// deletes that folder. The drive is a stand-in that holds every look dux
+/// takes at the folder, not a mount.
+#[test]
+fn deleting_an_agent_goes_on_while_another_agents_folder_does_not_answer() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    let (_, silenced) = agent_on_a_silent_drive(&mut engine, "far", &tmp.path().join("drive"));
+    let mut silenced = vec![silenced];
+    let engine = ends_while_drives_are_silent(&mut silenced, "the start waited", move || {
+        engine.normalize_restored_sessions();
+        engine
+    });
+    let engine = ends_while_drives_are_silent(
+        &mut silenced,
+        "deleting the other agent waited for the folder that does not answer",
+        move || {
+            let mut engine = engine;
+            let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+            engine
+        },
+    );
+    let text = final_of(&engine, "otter");
+    assert!(text.contains("Deleted the folder"), "{text}");
+    assert!(!folder.exists());
+}
+
+/// A deletion the last run left unfinished, with nothing on the drive that
+/// stopped answering, is finished at the next start while that drive stays
+/// silent. The drive is a stand-in that holds every look dux takes at the
+/// folder, not a mount.
+#[test]
+fn a_removal_left_at_a_quit_goes_ahead_while_another_agents_folder_does_not_answer() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    engine
+        .providers
+        .insert(TabId::new("otter-slot"), spawn_cat(&folder));
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    engine.pending_folder_removals.clear();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine.terminating_ptys.is_empty() {
+        let _ = engine.reap_terminating_ptys();
+        assert!(Instant::now() < deadline, "the agent never reaped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (mut next, _next_tmp) = test_engine();
+    next.session_store =
+        crate::storage::SessionStore::open(&engine.paths.sessions_db_path).unwrap();
+    next.paths.sessions_db_path = engine.paths.sessions_db_path.clone();
+    let (_, silenced) = agent_on_a_silent_drive(&mut next, "far", &tmp.path().join("drive"));
+    let mut silenced = vec![silenced];
+    let next = ends_while_drives_are_silent(&mut silenced, "the start waited", move || {
+        next.normalize_restored_sessions();
+        next
+    });
+    let text = final_of(&next, "otter");
+    assert!(text.contains("Deleted the folder"), "{text}");
+    assert!(!folder.exists());
+    assert_eq!(pending_rows(&next), Vec::<String>::new());
+    drop(silenced);
+}
+
+/// An agent reaches a folder through a link on a drive that stopped answering:
+/// only that link's real folder could tell whether it leads into the folder,
+/// so deleting the folder keeps it, naming the silent folder and saying what
+/// to do. The drive is a stand-in that holds every look dux takes at the link,
+/// not a mount.
+#[test]
+fn a_folder_an_agent_reached_through_a_silent_link_is_kept_and_said_so() {
+    let (mut engine, tmp) = test_engine();
+    let folder = tmp.path().join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
+    let link = tmp.path().join("shortcut");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let other = sample_standalone_session("other", &link.to_string_lossy());
+    engine.session_store.upsert_session(&other).unwrap();
+    engine.sessions.push(other);
+    engine.spawn_folder_repo_probe("other");
+    loop {
+        let event = engine
+            .worker_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the probe answers");
+        let probed = matches!(event, WorkerEvent::FolderRepoStatusReady { .. });
+        let _ = engine.process_worker_event(event);
+        if probed {
+            break;
+        }
+    }
+
+    let mut silenced = vec![crate::folder_wait::silence(&link)];
+    let engine = ends_while_drives_are_silent(&mut silenced, "the start waited", move || {
+        engine.normalize_restored_sessions();
+        engine
+    });
+    let refused = ends_while_drives_are_silent(
+        &mut silenced,
+        "deleting the folder waited for the link that does not answer",
+        {
+            let folder = folder.clone();
+            move || {
+                engine
+                    .destructive_check(&folder)
+                    .refused_now_prose("delete")
+                    .map(|prose| prose.plain())
+            }
+        },
+    );
+    let refused = refused.expect("the delete is refused");
+    assert!(refused.contains("shortcut"), "{refused}");
+    assert!(refused.contains("did not answer"), "{refused}");
+    assert!(refused.contains("network share"), "{refused}");
+    assert!(folder.join("theirs.txt").exists());
+}
+
+/// A program working in a folder on a drive that stopped answering does not
+/// hold up deleting a folder elsewhere: dux compares the folder each program
+/// works in as the system reports it, without looking at the drive. The drive
+/// is a stand-in that holds every look dux takes at the folder, not a mount.
+#[test]
+fn a_program_on_a_drive_that_does_not_answer_does_not_hold_up_a_deletion() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    let far = tmp.path().join("drive").join("far");
+    std::fs::create_dir_all(&far).unwrap();
+    let _program = Sleeper::start(&far);
+    let mut silenced = vec![crate::folder_wait::silence(&far)];
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let text = ends_while_drives_are_silent(
+        &mut silenced,
+        "the deletion waited for the folder a program works in",
+        move || final_of(&engine, "otter"),
+    );
+    assert!(text.contains("Deleted the folder"), "{text}");
+    assert!(!folder.exists());
+}
+
+/// The tick that hands the start's late answers to the engine never waits for
+/// a folder: not after an agent's folder answers, while the folder of a
+/// deletion left at a quit still does not. The drives are stand-ins that hold
+/// every look dux takes at the folders, not mounts.
+#[test]
+fn the_ticks_look_at_the_start_folders_never_waits_for_a_folder() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    engine
+        .providers
+        .insert(TabId::new("otter-slot"), spawn_cat(&folder));
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    engine.pending_folder_removals.clear();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine.terminating_ptys.is_empty() {
+        let _ = engine.reap_terminating_ptys();
+        assert!(Instant::now() < deadline, "the agent never reaped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (mut next, _next_tmp) = test_engine();
+    next.session_store =
+        crate::storage::SessionStore::open(&engine.paths.sessions_db_path).unwrap();
+    next.paths.sessions_db_path = engine.paths.sessions_db_path.clone();
+    let (_, far) = agent_on_a_silent_drive(&mut next, "far", &tmp.path().join("drive"));
+    let removal = crate::folder_wait::silence(&folder);
+    let mut silenced = vec![removal];
+    let mut next = ends_while_drives_are_silent(&mut silenced, "the start waited", move || {
+        next.normalize_restored_sessions();
+        next
+    });
+    drop(far);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut after_the_agent = 0;
+    while after_the_agent < 5 {
+        let started = Instant::now();
+        next.poll_start_folders();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "a tick waited {:?}",
+            started.elapsed()
+        );
+        while let Ok(event) = next.worker_rx.try_recv() {
+            let _ = next.process_worker_event(event);
+        }
+        if !next.awaits_agent_start_folder("far") {
+            after_the_agent += 1;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the agent's folder never answered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(folder.is_dir());
+    drop(silenced);
+}

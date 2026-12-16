@@ -1037,8 +1037,14 @@ mod tests {
                         .map_err(|error| format!("{error:#}"))?;
                     crate::config_sync::reconcile_config_projects(&mut config, &store, |_| Ok(()))
                         .map_err(|error| format!("{error:#}"))?;
-                    let projects = crate::project_browser::reload_project_list(&store, &config);
-                    Ok(crate::worker::ReloadedConfig { config, projects })
+                    let reloaded = crate::project_browser::reload_project_list(&store, &config);
+                    Ok(crate::worker::ReloadedConfig {
+                        config,
+                        silent_projects: reloaded
+                            .as_ref()
+                            .map_or_else(Vec::new, |reloaded| reloaded.silent.clone()),
+                        projects: reloaded.map(|reloaded| reloaded.projects),
+                    })
                 });
             guard.complete_with_projects(reloaded);
         }

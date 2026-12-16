@@ -2606,6 +2606,15 @@ pub(crate) struct FirstLoadInputs {
 /// after `bootstrap_engine`); returns the number of launches dispatched.
 pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
     let candidates = engine.auto_reopen_candidates();
+    reopen_at_startup(engine, candidates)
+}
+
+/// Dispatch the startup reopen of `candidates`, each as the start dispatches
+/// its own; returns the number of launches dispatched.
+fn reopen_at_startup(
+    engine: &mut Engine,
+    candidates: Vec<dux_core::engine::AutoReopenTab>,
+) -> usize {
     if candidates.is_empty() {
         return 0;
     }
@@ -3491,6 +3500,10 @@ impl EngineService {
         // A start waiting on a folder that does not answer goes ahead.
         engine.poll_folder_look_waits();
         engine.poll_start_folders();
+        // An agent whose folder answered after the start comes back as the
+        // start would have brought it back.
+        let late = engine.take_late_reopens();
+        reopen_at_startup(engine, late);
 
         // These compares also run inside `check_spine`; running them here as well
         // preserves this loop's original ordering, and the second call costs nothing.
@@ -7551,6 +7564,8 @@ mod tests {
             while let Ok(event) = engine.worker_rx.try_recv() {
                 let _ = engine.process_worker_event(event);
             }
+            let late = engine.take_late_reopens();
+            reopen_at_startup(&mut engine, late);
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(

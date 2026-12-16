@@ -267,6 +267,12 @@ impl Engine {
     /// Finishes the removals an earlier run accepted and never completed: each
     /// runs in a background worker, and an occupied folder is refused and forgotten.
     pub(crate) fn resume_pending_worktree_removals(&mut self) {
+        self.resume_pending_worktree_removals_in(|_| true);
+    }
+
+    /// [`Self::resume_pending_worktree_removals`] for the removals whose folder
+    /// `wanted` takes, leaving those whose folder dux still waits to hear from.
+    pub(crate) fn resume_pending_worktree_removals_in(&mut self, wanted: impl Fn(&str) -> bool) {
         let rows = match self.session_store.load_pending_worktree_removals() {
             Ok(rows) => rows,
             Err(err) => {
@@ -276,6 +282,13 @@ impl Engine {
                 return;
             }
         };
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|row| {
+                wanted(&row.managed.worktree_path)
+                    && !self.removal_waits_for_its_folder(&row.managed.worktree_path)
+            })
+            .collect();
         for row in rows {
             // The record outlived the delete (its own removal failed), so the
             // agent is still on screen and its worktree is not dux's to take.
@@ -575,6 +588,36 @@ pub(crate) fn occupant_in(
             path: path.clone(),
         });
     }
+    // A silent folder is compared as written above; when dux last learned it to
+    // lead into `folder`, only its real folder could tell, so it is in the way.
+    let led_inside = |dir: &str| {
+        crate::folder_wait::unanswered_folder_holding(std::path::Path::new(dir)).is_some()
+            && super::real_folders::kept_real_folder(dir).is_some_and(|real| inside(&real))
+    };
+    let silent = facts
+        .agents
+        .iter()
+        .filter(|s| Some(s.id.as_str()) != removing)
+        .find(|s| led_inside(s.directory()))
+        .map(|agent| Occupant::Silent {
+            kind: "agent",
+            name: agent.display_label(),
+            directory: agent.directory().to_string(),
+        })
+        .or_else(|| {
+            facts
+                .projects
+                .iter()
+                .find(|(_, path)| led_inside(path))
+                .map(|(name, path)| Occupant::Silent {
+                    kind: "project",
+                    name: name.clone(),
+                    directory: path.clone(),
+                })
+        });
+    if silent.is_some() {
+        return silent;
+    }
     if facts
         .ops
         .holders(folder)
@@ -720,6 +763,30 @@ pub(crate) fn is_symlink(path: &std::path::Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
+/// "the folder <directory> of <kind> <name> did not answer, and dux last knew
+/// it to lead inside it".
+fn silent_occupant(kind: &str, name: &str, directory: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("the folder ")
+        .name(crate::home_path::shorten_home(std::path::Path::new(
+            directory,
+        )))
+        .text(format!(" of {kind} "))
+        .name(name.to_string())
+        .text(" did not answer, and dux last knew it to lead inside it")
+}
+
+/// The final for an agent delete's removal kept for [`Occupant::Silent`].
+fn silent_kept_message(worktree: &str, kind: &str, name: &str, directory: &str) -> StatusText {
+    let mut text = crate::status_text!["Kept the worktree at ", n(worktree.to_string()), ": "];
+    text.push(StatusText::from(silent_occupant(kind, name, directory)));
+    text.push(
+        ". Check that the drive or network share it is on is connected, then remove the \
+         worktree from the worktree manager if you still want it gone.",
+    );
+    text
+}
+
 /// Whether processes still stopping in a folder are in the way of removing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoppingProcesses {
@@ -747,6 +814,14 @@ pub(crate) enum Occupant {
     },
     BeingCreated,
     Process(&'static str),
+    /// The folder of an agent or project did not answer, and the real folder
+    /// dux last learned for it leads into the folder asked about.
+    Silent {
+        /// "agent" or "project".
+        kind: &'static str,
+        name: String,
+        directory: String,
+    },
 }
 
 impl Occupant {
@@ -763,6 +838,7 @@ impl Occupant {
             } => Blocker::Standalone,
             Occupant::Process(_) => Blocker::Occupied,
             Occupant::BeingCreated => Blocker::Starting,
+            Occupant::Silent { .. } => Blocker::Unreadable,
         }
     }
 
@@ -843,6 +919,13 @@ impl Occupant {
             }
             Occupant::BeingCreated => crate::prose::Prose::from("an agent is being created in it"),
             Occupant::Process(what) => crate::prose::Prose::from(*what),
+            Occupant::Silent {
+                kind,
+                name,
+                directory,
+            } => silent_occupant(kind, name, directory).text(
+                "; check that the drive or network share it is on is connected, then try again",
+            ),
         }
     }
 
@@ -882,7 +965,10 @@ impl Occupant {
     pub(crate) fn is_another_agent(&self) -> bool {
         match self {
             Occupant::Agent { .. } => true,
-            Occupant::Project { .. } | Occupant::BeingCreated | Occupant::Process(_) => false,
+            Occupant::Project { .. }
+            | Occupant::BeingCreated
+            | Occupant::Process(_)
+            | Occupant::Silent { .. } => false,
         }
     }
 
@@ -897,7 +983,7 @@ impl Occupant {
     pub(crate) fn reason_for(&self, target_folder: &std::path::Path) -> super::events::KeptReason {
         let phrase = self.prose_for(Some(target_folder));
         match self {
-            Occupant::Agent { .. } | Occupant::Project { .. } => {
+            Occupant::Agent { .. } | Occupant::Project { .. } | Occupant::Silent { .. } => {
                 super::events::KeptReason::AlreadyInstructs(phrase)
             }
             Occupant::BeingCreated | Occupant::Process(_) => {
@@ -997,6 +1083,11 @@ impl Occupant {
                      you still want it gone."
                 )
             ],
+            Occupant::Silent {
+                kind,
+                name,
+                directory,
+            } => silent_kept_message(worktree, kind, name, directory),
         }
     }
 }

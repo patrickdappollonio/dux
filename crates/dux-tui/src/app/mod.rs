@@ -5880,6 +5880,10 @@ impl App {
         // A start waiting on a folder that does not answer goes ahead.
         self.engine.poll_folder_look_waits();
         self.engine.poll_start_folders();
+        // An agent whose folder answered after the start comes back as the
+        // start would have brought it back.
+        let late = self.engine.take_late_reopens();
+        self.reopen_at_startup(late);
         self.tick_count = self.tick_count.wrapping_add(1);
         self.reconcile_scroll_mode();
         self.announce_slow_changed_files_read(Instant::now());
@@ -6330,7 +6334,13 @@ impl App {
     /// Dispatch the startup auto-reopen launches one at a time; the eligibility rule is
     /// core-owned (`Engine::auto_reopen_candidates`, shared with the web server's startup pass).
     fn auto_reopen_eligible_sessions(&mut self) {
-        for tab in self.engine.auto_reopen_candidates() {
+        let tabs = self.engine.auto_reopen_candidates();
+        self.reopen_at_startup(tabs);
+    }
+
+    /// Dispatch the startup reopen of `tabs`, each as the start dispatches its own.
+    fn reopen_at_startup(&mut self, tabs: Vec<dux_core::engine::AutoReopenTab>) {
+        for tab in tabs {
             if let Some(request) = self
                 .engine
                 .auto_reopen_launch_request(&tab, self.pty_size_for_launch())
@@ -12698,6 +12708,7 @@ leading_branch = "main"
         app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
             at_start: app.engine.projects.clone(),
             built: None,
+            silent: Vec::new(),
         });
         let mut config = app.engine.config.clone();
         config.projects = vec![config_project_for_a_reload(app, "from-config")];
@@ -12852,6 +12863,7 @@ leading_branch = "main"
         app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
             at_start: Vec::new(),
             built: Some(app.engine.projects.clone()),
+            silent: Vec::new(),
         });
         let config = app.engine.config.clone();
         app.apply_reloaded_config(config);

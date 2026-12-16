@@ -217,7 +217,11 @@ fn own_resume_args_sentence(
 }
 
 fn notice_status(key: &str, notice: &OnceNotice) -> super::StatusUpdate {
-    super::StatusUpdate::info(notice.sentence.clone()).with_key(key)
+    if notice.warning {
+        super::StatusUpdate::warning(notice.sentence.clone()).with_key(key)
+    } else {
+        super::StatusUpdate::info(notice.sentence.clone()).with_key(key)
+    }
 }
 
 /// A launch id no other launch of this process has.
@@ -294,6 +298,9 @@ pub(super) enum SaidMark {
     /// The database does not mark it as said; what dux keeps elsewhere decides
     /// whether it is raised again.
     Elsewhere,
+    /// It is about this run only: a restart forgets it, shown or not, and
+    /// raises it again only when the restart finds the same thing.
+    ThisRun,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -301,6 +308,8 @@ struct OnceNotice {
     /// The `app_state` key that records it as said, when the database keeps one.
     said_key: Option<String>,
     sentence: crate::prose::Prose,
+    /// It asks the person to do something, so it shows as a warning.
+    warning: bool,
 }
 
 /// How many refused reports dux writes to `dux.log` in one
@@ -562,6 +571,28 @@ impl Engine {
     /// Say `sentence` once under `name` as its own keyed status, kept until a surface shows it;
     /// `mark` says whether the database records it as said.
     pub(super) fn say_once(&mut self, name: &str, mark: SaidMark, sentence: crate::prose::Prose) {
+        self.say_once_as(name, mark, crate::statusline::StatusTone::Info, sentence);
+    }
+
+    /// [`Self::say_once`] for a message about this run that asks the person to
+    /// do something: a warning, which a restart forgets.
+    pub(super) fn warn_this_run(&mut self, name: &str, sentence: crate::prose::Prose) {
+        self.say_once_as(
+            name,
+            SaidMark::ThisRun,
+            crate::statusline::StatusTone::Warning,
+            sentence,
+        );
+    }
+
+    fn say_once_as(
+        &mut self,
+        name: &str,
+        mark: SaidMark,
+        tone: crate::statusline::StatusTone,
+        sentence: crate::prose::Prose,
+    ) {
+        let warning = tone == crate::statusline::StatusTone::Warning;
         let remembered = mark == SaidMark::Database;
         let status_key = format!("{ONCE_NOTICE_KEY_PREFIX}{name}");
         if self.conversations.unsaid.contains_key(&status_key) {
@@ -580,11 +611,15 @@ impl Engine {
         let notice = OnceNotice {
             said_key: remembered.then(|| name.to_string()),
             sentence,
+            warning,
         };
         // Kept in the database too, so a restart before any surface shows it
         // does not lose it.
         let stored = serde_json::to_string(&notice).map_err(anyhow::Error::from);
         if let Err(err) = stored.and_then(|value| {
+            if mark == SaidMark::ThisRun {
+                return Ok(());
+            }
             self.session_store
                 .set_app_state(&format!("{UNSAID_STATE_PREFIX}{name}"), &value)
         }) {

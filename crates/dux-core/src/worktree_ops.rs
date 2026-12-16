@@ -552,10 +552,16 @@ impl std::fmt::Debug for WorktreeOps {
 
 /// The key a path is registered under: the nearest existing ancestor
 /// canonicalized plus the rest as spelled, so it matches before and after the folder exists.
+/// A path in a folder that has not answered (see
+/// [`crate::folder_wait::unanswered_folder_holding`]) is its own key, read from nothing.
 pub(crate) fn path_key(path: &Path) -> PathBuf {
+    if crate::folder_wait::unanswered_folder_holding(path).is_some() {
+        return path.components().collect();
+    }
     let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
     let mut existing = path;
     loop {
+        crate::folder_wait::reach_disk(existing);
         if let Ok(canonical) = existing.canonicalize() {
             let mut key = canonical;
             for component in rest.iter().rev() {
@@ -577,6 +583,9 @@ pub(crate) fn path_key(path: &Path) -> PathBuf {
 /// own last component kept and never followed, so a link names itself, not its target.
 pub fn lexical_key(path: &Path) -> PathBuf {
     let normalized: PathBuf = path.components().collect();
+    if crate::folder_wait::unanswered_folder_holding(path).is_some() {
+        return normalized;
+    }
     match (normalized.parent(), normalized.file_name()) {
         (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => path_key(parent).join(name),
         _ => path_key(&normalized),

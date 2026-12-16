@@ -1670,6 +1670,7 @@ impl Engine {
         self.reloaded_projects = Some(crate::engine::ReloadProjects {
             at_start: self.projects.clone(),
             built: None,
+            silent: Vec::new(),
         });
         if let Some(id) = &self.operation_in_dispatch {
             self.operations

@@ -16692,6 +16692,13 @@ mod tests {
             app.status.text()
         );
 
+        // The late agent opens at the size a start would give it now.
+        let focused = app
+            .selected_terminal_surface_id()
+            .expect("a part has the focus");
+        app.pty_sizes.insert(focused, (31, 101));
+        assert_eq!(app.pty_size_for_launch(), (31, 101));
+
         release.send(()).unwrap();
         drive.join().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -16700,10 +16707,16 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the agent never reopened once its folder answered"
             );
-            app.engine.poll_start_folders();
+            app.run_tick_work();
             app.drain_events();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let late = app
+            .engine
+            .providers
+            .get(TabIdRef::new(&slots[1]))
+            .expect("running");
+        assert_eq!(late.grid_size(), Some((31, 101)));
     }
 
     #[test]

@@ -4115,6 +4115,7 @@ impl Engine {
         let result = result.map(|reloaded| {
             if let Some(reload) = &mut self.reloaded_projects {
                 reload.built = reloaded.projects;
+                reload.silent = reloaded.silent_projects;
             }
             reloaded.config
         });
@@ -4242,6 +4243,7 @@ impl Engine {
             self.reloaded_projects = Some(crate::engine::ReloadProjects {
                 at_start: self.projects.clone(),
                 built: Some(self.projects.clone()),
+                silent: Vec::new(),
             });
             reactions.push(EventReaction::ApplyReloadedConfig(Box::new(reloaded)));
         }
@@ -5944,13 +5946,7 @@ impl Engine {
             WorkerEvent::WaitingStartsDue => {
                 self.with_parked_launches_dispatched(EventReaction::Nothing)
             }
-            WorkerEvent::StartFolderAnswered(answer) => self
-                .start_folder_answered(answer)
-                .into_iter()
-                .fold(EventReaction::Nothing, |done, next| match done {
-                    EventReaction::Nothing => next,
-                    done => Self::combine_reactions(done, next),
-                }),
+            WorkerEvent::StartFolderAnswered(answer) => self.start_folder_answered(answer),
             WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {
                 self.process_checkout_repository_read(&session_id, remote)
             }

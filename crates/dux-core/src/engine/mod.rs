@@ -445,8 +445,14 @@ impl ChangedFilesRefreshQueue {
     /// same failure was the last one recorded for `path`. Entries for folders that
     /// no longer exist are dropped.
     fn note_git_read_failed(&mut self, path: &Path, said: &str) -> bool {
+        // A folder that does not answer is not asked, and stays remembered.
         self.git_read_failing
-            .forget_gone_except(&path.to_path_buf(), |folder| !folder.exists());
+            .forget_gone_except(&path.to_path_buf(), |folder| {
+                crate::folder_wait::unanswered_folder_holding(folder).is_none() && {
+                    crate::folder_wait::reach_disk(folder);
+                    !folder.exists()
+                }
+            });
         self.git_read_failing.failed(path.to_path_buf(), said)
     }
 
@@ -695,6 +701,9 @@ pub struct ReloadProjects {
     pub at_start: Vec<Project>,
     /// The list the worker built and saved, once it has answered.
     pub built: Option<Vec<Project>>,
+    /// The projects whose folder did not answer the worker, which keep what
+    /// dux knew of them when the list is adopted.
+    pub silent: Vec<String>,
 }
 
 /// Whether two project lists agree on everything a reload decides: which projects,
@@ -3200,6 +3209,10 @@ impl Engine {
             let Some(live) = self.projects.iter().find(|live| live.id == project.id) else {
                 continue;
             };
+            if reload.silent.contains(&project.id) {
+                project.keep_what_was_known(live);
+                continue;
+            }
             let start = reload.at_start.iter().find(|start| start.id == project.id);
             if start.is_none_or(|start| start.current_branch != live.current_branch) {
                 project.current_branch.clone_from(&live.current_branch);
@@ -3261,9 +3274,8 @@ impl Engine {
             .and_then(|stored| Ok((stored, self.session_store.load_project_created_ats()?)));
         match derived {
             Ok((stored, created)) => {
-                self.adopt_reloaded_projects(crate::project_browser::load_projects(
-                    &stored, &created, &config,
-                ));
+                let projects = self.projects_read_later(&stored, &created, &config);
+                self.adopt_reloaded_projects(projects);
                 let before = std::mem::replace(&mut self.config, config);
                 self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
@@ -3275,11 +3287,12 @@ impl Engine {
                     "the reloaded config's projects could not be matched with the session \
                      database ({error:#}); using the config file's projects until it can be read"
                 ));
-                self.adopt_reloaded_projects(crate::project_browser::load_projects(
+                let projects = self.projects_read_later(
                     &config.projects,
                     &std::collections::HashMap::new(),
                     &config,
-                ));
+                );
+                self.adopt_reloaded_projects(projects);
                 let before = std::mem::replace(&mut self.config, config);
                 self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
@@ -3303,6 +3316,20 @@ impl Engine {
             self.spawn_initial_pr_refresh();
             self.spawn_pr_sync_worker();
         }
+    }
+
+    /// The runtime projects for `stored` as dux knows them now; each folder is
+    /// read on a thread of its own and adopted when it answers.
+    fn projects_read_later(
+        &mut self,
+        stored: &[crate::config::ProjectConfig],
+        created: &std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
+        config: &Config,
+    ) -> Vec<Project> {
+        let (projects, late) =
+            crate::project_browser::load_projects_later(stored, created, config, &self.projects);
+        self.read_projects_later(late);
+        projects
     }
 
     /// Replace the project list with a reload's, settling the questions about
@@ -3330,7 +3357,7 @@ impl Engine {
         }
         let projects = match self.take_reloaded_projects() {
             Some(projects) => projects,
-            None => crate::project_browser::load_projects(
+            None => self.projects_read_later(
                 &self.session_store.load_projects()?,
                 &self.session_store.load_project_created_ats()?,
                 &config,
@@ -12251,12 +12278,14 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built.clone()),
+            silent: Vec::new(),
         });
         assert_eq!(engine.take_reloaded_projects(), Some(built.clone()));
 
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built),
+            silent: Vec::new(),
         });
         engine.projects[0].leading_branch = Some("changed-meanwhile".to_string());
         assert_eq!(engine.take_reloaded_projects(), None);
@@ -12272,6 +12301,7 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(engine.projects.clone()),
+            silent: Vec::new(),
         });
         engine.projects[0].current_branch = "polled".to_string();
         engine.projects[0].branch_status = crate::model::ProjectBranchStatus::NotLeading;
@@ -12282,6 +12312,28 @@ mod tests {
             adopted[0].branch_status,
             crate::model::ProjectBranchStatus::NotLeading
         );
+    }
+
+    /// A project whose folder did not answer the reload's worker keeps what
+    /// dux knew of it, rather than the empty branch the worker could not read.
+    #[test]
+    fn a_reload_keeps_what_dux_knew_of_a_project_whose_folder_did_not_answer() {
+        let (mut engine, _tmp) = test_engine();
+        let mut known = sample_project("p1", "/srv/repo");
+        known.current_branch = "trunk".to_string();
+        known.leading_branch = Some("trunk".to_string());
+        engine.projects.push(known);
+        let mut built = engine.projects.clone();
+        built[0].current_branch = String::new();
+        built[0].leading_branch = None;
+        engine.reloaded_projects = Some(ReloadProjects {
+            at_start: engine.projects.clone(),
+            built: Some(built),
+            silent: vec!["p1".to_string()],
+        });
+        let adopted = engine.take_reloaded_projects().expect("adopted");
+        assert_eq!(adopted[0].current_branch, "trunk");
+        assert_eq!(adopted[0].leading_branch.as_deref(), Some("trunk"));
     }
 
     /// The worker read each checkout during the reload, so its branch wins
@@ -12298,6 +12350,7 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built.clone()),
+            silent: Vec::new(),
         });
         let adopted = engine.take_reloaded_projects().expect("adopted");
         assert_eq!(adopted[0].current_branch, "feature");
@@ -12305,6 +12358,7 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built),
+            silent: Vec::new(),
         });
         engine.projects[0].current_branch = "polled".to_string();
         let adopted = engine.take_reloaded_projects().expect("adopted");

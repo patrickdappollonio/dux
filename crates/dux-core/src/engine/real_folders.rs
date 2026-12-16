@@ -26,6 +26,30 @@ const FOLDER_UNANSWERED_NOTICE_PREFIX: &str = "folder_unanswered:";
 /// ahead with what dux knows.
 pub(super) const FOLDER_LOOK_WAIT: Duration = Duration::from_secs(5);
 
+/// The real folder each written spelling names, as [`RealFolders`] last
+/// learned it, for the occupancy rule a removal worker asks too.
+static KEPT: std::sync::Mutex<Option<HashMap<String, PathBuf>>> = std::sync::Mutex::new(None);
+
+fn keep(written: &str, real: Option<&Path>) {
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let kept = kept.get_or_insert_with(HashMap::new);
+    match real {
+        Some(real) => kept.insert(written.to_string(), real.to_path_buf()),
+        None => kept.remove(written),
+    };
+}
+
+/// The real folder dux last learned the agent folder written `written` to
+/// name, kept for the folders several agents can share. Reads nothing from disk.
+pub(crate) fn kept_real_folder(written: &str) -> Option<PathBuf> {
+    KEPT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|kept| kept.get(written).cloned())
+}
+
 /// What a look found about where an agent's folder, as its record writes
 /// it, leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,7 +115,7 @@ impl RealFolders {
                 return Self::default();
             }
         };
-        let known = stored
+        let known: HashMap<String, PathBuf> = stored
             .into_iter()
             .map(|(key, real)| {
                 (
@@ -100,6 +124,9 @@ impl RealFolders {
                 )
             })
             .collect();
+        for (written, real) in &known {
+            keep(written, Some(real));
+        }
         Self {
             known,
             ..Self::default()
@@ -161,6 +188,7 @@ impl RealFolders {
                 "could not save the real folder of {written}: {err:#}"
             ));
         }
+        keep(&written, real.as_deref());
         match real {
             Some(real) => self.known.insert(written.clone(), real),
             None => self.known.remove(&written),
@@ -179,6 +207,7 @@ impl RealFolders {
         self.looked.remove(written);
         self.asked.remove(written);
         self.unanswered.remove(written);
+        keep(written, None);
         if self.known.remove(written).is_some()
             && let Err(err) =
                 store.remove_app_state(&format!("{REAL_FOLDER_STATE_PREFIX}{written}"))
@@ -468,9 +497,8 @@ impl Engine {
                  Check that the folder can be reached; if another agent reaches it through a \
                  link, check which conversation each agent continued.",
             );
-            self.say_once(
+            self.warn_this_run(
                 &format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"),
-                super::conversations::SaidMark::Elsewhere,
                 sentence,
             );
         }

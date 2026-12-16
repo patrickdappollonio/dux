@@ -983,7 +983,8 @@ impl SessionStore {
 
     /// Where each seeded row's branch points now, read from git once while the table
     /// is created, one agent folder per thread; a row git cannot answer for, or whose
-    /// folder does not answer within [`crate::folder_wait::START_WAIT`], keeps no tip.
+    /// folder is not reached within [`crate::folder_wait::START_WAIT`], keeps no tip. A
+    /// folder reached in time is read to the end, however long git takes.
     fn seed_branch_tips(conn: &Connection) -> Result<()> {
         let rows: Vec<(String, String, String, String)> = {
             let mut stmt = conn.prepare(
@@ -1005,7 +1006,7 @@ impl SessionStore {
                 .push((session_id, name, project));
         }
         let folders: Vec<std::path::PathBuf> = by_folder.keys().cloned().collect();
-        let asked = crate::folder_wait::ask_each(
+        let asked = crate::folder_wait::ask_each_reached(
             folders,
             crate::folder_wait::START_WAIT,
             move |worktree| {

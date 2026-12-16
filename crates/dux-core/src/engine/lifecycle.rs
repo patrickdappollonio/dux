@@ -1781,26 +1781,33 @@ impl Engine {
     /// folder does not answer in time is `Detached` until it does; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
         let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        let looked = crate::folder_wait::ask_each(
+        let removal_folders = self.pending_removal_folders();
+        let mut looked = crate::folder_wait::ask_each(
             self.sessions
                 .iter()
                 .map(|s| std::path::PathBuf::from(s.directory()))
+                .chain(removal_folders.iter().map(std::path::PathBuf::from))
                 .collect(),
             crate::folder_wait::START_WAIT,
             std::path::Path::exists,
         );
+        let removals_looked = looked.split_off(ids.len());
         let mut moved = false;
         for (id, asked) in ids.into_iter().zip(looked) {
-            let status = match asked {
-                crate::folder_wait::Asked::Answered(true) => SessionStatus::Detached,
-                crate::folder_wait::Asked::Answered(false) => SessionStatus::Exited,
-                crate::folder_wait::Asked::Waiting(answer) => {
-                    self.await_agent_start_folder(&id, answer);
-                    SessionStatus::Detached
+            match asked {
+                crate::folder_wait::Asked::Answered(true) => {
+                    moved |= self.mark_session_status(&id, SessionStatus::Detached);
                 }
-            };
-            moved |= self.mark_session_status(&id, status);
+                crate::folder_wait::Asked::Answered(false) => {
+                    moved |= self.mark_session_status(&id, SessionStatus::Exited);
+                }
+                crate::folder_wait::Asked::Waiting(answer) => {
+                    moved |= self.mark_session_status(&id, SessionStatus::Detached);
+                    self.await_agent_start_folder(&id, answer);
+                }
+            }
         }
+        self.await_removal_start_folders(removal_folders, removals_looked);
         self.say_silent_project_folders();
         // ONCE, after the whole workspace has been normalized. A rebuild per
         // agent would read the pull-request table once per agent at every boot.
@@ -1831,7 +1838,7 @@ impl Engine {
         );
         // The worktree removals the last run accepted and never finished, and the
         // folders dux created that it was to delete with their agent and never did.
-        self.resume_pending_removals_once_folders_answer();
+        self.resume_pending_removals_at_start();
         self.reconcile_missing_providers();
     }
 
