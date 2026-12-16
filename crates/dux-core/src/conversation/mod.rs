@@ -512,7 +512,11 @@ impl KnownCli {
 
     /// Whether an agent that ran this CLI before dux kept ids continues its
     /// earlier conversation once.
-    pub(crate) const fn continues_from_before(self) -> bool {
+    pub(crate) fn continues_from_before(self) -> bool {
+        #[cfg(test)]
+        if self == Self::Copilot && test_hooks::COPILOT_CONTINUES.get() {
+            return true;
+        }
         match self {
             Self::Claude => claude::CONTINUES_FROM_BEFORE,
             Self::Codex => codex::CONTINUES_FROM_BEFORE,
@@ -520,6 +524,15 @@ impl KnownCli {
             Self::Copilot => copilot::CONTINUES_FROM_BEFORE,
             Self::Grok => grok::CONTINUES_FROM_BEFORE,
             Self::Agy => agy::CONTINUES_FROM_BEFORE,
+        }
+    }
+
+    /// What a person types inside the CLI to pick one of its own earlier
+    /// conversations, for a CLI whose agents from before start new.
+    pub(crate) const fn earlier_conversations_command(self) -> Option<&'static str> {
+        match self {
+            Self::Copilot => Some("/resume"),
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Grok | Self::Agy => None,
         }
     }
 
@@ -624,6 +637,16 @@ impl KnownCli {
             .iter()
             .find(|(text, _)| excerpt.iter().any(|line| line.contains(text)))
             .map_or(MissingWording::DidNotOpen, |(_, wording)| *wording)
+    }
+}
+
+/// Test-only switches. A CLI that continues its earlier conversations once is
+/// not tracked yet, so a test of that path makes Copilot act as one.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    thread_local! {
+        /// Copilot continues an agent's earlier conversation once, on this thread.
+        pub(crate) static COPILOT_CONTINUES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 }
 

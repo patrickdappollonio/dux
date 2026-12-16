@@ -363,11 +363,14 @@ impl Engine {
         let before = self.provider_command_warnings();
         self.provider_commands.found = found;
         self.provider_commands.recognised = recognised;
+        // A provider whose resume_args are the person's own is untracked before
+        // its earlier conversations are seeded and any of its launches decided.
+        let config_changed = self.announce_untracked_providers();
         // Earlier conversations get their rows before any launch of a newly
         // tracked provider is decided.
         self.seed_earlier_conversations();
         let mut reactions = self.dispatch_parked_launches();
-        if self.provider_command_warnings() != before {
+        if config_changed || self.provider_command_warnings() != before {
             reactions.push(EventReaction::SettingsChanged);
         }
         match reactions.len() {

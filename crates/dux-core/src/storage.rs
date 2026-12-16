@@ -7687,6 +7687,44 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_agent_or_a_project_leaves_none_of_their_tabs_conversations() {
+        let store = test_store();
+        let now = Utc::now();
+        for (id, project) in [("a", "proj"), ("b", "proj"), ("c", "other")] {
+            store
+                .create_session(&test_session_in(id, project, now, now))
+                .unwrap();
+        }
+        store
+            .insert_agent_tab(&test_tab("a-extra", "a", 1))
+            .unwrap();
+        for tab in ["a-slot", "a-extra", "b-slot", "c-slot"] {
+            store
+                .put_tab_conversation(&TabConversation {
+                    tab_id: tab.to_string(),
+                    provider: "copilot".to_string(),
+                    cli: "copilot".to_string(),
+                    conversation_id: Some(format!("{tab}-id")),
+                    used: true,
+                    continue_once: false,
+                })
+                .unwrap();
+        }
+        let tabs = |store: &SessionStore| -> Vec<String> {
+            store
+                .tab_conversations()
+                .unwrap()
+                .into_iter()
+                .map(|row| row.tab_id)
+                .collect()
+        };
+        store.delete_session("a").unwrap();
+        assert_eq!(tabs(&store), ["b-slot", "c-slot"]);
+        store.remove_project_records("proj").unwrap();
+        assert_eq!(tabs(&store), ["c-slot"]);
+    }
+
+    #[test]
     fn a_rename_into_a_name_deleted_in_the_same_save_keeps_the_renamed_conversation() {
         assert_eq!(
             conversations_after_save(
