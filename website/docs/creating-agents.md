@@ -1224,8 +1224,8 @@ a conversation waits until it knows where its own folder and the folders of the 
 that ran the same provider lead, so a link to the folder counts from the first start
 after dux opens, and a link that now leads elsewhere stops counting once dux has looked.
 A folder that does not answer within five seconds holds the start no longer: it goes
-ahead with what dux last learned of that folder, and dux names the folder once, saying
-whether the time ran out or dux could not look at all. A folder that cannot be read keeps
+ahead with what dux last learned of that folder. dux names the folder once if it stays
+silent for ten seconds, or at once if dux could not look at all. A folder that cannot be read keeps
 what dux last learned of it; only a folder that is gone drops it. Stopping, closing or
 deleting the tab or the agent while its start waits cancels the start.
 
@@ -1305,3 +1305,30 @@ or `--no-auto-reopen` do the same. Changes take effect the next time dux starts.
 If an agent's provider command is not found at reopen time, the worktree is left intact
 and the error is reported. The agent still appears in the list, and you can reconnect it
 once the CLI is available.
+
+When it starts, and when it reloads its config, dux waits about two seconds in all for the
+folders of your agents and projects, git's answers included. What comes later does not
+hold it up: the agent stays in the list, stopped, its project shows no branch yet, and as
+soon as the folder answers, the tabs that would have reopened start at the size a start
+gives them and the project reads its branch, without restarting dux. A cold disk or a large
+repository is only that: slow.
+
+After ten seconds without any answer, as on a network drive that stopped responding, a
+warning on the status line or a toast says which folder is silent and what to check. It
+goes away once the folder answers, and a later start where the folder answers says nothing.
+
+While a folder does not answer, whether since the start or not, the rest of dux keeps
+working: other agents start, stop and are deleted, and a config reload keeps what dux last
+knew of the silent project. A deletion left unfinished in that folder waits until it
+answers. A terminal opened in a silent folder is refused and says which folder to
+reconnect; one whose folder is slow to answer opens, says so after ten seconds, and enters
+the folder once it answers. A terminal never starts in another folder instead.
+
+Before dux deletes a folder, it looks again at where every agent and project works. When one
+of their folders does not answer, what dux last knew of it decides: the deletion goes on if
+that folder led elsewhere, and the files stay if it led into the folder being deleted, or if
+dux has never learned where it leads. Deleting something on the silent drive itself ends
+with the files kept; when the drive stops answering halfway through a deletion, dux says so
+and, once the drive answers, says how the deletion ended. Each time, dux says which folder
+to reconnect. The factory reset of the command line goes by what dux last learned too, and
+deletes nothing while a folder it has never learned about does not answer.

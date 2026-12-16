@@ -392,6 +392,10 @@ pub enum WireCommand {
         path: String,
         /// The project's display name; empty derives it from the path.
         name: String,
+        /// The folder the web route checked off the engine thread, resolved.
+        /// `None` checks here.
+        #[serde(skip)]
+        checked: Option<std::path::PathBuf>,
     },
     /// Clone `url` into `path` as a project, then start an agent there; `random_name` is the New
     /// agent dialog's checkbox. Cheap checks refuse at once, the rest runs on a worker under a busy.
@@ -2648,8 +2652,12 @@ impl Engine {
                     WireCommandOutcome::with_optional_status(status),
                 ))
             }
-            WireCommand::AddProjectInitRepo { path, name } => {
-                let status = self.add_project_init_repo(&path, name)?;
+            WireCommand::AddProjectInitRepo {
+                path,
+                name,
+                checked,
+            } => {
+                let status = self.add_project_init_repo(&path, name, checked)?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     status,
                 )))
@@ -4358,10 +4366,19 @@ impl Engine {
     /// Initialize a plain folder as a git repo, seed a starter `.gitignore`, create an initial
     /// commit, then register it. Reuses `InFlightKey::InitialCommit`, so init-and-commit and
     /// commit-only on one path cannot race.
-    fn add_project_init_repo(&mut self, path: &str, name: String) -> anyhow::Result<WireStatus> {
-        let validated = self
-            .validate_project_init_path(path)
-            .map_err(|status| anyhow::Error::new(crate::answer::Refused::status(status)))?;
+    fn add_project_init_repo(
+        &mut self,
+        path: &str,
+        name: String,
+        checked: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<WireStatus> {
+        let validated = match checked {
+            Some(validated) => {
+                self.refuse_registered(&validated)?;
+                validated
+            }
+            None => crate::route_checks::check_add_project_init_repo(path, &self.project_paths())?,
+        };
         let path_str = validated.to_string_lossy().to_string();
         // Serialize per path, init or commit-only: reject a second concurrent bootstrap rather
         // than let two workers race. Cleared on completion (and on a worker panic, below).
@@ -5034,6 +5051,7 @@ impl Engine {
         let op = op.with_scope(self.current_origin.clone());
         let pending = WireStatus::from_update(&self.begin_status_op(&op));
         let op_key = op.id().to_string();
+        self.note_delete_final_key(session_id, &op_key);
         self.pending_delete_ops_web
             .insert(session_id.to_string(), op);
         // Snapshot the agent before it is vanished below: the completion authors the report from
@@ -5921,7 +5939,10 @@ impl Engine {
             // agent taking the worktree, which the sessions in memory say by their real location.
             Some(checked) => {
                 if self.sessions.iter().any(|session| {
-                    crate::project_browser::known_path_key(session.directory()) == checked.path
+                    crate::engine::real_folders::same_known_folder(
+                        session.directory(),
+                        &checked.path.to_string_lossy(),
+                    )
                 }) {
                     return Err(crate::route_checks::not_adoptable(
                         worktree_path,
@@ -6288,11 +6309,12 @@ impl Engine {
     /// Refuse `validated` when a project already has it, by the real location
     /// remembered at load, so a symlinked spelling is caught without a filesystem read.
     fn refuse_registered(&self, validated: &std::path::Path) -> anyhow::Result<()> {
-        if self
-            .projects
-            .iter()
-            .any(|project| crate::project_browser::known_path_key(&project.path) == validated)
-        {
+        if self.projects.iter().any(|project| {
+            crate::engine::real_folders::same_known_folder(
+                &project.path,
+                &validated.to_string_lossy(),
+            )
+        }) {
             anyhow::bail!(crate::answer::Refused::prose(
                 crate::add_project_prose::already_registered_prose(validated)
             ));
@@ -6488,6 +6510,61 @@ mod tests {
             "the refusal must name who is already there, got {message:?}"
         );
         assert!(message.contains("working copy"), "and why, got {message:?}");
+    }
+
+    /// A link the person typed, which dux never looked at, leads to a managed
+    /// agent's working copy: asked on the surfaces' thread, which compares by
+    /// what dux learned, the create still refuses it with the plan's sentence
+    /// and starts no agent there.
+    #[test]
+    fn a_standalone_create_through_a_link_dux_never_looked_at_is_refused() {
+        let (mut engine, tmp) = test_engine();
+        let worktree = tmp.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut managed = sample_session("s1", "p1", "feat");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = worktree.to_string_lossy().to_string();
+        engine.sessions.push(managed);
+        assert!(crate::folder_wait::place_now(&worktree).is_some());
+        let link = tmp.path().join("never-looked-at");
+        std::os::unix::fs::symlink(&worktree, &link).unwrap();
+
+        let quiet = crate::folder_wait::ask_nothing();
+        let started = engine.apply_wire(WireCommand::CreateStandaloneAgent {
+            folder: link.to_string_lossy().to_string(),
+            name: String::new(),
+            provider: None,
+        });
+        drop(quiet);
+        let refusal = match started {
+            Err(err) => err.to_string(),
+            Ok(_) => loop {
+                let event = engine
+                    .worker_rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the create ends");
+                match &event {
+                    crate::worker::WorkerEvent::CreateAgentFailed { message, .. } => {
+                        break message.message().to_string();
+                    }
+                    crate::worker::WorkerEvent::AgentLaunchReady(_)
+                    | crate::worker::WorkerEvent::AgentLaunchFailed(_) => {
+                        break "the create went on to launch the agent".to_string();
+                    }
+                    _ => {}
+                }
+                engine.process_worker_event(event);
+            },
+        };
+        assert!(
+            refusal.contains("is the working copy of agent"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("s1-title"), "{refusal}");
+        assert_eq!(engine.sessions.len(), 1, "no standalone agent was made");
     }
 
     /// Two creates for the same folder cannot both be in flight: the
@@ -11480,6 +11557,7 @@ mod tests {
         let init = engine.apply_wire(WireCommand::AddProjectInitRepo {
             path: dest.to_string_lossy().into_owned(),
             name: String::new(),
+            checked: None,
         });
         let init = init
             .map(|_| ())
@@ -11510,11 +11588,13 @@ mod tests {
             .apply_wire(WireCommand::AddProjectInitRepo {
                 path: path.clone(),
                 name: "Adopted".to_string(),
+                checked: None,
             })
             .expect("first init-repo dispatch");
         let res = engine.apply_wire(WireCommand::AddProjectInitRepo {
             path: path.clone(),
             name: "Adopted".to_string(),
+            checked: None,
         });
         assert!(
             res.is_err(),
@@ -11556,6 +11636,7 @@ mod tests {
             .apply_wire(WireCommand::AddProjectInitRepo {
                 path: path.clone(),
                 name: "Adopted".to_string(),
+                checked: None,
             })
             .expect("dispatch init-repo add");
         let busy = outcome.status.expect("a keyed busy status");
@@ -12122,6 +12203,7 @@ mod tests {
             .apply_wire(WireCommand::AddProjectInitRepo {
                 path: path.clone(),
                 name: "Adopted".to_string(),
+                checked: None,
             })
             .expect("dispatch init-repo add")
             .status
@@ -13375,6 +13457,10 @@ mod tests {
                 "p2",
                 &fixture.root.join("alias/spelled").to_string_lossy(),
             ));
+        // Looked at as every start does, which is where their links are learned.
+        for project in &engine.projects {
+            let _ = crate::folder_wait::place_now(Path::new(&project.path));
+        }
         // Refused at once, or by the worker before it runs git.
         let mut asked = None;
         let sentence = if let Err(refused) = engine.apply_wire(command) {
@@ -17291,6 +17377,8 @@ mod tests {
             .projects
             .push(sample_project("p1", tmp.path().to_str().unwrap()));
         let listed = tmp.path().join("the-worktree");
+        // The folder above it known, the two spellings still name one folder.
+        let _ = crate::folder_wait::place_now(tmp.path());
         let mut standalone = sample_session("s9", "", "notes");
         standalone.workspace = crate::model::AgentWorkspace::Folder(
             crate::model::FolderWorkspace::chosen(listed.to_string_lossy().into_owned()),

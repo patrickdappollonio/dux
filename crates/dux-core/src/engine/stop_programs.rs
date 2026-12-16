@@ -75,6 +75,7 @@ impl Engine {
             .on_failure(move |failure: &StopAndRemoveFailure| {
                 failed_final(&failure_folder, failure)
             });
+        let ticket = ticket.ending_under(op.key());
         let reaction = self.spawn_status_op(op, move || {
             crate::folder_programs::stop_named(&target, grace, &registry)
                 .map_err(StopAndRemoveFailure::Stop)?;
@@ -124,7 +125,14 @@ impl Engine {
             ])
         });
         let folder = PathBuf::from(folder);
-        match self.spawn_status_op(op, move || if folder.exists() { Ok(()) } else { Err(()) }) {
+        match self.spawn_status_op(op, move || {
+            let place = crate::folder_wait::place_now(&folder);
+            if place.is_some_and(|place| place.is_gone()) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        }) {
             EventReaction::Status(update) => Ok(update),
             other => {
                 crate::logger::warn(&format!("keeping a worktree answered {other:?}"));

@@ -1559,6 +1559,7 @@ impl App {
                 // shown and its op kept: the final will say how the delete ended.
                 let pending = self.engine.begin_status_op(&op);
                 self.apply_reaction(EventReaction::Status(pending));
+                self.engine.note_delete_final_key(&session_id, op.id());
                 self.pending_delete_ops.insert(session_id, op);
                 if let Err(error) = cleanup {
                     self.set_error(format!(

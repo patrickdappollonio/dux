@@ -13,13 +13,22 @@ use std::path::{Path, PathBuf};
 /// resolves, is a directory, and dux may search it, all from one `stat` on
 /// `path/.` with the process's effective credentials. The empty path is rejected
 /// first, because joining `.` onto it would ask about the current directory;
-/// the answer is a moment in time, not a guarantee.
+/// the answer is a moment in time, not a guarantee. A `stat` that has not answered
+/// within [`crate::folder_wait::short_wait`] is a folder that is not usable.
 pub(crate) fn dir_is_usable(path: &Path) -> bool {
     if path.as_os_str().is_empty() {
         return false;
     }
-    std::fs::metadata(path.join(".")).is_ok_and(|meta| meta.is_dir())
+    let asked = path.to_path_buf();
+    let look = USABLE.ask(&asked.clone(), move || {
+        crate::folder_wait::reach_disk(&asked);
+        std::fs::metadata(asked.join(".")).is_ok_and(|meta| meta.is_dir())
+    });
+    look.wait_within(crate::folder_wait::short_wait()) == crate::folder_wait::Late::Answered(true)
 }
+
+/// The `stat`s [`dir_is_usable`] has under way.
+static USABLE: crate::folder_wait::Looks<PathBuf, bool> = crate::folder_wait::Looks::new();
 
 /// The directory a standalone terminal opens in, given the resolved home. A
 /// home that is missing or not usable falls back to `/`, because the user asked
@@ -72,6 +81,26 @@ mod tests {
         let home = tmp.path().to_path_buf();
         assert!(dir_is_usable(&home));
         assert_eq!(standalone_terminal_dir_from(Some(home.clone())), home);
+    }
+
+    /// The home directory is on a drive that stopped answering: a standalone
+    /// terminal opens at the root at once, on a thread that asks no folder
+    /// anything, instead of waiting for the drive.
+    #[test]
+    fn a_home_on_a_dead_drive_opens_a_standalone_terminal_at_the_root_at_once() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).expect("home");
+        let dead = crate::folder_wait::silence(&home);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = home.clone();
+        std::thread::spawn(move || {
+            let _quiet = crate::folder_wait::ask_nothing();
+            let _ = tx.send(standalone_terminal_dir_from(Some(asked)));
+        });
+        let opened = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(dead);
+        assert_eq!(opened, Ok(PathBuf::from("/")));
     }
 
     #[test]

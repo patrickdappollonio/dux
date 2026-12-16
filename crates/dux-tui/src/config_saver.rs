@@ -48,10 +48,13 @@ impl ConfigSurface for TuiConfigSurface {
                             // on screen as it is until a reload builds one; the
                             // sync may already have written, so the reload still
                             // stands.
-                            let projects = dux_core::project_browser::reload_project_list(
-                                &store, &config,
-                            )
-                            .and_then(|projects| {
+                            let reloaded =
+                                dux_core::project_browser::reload_project_list(&store, &config);
+                            let silent_projects = reloaded
+                                .as_ref()
+                                .map_or_else(Vec::new, |reloaded| reloaded.silent.clone());
+                            let projects = reloaded.and_then(|reloaded| {
+                                let projects = reloaded.projects;
                                 let mut saved = config.clone();
                                 match crate::app::persist_runtime_projects_to_config_and_store(
                                     &projects, &mut saved, &paths, &store,
@@ -70,7 +73,11 @@ impl ConfigSurface for TuiConfigSurface {
                                     }
                                 }
                             });
-                            Ok(ReloadedConfig { config, projects })
+                            Ok(ReloadedConfig {
+                                config,
+                                projects,
+                                silent_projects,
+                            })
                         }
                         Err(message) => Err(message),
                     },

@@ -1032,22 +1032,20 @@ impl App {
         // In line with every other git change to this worktree, from either
         // surface: it runs after the ones asked for before it.
         let ticket = dux_core::changes_lane::ticket(&worktree);
-        let _ = thread::Builder::new()
-            .name("dux-changes-folder-op".into())
-            .spawn(move || {
-                let _hold = hold;
-                let _turn = ticket.wait();
-                let outcome = run_folder_op(
-                    op,
-                    &worktree,
-                    path,
-                    confirmed,
-                    &driven,
-                    &destructive,
-                    claim.as_ref(),
-                );
-                let _ = tx.send(outcome);
-            });
+        let (watch, late_key) = (destructive.clone(), status_key.clone());
+        let work = move |turn| {
+            let (_hold, _turn) = (hold, turn);
+            run_folder_op(
+                op,
+                &worktree,
+                path,
+                confirmed,
+                &driven,
+                &destructive,
+                claim.as_ref(),
+            )
+        };
+        spawn_folder_op(op, watch, ticket, late_key, tx, work);
         self.changes_tree.pending_ops.push(PendingFolderOp {
             session_id,
             op,
@@ -1124,12 +1122,21 @@ impl App {
         );
         let (tx, rx) = mpsc::channel();
         let path = file_path.to_string();
+        let late_key = status_key.clone();
         let _ = thread::Builder::new()
             .name("dux-plain-discard".into())
             .spawn(move || {
-                let _hold = hold;
-                let outcome =
-                    run_plain_folder_discard(&folder, &path, &folders, &destructive, &claim);
+                let guarded = destructive.clone();
+                let outcome = guarded
+                    .unless_silent(
+                        dux_core::folder_wait::Doing::Deleting,
+                        Some(late_key),
+                        move || {
+                            let _hold = hold;
+                            run_plain_folder_discard(&folder, &path, &folders, &destructive, &claim)
+                        },
+                    )
+                    .unwrap_or_else(|silent| Err(dux_core::status_text::StatusText::from(silent)));
                 let _ = tx.send(outcome);
             });
         self.changes_tree
@@ -1955,6 +1962,40 @@ impl App {
         }
         true
     }
+}
+
+/// Run `work`, the folder operation `op`, on a worker once it has its turn in
+/// `ticket`'s lane, which it holds until it ends, and send its answer on `tx`: a
+/// delete whose folder stops answering ends with the sentence that says so, and
+/// says later under `key` how it ended.
+fn spawn_folder_op(
+    op: FolderOp,
+    check: dux_core::destructive::DestructiveCheck,
+    ticket: dux_core::changes_lane::Ticket,
+    key: String,
+    tx: mpsc::Sender<anyhow::Result<FolderOpDone>>,
+    work: impl FnOnce(dux_core::changes_lane::Turn) -> anyhow::Result<FolderOpDone> + Send + 'static,
+) {
+    let _ = thread::Builder::new()
+        .name("dux-changes-folder-op".into())
+        .spawn(move || {
+            // Only work that has its turn is watched: until then it has done nothing.
+            let turn = ticket.wait();
+            let done = if op == FolderOp::Delete {
+                check
+                    .unless_silent(
+                        dux_core::folder_wait::Doing::Deleting,
+                        Some(key),
+                        move || work(turn),
+                    )
+                    .unwrap_or_else(|silent| {
+                        Err(anyhow::Error::new(dux_core::answer::Refused::prose(silent)))
+                    })
+            } else {
+                work(turn)
+            };
+            let _ = tx.send(done);
+        });
 }
 
 /// The worker's half of a folder operation: stage, unstage or delete `path`

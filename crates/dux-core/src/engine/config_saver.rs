@@ -46,6 +46,7 @@ impl ReloadCompletionGuard {
         self.complete_with_projects(result.map(|config| ReloadedConfig {
             config,
             projects: None,
+            silent_projects: Vec::new(),
         }));
     }
 

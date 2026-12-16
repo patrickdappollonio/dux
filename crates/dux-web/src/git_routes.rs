@@ -646,6 +646,18 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
     }
 }
 
+/// A discard that failed, with the refusal that stopped it when one did.
+struct DiscardFailed {
+    error: anyhow::Error,
+    refused: Option<(Reason, Prose)>,
+}
+
+impl std::fmt::Display for DiscardFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
 fn clear_discard_target<'a>(
     check: &'a dux_core::destructive::DestructiveCheck,
     claim: Option<&'a dux_core::worktree_ops::DestructiveClaim>,
@@ -746,9 +758,27 @@ async fn discard(
         hold,
         turn,
         move |refused_prose| {
-            dux_core::git::discard_confirmed(&wt, &path, tracking, confirmed, || {
-                clear_discard_target(&check, claim.as_ref(), &target, refused_prose)
-            })
+            let guarded = check.clone();
+            let bounded =
+                guarded.unless_silent(dux_core::folder_wait::Doing::Discarding, None, move || {
+                    let mut refused = None;
+                    dux_core::git::discard_confirmed(&wt, &path, tracking, confirmed, || {
+                        clear_discard_target(&check, claim.as_ref(), &target, &mut refused)
+                    })
+                    .map_err(|error| DiscardFailed { error, refused })
+                });
+            match bounded {
+                Ok(Ok(files)) => Ok(files),
+                Ok(Err(failed)) => {
+                    *refused_prose = failed.refused;
+                    Err(failed.error)
+                }
+                Err(silent) => {
+                    let plain = silent.plain();
+                    *refused_prose = Some((Reason::NoAnswer, silent));
+                    Err(anyhow::Error::new(dux_core::destructive::Refused(plain)))
+                }
+            }
         },
     )
     .await

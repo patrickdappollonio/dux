@@ -813,18 +813,19 @@ pub fn occupants_of(
     }
     let pids: Vec<u32> = mine.iter().map(|row| row.pid).collect();
     let report = crate::file_drop::process_cwds(&pids);
+    let folders: Vec<std::path::PathBuf> = folders
+        .iter()
+        .flat_map(|folder| crate::worktree_ops::spellings(folder))
+        .collect();
     Ok(mine
         .into_iter()
         .filter_map(|row| {
             let cwd = report.found.get(&row.pid)?;
-            folders
-                .iter()
-                .any(|folder| crate::worktree_ops::folder_contains(folder, cwd))
-                .then(|| Occupant {
-                    pid: row.pid,
-                    command: row.name.clone(),
-                    cwd: cwd.clone(),
-                })
+            crate::worktree_ops::known_under(&folders, cwd).then(|| Occupant {
+                pid: row.pid,
+                command: row.name.clone(),
+                cwd: cwd.clone(),
+            })
         })
         .collect())
 }
@@ -1484,10 +1485,8 @@ const RETIRED_SESSIONS: usize = 1024;
 const SESSIONS_PER_AGENT: usize = 256;
 
 impl AgentProcessRegistry {
-    fn lock(&self) -> std::sync::MutexGuard<'_, RegistryInner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> crate::folder_wait::LockedQuietly<'_, RegistryInner> {
+        crate::folder_wait::LockedQuietly::lock(&self.inner)
     }
 
     /// Remember that `session` was started for agent `agent_id` in `folder`.
@@ -1615,8 +1614,9 @@ impl AgentProcessRegistry {
         folder: &std::path::Path,
         except: &[ProcessSession],
     ) -> Option<crate::prose::Prose> {
+        let folder = crate::worktree_ops::spellings(folder);
         self.cwd_occupant_where(
-            &|dir| crate::worktree_ops::folder_contains(folder, dir),
+            &|dir| crate::worktree_ops::known_under(&folder, dir),
             except,
         )
     }
@@ -1640,8 +1640,9 @@ impl AgentProcessRegistry {
         folder: &std::path::Path,
         except: &[ProcessSession],
     ) -> Option<CwdOccupancy> {
+        let folder = crate::worktree_ops::spellings(folder);
         self.cwd_occupancy_where(
-            &|dir| crate::worktree_ops::folder_contains(folder, dir),
+            &|dir| crate::worktree_ops::known_under(&folder, dir),
             except,
         )
     }
@@ -2290,6 +2291,21 @@ impl AgentProcessRegistry {
         found.sort_by_key(|session| (session.sid, session.started_at));
         found.dedup();
         found
+    }
+
+    /// Every folder dux started something in that it still keeps.
+    pub(crate) fn folders(&self) -> Vec<std::path::PathBuf> {
+        let inner = self.lock();
+        let mut folders: Vec<std::path::PathBuf> = inner
+            .sessions
+            .values()
+            .flatten()
+            .chain(inner.retired.iter())
+            .map(|(_, folder)| folder.clone())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        folders
     }
 
     /// The folders `sessions` were started in.

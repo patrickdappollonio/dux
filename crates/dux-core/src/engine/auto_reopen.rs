@@ -49,7 +49,16 @@ impl Engine {
     /// The tabs a startup reopen launches, every agent's first tab before the others in strip
     /// order: those that were running and whose agent, project, folder and provider allow it.
     /// An untracked provider returns only in the first tab, and only with `resume_args`.
+    /// None of an agent whose folder has not answered yet.
     pub fn auto_reopen_candidates(&self) -> Vec<AutoReopenTab> {
+        let mut tabs = self.tabs_allowed_to_reopen();
+        tabs.retain(|tab| !self.awaits_agent_start_folder(&tab.session_id));
+        tabs
+    }
+
+    /// [`Self::auto_reopen_candidates`], with the tabs of agents whose folder
+    /// has not answered yet among them.
+    pub(super) fn tabs_allowed_to_reopen(&self) -> Vec<AutoReopenTab> {
         if !self.config.ui.auto_reopen_agents {
             return Vec::new();
         }
@@ -118,10 +127,12 @@ impl Engine {
             return false;
         }
         !matches!(request.kind, AgentLaunchKind::StartupAutoReopen)
-            || self.tab_returns_at_startup(session, &request.tab_id)
+            || (!crate::folder_wait::known_gone(std::path::Path::new(session.directory()))
+                && self.tab_returns_at_startup(session, &request.tab_id))
     }
 
-    /// Whether the agent, its project and its folder let its tabs come back.
+    /// Whether the agent, its project and its folder, as dux last saw it, let its
+    /// tabs come back.
     fn agent_allows_auto_reopen(&self, session: &AgentSession) -> bool {
         let owner_allows = match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -132,7 +143,8 @@ impl Engine {
         };
         session.auto_reopen_enabled
             && owner_allows
-            && std::path::Path::new(session.directory()).exists()
+            && session.status != crate::model::SessionStatus::Exited
+            && !crate::folder_wait::known_gone(std::path::Path::new(session.directory()))
     }
 
     /// Whether the provider `tab` runs lets it come back. One whose CLI dux has not learned
@@ -706,5 +718,24 @@ mod tests {
                 tab_id: first,
             }]
         );
+    }
+
+    /// A startup reopen waits for dux to learn its CLI, and the agent's folder
+    /// goes meanwhile: the launch is dropped instead of starting without it.
+    #[test]
+    fn a_waiting_reopen_is_dropped_when_its_folder_goes() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = tempfile::tempdir().expect("folder");
+        three_running_tabs(root.path(), folder.path());
+        let engine = restarted(root.path(), folder.path());
+        let tab = engine.auto_reopen_candidates().remove(0);
+        let request = engine
+            .auto_reopen_launch_request(&tab, (24, 80))
+            .expect("a request");
+        assert!(engine.parked_launch_still_wanted(&request));
+        folder.close().expect("the folder goes");
+        let session = engine.session_by_id("s1").expect("agent");
+        let _ = crate::folder_wait::place_now(Path::new(session.directory()));
+        assert!(!engine.parked_launch_still_wanted(&request));
     }
 }

@@ -45,6 +45,8 @@ pub struct DestructiveCheck {
     /// rule again at the moment of clearing.
     db_path: PathBuf,
     ops: crate::worktree_ops::WorktreeOps,
+    /// Where an operation that outlived its silent folder says how it ended.
+    told: Option<std::sync::mpsc::Sender<crate::worker::WorkerEvent>>,
 }
 
 impl std::fmt::Debug for DestructiveCheck {
@@ -76,7 +78,82 @@ impl DestructiveCheck {
             registry,
             db_path,
             ops,
+            told: None,
         }
+    }
+
+    /// Says on the surfaces through `told` how an operation that outlived its
+    /// silent folder ended.
+    #[must_use]
+    pub(crate) fn telling(
+        mut self,
+        told: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    ) -> Self {
+        self.told = Some(told);
+        self
+    }
+
+    /// Run `work`, the operation this check guards, as
+    /// [`crate::folder_wait::unless_silent`] runs it: what it answered, or, when a
+    /// target's folder stopped answering meanwhile, the sentence that says so. The
+    /// surfaces hear how it ended once the folder answers, under `key`, the key of
+    /// the final that sentence went out as, so it is replaced. Blocking: call it
+    /// off the engine thread.
+    ///
+    /// # Errors
+    ///
+    /// The sentence naming the folder that stopped answering and what to do.
+    ///
+    /// # Panics
+    ///
+    /// When `work` does.
+    pub fn unless_silent<T, E>(
+        &self,
+        doing: crate::folder_wait::Doing,
+        key: Option<String>,
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<Result<T, E>, crate::prose::Prose>
+    where
+        T: Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+    {
+        let folders: Vec<PathBuf> = self.targets.iter().map(|t| t.path.clone()).collect();
+        let Some(target) = folders.first().cloned() else {
+            return Ok(work());
+        };
+        let told = self.told.clone();
+        let shown = crate::home_path::shorten_home(&target);
+        let late = move |ended: Result<T, E>| {
+            let status = match ended {
+                Ok(_) => crate::engine::StatusUpdate::info(
+                    crate::prose::Prose::new()
+                        .text(format!("dux finished {} ", doing.ongoing()))
+                        .name(shown)
+                        .text(" once its folder answered again."),
+                ),
+                Err(why) => crate::engine::StatusUpdate::warning(
+                    crate::prose::Prose::new()
+                        .text(format!("dux did not finish {} ", doing.ongoing()))
+                        .name(shown)
+                        .text(format!(
+                            " once its folder answered again: {why}. Look at the changes again \
+                             to see what is left."
+                        )),
+                ),
+            };
+            let status = match key {
+                Some(key) => status.with_key(key),
+                None => status,
+            };
+            match told {
+                Some(told) => {
+                    let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
+                }
+                None => crate::logger::warn(&status.message),
+            }
+        };
+        crate::folder_wait::unless_silent(&folders, work, late)
+            .map_err(|silent| crate::folder_wait::gave_up(doing, &target, &silent))
     }
 
     /// Says what kind of thing the occupant given to [`Self::new`] is.
@@ -178,6 +255,14 @@ impl DestructiveCheck {
                     ),
                 ));
             }
+            // Asked of the disk here; an error from a link's target says nothing of the link.
+            let place = crate::folder_wait::place_now(&target.path);
+            if place.is_none_or(|place| place.is_unheard() && !place.link) {
+                return Err(refused(
+                    Blocker::Unreadable,
+                    crate::prose::Prose::from("it did not answer").text(crate::engine::RECONNECT),
+                ));
+            }
             // A spawn that began before the claim registers its session in a
             // moment; the look below must see it.
             if !self
@@ -213,13 +298,17 @@ impl DestructiveCheck {
                     }
                 })
                 .or_else(|| {
-                    if target.sessions.is_empty() {
+                    let mut sessions = target.sessions.clone();
+                    if !crate::engine::is_symlink(&target.path) {
+                        sessions.extend(self.registry.sessions_in(&target.path));
+                        sessions.extend(self.registry.standalone_sessions_in(&target.path));
+                        sessions.sort_by_key(|session| (session.sid, session.started_at));
+                        sessions.dedup();
+                    }
+                    if sessions.is_empty() {
                         return None;
                     }
-                    match self
-                        .registry
-                        .running_members(&target.sessions, &target.known)
-                    {
+                    match self.registry.running_members(&sessions, &target.known) {
                         Ok(running) => (!running.is_empty()).then(|| {
                             (
                                 Blocker::Occupied,
@@ -420,6 +509,38 @@ mod tests {
             1,
             "same-folder project occupant must name the folder once: {refused}"
         );
+    }
+
+    /// The folder being deleted answers with an error (EACCES here, as a
+    /// failing network share answers EIO): dux could not hear it, so nothing
+    /// is deleted and the person gets the sentence about the drive.
+    #[test]
+    fn a_folder_that_answers_with_an_error_is_not_deleted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sessions.sqlite3");
+        crate::storage::SessionStore::open(&db).unwrap();
+        let share = tmp.path().join("share");
+        let target = share.join("scratch");
+        std::fs::create_dir_all(&target).unwrap();
+        let ops = crate::worktree_ops::WorktreeOps::new();
+        let claim = ops.claim_for_destructive(&target).unwrap();
+        std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = crate::folder_wait::place_now(&target).is_some_and(|p| p.is_unheard());
+        let cleared = check(&target, None, &db).clear_prose(&[&claim], "delete");
+        let stored = crate::engine::stored_occupant(&db, &ops, &target, None);
+        std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !unreadable {
+            // Running as root, the folder answers whatever its mode.
+            return;
+        }
+        let refused = cleared
+            .expect_err("an unheard folder is not cleared")
+            .plain();
+        assert!(refused.contains("did not answer"), "{refused}");
+        assert!(refused.contains("network share"), "{refused}");
+        assert_eq!(stored, Ok(Some(crate::engine::Occupant::NoAnswer)));
+        assert!(target.exists());
     }
 
     #[test]

@@ -160,6 +160,14 @@ impl<K: std::hash::Hash + Eq> RepeatedFailures<K> {
         self.last.remove(subject);
     }
 
+    /// Everything a failure is remembered about.
+    pub(crate) fn subjects(&self) -> Vec<K>
+    where
+        K: Clone,
+    {
+        self.last.keys().cloned().collect()
+    }
+
     /// Forget every subject but `keep` for which `gone` holds.
     pub fn forget_gone_except(&mut self, keep: &K, gone: impl Fn(&K) -> bool) {
         self.last

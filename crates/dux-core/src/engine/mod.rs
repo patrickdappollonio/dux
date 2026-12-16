@@ -1,6 +1,8 @@
 //! The headless `Engine`: the single owner of dux's domain state and of the
 //! operations and background workers that move it. Both surfaces drive the same engine.
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 mod admission;
 mod attachment_guard;
 mod auto_reopen;
@@ -23,7 +25,7 @@ mod pr_sync_control;
 mod project_base;
 mod provider_commands;
 mod providers_save;
-mod real_folders;
+pub(crate) mod real_folders;
 mod stop_programs;
 pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
 pub(crate) mod mount_check;
@@ -34,6 +36,7 @@ mod rename;
 mod resume_fallback;
 pub mod row_guard;
 mod spawn_worker;
+mod start_folders;
 pub use clone::CloneAskedBy;
 pub use reload_origin::{ReloadOrigin, ReloadSlot};
 #[cfg(any(test, feature = "test-support"))]
@@ -106,6 +109,7 @@ pub(crate) mod test_support;
 mod worktree_removal_race_tests;
 
 pub use crate::destructive::DestructiveCheck;
+pub use crate::folder_wait::FolderLead;
 pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
 pub use auto_reopen::AutoReopenTab;
@@ -123,7 +127,7 @@ pub use events::{
 pub use events::{FolderFate, FolderOnDelete, KeptReason, ProgramsKept};
 pub(crate) use events::{
     RemovalCoordinationInputs, RemovalPlace, cwd_keeps_reason, end_agent_processes_before_removal,
-    occupant_after_wait, perform_deferred_removal, push_started_in_folders,
+    look_again_at_folders, occupant_after_wait, perform_deferred_removal, push_started_in_folders,
     remove_after_last_look_with, strip_trailing_period, wait_then_last_look_in,
 };
 #[cfg(test)]
@@ -151,8 +155,8 @@ pub use lifecycle::{
 };
 pub use mount_check::MountCheckSubject;
 pub(crate) use pending_removals::{
-    OccupancyFacts, Occupant, StoppingProcesses, is_symlink, link_occupant_in, occupant_in,
-    stored_occupant,
+    OccupancyFacts, Occupant, RECONNECT, StoppingProcesses, is_symlink, link_occupant_in,
+    occupant_in, silent_among, stored_occupant,
 };
 pub use pending_removals::{
     RemovalsNote, created_folder_occupant, quit_wind_down_bound, recorded_at_or_through_link,
@@ -160,7 +164,7 @@ pub use pending_removals::{
 pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
 pub use provider_commands::{ProviderCliKey, ProviderCommandProbe, ProviderCommandWarning};
-pub use real_folders::{FolderLead, RealFolders};
+pub use real_folders::RealFolders;
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,
@@ -172,6 +176,7 @@ pub use spawn_worker::{
     BackgroundSpawn, BackgroundWorkerSpec, CommandWorkerSpec, LoopControl, LoopWorkerSpec,
     format_panic_payload,
 };
+pub use start_folders::{StartFolderAnswer, StartFolders};
 pub use status_op::{Final, HandlerStatusOp, ResolvedFinal, StatusOp, status_op};
 
 /// Whether a launch may resume or must start in resume mode.
@@ -444,7 +449,9 @@ impl ChangedFilesRefreshQueue {
     /// no longer exist are dropped.
     fn note_git_read_failed(&mut self, path: &Path, said: &str) -> bool {
         self.git_read_failing
-            .forget_gone_except(&path.to_path_buf(), |folder| !folder.exists());
+            .forget_gone_except(&path.to_path_buf(), |folder| {
+                crate::folder_wait::known_gone(folder)
+            });
         self.git_read_failing.failed(path.to_path_buf(), said)
     }
 
@@ -549,7 +556,7 @@ fn read_plain_folder_event_with(
                     &format!("plain-folder listing failed for {}: {e:#}", path.display()),
                 );
             }
-            let canonical = std::fs::canonicalize(&path).ok();
+            let canonical = crate::folder_wait::real_now(&path);
             crate::git::redact_resolved_worktree_path(&e.to_string(), &path, canonical.as_deref())
         });
     WorkerEvent::ChangedFilesReady {
@@ -658,13 +665,16 @@ fn changed_files_failure(
     error: &anyhow::Error,
 ) -> String {
     let whole = crate::format_whole!("{error:#}");
+    // Asked before the engine's lock is taken, and forgotten under it.
+    let failing = lock_changed_files_queue(queue).git_read_failing.subjects();
+    let _ = crate::folder_wait::unanswered_among(failing.iter().map(PathBuf::as_path));
     if lock_changed_files_queue(queue).note_git_read_failed(path, &whole) {
         crate::logger::error(&format!(
             "changed-files refresh failed for {}: {whole}",
             path.display()
         ));
     }
-    let canonical = std::fs::canonicalize(path).ok();
+    let canonical = crate::folder_wait::real_now(path);
     crate::git::redacted_error_text(error, path, canonical.as_deref())
 }
 
@@ -693,6 +703,9 @@ pub struct ReloadProjects {
     pub at_start: Vec<Project>,
     /// The list the worker built and saved, once it has answered.
     pub built: Option<Vec<Project>>,
+    /// The projects whose folder had not answered the worker yet: each keeps
+    /// what dux knew of it and is read once its folder answers.
+    pub silent: Vec<String>,
 }
 
 /// Whether two project lists agree on everything a reload decides: which projects,
@@ -999,8 +1012,10 @@ pub struct Engine {
     /// Each tracked tab's running launch and the launches waiting for their CLI.
     pub conversations: ConversationRuntime,
     /// The real folder each agent's written folder names, as the folder probe
-    /// last resolved it; read through [`Engine::same_agent_folder`].
+    /// last resolved it; compared by [`real_folders::same_known_folder`].
     pub real_folders: RealFolders,
+    /// The folders dux asked about and has not heard from yet.
+    pub start_folders: StartFolders,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
@@ -3185,6 +3200,7 @@ impl Engine {
     /// The project list the reload just finished built, for the apply to adopt;
     /// `None` when the projects changed after the reload started, so a stale list is never restored.
     pub fn take_reloaded_projects(&mut self) -> Option<Vec<Project>> {
+        let _quiet = crate::folder_wait::ask_nothing();
         let reload = self.reloaded_projects.take()?;
         if !same_reload_owned_projects(&reload.at_start, &self.projects) {
             return None;
@@ -3192,10 +3208,26 @@ impl Engine {
         // The worker read each checkout during the reload, so its answer stands
         // unless the workspace learned something newer since.
         let mut built = reload.built?;
+        let late: Vec<crate::project_browser::LateProject> = built
+            .iter()
+            .filter(|project| reload.silent.contains(&project.id))
+            .map(|project| {
+                crate::project_browser::LateProject::of(
+                    &project.id,
+                    PathBuf::from(&project.path),
+                    project.leading_branch.as_deref(),
+                )
+            })
+            .collect();
+        self.start_folders.await_projects(late);
         for project in &mut built {
             let Some(live) = self.projects.iter().find(|live| live.id == project.id) else {
                 continue;
             };
+            if reload.silent.contains(&project.id) {
+                project.keep_what_was_known(live);
+                continue;
+            }
             let start = reload.at_start.iter().find(|start| start.id == project.id);
             if start.is_none_or(|start| start.current_branch != live.current_branch) {
                 project.current_branch.clone_from(&live.current_branch);
@@ -3218,6 +3250,7 @@ impl Engine {
         config: Config,
         probe: GhReprobe,
     ) -> anyhow::Result<()> {
+        let _quiet = crate::folder_wait::ask_nothing();
         let fallback = config.clone();
         let result = self.apply_reloaded_config_inner(config, probe);
         if result.is_err() {
@@ -3250,6 +3283,7 @@ impl Engine {
     /// Adopt a reloaded config a surface could not finish applying, re-deriving what
     /// the engine owns, so memory, the writer's base and the file still agree.
     pub fn keep_reloaded_config(&mut self, config: Config) {
+        let _quiet = crate::folder_wait::ask_nothing();
         self.github_integration_enabled = config.ui.github_integration;
         let derived = self
             .session_store
@@ -3257,9 +3291,8 @@ impl Engine {
             .and_then(|stored| Ok((stored, self.session_store.load_project_created_ats()?)));
         match derived {
             Ok((stored, created)) => {
-                self.adopt_reloaded_projects(crate::project_browser::load_projects(
-                    &stored, &created, &config,
-                ));
+                let projects = self.projects_read_later(&stored, &created, &config);
+                self.adopt_reloaded_projects(projects);
                 let before = std::mem::replace(&mut self.config, config);
                 self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
@@ -3271,11 +3304,12 @@ impl Engine {
                     "the reloaded config's projects could not be matched with the session \
                      database ({error:#}); using the config file's projects until it can be read"
                 ));
-                self.adopt_reloaded_projects(crate::project_browser::load_projects(
+                let projects = self.projects_read_later(
                     &config.projects,
                     &std::collections::HashMap::new(),
                     &config,
-                ));
+                );
+                self.adopt_reloaded_projects(projects);
                 let before = std::mem::replace(&mut self.config, config);
                 self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
@@ -3299,6 +3333,20 @@ impl Engine {
             self.spawn_initial_pr_refresh();
             self.spawn_pr_sync_worker();
         }
+    }
+
+    /// The runtime projects for `stored` as dux knows them now; each folder is
+    /// read on a thread of its own and adopted when it answers.
+    fn projects_read_later(
+        &mut self,
+        stored: &[crate::config::ProjectConfig],
+        created: &std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
+        config: &Config,
+    ) -> Vec<Project> {
+        let (projects, late) =
+            crate::project_browser::load_projects_later(stored, created, config, &self.projects);
+        self.start_folders.await_projects(late);
+        projects
     }
 
     /// Replace the project list with a reload's, settling the questions about
@@ -3326,7 +3374,7 @@ impl Engine {
         }
         let projects = match self.take_reloaded_projects() {
             Some(projects) => projects,
-            None => crate::project_browser::load_projects(
+            None => self.projects_read_later(
                 &self.session_store.load_projects()?,
                 &self.session_store.load_project_created_ats()?,
                 &config,
@@ -3821,7 +3869,7 @@ fn report_missing_directory(
 
 /// Why a reconnect cannot start: the agent's directory is gone. A managed working
 /// copy can be recreated; a standalone agent's folder is the user's, so dux cannot.
-fn reconnect_directory_missing_message(session: &AgentSession) -> StatusText {
+pub(crate) fn reconnect_directory_missing_message(session: &AgentSession) -> StatusText {
     match &session.workspace {
         crate::model::AgentWorkspace::Managed(managed) => crate::status_text![
             "The working copy for agent ",
@@ -4381,14 +4429,22 @@ impl Engine {
                 remedy: crate::poller_status::REMEDY_NEXT_LOOK_AT_AGENT.into(),
             },
             move |tx| {
-                // Every question about the agent's directory starts here on a worker,
-                // so this is where its spelling joins the directory's lane.
-                crate::changes_lane::record_worktree(&folder);
                 // Where the folder leads first: a start may wait for it, and
                 // git's answer can take long in a large repository.
+                let lead = match crate::folder_wait::look(&folder).wait() {
+                    crate::folder_wait::Late::Answered(place) => place.lead,
+                    crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => {
+                        FolderLead::Unreadable("the look at it ended without an answer".into())
+                    }
+                };
+                // Every question about the agent's directory starts here on a worker,
+                // so this is where its spelling joins the directory's lane.
+                if let FolderLead::Real(real) = &lead {
+                    crate::changes_lane::record_worktree(&folder, real.clone());
+                }
                 let _ = tx.send(WorkerEvent::RealFolderFound {
                     written: written.clone(),
-                    lead: crate::engine::FolderLead::of(&folder),
+                    lead,
                 });
                 let status = if managed {
                     crate::git::managed_worktree_status(&folder)
@@ -6361,7 +6417,8 @@ impl Engine {
             ));
         }
         // A managed agent's working copy goes with its agent, so it takes no other; any other
-        // folder takes several standalone agents. Paths are compared canonically.
+        // folder takes several standalone agents. Paths are compared by where dux last
+        // learned each leads.
         let working_copies: Vec<&AgentSession> = self
             .sessions
             .iter()
@@ -6374,16 +6431,7 @@ impl Engine {
         .and_then(|index| working_copies.get(index))
         {
             anyhow::bail!(crate::answer::Refused::prose(
-                crate::prose::Prose::new()
-                    .text("The folder ")
-                    .quoted(crate::home_path::shorten_home(&folder))
-                    .text(" is the working copy of agent ")
-                    .quoted(existing.display_label())
-                    .text(
-                        ", and a working copy goes with its agent, so a standalone agent \
-                         cannot use it. Pick another folder, or open a tab in that agent \
-                         instead."
-                    )
+                crate::agent_job::working_copy_refusal(&folder, &existing.display_label())
             ));
         }
         // No branch is created here, but the name follows every agent's rules, and
@@ -6408,6 +6456,12 @@ impl Engine {
                 folder,
                 title,
                 provider,
+                // The create asks again once it has learned where `folder` leads,
+                // which this thread cannot ask.
+                working_copies: working_copies
+                    .iter()
+                    .map(|session| (session.directory().to_string(), session.display_label()))
+                    .collect(),
             },
             busy_message,
         ))
@@ -6421,10 +6475,7 @@ impl Engine {
     /// The agent recorded at the folder a new standalone agent called `name`
     /// would get in `root`, which may be recorded there while it is missing.
     fn agent_recorded_at_new_folder(&self, root: &Path, name: &str) -> Option<&AgentSession> {
-        let resolved = crate::agent_folders::folder_path_for(
-            &crate::project_browser::canonical_or_original(root),
-            name,
-        );
+        let resolved = crate::agent_folders::folder_path_for(root, name);
         crate::standalone_shortcuts::directory_occupant(
             &resolved,
             self.sessions.iter().map(AgentSession::directory),
@@ -6763,6 +6814,7 @@ impl Engine {
         mode: ReconnectMode,
         pty_size: (u16, u16),
     ) -> anyhow::Result<ReconnectPlan> {
+        let _quiet = crate::folder_wait::ask_nothing();
         let force = mode == ReconnectMode::Force;
         let session = self
             .session_by_id(session_id)
@@ -6782,9 +6834,10 @@ impl Engine {
         }
         // Both kinds have a directory to reconnect into and both must exist; only the
         // sentence differs, since dux cannot recreate a standalone agent's folder.
-        if crate::git::directory_presence(std::path::Path::new(session.directory()))
-            == crate::git::DirectoryPresence::Missing
-        {
+        // As dux last saw it: the launch's worker looks again before it starts anything.
+        if crate::folder_wait::known_gone(std::path::Path::new(session.directory())) {
+            // The folder may be back since, so the next press is judged on a fresh look.
+            self.spawn_folder_repo_probe(session_id);
             return Ok(ReconnectPlan::WorktreeMissing {
                 message: reconnect_directory_missing_message(&session),
             });
@@ -7132,7 +7185,10 @@ impl Engine {
         }
         self.sessions.iter().find_map(|other| {
             if other.id == session.id
-                || !self.same_agent_folder(other.directory(), session.directory())
+                || !crate::engine::real_folders::same_known_folder(
+                    other.directory(),
+                    session.directory(),
+                )
             {
                 return None;
             }
@@ -9409,6 +9465,85 @@ mod tests {
             chips.contains(&"sa1-title") && chips.iter().any(|chip| chip.contains("plain")),
             "the agent and the folder are chips, not quoted text: {reasoned:?}"
         );
+    }
+
+    /// One managed agent's working copy is on a dead drive, and another's is
+    /// reached through a link dux learned: asked on the surfaces' thread, a
+    /// standalone create elsewhere is planned at once, and one at the link is
+    /// refused as that agent's working copy.
+    #[test]
+    fn a_standalone_create_beside_a_dead_drive_is_planned_from_what_dux_learned() {
+        let (mut engine, tmp) = test_engine();
+        let [dead, alive, free] = ["dead", "alive", "free"].map(|name| tmp.path().join(name));
+        for folder in [&dead, &alive, &free] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&alive, &link).expect("link");
+        for (id, folder) in [("on-dead", &dead), ("on-alive", &link)] {
+            let mut managed = crate::engine::test_support::sample_session(id, "p1", id);
+            managed
+                .workspace
+                .as_managed_mut()
+                .expect("managed")
+                .worktree_path = folder.to_string_lossy().into_owned();
+            engine.sessions.push(managed);
+        }
+        for learned in [&alive, &link, &free] {
+            assert!(crate::folder_wait::place_now(learned).is_some());
+        }
+        let silenced = crate::folder_wait::silence(&dead);
+        let _waiting = crate::folder_wait::look(&dead);
+        silenced.pass_the_wait();
+
+        let quiet = crate::folder_wait::ask_nothing();
+        let began = std::time::Instant::now();
+        let planned = engine.plan_standalone_agent(&free.to_string_lossy(), "", None);
+        let refused = engine.plan_standalone_agent(&alive.to_string_lossy(), "", None);
+        let lookup = engine.new_folder_lookup("fresh");
+        assert!(began.elapsed() < std::time::Duration::from_secs(1));
+        drop(quiet);
+        drop(silenced);
+        assert!(planned.is_ok(), "{planned:?}");
+        let refused = refused.expect_err("the linked working copy is refused");
+        assert!(refused.to_string().contains("on-alive-title"), "{refused}");
+        assert_eq!(lookup.recorded_agent, None);
+    }
+
+    /// dux's folder for standalone agents is written through a link, as /home
+    /// leads to /var/home, and an agent's folder in it is recorded where it
+    /// really is. After a restart, a new agent with that name in a new folder
+    /// is refused on the surfaces' thread as that agent's folder.
+    #[test]
+    fn a_new_folder_reached_through_a_linked_root_is_known_after_a_restart() {
+        let (mut engine, tmp) = test_engine();
+        let real_home = tmp.path().join("var-home");
+        std::fs::create_dir_all(real_home.join("standalone").join("otter")).expect("folder");
+        let home = tmp.path().join("home");
+        std::os::unix::fs::symlink(&real_home, &home).expect("link");
+        engine.config.defaults.standalone_agents_directory =
+            Some(home.join("standalone").to_string_lossy().into_owned());
+        let recorded = real_home.join("standalone").join("otter");
+        engine.sessions.push(sample_standalone_session(
+            "sa1",
+            &recorded.to_string_lossy(),
+        ));
+
+        engine.normalize_restored_sessions();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let refused = loop {
+            let quiet = crate::folder_wait::ask_nothing();
+            let planned = engine.plan_standalone_agent_in_new_folder("otter", None);
+            drop(quiet);
+            match planned {
+                Err(err) => break err.to_string(),
+                Ok(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Ok(_) => panic!("a new folder over agent sa1's was planned"),
+            }
+        };
+        assert!(refused.contains("already has that folder"), "{refused}");
     }
 
     /// "Nobody has looked yet" reads as a wait, not as a fault on the user's
@@ -12247,12 +12382,14 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built.clone()),
+            silent: Vec::new(),
         });
         assert_eq!(engine.take_reloaded_projects(), Some(built.clone()));
 
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built),
+            silent: Vec::new(),
         });
         engine.projects[0].leading_branch = Some("changed-meanwhile".to_string());
         assert_eq!(engine.take_reloaded_projects(), None);
@@ -12268,6 +12405,7 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(engine.projects.clone()),
+            silent: Vec::new(),
         });
         engine.projects[0].current_branch = "polled".to_string();
         engine.projects[0].branch_status = crate::model::ProjectBranchStatus::NotLeading;
@@ -12278,6 +12416,28 @@ mod tests {
             adopted[0].branch_status,
             crate::model::ProjectBranchStatus::NotLeading
         );
+    }
+
+    /// A project whose folder did not answer the reload's worker keeps what
+    /// dux knew of it, rather than the empty branch the worker could not read.
+    #[test]
+    fn a_reload_keeps_what_dux_knew_of_a_project_whose_folder_did_not_answer() {
+        let (mut engine, _tmp) = test_engine();
+        let mut known = sample_project("p1", "/srv/repo");
+        known.current_branch = "trunk".to_string();
+        known.leading_branch = Some("trunk".to_string());
+        engine.projects.push(known);
+        let mut built = engine.projects.clone();
+        built[0].current_branch = String::new();
+        built[0].leading_branch = None;
+        engine.reloaded_projects = Some(ReloadProjects {
+            at_start: engine.projects.clone(),
+            built: Some(built),
+            silent: vec!["p1".to_string()],
+        });
+        let adopted = engine.take_reloaded_projects().expect("adopted");
+        assert_eq!(adopted[0].current_branch, "trunk");
+        assert_eq!(adopted[0].leading_branch.as_deref(), Some("trunk"));
     }
 
     /// The worker read each checkout during the reload, so its branch wins
@@ -12294,6 +12454,7 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built.clone()),
+            silent: Vec::new(),
         });
         let adopted = engine.take_reloaded_projects().expect("adopted");
         assert_eq!(adopted[0].current_branch, "feature");
@@ -12301,6 +12462,7 @@ mod tests {
         engine.reloaded_projects = Some(ReloadProjects {
             at_start: engine.projects.clone(),
             built: Some(built),
+            silent: Vec::new(),
         });
         engine.projects[0].current_branch = "polled".to_string();
         let adopted = engine.take_reloaded_projects().expect("adopted");
@@ -15631,6 +15793,7 @@ mod tab_ops_tests {
             .expect("managed test session")
             .worktree_path = "/nonexistent/worktree/path".to_string();
         engine.sessions.push(session);
+        let _ = crate::folder_wait::place_now(Path::new("/nonexistent/worktree/path"));
 
         match engine
             .reconnect_plan("s1", crate::engine::ReconnectMode::Normal, (24, 80))

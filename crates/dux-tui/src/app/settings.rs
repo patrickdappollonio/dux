@@ -473,6 +473,7 @@ mod tests {
         app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
             at_start: app.engine.projects.clone(),
             built: None,
+            silent: Vec::new(),
         });
         app.engine
             .worker_tx
@@ -480,6 +481,7 @@ mod tests {
                 dux_core::worker::ReloadedConfig {
                     config: app.engine.config.clone(),
                     projects: Some(vec![built]),
+                    silent_projects: Vec::new(),
                 },
             ))))
             .expect("queue the reload");

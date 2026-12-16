@@ -3552,6 +3552,7 @@ pub(super) mod tests {
                 folder: std::path::PathBuf::from("."),
                 title: "refused".to_string(),
                 provider,
+                working_copies: Vec::new(),
             },
             "Creating an agent...".to_string(),
         )

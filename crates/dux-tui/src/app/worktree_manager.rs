@@ -262,6 +262,7 @@ impl App {
                 error.as_str()
             ])
         });
+        let ticket = ticket.ending_under(op.key());
         let reaction = self.engine.spawn_status_op(op, move || ticket.run());
         self.apply_reaction(reaction);
     }
@@ -372,6 +373,7 @@ impl App {
             .on_failure(move |error: &dux_core::worktree_manager::RemovalError| {
                 worktree_removal_error_final(&failure_path, error)
             });
+        let ticket = ticket.ending_under(op.key());
         let reaction = self.engine.spawn_status_op(op, move || ticket.run());
         self.apply_reaction(reaction);
     }

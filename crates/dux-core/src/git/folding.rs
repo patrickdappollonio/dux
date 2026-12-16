@@ -8,7 +8,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Result, anyhow};
 
@@ -248,7 +247,7 @@ impl Fnv1a {
 /// keeping paths in git status's frame; it does not descend into an ignored
 /// directory or a repository of its own, which it reports as one record `dir/`.
 fn untracked_records(worktree: &Path, dir: Option<&str>) -> Result<Vec<u8>> {
-    let mut command = Command::new("git");
+    let mut command = super::git_program();
     command.args([
         "--literal-pathspecs",
         "-C",
@@ -372,7 +371,7 @@ fn dirs_missing_from_head(worktree: &Path, dirs: &[&str]) -> HashSet<String> {
     // Fed from its own thread for the same reason `check-attr` is: a large
     // batch fills the output pipe while the input is still being fed.
     let output = super::listing_child::output_with_input(
-        Command::new("git").args([
+        super::git_program().args([
             "-C",
             worktree.to_string_lossy().as_ref(),
             "cat-file",
@@ -616,7 +615,7 @@ fn staged_index(
         return index;
     }
     let Ok(output) = super::listing_child::output(
-        Command::new("git")
+        super::git_program()
             .args([
                 "--literal-pathspecs",
                 "-C",
@@ -1080,7 +1079,7 @@ pub fn rows_answering(
     if to_confirm.is_empty() {
         return Ok(answered);
     }
-    let mut command = Command::new("git");
+    let mut command = super::git_program();
     command.args([
         "--literal-pathspecs",
         "-C",
@@ -1342,7 +1341,7 @@ fn staged_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
 ///
 /// Fails when git cannot be run or reports a failure.
 fn tracked_status_under(wt: &str, pathspec: &str) -> Result<Vec<u8>> {
-    let output = Command::new("git")
+    let output = super::git_program()
         .args([
             "--no-optional-locks",
             "--literal-pathspecs",
@@ -1414,7 +1413,7 @@ fn child_folder_sums(
 /// hundred folders to skip, nothing is skipped, which costs time only.
 fn staged_numstat_in(worktree: &Path, dir: &str, skip: &[String]) -> HashMap<String, DiffStat> {
     const MAX_SKIPPED_FOLDERS: usize = 256;
-    let mut command = Command::new("git");
+    let mut command = super::git_program();
     command
         .args([
             "-C",

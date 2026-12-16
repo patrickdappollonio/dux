@@ -314,6 +314,7 @@ fn a_standalone_agent_created_in_a_folder_being_removed_does_not_lose_its_folder
                 folder: worktree.clone(),
                 title: "mine".into(),
                 provider: crate::model::ProviderKind::new("claude"),
+                working_copies: Vec::new(),
             }),
             busy_message: "Creating\u{2026}".to_string().into(),
             term_size: (80, 24),
@@ -692,7 +693,7 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     let refused = {
         let _mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
         ticket
-            .run()
+            .run_while_it_answers()
             .expect_err("a worktree with a mount inside it is kept")
     };
     let text = refused.to_string();

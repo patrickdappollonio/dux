@@ -62,10 +62,7 @@ pub(crate) fn clone_destination_for(
     // A start folder spelled relative to the working directory would be read
     // against the server's directory by the clone, not this one.
     let start_folder = if start_folder.is_relative() {
-        start_folder
-            .canonicalize()
-            .or_else(|_| std::path::absolute(start_folder))
-            .unwrap_or_else(|_| start_folder.to_path_buf())
+        std::path::absolute(start_folder).unwrap_or_else(|_| start_folder.to_path_buf())
     } else {
         start_folder.to_path_buf()
     };
@@ -7174,6 +7171,7 @@ mod tests {
             tabs_wanted_running: std::collections::HashSet::new(),
             conversations: dux_core::engine::ConversationRuntime::default(),
             real_folders: dux_core::engine::RealFolders::default(),
+            start_folders: dux_core::engine::StartFolders::default(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -7690,6 +7688,7 @@ mod tests {
             tabs_wanted_running: std::collections::HashSet::new(),
             conversations: dux_core::engine::ConversationRuntime::default(),
             real_folders: dux_core::engine::RealFolders::default(),
+            start_folders: dux_core::engine::StartFolders::default(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -16618,6 +16617,106 @@ mod tests {
         assert_eq!(app.engine.sessions[0].status, SessionStatus::Active);
     }
 
+    /// The terminal UI starts while one agent's worktree sits on a drive that
+    /// stopped answering: the other agent reopens, the silent one stays listed
+    /// and the status line says why, and it reopens once its folder answers.
+    /// The drive is a stand-in that holds dux's own question about the folder.
+    #[test]
+    fn startup_goes_on_without_an_agent_folder_that_does_not_answer() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.providers.commands.insert(
+            "codex".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "/bin/sh".to_string(),
+                resume_args: Some(vec!["-c".to_string(), "sleep 5".to_string()]),
+                ..Default::default()
+            },
+        );
+        app.engine.config.ui.auto_reopen_agents = true;
+        let dead = app.engine.paths.root.join("dead");
+        std::fs::create_dir_all(&dead).unwrap();
+        let mut silent = app.engine.sessions[0].clone();
+        silent.id = "session-2".to_string();
+        silent.slot_tab_id = "session-2-slot".to_string();
+        silent
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = dead.to_string_lossy().into_owned();
+        app.engine.sessions.push(silent);
+        for session in &mut app.engine.sessions {
+            session.desired_running = true;
+        }
+        let slots: Vec<String> = app
+            .engine
+            .sessions
+            .iter()
+            .map(|session| session.slot_tab_id().to_string())
+            .collect();
+        for slot in &slots {
+            app.engine
+                .tabs_wanted_running
+                .insert(TabId::new(slot.clone()));
+        }
+        let running =
+            |app: &App, slot: &str| app.engine.providers.contains_key(TabIdRef::new(slot));
+
+        let silenced = dux_core::folder_wait::silence(&dead);
+        let started = std::time::Instant::now();
+        app.restore_sessions();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the start waited for the folder that does not answer"
+        );
+        drain_until(&mut app, "the answering agent's reopen", |app| {
+            running(app, &slots[0])
+        });
+        assert!(!running(&app, &slots[1]));
+        assert_eq!(app.engine.sessions[1].status, SessionStatus::Detached);
+        app.run_tick_work();
+        assert!(
+            !app.status.text().contains("did not answer"),
+            "too early to call the drive silent"
+        );
+        silenced.pass_the_wait();
+        app.run_tick_work();
+        assert!(
+            app.status.text().contains("did not answer"),
+            "{:?}",
+            app.status.text()
+        );
+
+        // The late agent opens at the size a start would give it now.
+        let focused = app
+            .selected_terminal_surface_id()
+            .expect("a part has the focus");
+        app.pty_sizes.insert(focused, (31, 101));
+        assert_eq!(app.pty_size_for_launch(), (31, 101));
+
+        drop(silenced);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !running(&app, &slots[1]) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the agent never reopened once its folder answered"
+            );
+            app.run_tick_work();
+            app.drain_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let late = app
+            .engine
+            .providers
+            .get(TabIdRef::new(&slots[1]))
+            .expect("running");
+        assert_eq!(late.grid_size(), Some((31, 101)));
+        assert!(
+            !app.status.text().contains("did not answer"),
+            "the message on screen goes once the folder answers: {:?}",
+            app.status.text()
+        );
+    }
+
     #[test]
     fn startup_auto_reopen_respects_global_project_and_agent_opt_outs() {
         let mut app = test_app(default_bindings());
@@ -17324,6 +17423,7 @@ mod tests {
                 folder: folder.clone(),
                 title: "feature".to_string(),
                 provider: provider.clone(),
+                working_copies: Vec::new(),
             },
             CreateAgentRequest::StandaloneInNewFolder {
                 root: folder.clone(),

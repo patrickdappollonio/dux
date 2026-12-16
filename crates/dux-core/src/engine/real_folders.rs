@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::conversation::KnownCli;
+use crate::folder_wait::FolderLead;
 use crate::ids::TabIdRef;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::SessionStore;
@@ -23,35 +24,9 @@ const REAL_FOLDER_STATE_PREFIX: &str = "real_folder:";
 const FOLDER_UNANSWERED_NOTICE_PREFIX: &str = "folder_unanswered:";
 
 /// How long a start waits for dux to learn where a folder leads before it goes
-/// ahead with what dux knows.
+/// ahead with what dux knows. Shorter than [`crate::folder_wait::SILENT_AFTER`],
+/// so a start goes on before dux calls any drive silent.
 pub(super) const FOLDER_LOOK_WAIT: Duration = Duration::from_secs(5);
-
-/// What a look found about where an agent's folder, as its record writes
-/// it, leads.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FolderLead {
-    /// The real folder it names.
-    Real(PathBuf),
-    /// Nothing is there.
-    NoSuchFolder,
-    /// The look could not read it, for the reason given.
-    Unreadable(String),
-}
-
-impl FolderLead {
-    /// Where `folder` leads, read from disk.
-    pub fn of(folder: &Path) -> Self {
-        match folder.canonicalize() {
-            Ok(real) => Self::Real(real),
-            Err(err) => match err.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-                    Self::NoSuchFolder
-                }
-                _ => Self::Unreadable(err.to_string()),
-            },
-        }
-    }
-}
 
 /// Why dux stopped waiting for a look at a folder.
 #[derive(Clone, Copy, Debug)]
@@ -61,14 +36,13 @@ enum GaveUp {
     CouldNotLook,
 }
 
-/// What dux knows of where agents' written folders lead: the probe's last answers, kept in the
-/// database so a start knows them early; which spellings this run's probe answered; and the
-/// starts' waits for the rest.
+/// Where the folders of agents and projects lead, as the database keeps it for the next run;
+/// which spellings a look of this run answered; and the starts' waits for the rest.
 #[derive(Debug, Default)]
 pub struct RealFolders {
-    /// The real folder of each written spelling that names one.
+    /// The real folder of each written spelling that names one, as saved.
     known: HashMap<String, PathBuf>,
-    /// The spellings a probe of this run answered, whether or not they name a
+    /// The spellings a look of this run answered, whether or not they name a
     /// folder.
     looked: HashSet<String>,
     /// When a waiting start first asked about each spelling not answered yet.
@@ -76,6 +50,8 @@ pub struct RealFolders {
     /// The spellings whose look did not answer in time or could not start: no
     /// start waits for them again until a look answers.
     unanswered: HashSet<String>,
+    /// The spellings of `unanswered` the person has been told about.
+    told: HashSet<String>,
 }
 
 impl RealFolders {
@@ -91,7 +67,7 @@ impl RealFolders {
                 return Self::default();
             }
         };
-        let known = stored
+        let known: HashMap<String, PathBuf> = stored
             .into_iter()
             .map(|(key, real)| {
                 (
@@ -100,17 +76,13 @@ impl RealFolders {
                 )
             })
             .collect();
+        for (written, real) in &known {
+            crate::folder_wait::remember(Path::new(written), real.clone());
+        }
         Self {
             known,
             ..Self::default()
         }
-    }
-
-    /// The real folder `written` names, as last resolved, else `written`.
-    fn real<'a>(&'a self, written: &'a str) -> &'a Path {
-        self.known
-            .get(written)
-            .map_or_else(|| Path::new(written), PathBuf::as_path)
     }
 
     /// Whether a start that reads `written` waits for a look at it: no look of
@@ -127,7 +99,7 @@ impl RealFolders {
         }
     }
 
-    /// Keep a probe's answer for `written`: the folder it names, or that it
+    /// Keep a look's answer for `written`: the folder it names, or that it
     /// names none, which drops an earlier answer. A folder that could not be
     /// read keeps the earlier answer.
     fn learn(&mut self, store: &SessionStore, written: String, lead: FolderLead) {
@@ -171,14 +143,16 @@ impl RealFolders {
     fn answered(&mut self, written: String) {
         self.asked.remove(&written);
         self.unanswered.remove(&written);
+        self.told.remove(&written);
         self.looked.insert(written);
     }
 
-    /// Drop what is kept about `written`, which no agent's folder is any more.
+    /// Drop what is saved about `written`, which no agent or project names any more.
     fn forget(&mut self, store: &SessionStore, written: &str) {
         self.looked.remove(written);
         self.asked.remove(written);
         self.unanswered.remove(written);
+        self.told.remove(written);
         if self.known.remove(written).is_some()
             && let Err(err) =
                 store.remove_app_state(&format!("{REAL_FOLDER_STATE_PREFIX}{written}"))
@@ -190,47 +164,52 @@ impl RealFolders {
     }
 }
 
+/// Whether two folders, as the records of their agents write them, are one, compared by where
+/// dux last learned each leads. Reads nothing from disk.
+pub(crate) fn same_known_folder(a: &str, b: &str) -> bool {
+    crate::worktree_ops::spelled_same(&known_folder(a), &known_folder(b))
+}
+
+/// Whether the agent folder written `inner` is the folder written `outer`
+/// or inside it, compared as [`same_known_folder`] compares.
+pub(crate) fn known_folder_holds(outer: &str, inner: &str) -> bool {
+    crate::worktree_ops::spelled_under(&known_folder(inner), &known_folder(outer))
+}
+
+fn known_folder(written: &str) -> PathBuf {
+    crate::folder_wait::known_real(Path::new(written))
+}
+
 impl Engine {
-    /// Whether two agents' folders, as their records write them, are one folder: compared by the
-    /// real folder the probe resolved for each, else as written. Reads nothing from disk.
-    pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
-        self.real_folders.real(a) == self.real_folders.real(b)
-    }
-
-    /// Whether the agent folder written `inner` is the folder written `outer`
-    /// or inside it, compared as [`Self::same_agent_folder`] compares.
-    pub(crate) fn agent_folder_holds(&self, outer: &str, inner: &str) -> bool {
-        self.real_folders
-            .real(inner)
-            .starts_with(self.real_folders.real(outer))
-    }
-
-    /// Keep what the folder probe found for the agent folder written
-    /// `written`, when it is a folder several agents can share.
+    /// Save what a look found for `written`, when an agent or a project names
+    /// it, and take back the message that it did not answer.
     pub(crate) fn learn_real_folder(&mut self, written: String, lead: FolderLead) {
-        if !self.folder_agents_can_share(&written) {
+        if self.real_folders.unanswered.contains(&written) {
+            self.withdraw_notice(&format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"));
+        }
+        if !self.is_a_known_folder(&written) {
             self.real_folders.forget(&self.session_store, &written);
             return;
         }
         self.real_folders.learn(&self.session_store, written, lead);
     }
 
-    /// Whether an agent that takes other agents beside it has its folder
-    /// written `written`.
-    fn folder_agents_can_share(&self, written: &str) -> bool {
+    /// Whether an agent or a project has its folder written `written`.
+    fn is_a_known_folder(&self, written: &str) -> bool {
         self.sessions
             .iter()
-            .any(|session| session.workspace.takes_other_agents() && session.directory() == written)
+            .any(|session| session.directory() == written)
+            || self.projects.iter().any(|project| project.path == written)
     }
 
-    /// Drop what earlier runs kept about folders that no agent which takes
-    /// others beside it has any more.
+    /// Drop what earlier runs kept about folders that no agent or project has
+    /// any more.
     pub(crate) fn forget_folders_of_no_agent(&mut self) {
         let unowned: Vec<String> = self
             .real_folders
             .known
             .keys()
-            .filter(|written| !self.folder_agents_can_share(written))
+            .filter(|written| !self.is_a_known_folder(written))
             .cloned()
             .collect();
         for written in unowned {
@@ -238,15 +217,16 @@ impl Engine {
         }
     }
 
-    /// Drop what is kept about the folder of `session`, an agent being deleted, unless another
-    /// agent that takes others beside it writes it the same way.
+    /// Drop what is saved about the folder of `session`, an agent being deleted, unless another
+    /// agent or a project writes it the same way.
     pub(crate) fn forget_real_folder_of(&mut self, session: &AgentSession) {
         let written = session.directory();
-        if self.sessions.iter().any(|other| {
-            other.id != session.id
-                && other.workspace.takes_other_agents()
-                && other.directory() == written
-        }) {
+        if self
+            .sessions
+            .iter()
+            .any(|other| other.id != session.id && other.directory() == written)
+            || self.projects.iter().any(|project| project.path == written)
+        {
             return;
         }
         self.real_folders.forget(&self.session_store, written);
@@ -298,8 +278,8 @@ impl Engine {
                     .collect()
             }
         };
-        // A managed agent's folder is compared as written: dux keeps no look
-        // at it, so a start never waits for one.
+        // A managed agent's folder is compared as dux last learned it: its own
+        // looks refresh that, and a start never waits for one.
         let readers: Vec<&AgentSession> = readers
             .into_iter()
             .filter(|agent| agent.workspace.takes_other_agents())
@@ -401,6 +381,7 @@ impl Engine {
     /// Give up on the folders a waiting start has waited for past the look wait,
     /// so it goes ahead; the tick supplies the clock.
     pub fn poll_folder_look_waits(&mut self) {
+        self.say_silent_unanswered_folders();
         if self.real_folders.asked.is_empty() {
             return;
         }
@@ -427,8 +408,9 @@ impl Engine {
         self.give_up_on_folders(overdue, GaveUp::TimeRanOut);
     }
 
-    /// Stop waiting for the looks at `folders`: say once for each which folder did not answer and
-    /// why, and let the starts that waited go ahead with what dux knows.
+    /// Stop waiting for the looks at `folders` and let the starts that waited go ahead with what
+    /// dux knows. A look that could not start is said at once; one that ran out of time is said
+    /// only once its folder has gone silent, by [`Self::say_silent_unanswered_folders`].
     fn give_up_on_folders(&mut self, folders: Vec<String>, why: GaveUp) {
         if folders.is_empty() {
             return;
@@ -438,44 +420,70 @@ impl Engine {
             if !self.real_folders.unanswered.insert(written.clone()) {
                 continue;
             }
-            let opening = match why {
-                GaveUp::TimeRanOut => {
-                    crate::logger::warn(&format!(
-                        "folder {written} did not say where it leads in time, so the starts \
-                         waiting for it go ahead"
-                    ));
-                    crate::prose::Prose::new()
-                        .text(format!(
-                            "dux waited {} seconds and still could not learn where the folder ",
-                            FOLDER_LOOK_WAIT.as_secs()
-                        ))
-                        .name(written.clone())
-                        .text(" leads")
-                }
+            match why {
+                GaveUp::TimeRanOut => crate::logger::warn(&format!(
+                    "folder {written} did not say where it leads in time, so the starts \
+                     waiting for it go ahead"
+                )),
                 GaveUp::CouldNotLook => {
                     crate::logger::warn(&format!(
                         "dux could not start the look at folder {written}, so the starts \
                          waiting for it go ahead"
                     ));
-                    crate::prose::Prose::new()
+                    let opening = crate::prose::Prose::new()
                         .text("dux could not start looking where the folder ")
                         .name(written.clone())
-                        .text(" leads")
+                        .text(" leads");
+                    self.say_folder_went_unanswered(written, opening);
                 }
-            };
-            let sentence = opening.text(
-                ", so the start that waited for it went ahead with what dux knew of it. \
-                 Check that the folder can be reached; if another agent reaches it through a \
-                 link, check which conversation each agent continued.",
-            );
-            self.say_once(
-                &format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"),
-                super::conversations::SaidMark::Elsewhere,
-                sentence,
-            );
+            }
         }
         let _ = self
             .worker_tx
             .send(crate::worker::WorkerEvent::WaitingStartsDue);
+    }
+
+    /// Say which folders a start went ahead without have gone silent, once each,
+    /// unless the start's own message about an agent in that folder says so.
+    fn say_silent_unanswered_folders(&mut self) {
+        let due: Vec<String> = self
+            .real_folders
+            .unanswered
+            .iter()
+            .filter(|written| !self.real_folders.told.contains(*written))
+            .filter(|written| {
+                crate::folder_wait::silent_folder_holding(Path::new(written)).is_some()
+            })
+            .filter(|written| {
+                !self.sessions.iter().any(|session| {
+                    session.directory() == written.as_str()
+                        && self.awaits_agent_start_folder(&session.id)
+                })
+            })
+            .cloned()
+            .collect();
+        for written in due {
+            let opening = crate::prose::Prose::new()
+                .text("The folder ")
+                .name(written.clone())
+                .text(format!(
+                    " did not answer within {} seconds",
+                    crate::folder_wait::SILENT_AFTER.as_secs()
+                ));
+            self.say_folder_went_unanswered(written, opening);
+        }
+    }
+
+    fn say_folder_went_unanswered(&mut self, written: String, opening: crate::prose::Prose) {
+        let sentence = opening.text(
+            ", so the start that waited for it went ahead with what dux knew of it. Check \
+             that the drive or network share it is on is connected; if another agent reaches \
+             it through a link, check which conversation each agent continued.",
+        );
+        self.warn_this_run(
+            &format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"),
+            sentence,
+        );
+        self.real_folders.told.insert(written);
     }
 }

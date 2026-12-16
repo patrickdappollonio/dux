@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use crate::app::background_server::ReloadListenerChanges;
 use crate::numeric::u128_to_usize_wrapping;
 use crate::numeric::usize_to_i64;
@@ -5132,6 +5134,7 @@ impl App {
         paths: DuxPaths,
         mut single_instance_lock: SingleInstanceLock,
     ) -> Result<Self> {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         let mut config = ensure_config(&paths)?;
 
         let log_warning = logger::init(&config.logging, &paths);
@@ -5158,10 +5161,12 @@ impl App {
 
         let session_store = SessionStore::open(&paths.sessions_db_path)?;
         sync_config_projects_with_store(&mut config, &paths, &session_store)?;
-        let projects = load_projects(
+        let mut start_folders = dux_core::engine::StartFolders::default();
+        let projects = dux_core::project_browser::load_projects_at_start(
             &session_store.load_projects()?,
             &session_store.load_project_created_ats()?,
             &config,
+            &mut start_folders,
         );
         persist_runtime_projects_to_config_and_store(
             &projects,
@@ -5281,6 +5286,7 @@ impl App {
             tabs_wanted_running,
             conversations,
             real_folders,
+            start_folders,
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -5662,6 +5668,7 @@ impl App {
     }
 
     pub(crate) fn run(&mut self) -> Result<RunExit> {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         let mode = self.begin_extended_keys();
         self.start_run_services();
         install_terminal_restore_panic_hook();
@@ -5855,6 +5862,7 @@ impl App {
     }
 
     fn run_tick_work(&mut self) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         self.drain_events();
         // A `dux config set`, or a hand-run `kill -USR1`, asks for a reload.
         if self.reload_config_on_signal() {
@@ -5878,6 +5886,11 @@ impl App {
         self.engine.poll_provider_command_schedule();
         // A start waiting on a folder that does not answer goes ahead.
         self.engine.poll_folder_look_waits();
+        self.engine.poll_start_folders();
+        // An agent whose folder answered after the start comes back as the
+        // start would have brought it back.
+        let late = self.engine.take_late_reopens();
+        self.reopen_at_startup(late);
         self.tick_count = self.tick_count.wrapping_add(1);
         self.reconcile_scroll_mode();
         self.announce_slow_changed_files_read(Instant::now());
@@ -6315,6 +6328,7 @@ impl App {
     }
 
     fn restore_sessions(&mut self) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         logger::info(&format!(
             "restoring {} persisted sessions",
             self.engine.sessions.len()
@@ -6328,7 +6342,13 @@ impl App {
     /// Dispatch the startup auto-reopen launches one at a time; the eligibility rule is
     /// core-owned (`Engine::auto_reopen_candidates`, shared with the web server's startup pass).
     fn auto_reopen_eligible_sessions(&mut self) {
-        for tab in self.engine.auto_reopen_candidates() {
+        let tabs = self.engine.auto_reopen_candidates();
+        self.reopen_at_startup(tabs);
+    }
+
+    /// Dispatch the startup reopen of `tabs`, each as the start dispatches its own.
+    fn reopen_at_startup(&mut self, tabs: Vec<dux_core::engine::AutoReopenTab>) {
+        for tab in tabs {
             if let Some(request) = self
                 .engine
                 .auto_reopen_launch_request(&tab, self.pty_size_for_launch())
@@ -9601,6 +9621,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
 pub(crate) use dux_core::project_browser::load_projects;
 
 // Sync-direct by design: bootstrap/reload-worker project-sync runs before/outside the queue.
@@ -12695,6 +12716,7 @@ leading_branch = "main"
         app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
             at_start: app.engine.projects.clone(),
             built: None,
+            silent: Vec::new(),
         });
         let mut config = app.engine.config.clone();
         config.projects = vec![config_project_for_a_reload(app, "from-config")];
@@ -12849,6 +12871,7 @@ leading_branch = "main"
         app.engine.reloaded_projects = Some(dux_core::engine::ReloadProjects {
             at_start: Vec::new(),
             built: Some(app.engine.projects.clone()),
+            silent: Vec::new(),
         });
         let config = app.engine.config.clone();
         app.apply_reloaded_config(config);

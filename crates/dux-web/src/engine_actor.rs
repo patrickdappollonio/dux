@@ -1,6 +1,8 @@
 //! The engine runs on its own thread, being `!Send`. Async code talks to it
 //! through [`EngineHandle`]: requests over a bounded channel, replies over oneshots.
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -2605,7 +2607,17 @@ pub(crate) struct FirstLoadInputs {
 /// Relaunch auto-reopen candidates once at server startup (fresh-server path only,
 /// after `bootstrap_engine`); returns the number of launches dispatched.
 pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     let candidates = engine.auto_reopen_candidates();
+    reopen_at_startup(engine, candidates)
+}
+
+/// Dispatch the startup reopen of `candidates`, each as the start dispatches
+/// its own; returns the number of launches dispatched.
+fn reopen_at_startup(
+    engine: &mut Engine,
+    candidates: Vec<dux_core::engine::AutoReopenTab>,
+) -> usize {
     if candidates.is_empty() {
         return 0;
     }
@@ -3476,6 +3488,7 @@ impl EngineService {
     /// The shared maintenance sweeps, run by whoever drains `worker_rx`: exactly one runner
     /// per process, since calling them twice would reap PTYs and dispatch removals twice.
     pub(crate) fn run_maintenance(&mut self, engine: &mut Engine) {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         // Consume each provider's received-data flag once per tick and stamp the
         // engine's activity map, the single poll site for the web surface.
         engine.poll_pty_activity();
@@ -3490,6 +3503,11 @@ impl EngineService {
         engine.poll_provider_command_schedule();
         // A start waiting on a folder that does not answer goes ahead.
         engine.poll_folder_look_waits();
+        engine.poll_start_folders();
+        // An agent whose folder answered after the start comes back as the
+        // start would have brought it back.
+        let late = engine.take_late_reopens();
+        reopen_at_startup(engine, late);
 
         // These compares also run inside `check_spine`; running them here as well
         // preserves this loop's original ordering, and the second call costs nothing.
@@ -3877,6 +3895,7 @@ pub(crate) fn run_engine_loop(
     surface: ServeSurface,
     mut control: impl FnMut() -> LoopControl,
 ) -> Engine {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     let tick = ends.tick;
     let mut svc = EngineService::new(&engine, ends, shutdown_echo);
     svc.surface = surface;
@@ -5248,6 +5267,7 @@ fn handle_request(
     // the same `input_owner` overlay the cached document does.
     input_owners: &PtySizeOwners,
 ) {
+    let _quiet = dux_core::folder_wait::ask_nothing();
     match req {
         EngineRequest::ApplyWire(cmd, reply, origin, operation, asker) => {
             handle_apply_wire_request(
@@ -7421,6 +7441,151 @@ mod tests {
                 "s-optout"
             ))),
             "the opted-out session must not launch"
+        );
+    }
+
+    /// A config with auto-reopen on and the projects `p-alive` and `p-dead`,
+    /// each a repository on `trunk`, and an auto-reopening agent in each folder,
+    /// `s-alive` and `s-dead`; answers the folder of the `dead` pair.
+    fn agents_and_projects_in_alive_and_dead(paths: &DuxPaths) -> std::path::PathBuf {
+        let alive = paths.root.join("alive");
+        let dead = paths.root.join("dead");
+        for repo in [&alive, &dead] {
+            std::fs::create_dir_all(repo).unwrap();
+            let init = std::process::Command::new("git")
+                .args(["init", "--quiet", "-b", "trunk"])
+                .current_dir(repo)
+                .status()
+                .unwrap();
+            assert!(init.success());
+        }
+        std::fs::write(
+            &paths.config_path,
+            format!(
+                "[ui]\nauto_reopen_agents = true\n\n\
+                 [[projects]]\nid = \"p-alive\"\npath = \"{}\"\nname = \"alive\"\n\n\
+                 [[projects]]\nid = \"p-dead\"\npath = \"{}\"\nname = \"dead\"\n",
+                alive.display(),
+                dead.display()
+            ),
+        )
+        .unwrap();
+        {
+            let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+            for (id, project, folder) in
+                [("s-alive", "p-alive", &alive), ("s-dead", "p-dead", &dead)]
+            {
+                let mut session =
+                    sample_session(id, project, "feat", folder.to_string_lossy().as_ref());
+                session.auto_reopen_enabled = true;
+                store.create_session(&session).unwrap();
+                store
+                    .set_tab_desired_running(
+                        session.slot_tab_id().as_str(),
+                        dux_core::model::DesiredRunning::Running,
+                    )
+                    .unwrap();
+            }
+        }
+        dead
+    }
+
+    /// A start of `dux server` with one agent and one project on a drive that
+    /// stopped answering: the server comes up, the other agent reopens and the
+    /// other project reads its branch, the silent pair stays listed with a
+    /// sentence saying why, and once the drive answers both become what the
+    /// start would have made them. The drive is a stand-in that holds dux's own
+    /// question about the folder, not a mount.
+    #[test]
+    fn a_start_goes_on_without_a_folder_that_does_not_answer() {
+        let (_tmp, paths) = temp_paths();
+        let dead = agents_and_projects_in_alive_and_dead(&paths);
+        let silenced = dux_core::folder_wait::silence(&dead);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let start_paths = paths.clone();
+        let start = std::thread::spawn(move || {
+            let mut engine = bootstrap_engine(&start_paths).expect("bootstrap");
+            let launched = auto_reopen_agents_on_startup(&mut engine);
+            let _ = started_tx.send(());
+            (engine, launched)
+        });
+        // About two seconds for the folders, and the rest of a start.
+        if started_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            drop(silenced);
+            let _ = start.join();
+            panic!("the start waited for the folder that does not answer");
+        }
+        let (mut engine, launched) = start.join().expect("the start");
+        let slot = |engine: &Engine, id: &str| {
+            engine
+                .slot_tab_id_of(dux_core::ids::SessionIdRef::new(id))
+                .to_owned()
+        };
+        let launching = |engine: &Engine, id: &str| {
+            engine.is_in_flight(&InFlightKey::AgentLaunch(slot(engine, id)))
+        };
+        let project = |engine: &Engine, id: &str| {
+            engine
+                .projects
+                .iter()
+                .find(|project| project.id == id)
+                .cloned()
+                .expect("the project is listed")
+        };
+        let said_silent = |engine: &Engine| {
+            engine
+                .unsaid_notices()
+                .iter()
+                .filter(|notice| notice.message.contains("did not answer"))
+                .count()
+        };
+
+        assert_eq!(launched, 1, "only the agent whose folder answered reopens");
+        assert!(launching(&engine, "s-alive"));
+        assert!(!launching(&engine, "s-dead"));
+        let silent = engine.session_by_id("s-dead").expect("still listed");
+        assert_eq!(silent.status, dux_core::model::SessionStatus::Detached);
+        assert_eq!(project(&engine, "p-alive").current_branch, "trunk");
+        let dead_project = project(&engine, "p-dead");
+        assert!(
+            !dead_project.path_missing,
+            "silence is not a missing folder"
+        );
+        assert_eq!(dead_project.current_branch, "");
+        assert_eq!(
+            said_silent(&engine),
+            0,
+            "too early to call the drive silent"
+        );
+        silenced.pass_the_wait();
+        engine.poll_start_folders();
+        assert_eq!(
+            said_silent(&engine),
+            2,
+            "one sentence for the agent, one for the project"
+        );
+
+        drop(silenced);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !(launching(&engine, "s-dead")
+            && project(&engine, "p-dead").current_branch == "trunk")
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the folder's answer never landed"
+            );
+            engine.poll_start_folders();
+            while let Ok(event) = engine.worker_rx.try_recv() {
+                let _ = engine.process_worker_event(event);
+            }
+            let late = engine.take_late_reopens();
+            reopen_at_startup(&mut engine, late);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            said_silent(&engine),
+            0,
+            "the sentences go once the folder answers"
         );
     }
 

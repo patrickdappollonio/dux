@@ -355,8 +355,25 @@ pub struct FolderKept {
     pub mount_trouble: bool,
     /// Why, as the end of a sentence about the folder.
     pub reason: StatusText,
-    /// Whether it stays because another agent works in it.
-    pub for_another_agent: bool,
+    /// What the person can do about it.
+    pub next: KeptNext,
+}
+
+/// What the person can do about a folder dux created and kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptNext {
+    /// Delete it themselves if they no longer need it.
+    DeleteYourself,
+    /// Nothing: another agent works in it.
+    LeaveItForAnotherAgent,
+    /// Connect the drive it is on, then delete it themselves.
+    ReconnectThenDeleteYourself,
+    /// Find out whether a folder that did not answer leads into it before
+    /// deleting it themselves.
+    CheckTheSilentFolder,
+    /// Connect the drive it is on: dux was deleting it when the drive stopped
+    /// answering, and says how the deletion ended once it answers.
+    WaitForItsDrive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,14 +390,14 @@ impl FolderKept {
             mounted: None,
             mount_trouble: false,
             reason: reason.into(),
-            for_another_agent: false,
+            next: KeptNext::DeleteYourself,
         }
     }
 
-    /// Kept whole because another agent works in it, as `reason` says.
-    pub fn for_another_agent(reason: impl Into<StatusText>) -> Self {
+    /// Kept whole, for `reason`, with `next` for the person to do.
+    pub fn untouched_then(reason: impl Into<StatusText>, next: KeptNext) -> Self {
         Self {
-            for_another_agent: true,
+            next,
             ..Self::untouched(reason)
         }
     }
@@ -393,7 +410,7 @@ impl FolderKept {
             mounted: None,
             mount_trouble: true,
             reason: reason.into(),
-            for_another_agent: false,
+            next: KeptNext::DeleteYourself,
         }
     }
 
@@ -462,7 +479,7 @@ impl FolderKept {
             mounted,
             mount_trouble: false,
             reason,
-            for_another_agent: false,
+            next: KeptNext::DeleteYourself,
         }
     }
 }
@@ -661,7 +678,7 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
             mounted: Some(PathBuf::new()),
             mount_trouble: false,
             reason: "another filesystem is mounted on it, and dux never deletes inside one".into(),
-            for_another_agent: false,
+            next: KeptNext::DeleteYourself,
         }),
         None => Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),
     }
@@ -747,7 +764,7 @@ fn find_mount_inside(
                         q(child_at.display()),
                         ", and dux never deletes inside one"
                     ],
-                    for_another_agent: false,
+                    next: KeptNext::DeleteYourself,
                 });
             }
             None => return Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),

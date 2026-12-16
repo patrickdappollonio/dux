@@ -662,6 +662,30 @@ fn keeping_a_worktree_that_is_still_there_says_so_and_stops_nothing() {
     assert!(worktree.exists());
 }
 
+/// The person keeps a worktree whose drive has gone silent: the answer comes
+/// at once and says it was kept, since nothing there was touched.
+#[test]
+fn keeping_a_worktree_on_a_silent_drive_says_it_was_kept() {
+    let (mut engine, tmp) = test_engine();
+    let worktree = tmp.path().join("far");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let dead = crate::folder_wait::silence(&worktree);
+    let _waiting = crate::folder_wait::look(&worktree);
+    dead.pass_the_wait();
+    let began = std::time::Instant::now();
+    let busy = engine
+        .keep_worktree_with_programs(
+            &crate::folder_programs::QuestionId::next(),
+            "p1",
+            &worktree.to_string_lossy(),
+        )
+        .expect("a question nothing settled can be kept");
+    let ended = final_text(final_of(&mut engine, &busy.key.expect("keyed")));
+    drop(dead);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert!(ended.starts_with("Kept the worktree at "), "{ended}");
+}
+
 /// A named program whose process id another process has taken since (same
 /// id, later start time) is a different program, and is not signalled.
 #[test]

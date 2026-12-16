@@ -1095,6 +1095,26 @@ fn spawn_failure(command: &str) -> crate::answer::Refused {
     )
 }
 
+/// Whether `command` names a program a spawn would find, on the `PATH` that `env`
+/// or dux's own environment gives. One named from its start folder is left to the child.
+fn can_be_run(command: &str, env: &[(String, String)]) -> bool {
+    let runs = |path: &Path| {
+        path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    };
+    if command.contains('/') {
+        let path = Path::new(command);
+        return path.is_relative() || runs(path);
+    }
+    let path = env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| runs(&dir.join(command)))
+}
+
 impl PtyClient {
     /// Spawn a CLI command in a new PTY with the given size.
     ///
@@ -1143,6 +1163,79 @@ impl PtyClient {
                 agent_environment: None,
             },
         )
+    }
+
+    /// [`Self::spawn_with_env_opts`] for a caller that may not wait on `cwd`, which can be
+    /// on a drive that does not answer: the child enters it, where a spawn waits for that.
+    /// The terminal says so when the folder has not answered within
+    /// [`crate::folder_wait::SILENT_AFTER`], and clears that once it does. A folder
+    /// the child cannot enter starts nothing: the terminal says why and stays open.
+    pub(crate) fn spawn_entering(
+        command: &str,
+        args: &[String],
+        cwd: &Path,
+        (rows, cols): (u16, u16),
+        scrollback_lines: usize,
+        opts: PtySpawnOptions<'_>,
+    ) -> Result<Self> {
+        // The shell gives way to the program, so its pid and session are the program's.
+        // The watch prints $3 after $2 seconds unless the folder answers first; its
+        // sleep holds no end of the terminal, so it never keeps the terminal open.
+        const ENTER: &str = r#"( trap 'kill $s 2>/dev/null; exit 3' TERM
+  sleep "$2" </dev/null >/dev/null 2>&1 & s=$!
+  wait $s && printf '%s\r\n' "$3" ) &
+w=$!
+if cd -- "$1" 2>/dev/null; then
+  kill $w 2>/dev/null; wait $w 2>/dev/null && printf '\033[H\033[2J'
+  unset OLDPWD; shift 4; exec "$@"
+fi
+kill $w 2>/dev/null; wait $w 2>/dev/null
+printf '%s\r\n' "$4"
+while read -r _; do :; done"#;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_provider::refuse_unlisted_spawn(command)?;
+        if !can_be_run(command, opts.env) {
+            return Err(spawn_failure(command).into());
+        }
+        let cwd_text = cwd.to_string_lossy().into_owned();
+        let shown = crate::home_path::shorten_home(cwd);
+        let silent = format!(
+            "The folder {shown} did not answer within {} seconds. Check that the drive or \
+             network share it is on is connected; this terminal opens there once the folder \
+             answers.",
+            crate::folder_wait::SILENT_AFTER.as_secs()
+        );
+        let failed = format!(
+            "dux could not enter the folder {shown}, so it started nothing in this terminal. \
+             Check that the folder is there and that you may enter it, then close this \
+             terminal and open a new one."
+        );
+        let silent_after = crate::folder_wait::SILENT_AFTER.as_secs().to_string();
+        let entering: Vec<String> = [
+            "-c",
+            ENTER,
+            "sh",
+            &cwd_text,
+            &silent_after,
+            &silent,
+            &failed,
+            command,
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .chain(args.iter().cloned())
+        .collect();
+        let mut client = Self::spawn_with_env_opts(
+            "/bin/sh",
+            &entering,
+            Path::new("/"),
+            rows,
+            cols,
+            scrollback_lines,
+            opts,
+        )?;
+        client.spawn_dir = cwd.to_path_buf();
+        Ok(client)
     }
 
     /// Spawn with an explicit environment, signal-tracking and identity choice. With
@@ -3333,6 +3426,85 @@ mod tests {
                 crate::prose::ProseSegment::Text(" in PTY".to_string()),
             ])
         );
+    }
+
+    /// A terminal whose child enters its folder itself is the same terminal: it
+    /// opens there, its process is the program asked for, and its environment
+    /// names the folder. A program that is not there is still refused at once.
+    #[test]
+    fn a_terminal_that_enters_its_folder_itself_opens_there() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let folder = dir.path().join("it's here");
+        std::fs::create_dir(&folder).expect("the folder");
+        let opts = PtySpawnOptions {
+            env: &[],
+            track_agent_signals: false,
+            reads_conversation_reports: false,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+            agent_environment: None,
+        };
+        let script =
+            r#"printf '%s\n' "$(pwd -P)" "$PWD" "${OLDPWD-none}" "$1" > said; exec sleep 30"#;
+        let args: Vec<String> = ["-c", script, "name", "an arg"].map(str::to_string).into();
+        let client =
+            PtyClient::spawn_entering("bash", &args, &folder, (5, 40), 100, opts).expect("spawned");
+        assert_eq!(client.spawn_dir(), folder);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let said = loop {
+            match std::fs::read_to_string(folder.join("said")) {
+                Ok(said) if said.lines().count() == 4 => break said,
+                _ => assert!(Instant::now() < deadline, "the program never ran"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let real = folder.canonicalize().expect("real");
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                real.to_str().expect("utf-8"),
+                folder.to_str().expect("utf-8"),
+                "none",
+                "an arg"
+            ]
+        );
+        assert!(!can_be_run("no-such-program-for-dux", &[]));
+        assert!(can_be_run("sh", &[]));
+        assert!(!can_be_run(
+            "sh",
+            &[("PATH".into(), folder.display().to_string())]
+        ));
+    }
+
+    /// A terminal whose folder is gone by the time its child enters it starts
+    /// nothing anywhere else, and says why.
+    #[test]
+    fn a_terminal_whose_folder_is_gone_starts_nothing_and_says_why() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let gone = dir.path().join("gone");
+        let said = dir.path().join("said");
+        let opts = PtySpawnOptions {
+            env: &[],
+            track_agent_signals: false,
+            reads_conversation_reports: false,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+            agent_environment: None,
+        };
+        let script = format!("pwd -P > '{}'", said.display());
+        let args: Vec<String> = ["-c", &script].map(str::to_string).into();
+        let client =
+            PtyClient::spawn_entering("bash", &args, &gone, (10, 200), 100, opts).expect("spawned");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !client.visible_text_excerpt(10).contains("could not enter") {
+            assert!(Instant::now() < deadline, "the terminal never said why");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(!said.exists(), "the program ran in another folder");
+        assert!(
+            client.is_live(),
+            "the terminal closed before it could be read"
+        );
+        client.terminate();
     }
 
     /// The pgid guard behind `tcgetpgrp`: zero and negative raw values are

@@ -330,6 +330,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         tabs_wanted_running: std::collections::HashSet::new(),
         conversations: dux_core::engine::ConversationRuntime::default(),
         real_folders: dux_core::engine::RealFolders::default(),
+        start_folders: dux_core::engine::StartFolders::default(),
         pending_deletions: std::collections::HashSet::new(),
         folder_repo_statuses: std::collections::HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),

@@ -752,6 +752,9 @@ pub enum CreateAgentRequest {
         /// The provider to launch. Resolved at dispatch, from the request's
         /// optional override or the global default.
         provider: ProviderKind,
+        /// The managed agents' working copies, by folder and agent label, which
+        /// the create refuses `folder` to once it has asked where `folder` leads.
+        working_copies: Vec<(String, String)>,
     },
     /// A standalone agent in a new folder dux creates inside `root`, named after
     /// the agent; a launch that fails removes the folder while it is still empty.
@@ -899,6 +902,8 @@ pub enum WorkerEvent {
     /// A start whose decision waits may go ahead now: dux stopped waiting for
     /// a folder that did not answer.
     WaitingStartsDue,
+    /// A folder dux went on without has answered.
+    StartFolderAnswered(crate::engine::StartFolderAnswer),
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.
     CheckoutRepositoryRead {
@@ -1302,6 +1307,9 @@ pub struct ReloadedConfig {
     /// for another reload, and `dux server` builds the list when the reload
     /// applies.
     pub projects: Option<Vec<crate::model::Project>>,
+    /// The ids of the projects in `projects` whose folder had not answered the
+    /// worker yet, which the engine reads once it does.
+    pub silent_projects: Vec<String>,
 }
 
 /// How a successful (non-erroring) pull worker run ended. `current_branch` is

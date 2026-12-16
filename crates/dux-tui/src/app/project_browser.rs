@@ -560,44 +560,6 @@ impl App {
         }
     }
 
-    fn path_editor_completion_candidates(input: &str) -> Vec<String> {
-        let input_path = PathBuf::from(input);
-        let (search_dir, prefix) = if input_path.is_dir() && input.ends_with('/') {
-            (input_path, String::new())
-        } else {
-            let parent = input_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("/"));
-            let file_name = input_path
-                .file_name()
-                .map_or_default(|f| f.to_string_lossy().to_string());
-            (parent.to_path_buf(), file_name)
-        };
-
-        let Ok(read) = std::fs::read_dir(search_dir.clone()) else {
-            return Vec::new();
-        };
-        let prefix_lower = prefix.to_lowercase();
-        let mut candidates: Vec<String> = read
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .filter(|entry| {
-                let name = entry.file_name().to_string_lossy().to_lowercase();
-                !name.starts_with('.') && name.starts_with(&prefix_lower)
-            })
-            .map(|entry| {
-                let mut full = search_dir
-                    .join(entry.file_name())
-                    .to_string_lossy()
-                    .to_string();
-                full.push('/');
-                full
-            })
-            .collect();
-        candidates.sort();
-        candidates
-    }
-
     /// The typed path changed: the candidates shown are for the old one, so
     /// they go, and the new ones are looked up.
     pub(super) fn refresh_path_editor_completions(&mut self) {
@@ -641,7 +603,7 @@ impl App {
             on_answer,
         });
         self.spawn_quiet_ui_job(
-            move || Self::path_editor_completion_candidates(&input),
+            move || dux_core::project_browser::folder_completions(&input),
             move |app: &mut App, candidates: Option<Vec<String>>| match candidates {
                 Some(candidates) => app.land_path_completions(id, candidates),
                 // A lookup that stopped answers nothing; the next ask must not
@@ -1521,7 +1483,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).expect("symlink to a directory");
         let typed = format!("{}/", root.path().display());
 
-        let candidates = App::path_editor_completion_candidates(&typed);
+        let candidates = dux_core::project_browser::folder_completions(&typed);
 
         assert!(
             candidates.contains(&format!("{}/", link.display())),

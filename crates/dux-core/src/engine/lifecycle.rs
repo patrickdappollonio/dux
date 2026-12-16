@@ -1777,22 +1777,11 @@ impl Engine {
     }
 
     /// Boot-time normalization of persisted session statuses: a session whose worktree
-    /// exists is `Detached`, one whose worktree vanished is `Exited`; nothing reopens.
+    /// exists is `Detached`, one whose worktree vanished is `Exited`, and one whose
+    /// folder does not answer in time is `Detached` until it does; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
-        let ids: Vec<(String, bool)> = self
-            .sessions
-            .iter()
-            .map(|s| (s.id.clone(), std::path::Path::new(s.directory()).exists()))
-            .collect();
-        let mut moved = false;
-        for (id, exists) in ids {
-            let status = if exists {
-                SessionStatus::Detached
-            } else {
-                SessionStatus::Exited
-            };
-            moved |= self.mark_session_status(&id, status);
-        }
+        let _quiet = crate::folder_wait::ask_nothing();
+        let moved = self.look_at_start_folders();
         // ONCE, after the whole workspace has been normalized. A rebuild per
         // agent would read the pull-request table once per agent at every boot.
         if moved {
@@ -1820,11 +1809,9 @@ impl Engine {
                 ));
             },
         );
-        // A worktree removal the last run accepted and never finished.
-        self.resume_pending_worktree_removals();
-        // A folder dux created that the last run was to delete with its
-        // agent and never did.
-        self.resume_pending_folder_removals();
+        // The worktree removals the last run accepted and never finished, and the
+        // folders dux created that it was to delete with their agent and never did.
+        self.resume_pending_removals_at_start();
         self.reconcile_missing_providers();
     }
 
@@ -2908,11 +2895,20 @@ mod recreate_tests {
             .collect()
     }
 
-    /// An engine with one managed agent whose working copy has been deleted.
+    /// An engine with one managed agent whose working copy was last seen deleted;
+    /// the folder is there, as a recreate these tests only report leaves it.
     fn engine_with_a_missing_working_copy() -> (Engine, crate::test_scratch::ScratchDir) {
         let (mut engine, tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/tmp/p1"));
-        engine.sessions.push(sample_session("s1", "p1", "feat"));
+        let worktree = tmp.path().join("s1-worktree");
+        std::fs::create_dir(&worktree).expect("the working copy");
+        let mut session = sample_session("s1", "p1", "feat");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = worktree.to_string_lossy().into_owned();
+        engine.sessions.push(session);
         engine
             .folder_repo_statuses
             .insert("s1".to_string(), crate::git::FolderRepoStatus::Missing);
@@ -2923,15 +2919,12 @@ mod recreate_tests {
     /// surfaces leave it out rather than offering a disabled row.
     #[test]
     fn the_recreate_action_exists_only_for_a_managed_copy_that_is_gone() {
-        let (mut engine, _tmp) = engine_with_a_missing_working_copy();
+        let (mut engine, tmp) = engine_with_a_missing_working_copy();
         let inputs = engine
             .recreate_working_copy_inputs("s1")
             .expect("a managed agent whose copy is gone");
         assert_eq!(inputs.branch_name, "feat");
-        assert_eq!(
-            inputs.worktree_path,
-            std::path::Path::new("/tmp/s1-worktree")
-        );
+        assert_eq!(inputs.worktree_path, tmp.path().join("s1-worktree"));
 
         engine
             .folder_repo_statuses
@@ -7103,6 +7096,7 @@ mod tests {
             .join("does-not-exist")
             .to_string_lossy()
             .to_string();
+        engine.normalize_restored_sessions();
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
     }
 
@@ -7440,6 +7434,7 @@ mod tests {
         engine.sessions[0].workspace = crate::model::AgentWorkspace::Folder(
             crate::model::FolderWorkspace::chosen(gone.to_string_lossy().to_string()),
         );
+        engine.normalize_restored_sessions();
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
     }
 

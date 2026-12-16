@@ -272,6 +272,7 @@ impl App {
     }
 
     pub(crate) fn handle_key(&mut self, key: KeyEvent) -> Result<bool> {
+        let _quiet = dux_core::folder_wait::ask_nothing();
         self.in_input_pass(Ok(false), |app| app.route_key(key))
     }
 

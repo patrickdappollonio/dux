@@ -172,6 +172,17 @@ pub fn check_add_project_create_initial_commit(
     })
 }
 
+/// The folder at `path` for an init-then-add, resolved.
+///
+/// # Errors
+///
+/// The add's refusal: not an existing folder, already a repository or inside
+/// one, one git cannot classify, or already a project.
+pub fn check_add_project_init_repo(path: &str, registered: &[String]) -> anyhow::Result<PathBuf> {
+    crate::project_browser::validate_init_path(path, registered)
+        .map_err(|status| crate::answer::Refused::status(status).into())
+}
+
 /// The managed worktree at `worktree_path` that an agent of `project` may be
 /// started in: one dux manages, with no agent in it yet.
 ///

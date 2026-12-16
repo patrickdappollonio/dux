@@ -48,6 +48,41 @@ const LAST_SEEN_VERSION_KEY: &str = "last_seen_version";
 /// [`SessionStore::instance_id`].
 const INSTANCE_ID_KEY: &str = "instance_id";
 
+/// The `app_state` key present until a start has read where the branches the
+/// branch list upgrade recorded point.
+const BRANCH_TIPS_UNREAD_KEY: &str = "branch_tips_unread";
+
+/// A branch the branch list upgrade recorded, and where git can be asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UntippedBranch {
+    pub(crate) session_id: String,
+    pub(crate) name: String,
+    pub(crate) worktree: String,
+    pub(crate) project: String,
+}
+
+impl UntippedBranch {
+    /// The commit the branch points at, asked of its worktree, then of its
+    /// project. Blocks for as long as their drives take.
+    pub(crate) fn read_tip(&self) -> Option<String> {
+        [&self.worktree, &self.project]
+            .into_iter()
+            .map(std::path::Path::new)
+            .filter(|dir| {
+                !dir.as_os_str().is_empty()
+                    && matches!(
+                        crate::folder_wait::look(dir).wait(),
+                        crate::folder_wait::Late::Answered(place) if !place.is_gone()
+                    )
+            })
+            .find_map(|dir| {
+                crate::git::resolve_branch_oid(dir, &self.name)
+                    .ok()
+                    .flatten()
+            })
+    }
+}
+
 /// The `app_state` key recording that the one-time tab position migration ran.
 const TAB_POSITIONS_KEY: &str = "tab_positions_renumbered";
 
@@ -928,8 +963,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Every branch each agent's worktree has been on, derived runtime state. The
-    /// table and its seed are one transaction, seeded only by the open that creates
+    /// Every branch each agent's worktree has been on, derived runtime state; a start reads
+    /// where each points. The table and its seed are one transaction, seeded only by the open that creates
     /// it: `initial_branch` never changes, so seeding again would revive a renamed name.
     fn migrate_branch_history(&self) -> Result<()> {
         let tx =
@@ -974,45 +1009,64 @@ impl SessionStore {
                  where workspace_kind = 'managed' and branch_name <> ''",
                 params![now],
             )?;
-            Self::seed_branch_tips(&tx)?;
+            tx.execute(
+                "insert or replace into app_state (key, value) values (?1, '1')",
+                params![BRANCH_TIPS_UNREAD_KEY],
+            )?;
         }
         tx.commit()
             .context("failed to commit the branch history migration")?;
         Ok(())
     }
 
-    /// Where each seeded row's branch points now, read from git once while the table
-    /// is created; a row git cannot answer for keeps no tip.
-    fn seed_branch_tips(conn: &Connection) -> Result<()> {
-        let rows: Vec<(String, String, String, String)> = {
-            let mut stmt = conn.prepare(
-                "select h.session_id, h.branch_name, s.worktree_path, \
-                 coalesce(s.project_path, '') \
-                 from session_branch_history h join agent_sessions s on s.id = h.session_id",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for (session_id, name, worktree, project) in rows {
-            let tip = [worktree, project]
-                .iter()
-                .filter(|dir| !dir.is_empty() && std::path::Path::new(dir).is_dir())
-                .find_map(|dir| {
-                    crate::git::resolve_branch_oid(std::path::Path::new(dir), &name)
-                        .ok()
-                        .flatten()
-                });
-            if let Some(tip) = tip {
-                conn.execute(
-                    "update session_branch_history set tip_oid = ?3 \
-                     where session_id = ?1 and branch_name = ?2",
-                    params![session_id, name, tip],
-                )?;
-            }
+    /// The branches the upgrade recorded whose commit no start has read yet:
+    /// empty once [`Self::note_branch_tips_read`] noted that all were asked for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database read fails.
+    pub(crate) fn branches_without_a_tip(&self) -> Result<Vec<UntippedBranch>> {
+        if self.app_state(BRANCH_TIPS_UNREAD_KEY)?.is_none() {
+            return Ok(Vec::new());
         }
+        let mut stmt = self.conn.prepare(
+            "select h.session_id, h.branch_name, s.worktree_path, coalesce(s.project_path, '') \
+             from session_branch_history h join agent_sessions s on s.id = h.session_id \
+             where h.tip_oid is null",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(UntippedBranch {
+                session_id: row.get(0)?,
+                name: row.get(1)?,
+                worktree: row.get(2)?,
+                project: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("failed to read the branches without a commit")
+    }
+
+    /// Record that `branch` points at `tip`, unless a commit is recorded already.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn record_first_branch_tip(&self, branch: &UntippedBranch, tip: &str) -> Result<()> {
+        self.conn.execute(
+            "update session_branch_history set tip_oid = ?3 \
+             where session_id = ?1 and branch_name = ?2 and tip_oid is null",
+            params![branch.session_id, branch.name, tip],
+        )?;
         Ok(())
+    }
+
+    /// Note that every branch the upgrade recorded has been asked for its commit.
+    pub(crate) fn note_branch_tips_read(&self) {
+        if let Err(err) = self.remove_app_state(BRANCH_TIPS_UNREAD_KEY) {
+            crate::logger::error(&format!(
+                "could not note that the branches' commits are read: {err:#}"
+            ));
+        }
     }
 
     /// Record branches an agent's worktree has been on. A name already

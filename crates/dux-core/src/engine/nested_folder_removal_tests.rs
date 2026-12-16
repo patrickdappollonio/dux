@@ -157,6 +157,7 @@ fn a_standalone_agent_cannot_be_created_inside_a_worktree_being_removed() {
                 folder: inside.clone(),
                 title: "mine".into(),
                 provider: crate::model::ProviderKind::new("claude"),
+                working_copies: Vec::new(),
             }),
             busy_message: "Creating\u{2026}".to_string().into(),
             term_size: (80, 24),
