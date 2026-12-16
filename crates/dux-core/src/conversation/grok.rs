@@ -1,34 +1,30 @@
 //! How dux starts and follows Grok conversations.
 //!
-//! dux chooses a new conversation's id and passes it with `--session-id`, and
-//! reopens one with `--resume`. Grok keeps a list of the conversations its
-//! running processes have open, `active_sessions.json` in its home folder,
-//! whose rows name each conversation and the process that has it. One worker
-//! per launch looks at the list's modification time every quarter of a second
-//! and reads it when it changed; the engine keeps the rows whose process is in
-//! the tab's own process session, and the last of them is the conversation the
-//! tab shows. The list works in every folder, so it alone is enough for a new,
-//! reopened, forked or picked conversation.
+//! dux chooses a new conversation's id for `--session-id` and reopens with
+//! `--resume`. Grok keeps a list of the conversations its running processes have
+//! open, `active_sessions.json` in its home folder, whose rows name each
+//! conversation and the process that has it. One worker per launch checks the list's
+//! modification time every quarter of a second and reads it when it changed; the
+//! engine keeps the rows whose process is in the tab's own process session, and the
+//! last of them is the conversation the tab shows. The list works in every folder,
+//! so it alone covers a new, reopened, forked or picked conversation.
 //!
-//! Every start also gets `--plugin-dir` with a folder of dux's beside the
-//! report launcher, holding two hooks, `SessionStart` and `UserPromptSubmit`,
-//! that run the launcher, which runs `dux report-conversation grok`. Grok runs
-//! them only in a folder the person trusted, and says nothing on the screen
-//! when it does not. A hook runs under Grok's agent host, which has no
-//! terminal of the tab, so the helper posts its report to the control socket,
-//! and dux takes it only when the list names its conversation in the tab's
-//! process session. A hook catches what the list does not show: a return to a
-//! conversation still open in the same Grok, at its next message.
+//! Every start also gets `--plugin-dir`: a folder of dux's with `SessionStart` and
+//! `UserPromptSubmit` hooks that run the report launcher. Grok runs them only in a
+//! folder the person trusted, and says nothing on screen when it does not. A hook
+//! runs under Grok's agent host, which has no terminal of the tab, so the helper
+//! posts its report to the control socket, and dux takes it only when the list names
+//! its conversation in the tab's process session. A hook catches what the list does
+//! not show: a return to a conversation still open in the same Grok, at its next
+//! message.
 //!
-//! A new conversation Grok starts with `/new` inside a reopened one loads the
-//! hooks only of the folders given at that launch, and a reopened conversation
-//! keeps the folders it was made with, so a new conversation, a reopen and a
-//! "continue once" all get the folder; Grok prints one line about it each time.
-//! The folder's path and text are the same for every version and install, and
-//! dux never removes it. A Grok that does not know `--plugin-dir` refuses to
-//! start with it; the tab then starts the
-//! same conversation again without the folder, and this dux leaves it out of
-//! Grok's launches from then on.
+//! A conversation Grok starts with `/new` inside a reopened one loads the hooks only
+//! of the folders given at that launch, and a reopened conversation keeps the folders
+//! it was made with, so every start gets the folder; Grok prints one line about it
+//! each time. The folder's path and text are the same for every version and install,
+//! and dux never removes it. A Grok that does not know `--plugin-dir` refuses to start
+//! with it; the tab then starts the same conversation again without the folder, and
+//! this dux leaves it out of Grok's launches from then on.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,13 +37,11 @@ use super::launcher::{LauncherRefused, ReporterFile};
 use super::report::SocketEvent;
 use super::{ConversationId, KnownCli, MissingWording, Report, ReportEvent, ReportOrigin};
 
-/// Whether dux keeps Grok's conversations.
 pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
-/// Whether dux chooses a new conversation's id.
 pub(super) const PICKS_ID: bool = true;
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
@@ -259,11 +253,8 @@ fn first_word(args: &[String]) -> Option<&String> {
     })
 }
 
-/// The hook's report: the conversation its input names, which Grok holds. A
-/// conversation Grok loaded, or one the person sent a message in, is the
-/// person's choice; a new one may be one Grok opened by itself, in place of a
-/// conversation it did not find. A subagent's prompt runs the hook too, under
-/// the subagent's own id, and reports nothing. The hook prints nothing.
+/// The hook's report of the conversation its input names, chosen when Grok loaded
+/// it or the person sent a message in it; none for a subagent's prompt. Prints nothing.
 pub(super) fn helper_answer(
     input: &Value,
     _env: &super::helper::HelperEnv,
@@ -302,9 +293,8 @@ fn hook_report(input: &Value) -> Option<super::helper::HookReport> {
     })
 }
 
-/// The plugin's hooks, each running the launcher at `launcher` with the
-/// argument `grok`. Grok runs a hook's command as a program, not through a
-/// shell.
+/// The plugin's hooks, each running the launcher at `launcher` with the argument
+/// `grok`; Grok runs a hook's command as a program, not through a shell.
 fn plugin_hooks(launcher: &Path) -> String {
     let hook = serde_json::json!({
         "type": "command",
@@ -325,12 +315,8 @@ fn plugin_hooks(launcher: &Path) -> String {
     text
 }
 
-/// The plugin folder for the person whose home is `home`, with the launcher
-/// its hooks run, each written first when it is missing or different.
-///
-/// # Errors
-///
-/// Why dux does not use the launcher or the folder.
+/// The plugin folder for the person whose home is `home`, with the launcher its
+/// hooks run, each written first when missing or different; the error says why not.
 pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
     let launcher = super::launcher::ensure_launcher(home)?;
     let hooks = plugin_hooks(&launcher);
@@ -377,17 +363,15 @@ fn plugin_for_user() -> Option<PathBuf> {
 /// Grok refused `--plugin-dir`.
 static LEAVES_PLUGIN_OUT: AtomicBool = AtomicBool::new(false);
 
-/// Whether a launch with the arguments `args` starts again without dux's
-/// plugin folder when Grok refuses it: none of `args` is a `--plugin-dir` of
-/// the person's, and this dux still passes the folder.
+/// Whether a launch with `args` may start again without the plugin folder after Grok
+/// refuses it; not when `args` hold the person's own `--plugin-dir`.
 pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
     !LEAVES_PLUGIN_OUT.load(Ordering::Relaxed)
         && super::first_listed_arg(args, &[PLUGIN_DIR_OPTION], &[]).is_none()
 }
 
-/// Whether the run's last lines say that Grok does not know `--plugin-dir`,
-/// read joined and without spaces, so a sentence the terminal wrapped still
-/// counts.
+/// Whether the run's last lines say that Grok does not know `--plugin-dir`; read
+/// joined and without spaces, so a wrapped sentence counts.
 pub(super) fn plugin_refused(excerpt: &[String]) -> bool {
     let squeezed = |text: &str| text.split_whitespace().collect::<String>();
     squeezed(&excerpt.concat()).contains(&squeezed(PLUGIN_DIR_REFUSED))
@@ -404,9 +388,8 @@ pub(super) fn leave_out_plugin() {
     }
 }
 
-/// dux's arguments `args` with its `--plugin-dir` last, or unchanged when the
-/// plugin folder cannot be used or this dux leaves it out; it may write the
-/// folder, so it runs on the launch worker.
+/// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
+/// be used or is left out; it may write the folder, so it runs on the launch worker.
 pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
     if LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
         return args;
@@ -438,9 +421,8 @@ pub(crate) struct ListSnapshot {
     pub mtime_ms: u64,
 }
 
-/// The rows of the list's text, taking only each row's id and process; a row
-/// without either, or with an id dux refuses, is left out. `None` when the
-/// text is not a JSON list.
+/// The rows of the list's text, with only each row's id and process; a row without
+/// either or with an id dux refuses is left out. `None` when it is not a JSON list.
 pub(crate) fn list_rows(text: &str) -> Option<Vec<ListRow>> {
     let Value::Array(rows) = serde_json::from_str::<Value>(text).ok()? else {
         return None;
@@ -456,9 +438,8 @@ pub(crate) fn list_rows(text: &str) -> Option<Vec<ListRow>> {
     )
 }
 
-/// What a launch's worker shares with the engine: the newest list it read,
-/// until the engine takes it, with the number of the look that read it, and
-/// how many looks it has made.
+/// What a launch's worker shares with the engine: the newest list it read, until
+/// taken, with the number of the look that read it, and how many looks it has made.
 #[derive(Default)]
 struct ListShared {
     latest: Mutex<Option<(ListSnapshot, u64)>>,
@@ -571,10 +552,8 @@ fn watch_loop(path_of: impl FnOnce() -> Option<PathBuf>, shared: &Weak<ListShare
     }
 }
 
-/// One look at the list at `path` for tab `tab`: the list when it changed
-/// since `seen`. A list that cannot be read is said in `dux.log` unless
-/// `said` holds, which it then does until a list is read; a list that does not
-/// exist yet is neither.
+/// One look at the list at `path` for tab `tab`: the list when it changed since `seen`.
+/// An unreadable list is said once in `dux.log` (`said`); a missing one is not.
 fn look_at_list(
     path: &Path,
     seen: &mut Option<SystemTime>,
@@ -668,10 +647,8 @@ impl ListFollow {
         }
     }
 
-    /// Take the list read since the last take: the report it makes when the
-    /// last of its rows whose process `in_tab` holds changed. With no newer
-    /// list, a held row whose process the tab still holds is reported once the
-    /// worker has looked again.
+    /// Take the list read since the last take: the report when the last row whose process
+    /// `in_tab` holds changed, or a held row once the worker has looked again.
     pub(crate) fn take_report(&mut self, in_tab: &dyn Fn(u32) -> bool) -> Option<Report> {
         let looks = self.watch.looks();
         if let Some((snapshot, look)) = self.watch.take() {
@@ -685,11 +662,9 @@ impl ListFollow {
         Some(list_report(held.row.id, held.time_ms))
     }
 
-    /// Learn from `snapshot`, read by look `look`: the report it makes when
-    /// the last of its rows whose process `in_tab` holds changed. An empty
-    /// list, as after a clean exit, makes none. A last row that was in the
-    /// list before, when a row left, is held: a fork leaves its conversation
-    /// before the fork arrives, and an exit leaves its rows one by one.
+    /// Learn from `snapshot`, read by look `look`: the report when the last row whose
+    /// process `in_tab` holds changed. A last row already listed when another left is
+    /// held: a fork leaves its conversation first, and an exit leaves its rows one by one.
     fn follow(
         &mut self,
         snapshot: &ListSnapshot,

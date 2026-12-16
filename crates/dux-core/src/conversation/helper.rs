@@ -1,21 +1,20 @@
 //! `dux report-conversation <cli>`: the command a CLI's hook runs to tell the
 //! dux that started it which conversation its tab shows.
 //!
-//! It reads the hook's JSON from standard input, lets that CLI's own code
-//! decide what to report and what to print, prints only what that CLI's code
-//! gives it, whether or not dux takes the report, and posts the report to the
-//! control socket when there is one: a session-start hook's output becomes
-//! text for the model. It never breaks or
-//! delays the CLI: whatever happens, its own work ends within [`TIME_LIMIT`],
-//! it exits 0 unless it has become the person's own command, and it loads no
-//! config, writes no log and resolves no remote.
-//! Where dux's hook takes the place of one of the person's own, the helper
-//! leaves its report to a process of its own, which reads the input and
-//! passes the whole of it on, and becomes the person's command through the
-//! `sh` on `PATH`, as the CLI would have run it: the CLI has that command's
-//! output, exit status and end, and stops it as it stops its own. The report's
-//! process holds none of the CLI's output and ends within [`TIME_LIMIT`] by
-//! itself.
+//! It reads the hook's JSON from standard input, lets that CLI's own code decide
+//! what to report and print, prints only that, whether or not dux takes the report,
+//! and posts the report to the control socket when there is one. Only that is
+//! printed because a session-start hook's output becomes text for the model.
+//!
+//! It never breaks or delays the CLI: its work ends within [`TIME_LIMIT`], it exits
+//! 0 unless it has become the person's command, and it loads no config, writes no
+//! log and resolves no remote.
+//!
+//! Where dux's hook takes the place of one of the person's own, the helper leaves
+//! its report to a process of its own, which passes the input on, and becomes the
+//! person's command through the `sh` on `PATH`. The CLI then has that command's
+//! output, exit status and end, and stops it as its own. The report's process holds
+//! none of the CLI's output and ends within [`TIME_LIMIT`] by itself.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -71,7 +70,7 @@ pub(crate) struct HookReport {
 /// Run the helper with the words after the subcommand, and exit 0; for a CLI
 /// whose report runs apart, become the person's command or exit at once.
 pub fn run(args: &[OsString]) -> ! {
-    // A panic must not print to the CLI's terminal or end with another code.
+    // A panic prints nothing to the CLI's terminal and cannot change the exit code.
     std::panic::set_hook(Box::new(|_| {}));
     let deadline = Instant::now() + TIME_LIMIT;
     let cli = args
@@ -93,10 +92,8 @@ pub fn run(args: &[OsString]) -> ! {
         (None, None)
     };
     let (sender, receiver) = std::sync::mpsc::channel::<Option<String>>();
-    // The work runs beside the clock, so a stdin that never closes or a socket
-    // that never answers is left behind at the deadline. The text goes back
-    // before the report is posted, so it is printed whether or not dux takes
-    // the report; the thread ends, and drops `sender`, once the post is done.
+    // The work runs beside the clock, so a stdin that never closes or a socket that never
+    // answers is left behind at the deadline; the text goes back before the post.
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(cli) = cli else { return };
@@ -126,11 +123,8 @@ pub fn run(args: &[OsString]) -> ! {
     std::process::exit(0)
 }
 
-/// Leave the report to a process of its own, which reads the CLI's input and
-/// passes it on, and become the person's `command` with that input, so the CLI
-/// has the command's own output, exit status and end; without a command, exit
-/// 0 at once. The report's process holds none of the CLI's output, so the CLI
-/// waits for neither it nor dux.
+/// Leave the report to a process of its own and become the person's `command` on
+/// the CLI's input, which holds none of the CLI's output; without one, exit 0 at once.
 fn report_apart_and_become(cli: KnownCli, command: Option<String>) -> ! {
     let report = std::env::current_exe().ok().and_then(|dux| {
         std::process::Command::new(dux)
@@ -158,9 +152,8 @@ fn report_apart_and_become(cli: KnownCli, command: Option<String>) -> ! {
     std::process::exit(127)
 }
 
-/// The output the input is passed on to, taken from standard output, which
-/// then goes to `/dev/null`, so the person's command sees the end of its input
-/// once it is passed on, while the report may still be on its way.
+/// A copy of standard output to pass the input on through; standard output itself
+/// goes to `/dev/null`, so the command sees its input end while the report is still due.
 fn output_for_passing_on() -> Option<std::fs::File> {
     use std::os::fd::AsFd as _;
     let output = std::io::stdout().as_fd().try_clone_to_owned().ok()?;
@@ -172,10 +165,8 @@ fn output_for_passing_on() -> Option<std::fs::File> {
     Some(std::fs::File::from(output))
 }
 
-/// A sender whose pieces of input a thread of their own writes to `output`,
-/// so a command that reads slowly or not at all holds no reader up, and a
-/// receiver that answers once the thread has ended; the input ends once the
-/// sender is dropped.
+/// A sender whose pieces a thread of its own writes to `output`, so a slow or absent
+/// reader holds no one up, and a receiver that answers once that thread has ended.
 fn pass_on_to(
     mut output: std::fs::File,
 ) -> (
@@ -217,9 +208,8 @@ fn answer(
     (answer.output, report)
 }
 
-/// The variable that makes the helper answer for one CLI the way a test needs,
-/// naming that CLI. Only a build with `test-support` reads it, so no CLI's hook
-/// reports through it in a normal build.
+/// Names the CLI the helper answers for the way a test needs; only a build with
+/// `test-support` reads it.
 #[cfg(any(test, feature = "test-support"))]
 pub const TEST_ANSWER_VARIABLE: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
 
@@ -242,9 +232,8 @@ pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<He
     })
 }
 
-/// The hook's input, `None` when it is longer than [`INPUT_LIMIT`]. With
-/// `pass_on`, every piece of it is sent there as it is read, to its end however
-/// long it is.
+/// The hook's input, `None` when longer than [`INPUT_LIMIT`]. `pass_on` gets every
+/// piece as it is read, to the end however long.
 fn read_bytes(
     mut input: impl Read,
     pass_on: Option<&std::sync::mpsc::Sender<Vec<u8>>>,

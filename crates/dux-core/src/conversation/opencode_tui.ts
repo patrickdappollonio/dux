@@ -1,16 +1,14 @@
 // Tells the dux that started this OpenCode which conversation its tab shows.
-// dux writes this file and loads it into one launch through
-// OPENCODE_CLI_CONFIG_CONTENT; outside such a launch it does nothing.
+// dux loads it into one launch through OPENCODE_CLI_CONFIG_CONTENT; outside
+// such a launch it does nothing.
 //
-// Every 100 ms it looks at the route on screen. When it changes, it writes a
-// signed line as the terminal's icon name: a conversation is
-// "DUX1 opencode <pid> <ms> <id> 1 <mac>", the home screen
-// "DUX1 opencode <pid> <ms> - 0 <mac>", and <mac> is the first 32 hex digits
-// of the SHA-256 of the text before it, ":" and the launch's secret.
+// Every 100 ms it checks the route on screen and, when it changes, writes a signed
+// line as the terminal's icon name: "DUX1 opencode <pid> <ms> <id> 1 <mac>" for a
+// conversation, "DUX1 opencode <pid> <ms> - 0 <mac>" for the home screen. <mac> is
+// the first 32 hex digits of the SHA-256 of the text before it, ":" and the secret.
 //
-// No error of it may reach the person's screen. OpenCode shows a notice for a
-// plugin whose import fails or whose setup throws, so the file imports nothing
-// at its top and every step is guarded.
+// OpenCode shows a notice for a plugin whose import fails or whose setup throws,
+// so the file imports nothing at its top and every step is guarded.
 
 export default {
   id: "dux.conversation-report",
@@ -20,12 +18,9 @@ export default {
       const secret = process.env.DUX_REPORT_TOKEN
       if (!secret) return
       let last = ""
-      // The conversation a session on screen belongs to: a subagent's session,
-      // at any depth, names the top one's; a fork names its own. undefined
-      // until OpenCode has loaded the session and every session above it,
-      // which takes up to some hundred ms, and always undefined in an OpenCode
-      // that does not offer what tells a subagent's session from its parent's,
-      // so the tab keeps the conversation it has.
+      // The conversation a session belongs to: a subagent's names the top one's, a fork
+      // its own. undefined until the session and its ancestors are loaded, and always
+      // when OpenCode cannot tell a subagent's from its parent's: the tab keeps its own.
       const conversation = (id) => {
         const sessions = context.data?.session
         if (typeof sessions?.root !== "function" || typeof sessions?.get !== "function") return undefined
