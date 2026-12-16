@@ -286,9 +286,8 @@ means the newest conversation in the worktree rather than a specific tab's; a ta
 keeps its own conversation reopens that one.
 
 With `auto_reopen_agents` on, dux starts by itself every tab that was running when it
-last exited or crashed, one at a time and every agent's first tab first, each reopening
-its own conversation. A tab you stopped, or whose program exited cleanly, stays dormant,
-and so does any tab but the first whose provider does not keep its own conversation. See
+last exited or crashed, each reopening its own conversation. A tab you stopped, or whose
+program exited cleanly, stays dormant, and so does any tab but the first whose provider does not keep its own conversation. See
 [auto-reopening agents on startup](/docs/creating-agents#auto-reopening-agents-on-startup).
 
 ### Normal restart
@@ -347,9 +346,9 @@ conversation that is already open somewhere else says so on its way out.
 
 For a tab that keeps its own conversation, a reopen that finds nothing never replaces the
 conversation and never starts anything by itself. The tab's card shows the CLI's own last
-lines and says what dux knows: that the conversation could not be
-reopened, when the CLI said it does not exist or is open somewhere else, and otherwise only
-that the run ended before the conversation opened. Both cards offer two buttons: **Try
+lines and says what dux knows: that the conversation could not be reopened, when the CLI
+said it does not exist or is open somewhere else, and otherwise only that the run ended
+before the conversation opened. Both cards offer two buttons: **Try
 again**, and **Start a new conversation**, which starts a new conversation in the tab and
 replaces the old one only once that start goes ahead. In the browser it is also in the
 stopped tab's menu; in the terminal UI it is also the `start-new-conversation` palette
