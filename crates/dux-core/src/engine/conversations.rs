@@ -818,7 +818,8 @@ impl Engine {
     ) -> LaunchPlan {
         let resolved = crate::config::resolve_provider(&self.config, provider);
         let asked = (requested, resume_start);
-        if self.provider_tracking(&resolved.config) == Tracking::Pending
+        let tracking = self.provider_tracking(&resolved.config);
+        if tracking == Tracking::Pending
             || !self
                 .folders_a_start_waits_for(session, tab_id, provider, requested, resume_start)
                 .is_empty()
@@ -831,7 +832,7 @@ impl Engine {
         }
         let start =
             self.tab_resume_decision(session, tab_id, &resolved.provider, requested, resume_start);
-        let plan = match (&start, self.provider_tracking(&resolved.config)) {
+        let plan = match (&start, tracking) {
             (TabStart::AsToday(start), _) => LaunchPlan::as_today(*start),
             (_, Tracking::Tracked(cli)) => plan_for(cli, start, next_launch_id()),
             (_, Tracking::Untracked | Tracking::Pending) => {
