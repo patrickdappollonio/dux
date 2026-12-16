@@ -367,11 +367,9 @@ pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
         && super::first_listed_arg(args, &[PLUGIN_DIR_OPTION], &[]).is_none()
 }
 
-/// Whether the run's last lines say that Grok does not know `--plugin-dir`; read
-/// joined and without spaces, so a wrapped sentence counts.
+/// Whether the run's last lines say that Grok does not know `--plugin-dir`.
 pub(super) fn plugin_refused(excerpt: &[String]) -> bool {
-    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
-    squeezed(&excerpt.concat()).contains(&squeezed(PLUGIN_DIR_REFUSED))
+    super::excerpt_says(excerpt, PLUGIN_DIR_REFUSED)
 }
 
 /// Leave dux's plugin folder out of Grok's launches while this dux runs; the

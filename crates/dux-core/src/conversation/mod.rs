@@ -569,6 +569,13 @@ pub(crate) fn new_secret() -> String {
         .collect()
 }
 
+/// Whether a run's last lines hold `sentence`, read joined and without spaces so a
+/// wrapped sentence counts.
+fn excerpt_says(excerpt: &[String], sentence: &str) -> bool {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    squeezed(&excerpt.concat()).contains(&squeezed(sentence))
+}
+
 /// What one of the person's arguments does that turns tracking off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UntrackingEffect {

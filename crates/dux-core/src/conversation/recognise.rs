@@ -94,15 +94,13 @@ fn recognise_at(
     now: Instant,
     retry_after: Duration,
 ) -> Recognition {
-    let forced = match cli.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => match KnownCli::parse(value) {
-            Some(cli) => Some(cli),
-            None => return Recognition::NotKnown,
-        },
-        None => None,
-    };
-    let Some(expected) = forced.or_else(|| cli_named(command.trim())) else {
+    let Some(expected) = named_cli(command, cli) else {
         return Recognition::NotKnown;
+    };
+    let named_by = if cli.is_some_and(|value| !value.trim().is_empty()) {
+        NamedBy::Setting
+    } else {
+        NamedBy::FileName
     };
     let Some(path) = crate::config::find_executable(command.trim()) else {
         return Recognition::Unanswered;
@@ -115,11 +113,7 @@ fn recognise_at(
         len: metadata.len(),
         modified: metadata.modified().ok(),
         expected,
-        named_by: if forced.is_some() {
-            NamedBy::Setting
-        } else {
-            NamedBy::FileName
-        },
+        named_by,
     };
     match answer_for(&key, now, retry_after) {
         Some(identity) => Recognition::Known(identity),

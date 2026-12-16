@@ -117,7 +117,7 @@ pub(crate) fn read_report(payload: &[u8], secret: &str) -> Result<Report, Report
     let (body, mac) = text
         .rsplit_once(":mac=")
         .ok_or(ReportFault::Malformed("mac"))?;
-    if !same_text(&signature(body, secret), &mac.to_ascii_lowercase()) {
+    if !super::report::same_text(&signature(body, secret), &mac.to_ascii_lowercase()) {
         return Err(ReportFault::Signature);
     }
     let mut pid = None;
@@ -184,15 +184,6 @@ fn signature(body: &str, secret: &str) -> String {
     hasher.update(b":");
     hasher.update(secret.as_bytes());
     crate::text::hex_lower(&hasher.finalize())
-}
-
-/// Compare two strings without stopping at the first difference.
-fn same_text(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
 }
 
 /// A report signed with `secret`, as Copilot writes it, for tests elsewhere.

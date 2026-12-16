@@ -147,11 +147,9 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
 }
 
 /// Whether the run's last lines say that `id`, the id dux chose, already has a
-/// conversation; read joined and without spaces, so a wrapped sentence counts.
+/// conversation.
 pub(super) fn chosen_id_taken(id: &ConversationId, excerpt: &[String]) -> bool {
-    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
-    let sentence = squeezed(&format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1));
-    squeezed(&excerpt.concat()).contains(&sentence)
+    super::excerpt_says(excerpt, &format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1))
 }
 
 /// The hook's answer: a signed line naming Claude's own process, the hook's
@@ -295,10 +293,9 @@ pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
 }
 
 /// Whether the run's last lines say that managed settings refused an option such
-/// as `--plugin-dir`; read like [`chosen_id_taken`].
+/// as `--plugin-dir`.
 pub(super) fn sideload_refused(excerpt: &[String]) -> bool {
-    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
-    squeezed(&excerpt.concat()).contains(&squeezed(SIDELOAD_REFUSED))
+    super::excerpt_says(excerpt, SIDELOAD_REFUSED)
 }
 
 /// Leave dux's plugin folder out of Claude's launches while this dux runs;
