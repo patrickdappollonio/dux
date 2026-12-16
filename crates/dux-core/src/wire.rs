@@ -598,6 +598,9 @@ pub enum WireCommand {
         session_id: String,
         /// The tab.
         tab_id: String,
+        /// The rows and columns the CLI starts at: the terminal UI's pane, or
+        /// `(24, 80)` for the browser, which sizes it when it subscribes.
+        pty_size: (u16, u16),
     },
     /// Retarget one tab's provider, effective on its next launch, validated server-side. The
     /// session-slot tab delegates to the session-level change; an extra tab updates alone.
@@ -1420,27 +1423,6 @@ enum WireDispatch {
 impl WireDispatch {
     fn handled(outcome: WireCommandOutcome) -> Self {
         Self::Handled(Box::new(outcome))
-    }
-}
-
-/// The command that begins the delete a `DeleteSession` asks for.
-fn begin_delete_session(command: WireCommand) -> Command {
-    let WireCommand::DeleteSession {
-        session_id,
-        delete_worktree,
-        delete_branch,
-        branches,
-        delete_folder,
-    } = command
-    else {
-        unreachable!("only a DeleteSession is handed here");
-    };
-    Command::BeginDeleteSession {
-        session_id,
-        delete_worktree,
-        delete_branch,
-        branches,
-        delete_folder,
     }
 }
 
@@ -2812,8 +2794,12 @@ impl Engine {
                     status, &outcome,
                 )))
             }
-            WireCommand::StartNewConversation { session_id, tab_id } => {
-                let reaction = self.start_new_conversation(&session_id, &tab_id, (24, 80))?;
+            WireCommand::StartNewConversation {
+                session_id,
+                tab_id,
+                pty_size,
+            } => {
+                let reaction = self.start_new_conversation(&session_id, &tab_id, pty_size)?;
                 if let crate::engine::EventReaction::DispatchAgentLaunchView(view) = &reaction
                     && !view.launched
                 {
@@ -5993,6 +5979,19 @@ impl Engine {
 
     fn map_agent_command(&self, command: WireCommand) -> anyhow::Result<WireCommandMapping> {
         let mapped = match command {
+            WireCommand::DeleteSession {
+                session_id,
+                delete_worktree,
+                delete_branch,
+                branches,
+                delete_folder,
+            } => Command::BeginDeleteSession {
+                session_id,
+                delete_worktree,
+                delete_branch,
+                branches,
+                delete_folder,
+            },
             WireCommand::CreateStandaloneAgent {
                 folder,
                 name,
@@ -6176,7 +6175,6 @@ impl Engine {
         Ok(match command {
             WireCommand::DeleteTerminal { terminal_id } => Command::DeleteTerminal { terminal_id },
             WireCommand::DeleteTerminalRow { row_id } => Command::DeleteTerminalRow { row_id },
-            delete @ WireCommand::DeleteSession { .. } => begin_delete_session(delete),
             // Rename, Reconnect, CheckoutProjectDefaultBranch and
             // ChangeAgentProvider are NOT reconstructible into a single
             // `Command`: each needs `&mut self`. `apply_wire` intercepts them
@@ -6197,6 +6195,7 @@ impl Engine {
             | WireCommand::AddProject { .. }
             | WireCommand::RemoveProject { .. }
             | WireCommand::DeleteProject { .. }
+            | WireCommand::DeleteSession { .. }
             | WireCommand::CreateStandaloneAgent { .. }
             | WireCommand::CreateStandaloneAgentInNewFolder { .. }
             | WireCommand::CreateAgent { .. }

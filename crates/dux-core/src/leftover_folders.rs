@@ -684,17 +684,24 @@ impl AdmittedLeftoverRemoval {
                 prose: crate::folder_wait::kept_because_silent(&requested, folder),
             });
         }
-        let (told, late_key, shown) = (
+        let (told, late_key, shown, late_requested) = (
             self.told.clone(),
             self.late_key.clone(),
             crate::home_path::shorten_home(&requested),
+            requested.clone(),
         );
         crate::folder_wait::unless_silent(
             &folders,
             move || self.run_while_it_answers(),
             move |outcome| {
                 let status = match outcome {
-                    Ok(outcome) => {
+                    Err(crate::folder_wait::Panicked) => crate::engine::StatusUpdate::warning(
+                        crate::folder_wait::panicked_after_giving_up(
+                            crate::folder_wait::Doing::Deleting,
+                            &late_requested,
+                        ),
+                    ),
+                    Ok(Ok(outcome)) => {
                         let report = leftover_removal_report(&shown, &outcome);
                         if report.warning {
                             crate::engine::StatusUpdate::warning(report.message)
@@ -702,13 +709,13 @@ impl AdmittedLeftoverRemoval {
                             crate::engine::StatusUpdate::info(report.message)
                         }
                     }
-                    Err(why) => crate::engine::StatusUpdate::warning(
+                    Ok(Err(why)) => crate::engine::StatusUpdate::warning(
                         crate::prose::Prose::new()
                             .text("The left-over folder ")
                             .name(shown)
-                            .text(" answers again, and dux did not finish deleting it: ")
-                            .text(why)
-                            .text(". Open the worktree manager to see what is left."),
+                            .text(" answers again, and dux did not finish deleting it. ")
+                            .then(crate::prose::Prose::from(why).into_sentence())
+                            .text(" Open the worktree manager to see what is left."),
                     ),
                 };
                 crate::folder_wait::say_how_it_ended(&told, late_key, status);
@@ -1434,7 +1441,7 @@ mod tests {
     #[test]
     fn a_leftover_delete_whose_drive_dies_half_way_says_later_how_it_ended() {
         let fx = fixture();
-        let hangs = crate::folder_wait::GitHangs::at(&fx.repo);
+        let mut hangs = crate::folder_wait::GitHangs::at(&fx.repo);
         let LeftoverAdmission::Admitted(ticket) = fx
             .engine
             .admit_leftover_removal("p1", &fx.folder, vec!["feat".to_string()])
@@ -1444,8 +1451,8 @@ mod tests {
         };
         let ticket = ticket.ending_under("op-leftover");
         let run = std::thread::spawn(move || ticket.run());
-        // Let the delete reach git, which hangs, before the drive goes silent.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // The delete reaches git, which hangs, before the drive goes silent.
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(&fx.repo);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !run.is_finished() {

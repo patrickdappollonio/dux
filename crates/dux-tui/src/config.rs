@@ -807,7 +807,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "provider_probe_interval_secs",
             comment: Some(CommentSource::Static(
-                "# Seconds between looks for each provider's command on this machine.\n# A provider whose command dux cannot find gets a warning that it is\n# not installed or not detected wherever you choose or launch it, and this is how\n# stale that warning can get after you install or remove the command. A change to a provider's\n# command in this file is looked at straight away, whatever this says.\n# Set to 0 to look only at startup and when a provider's command changes.",
+                "# Seconds between looks for each provider's command on this machine.\n# A provider whose command dux cannot find gets a warning that it is\n# not installed or not detected wherever you choose or launch it, and this is how\n# stale that warning can get after you install or remove the command. A change to a provider's\n# command in this file is looked at straight away, whatever this says.\n# Set to 0 to look only at startup, when a provider's command changes, and when\n# a provider starts after a look that could not run.",
             )),
             value_fn: |c| FieldValue::U16(c.ui.provider_probe_interval_secs),
         },

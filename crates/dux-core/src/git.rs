@@ -39,8 +39,9 @@ pub fn as_folder_read<T>(read: impl FnOnce() -> T) -> T {
     listing_child::with_purpose(listing_child::Purpose::Neutral, read)
 }
 
-/// The git program, the one way dux starts it: no thread that asks no folder
-/// anything (see [`crate::folder_wait::ask_nothing`]) may.
+/// The git program, as this module starts it: no thread that asks no folder
+/// anything (see [`crate::folder_wait::ask_nothing`]) may. Other modules that
+/// run git start it themselves, without this check.
 fn git_program() -> Command {
     crate::folder_wait::may_reach_disk("git");
     Command::new("git")

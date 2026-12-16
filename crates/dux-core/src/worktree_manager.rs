@@ -706,8 +706,16 @@ impl AdmittedRemoval {
         crate::folder_wait::unless_silent(
             &folders,
             move || self.run_while_it_answers(),
-            move |outcome| {
-                let status = late_removal_status(&late_worktree, outcome);
+            move |ended| {
+                let status = match ended {
+                    Ok(outcome) => late_removal_status(&late_worktree, outcome),
+                    Err(crate::folder_wait::Panicked) => crate::engine::StatusUpdate::warning(
+                        crate::folder_wait::panicked_after_giving_up(
+                            crate::folder_wait::Doing::Deleting,
+                            &late_worktree,
+                        ),
+                    ),
+                };
                 crate::folder_wait::say_how_it_ended(&told, late_key, status);
             },
         )
@@ -945,7 +953,7 @@ fn late_removal_status(
         Ok(RemovalOutcome::Busy { reason }) => reason.into_prose(),
         Ok(
             RemovalOutcome::NotManaged | RemovalOutcome::Attached | RemovalOutcome::BeingRemoved,
-        ) => crate::prose::Prose::from("it is no longer one dux may remove"),
+        ) => crate::prose::Prose::from("It is no longer a worktree dux may remove."),
         Err(RemovalError::Mounted(prose) | RemovalError::InTheWay(prose)) => prose,
         Err(other) => crate::prose::Prose::from(other.to_string().as_str()),
     };
@@ -953,9 +961,9 @@ fn late_removal_status(
         crate::prose::Prose::new()
             .text("The worktree at ")
             .name(shown)
-            .text(" answers again, and dux did not finish removing it: ")
-            .then(why)
-            .text(". Open the worktree manager to see what is left."),
+            .text(" answers again, and dux did not finish removing it. ")
+            .then(why.into_sentence())
+            .text(" Open the worktree manager to see what is left."),
     )
 }
 
@@ -1761,6 +1769,35 @@ mod tests {
                 }),
             "subfolder must be a chip: {:?}",
             manager.segments()
+        );
+    }
+
+    /// How a late removal ended reads as sentences, whether the reason is a
+    /// sentence of its own or a clause.
+    #[test]
+    fn a_late_removal_that_did_not_finish_reads_as_sentences() {
+        let worktree = Path::new("/work/otter");
+        let sentence = late_removal_status(
+            worktree,
+            Err(RemovalError::InTheWay(crate::prose::Prose::from(
+                "A program still runs in it.",
+            ))),
+        )
+        .message;
+        assert_eq!(
+            sentence,
+            "The worktree at /work/otter answers again, and dux did not finish removing it. \
+             A program still runs in it. Open the worktree manager to see what is left."
+        );
+        let clause = late_removal_status(
+            worktree,
+            Err(RemovalError::Failed("git could not remove it".to_string())),
+        )
+        .message;
+        assert_eq!(
+            clause,
+            "The worktree at /work/otter answers again, and dux did not finish removing it. \
+             Git could not remove it. Open the worktree manager to see what is left."
         );
     }
 }

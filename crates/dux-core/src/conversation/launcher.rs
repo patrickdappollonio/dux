@@ -5,7 +5,9 @@
 //! It is `reporters/` inside `~/.dux` on macOS and `~/.config/dux` elsewhere;
 //! `DUX_HOME` and `XDG_CONFIG_HOME` do not move it, so every install of one person
 //! uses one path. The launcher is `reporters/report`: it runs the dux the launch's
-//! `DUX_REPORT_BIN` names and exits quietly outside dux.
+//! `DUX_REPORT_BIN` names and exits quietly outside dux. When that dux is gone, as
+//! after an update that removed it, agy's title runs the person's own title
+//! command, which the launch names in `DUX_REPORT_TITLE_COMMAND`.
 //!
 //! Only its owner can write to anything in it. dux writes a file when it is missing
 //! or different and never uses one somebody else could have changed. It sets the
@@ -26,8 +28,9 @@ use crate::file_modes::{PRIVATE_DIR_MODE, PRIVATE_PROGRAM_MODE, WRITABLE_BY_OTHE
 
 /// The launcher's text, the same for every version and install.
 pub const LAUNCHER_TEXT: &str = "#!/bin/sh\n\
-[ -x \"$DUX_REPORT_BIN\" ] || exit 0\n\
-exec \"$DUX_REPORT_BIN\" report-conversation \"$1\"\n";
+[ -x \"$DUX_REPORT_BIN\" ] && exec \"$DUX_REPORT_BIN\" report-conversation \"$1\"\n\
+[ \"$1\" = agy ] && [ -n \"$DUX_REPORT_TITLE_COMMAND\" ] && exec sh -c \"$DUX_REPORT_TITLE_COMMAND\"\n\
+exit 0\n";
 
 /// The launcher's file name inside [`reporters_dir`].
 const SCRIPT_NAME: &str = "report";
@@ -619,6 +622,7 @@ mod tests {
         );
         assert!(!LAUNCHER_TEXT.contains(env!("CARGO_PKG_VERSION")));
         let script = ensure_launcher(home.path()).expect("written");
+        crate::conversation::test_scripts::wait_until_runnable(&script);
 
         let outside = std::process::Command::new(&script)
             .arg("codex")
@@ -629,8 +633,7 @@ mod tests {
         assert!(outside.stdout.is_empty() && outside.stderr.is_empty());
 
         let fake = home.path().join("fake-dux");
-        fs::write(&fake, "#!/bin/sh\necho \"$@\"\n").expect("fake");
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).expect("chmod");
+        crate::conversation::test_scripts::write(&fake, "echo \"$@\"\n");
         let inside = std::process::Command::new(&script)
             .arg("codex")
             .env("DUX_REPORT_BIN", &fake)
@@ -639,6 +642,45 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&inside.stdout),
             "report-conversation codex\n"
+        );
+    }
+
+    /// An update that removed the dux an agy launch names leaves agy's title
+    /// to the person's own title command, which gets agy's input.
+    #[test]
+    fn agys_title_command_runs_when_the_launchs_dux_is_gone() {
+        use std::io::Write as _;
+        let home = tempfile::tempdir().expect("home");
+        let script = ensure_launcher(home.path()).expect("written");
+        crate::conversation::test_scripts::wait_until_runnable(&script);
+        assert!(LAUNCHER_TEXT.contains(crate::conversation::agy::TITLE_COMMAND_VARIABLE));
+        let run = |cli: &str| {
+            let mut child = std::process::Command::new(&script)
+                .arg(cli)
+                .env("DUX_REPORT_BIN", home.path().join("removed-dux"))
+                .env(
+                    crate::conversation::agy::TITLE_COMMAND_VARIABLE,
+                    "printf 'title of '; cat",
+                )
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("run the launcher");
+            child
+                .stdin
+                .take()
+                .expect("its input")
+                .write_all(b"agy's input")
+                .expect("write");
+            let out = child.wait_with_output().expect("its output");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(run("agy"), "title of agy's input");
+        assert_eq!(
+            run("claude"),
+            "",
+            "only agy's title is the person's command"
         );
     }
 }

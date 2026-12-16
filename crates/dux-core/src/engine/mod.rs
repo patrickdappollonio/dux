@@ -3006,15 +3006,27 @@ impl Engine {
     }
 
     /// Whether this tab's LAST run ended badly (a failed launch, or a non-zero
-    /// exit). See [`Engine::failed_tab_runs`] for what the answer is for.
+    /// exit). See [`Engine::failed_tab_runs`] for what the answer is for. It holds
+    /// exactly when [`Engine::tab_run_verdict`] has a verdict, so a start whose
+    /// blocker has gone reads as a tab that is simply not running.
     pub fn tab_last_run_failed(&self, tab_id: &str) -> bool {
-        self.failed_tab_runs.contains_key(TabIdRef::new(tab_id))
+        self.tab_run_verdict(tab_id).is_some()
     }
 
     /// This tab's recorded verdict, when its last run ended badly; the card is a
-    /// diagnosis surface, so it reads the whole record.
+    /// diagnosis surface, so it reads the whole record. A start blocked by a tab
+    /// that has since closed, or whose agent is gone, has none: nothing stands
+    /// in its way now.
     pub fn tab_run_verdict(&self, tab_id: &str) -> Option<&crate::tab_verdict::TabRunVerdict> {
-        self.failed_tab_runs.get(TabIdRef::new(tab_id))
+        self.failed_tab_runs
+            .get(TabIdRef::new(tab_id))
+            .filter(|verdict| match &verdict.ending {
+                crate::tab_verdict::TabRunEnding::ConversationBlocked { blocked } => {
+                    self.owning_session_for_tab(&blocked.tab_id).as_deref()
+                        == Some(blocked.session_id.as_str())
+                }
+                _ => true,
+            })
     }
 
     /// Record that this tab's last run ended badly, and how; the excerpt is captured
@@ -3221,6 +3233,9 @@ impl Engine {
             .collect();
         self.start_folders.await_projects(late);
         for project in &mut built {
+            if !reload.silent.contains(&project.id) {
+                self.start_folders.project_answered(&project.id);
+            }
             let Some(live) = self.projects.iter().find(|live| live.id == project.id) else {
                 continue;
             };
@@ -6460,7 +6475,10 @@ impl Engine {
                 // which this thread cannot ask.
                 working_copies: working_copies
                     .iter()
-                    .map(|session| (session.directory().to_string(), session.display_label()))
+                    .map(|session| crate::worker::WorkingCopy {
+                        directory: session.directory().to_string(),
+                        agent_label: session.display_label(),
+                    })
                     .collect(),
             },
             busy_message,
@@ -16926,6 +16944,40 @@ mod tab_ops_tests {
         assert_eq!(
             op_state("op-t2"),
             crate::operations::OperationState::Running
+        );
+    }
+
+    /// A card that names the tab in a conversation's way stops naming it once
+    /// that tab is closed: the tab no longer stands in the way, and a button
+    /// to go to it would lead nowhere.
+    #[test]
+    fn a_blocked_card_forgets_the_tab_in_its_way_once_that_tab_is_closed() {
+        let (mut engine, _tmp) = test_engine();
+        agent_with_tabs(&mut engine, &[("t2", "codex")]);
+        engine.mark_tab_run_failed(
+            TabIdRef::new("s1-slot"),
+            crate::tab_verdict::TabRunEnding::ConversationBlocked {
+                blocked: crate::conversation::Blocked {
+                    reason: crate::conversation::BlockReason::OpenInAnotherTab,
+                    session_id: "s1".to_string(),
+                    tab_id: "t2".to_string(),
+                    agent_label: "otter".to_string(),
+                },
+            },
+            Vec::new(),
+        );
+        assert!(
+            engine.tab_run_verdict("s1-slot").is_some(),
+            "t2 is in the way"
+        );
+        engine.close_tab("s1", "t2").expect("closed");
+        assert!(
+            engine.tab_run_verdict("s1-slot").is_none(),
+            "the card still names a closed tab"
+        );
+        assert!(
+            !engine.tab_last_run_failed("s1-slot"),
+            "a tab that never ran is said to have failed its last run"
         );
     }
 

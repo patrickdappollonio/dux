@@ -112,6 +112,9 @@ pub struct ProviderCommandProbe {
     last_probe_at: Option<Instant>,
     /// Whether the look still running was already reported as stuck.
     stuck_logged: bool,
+    /// The tracked providers the latest look gave no answer for, because it
+    /// panicked or could not start: a start of one asks for a new look.
+    unanswered: BTreeSet<ProviderCliKey>,
 }
 
 /// A look that runs this long without the interval being longer is stuck.
@@ -298,7 +301,7 @@ impl Engine {
         // unspawnable worker is looked for again only when the interval passes
         // or a configured command changes; a panicking one reports an empty
         // answer, which clears the key and the warnings until the next look.
-        let _spawned = self.spawn_background_worker(
+        let spawned = self.spawn_background_worker(
             BackgroundWorkerSpec {
                 label: "provider-command-check".into(),
                 in_flight_key: Some(InFlightKey::ProviderCommandCheck),
@@ -335,6 +338,26 @@ impl Engine {
                 });
             },
         );
+        if matches!(spawned, super::BackgroundSpawn::SpawnFailed) {
+            // The empty answer a panic gives, after the caller has parked its
+            // start, so no start waits for a look that never runs.
+            let _ = self.worker_tx.send(WorkerEvent::ProviderCommandsChecked {
+                generation,
+                found: HashMap::new(),
+                recognised: HashMap::new(),
+            });
+        }
+    }
+
+    /// Look again for a start of `config` when the latest look gave no answer
+    /// for it, so a look that panicked or could not start leaves it untracked
+    /// only until it is started again.
+    pub(super) fn look_again_for_a_start(&mut self, config: &crate::config::ProviderCommandConfig) {
+        if provider_cli_key(config)
+            .is_some_and(|key| self.provider_commands.unanswered.contains(&key))
+        {
+            self.spawn_provider_command_check();
+        }
     }
 
     /// Adopt a finished look. A browser holds the warnings in its bootstrap document, so it
@@ -354,6 +377,16 @@ impl Engine {
             self.provider_tracking_notes(),
         );
         self.provider_commands.found = found;
+        // A command the look gave no answer for runs as configured until the
+        // next look, so no start waits for it; its next start asks for one.
+        let mut recognised = recognised;
+        self.provider_commands.unanswered.clear();
+        for key in &self.provider_commands.covered_clis {
+            if !recognised.contains_key(key) {
+                recognised.insert(key.clone(), Recognition::Unanswered);
+                self.provider_commands.unanswered.insert(key.clone());
+            }
+        }
         self.provider_commands.recognised = recognised;
         // A provider whose resume_args are the person's own is untracked before
         // its earlier conversations are seeded and any of its launches decided.

@@ -289,6 +289,9 @@ impl Engine {
         } = removal;
         let (unstarted, unstarted_path) = (session_id.clone(), path.clone());
         let unstarted_label = label.clone();
+        // A removal that joined another leaves the mark to that one.
+        let unstarted_mark = (!matches!(inputs.claim, crate::worktree_ops::RemovalClaim::Join(_)))
+            .then_some(identity.mark);
         let spawned = super::spawn_worker::spawn_engine_thread("dux-folder-remove", move || {
             let late_key = op.status_key().to_string();
             let result = folder_removal_unless_silent(&path, tx.clone(), late_key, &label, {
@@ -323,6 +326,9 @@ impl Engine {
         if let Err(err) = self.track_removal_worker(spawned) {
             crate::logger::error(&format!("could not start the folder removal: {err}"));
             self.forget_pending_folder_removal(&unstarted);
+            if let Some(mark) = unstarted_mark {
+                self.let_go_of_created_folder(unstarted_path.clone(), mark);
+            }
             let _ = self.worker_tx.send(WorkerEvent::StatusOpCompleted {
                 resolved: crate::engine::ResolvedFinal::new(
                     key,
@@ -467,7 +473,13 @@ fn folder_removal_unless_silent(
     let (late_label, late_path) = (label.to_string(), path.to_path_buf());
     crate::folder_wait::unless_silent(&[path.to_path_buf()], work, move |result| {
         let status = match result {
-            Ok(_) => crate::engine::StatusUpdate::info(
+            Err(crate::folder_wait::Panicked) => {
+                crate::engine::StatusUpdate::warning(crate::folder_wait::panicked_after_giving_up(
+                    crate::folder_wait::Doing::Deleting,
+                    &late_path,
+                ))
+            }
+            Ok(Ok(_)) => crate::engine::StatusUpdate::info(
                 crate::prose::Prose::new()
                     .text("Deleted the folder ")
                     .name(crate::home_path::shorten_home(&late_path))
@@ -475,17 +487,23 @@ fn folder_removal_unless_silent(
                     .name(late_label)
                     .text(": it answers again."),
             ),
-            Err(kept) => {
+            Ok(Err(kept)) => {
                 crate::engine::StatusUpdate::warning(kept_message(&late_label, &late_path, &kept))
             }
         };
         crate::folder_wait::say_how_it_ended(&tx, Some(key), status);
     })
-    .unwrap_or_else(|_| {
-        Err(FolderKept::untouched_then(
-            "it stopped answering while dux was deleting it, so part of it may already be gone",
-            crate::agent_folders::KeptNext::WaitForItsDrive,
-        ))
+    .unwrap_or_else(|why| {
+        Err(match why {
+            crate::folder_wait::NoAnswer::Silent(_) => FolderKept::untouched_then(
+                "it stopped answering while dux was deleting it, so part of it may already be gone",
+                crate::agent_folders::KeptNext::WaitForItsDrive,
+            ),
+            crate::folder_wait::NoAnswer::NotStarted(err) => FolderKept::untouched(format!(
+                "dux could not start deleting it because the system refused it a thread ({err}), \
+                 so nothing was deleted"
+            )),
+        })
     })
 }
 

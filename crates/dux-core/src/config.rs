@@ -1659,7 +1659,8 @@ pub struct UiConfig {
     /// Seconds between looks for each configured provider's command, which is
     /// what the "not installed or not detected" warning beside a provider's name
     /// rests on. A change to a provider's command is looked at straight away
-    /// whatever this says; `0` leaves only that and the look at startup.
+    /// whatever this says; `0` leaves only that, the look at startup, and a
+    /// look when a provider starts after a look that could not run.
     pub provider_probe_interval_secs: u16,
     /// Whether selecting text in the web terminal auto-copies it to the
     /// clipboard, on a mouse drag or at the end of a touch press-and-hold

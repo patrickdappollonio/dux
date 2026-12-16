@@ -54,35 +54,50 @@ pub struct RealFolders {
     told: HashSet<String>,
 }
 
+/// Where earlier runs learned each folder leads, by the folder as written.
+fn earlier_answers(store: &SessionStore) -> HashMap<String, PathBuf> {
+    let stored = match store.app_states_with_prefix(REAL_FOLDER_STATE_PREFIX) {
+        Ok(stored) => stored,
+        Err(err) => {
+            crate::logger::error(&format!(
+                "could not read the real folders of agents' folders: {err:#}"
+            ));
+            return HashMap::new();
+        }
+    };
+    stored
+        .into_iter()
+        .map(|(key, real)| {
+            (
+                key[REAL_FOLDER_STATE_PREFIX.len()..].to_string(),
+                PathBuf::from(real),
+            )
+        })
+        .collect()
+}
+
+fn teach_folder_wait(known: &HashMap<String, PathBuf>) {
+    for (written, real) in known {
+        crate::folder_wait::remember(Path::new(written), real.clone());
+    }
+}
+
 impl RealFolders {
     /// What a new run starts with: the answers of earlier runs, none of them
     /// looked at again yet.
     pub fn restored(store: &SessionStore) -> Self {
-        let stored = match store.app_states_with_prefix(REAL_FOLDER_STATE_PREFIX) {
-            Ok(stored) => stored,
-            Err(err) => {
-                crate::logger::error(&format!(
-                    "could not read the real folders of agents' folders: {err:#}"
-                ));
-                return Self::default();
-            }
-        };
-        let known: HashMap<String, PathBuf> = stored
-            .into_iter()
-            .map(|(key, real)| {
-                (
-                    key[REAL_FOLDER_STATE_PREFIX.len()..].to_string(),
-                    PathBuf::from(real),
-                )
-            })
-            .collect();
-        for (written, real) in &known {
-            crate::folder_wait::remember(Path::new(written), real.clone());
-        }
+        let known = earlier_answers(store);
+        teach_folder_wait(&known);
         Self {
             known,
             ..Self::default()
         }
+    }
+
+    /// Teach [`crate::folder_wait`] where earlier runs learned each folder
+    /// leads, for a folder that does not answer now, without a run's state.
+    pub fn recall_earlier_answers(store: &SessionStore) {
+        teach_folder_wait(&earlier_answers(store));
     }
 
     /// Whether a start that reads `written` waits for a look at it: no look of
@@ -337,12 +352,25 @@ impl Engine {
         session: &AgentSession,
         cli: KnownCli,
     ) -> Vec<&AgentSession> {
-        let recorded = self.session_store.tab_conversations().unwrap_or_default();
+        let recorded = match self.session_store.tab_conversations() {
+            Ok(recorded) => Some(recorded),
+            Err(err) => {
+                // Any other agent may have one, so the start waits for every
+                // folder; its decision then reads the database again.
+                crate::logger::error(&format!(
+                    "could not read the tabs' conversations, so a start waits for every agent's folder: {err:#}"
+                ));
+                None
+            }
+        };
         self.sessions
             .iter()
             .filter(|other| {
                 other.id != session.id
                     && self.tab_ids_for_session(&other.id).iter().any(|id| {
+                        let Some(recorded) = &recorded else {
+                            return true;
+                        };
                         self.tab_launch_runs(id, cli)
                             || recorded.iter().any(|row| {
                                 row.tab_id == id.as_str()

@@ -25,6 +25,20 @@ use crate::worker::{
     ProjectWorktreeEntry, PullTarget, ResolvedPullRequest, ResourceStats, WorkerEvent,
 };
 
+/// Add `told` to a create's success line and to the notes its startup failure
+/// keeps.
+fn add_to_create_final(
+    status_message: &mut StatusText,
+    status_notes: &mut Option<Box<StatusText>>,
+    told: StatusText,
+) {
+    *status_message = crate::status_text![std::mem::take(status_message), " ", told.clone()];
+    *status_notes = Some(Box::new(match status_notes.take() {
+        Some(notes) => crate::status_text![*notes, " ", told],
+        None => told,
+    }));
+}
+
 /// Log line for an intentional branch rename, written once the git rename
 /// succeeded; `label` is the agent's display name.
 pub(crate) fn branch_rename_log_line(
@@ -1033,15 +1047,22 @@ pub(crate) fn removal_unless_silent(
     let worktree = std::path::PathBuf::from(&managed.worktree_path);
     let asked_for = worktree.clone();
     let late_shown = crate::home_path::shorten_home(&worktree);
-    let late = move |outcome: Result<RemovedBranches, KeptReason>| {
+    let late_worktree = worktree.clone();
+    let late = move |outcome: Result<Result<RemovedBranches, KeptReason>, _>| {
         let status = match outcome {
-            Ok(_) => StatusUpdate::info(
+            Err(crate::folder_wait::Panicked) => {
+                StatusUpdate::warning(crate::folder_wait::panicked_after_giving_up(
+                    crate::folder_wait::Doing::Deleting,
+                    &late_worktree,
+                ))
+            }
+            Ok(Ok(_)) => StatusUpdate::info(
                 crate::prose::Prose::new()
                     .text("Finished removing the worktree at ")
                     .name(late_shown)
                     .text(", whose folder answers again."),
             ),
-            Err(reason) => StatusUpdate::warning(reason.into_prose()),
+            Ok(Err(reason)) => StatusUpdate::warning(reason.into_prose()),
         };
         crate::folder_wait::say_how_it_ended(&tx, key, status);
     };
@@ -1050,11 +1071,11 @@ pub(crate) fn removal_unless_silent(
         work,
         late,
     )
-    .unwrap_or_else(|silent| {
+    .unwrap_or_else(|why| {
         Err(KeptReason::AlreadyInstructs(crate::folder_wait::gave_up(
             crate::folder_wait::Doing::Deleting,
             &asked_for,
-            &silent,
+            &why,
         )))
     })
 }
@@ -2127,7 +2148,8 @@ pub struct DispatchAgentLaunchView {
     /// Whether a launch worker was started.
     pub launched: bool,
     /// Whether no launch started because of dux's own failure (its worker
-    /// thread could not start) rather than a refusal of the launch.
+    /// thread could not start, or the record it starts from could not be
+    /// saved) rather than a refusal of the launch.
     pub failed: bool,
     /// The status to show when no launch started.
     pub status: Option<StatusUpdate>,
@@ -2571,7 +2593,7 @@ impl Engine {
         self.mark_tab_desired_running(&tab_id, crate::model::DesiredRunning::Running);
         // The new agent's conversation is recorded with its tab, and its launch
         // is known before any of its reports is read.
-        let _never_blocked = self.begin_tracked_launch(&request);
+        let record_not_saved = self.begin_created_agents_launch(&request);
         // The insert decides first, and everything that speaks for the launched
         // process is gated on it joining the tab; see the non-create path. A
         // create's tab is new, so its client is never the latecomer.
@@ -2613,6 +2635,10 @@ impl Engine {
         else {
             unreachable!("matched AgentLaunchKind::Create above")
         };
+        if let Some(told) = record_not_saved {
+            status_warns = true;
+            add_to_create_final(&mut status_message, &mut status_notes, told);
+        }
         // A fresh copy of a pull request is pinned to it now that its row exists.
         // A pin that cannot be written is logged, told in the create's final, and
         // leaves the agent committed; the user can attach it by hand.
@@ -2624,11 +2650,7 @@ impl Engine {
                     told
                 }
             };
-            status_message = crate::status_text![status_message, " ", told.clone()];
-            status_notes = Some(Box::new(match status_notes {
-                Some(notes) => crate::status_text![*notes, " ", told],
-                None => told,
-            }));
+            add_to_create_final(&mut status_message, &mut status_notes, told);
         } else {
             // An agent created on an existing branch may already have a pull
             // request, so ask once now; a pinned copy was resolved moments ago.
@@ -4081,6 +4103,7 @@ impl Engine {
                 // promotion may have moved the slot.
                 let is_slot_tab = self.is_slot_tab_of(SessionIdRef::new(&session.id), &tab_id);
                 if !is_slot_tab && !self.agent_tabs.contains_key(&tab_id) {
+                    self.forget_launch_that_never_came_up(&tab_id, request.plan.launch_id);
                     self.drop_launch_failure_of_closed_tab(&session.id, &tab_id);
                     return (AgentLaunchFailedOutcome::Silent, None);
                 }
@@ -4123,6 +4146,7 @@ impl Engine {
             conversation_missing,
             launch_error,
         );
+        self.forget_launch_that_never_came_up(&tab_id, request.plan.launch_id);
         // A failure reported by agent, not tab: move the records following the
         // failed tab to the agent's failure key now, while this is known to be the
         // tab, so a promotion cannot hand them another tab's report.
@@ -4143,7 +4167,7 @@ impl Engine {
 
     /// Mark agent `session_id` stopped once none of its tabs runs or launches: a tab that started
     /// again at once kept its agent running, and a failed launch of it leaves nothing.
-    fn detach_when_nothing_runs(&mut self, session_id: &str) {
+    pub(super) fn detach_when_nothing_runs(&mut self, session_id: &str) {
         if !self.any_tab_active(session_id)
             && self.mark_session_status(session_id, SessionStatus::Detached)
         {

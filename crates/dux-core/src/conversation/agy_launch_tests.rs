@@ -215,9 +215,14 @@ fn split_settings(args: &[String]) -> (Vec<String>, serde_json::Value) {
 fn check(dir: &Path, start: Start, theirs: Theirs) {
     let (plan_start, received) = launch(dir, start, theirs);
     let case = format!("{start:?} with {theirs:?}");
+    // The launcher's path stays when an update moves dux, which this launch names
+    // only in a variable.
+    let launcher = crate::conversation::launcher::launch_home()
+        .map(|home| crate::conversation::launcher::launcher_path(&home))
+        .expect("the launches' home");
     let duxs_title = serde_json::json!({
         "type": "command",
-        "command": format!("'{}' report-conversation agy", dir.join("dux").display()),
+        "command": format!("'{}' agy", launcher.display()),
     });
     let before: Vec<String> = match (start, &plan_start) {
         (Start::New, TabStart::New(None)) | (Start::ContinueOnce, TabStart::ContinueOnce) => {
@@ -337,6 +342,7 @@ fn launch_agy_in_a_home_of_its_own() {
     )
     .expect("agy's settings");
     crate::conversation::report::set_report_binary(dir.join("dux"));
+    crate::conversation::launcher::test_home::choose(&home);
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("file") => check_file(&dir),
         Ok("title_not_a_command") => {

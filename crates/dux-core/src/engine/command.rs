@@ -1392,6 +1392,22 @@ impl Engine {
         EventReaction::DispatchAgentLaunchView(Box::new(view))
     }
 
+    /// A dispatch whose launch does not begin: the tab's card says why, and so
+    /// does `status`.
+    fn launch_not_begun(
+        &mut self,
+        view: DispatchAgentLaunchView,
+        ending: crate::tab_verdict::TabRunEnding,
+        status: super::StatusUpdate,
+    ) -> EventReaction {
+        self.mark_tab_run_failed(TabIdRef::new(&view.tab_id), ending, Vec::new());
+        EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
+            launched: false,
+            status: Some(status),
+            ..view
+        }))
+    }
+
     /// [`Command::DispatchAgentLaunch`]: start one tab's launch worker, refusing
     /// an agent that is being deleted.
     fn apply_dispatch_agent_launch(&mut self, request: Box<AgentLaunchRequest>) -> EventReaction {
@@ -1421,17 +1437,21 @@ impl Engine {
                 return EventReaction::DispatchAgentLaunchView(Box::new(launched));
             }
             super::conversations::Prepared::Blocked(blocked) => {
-                let sentence = blocked.sentence();
-                self.mark_tab_run_failed(
-                    &tab_id,
-                    crate::tab_verdict::TabRunEnding::ConversationBlocked { blocked },
-                    Vec::new(),
-                );
-                return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-                    launched: false,
-                    status: Some(super::StatusUpdate::warning(sentence)),
+                let status = super::StatusUpdate::warning(blocked.sentence());
+                let ending = crate::tab_verdict::TabRunEnding::ConversationBlocked { blocked };
+                return self.launch_not_begun(launched, ending, status);
+            }
+            super::conversations::Prepared::RecordNotSaved(sentence) => {
+                let ending = crate::tab_verdict::TabRunEnding::LaunchFailed {
+                    error: sentence.plain(),
+                };
+                let status = super::StatusUpdate::error(sentence);
+                // dux's own failure, not a refusal of the launch.
+                let failed = DispatchAgentLaunchView {
+                    failed: true,
                     ..launched
-                }));
+                };
+                return self.launch_not_begun(failed, ending, status);
             }
         };
         // Worded from the start as decided, after any wait for it.
@@ -3724,10 +3744,10 @@ mod tests {
         );
     }
 
-    /// A launch of a known CLI waits for the answer to which version it is,
-    /// and then starts once.
+    /// The engine decided which CLI a launch runs before it dispatched it, so
+    /// the launch starts at once and asks the CLI nothing.
     #[test]
-    fn a_launch_dispatched_before_the_version_answer_starts_once_after_it() {
+    fn a_dispatched_launch_starts_without_asking_the_cli_its_version() {
         let (mut engine, tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
         let folder = tmp.path().join("agent-folder");
@@ -3799,7 +3819,7 @@ mod tests {
         while !lines().contains("launched") && std::time::Instant::now() < settle {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(lines(), "asked\nanswered\nlaunched\n");
+        assert_eq!(lines(), "launched\n");
     }
 
     #[test]
@@ -5093,7 +5113,7 @@ mod tests {
         let file = repo.path().join("a.txt");
         std::fs::write(&file, "edited\n").expect("edit");
         let (mut engine, _tmp) = test_engine();
-        let hangs = crate::folder_wait::GitHangs::at(repo.path());
+        let mut hangs = crate::folder_wait::GitHangs::at(repo.path());
         let reaction = engine
             .apply(Command::DiscardFileLive {
                 worktree_path: repo.path().to_path_buf(),
@@ -5104,8 +5124,8 @@ mod tests {
             panic!("expected a busy status");
         };
         let key = busy.key.clone().expect("keyed");
-        // Let the discard reach git, which hangs, before the drive goes silent.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // The discard reaches git, which hangs, before the drive goes silent.
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(repo.path());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let ended = loop {
@@ -5157,13 +5177,13 @@ mod tests {
     ) {
         let repo = discard_test_repo();
         let (mut engine, _tmp) = test_engine();
-        let hangs = crate::folder_wait::GitHangs::at(repo.path());
+        let mut hangs = crate::folder_wait::GitHangs::at(repo.path());
         let reaction = engine.apply(command(repo.path())).expect("apply");
         assert!(
             matches!(&reaction, EventReaction::Status(s) if s.tone == StatusTone::Busy),
             "a busy"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(repo.path());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {

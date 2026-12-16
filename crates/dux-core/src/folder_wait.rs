@@ -35,14 +35,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 thread_local! {
-    static ASKS_NOTHING: Cell<bool> = const { Cell::new(false) };
+    /// How many marks from [`ask_nothing`] live on this thread.
+    static ASKS_NOTHING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether this thread is marked by [`ask_nothing`].
+fn asks_nothing() -> bool {
+    ASKS_NOTHING.get() > 0
 }
 
 /// While this lives, its thread compares folders by what dux last learned and
 /// asks the disk nothing; see [`ask_nothing`].
 #[derive(Debug)]
 pub struct AsksNothing {
-    previous: bool,
     // The mark is the thread's, so it cannot be dropped on another one.
     _thread: std::marker::PhantomData<*const ()>,
 }
@@ -51,15 +56,15 @@ pub struct AsksNothing {
 /// interface's, and any that holds a lock those take.
 #[must_use = "the thread asks nothing only while the mark lives"]
 pub fn ask_nothing() -> AsksNothing {
+    ASKS_NOTHING.set(ASKS_NOTHING.get() + 1);
     AsksNothing {
-        previous: ASKS_NOTHING.replace(true),
         _thread: std::marker::PhantomData,
     }
 }
 
 impl Drop for AsksNothing {
     fn drop(&mut self) {
-        ASKS_NOTHING.set(self.previous);
+        ASKS_NOTHING.set(ASKS_NOTHING.get().saturating_sub(1));
     }
 }
 
@@ -122,7 +127,7 @@ pub fn reach_disk(path: &Path) {
 pub(crate) fn may_reach_disk(what: &str) {
     #[cfg(any(test, feature = "test-support"))]
     assert!(
-        !ASKS_NOTHING.get(),
+        !asks_nothing(),
         "{what} was asked on a thread that asks no folder anything"
     );
     #[cfg(not(any(test, feature = "test-support")))]
@@ -579,7 +584,7 @@ pub(crate) fn is_link(path: &Path) -> bool {
 /// What a look finds at `path` now, off a thread that asks nothing, when the
 /// folder answers without an error.
 fn heard_now(path: &Path) -> Option<Place> {
-    if ASKS_NOTHING.get() {
+    if asks_nothing() {
         return None;
     }
     place_now(path).filter(|place| !place.is_unheard())
@@ -632,18 +637,23 @@ pub fn silent_folder_holding(path: &Path) -> Option<PathBuf> {
 
 /// Run `work`, which may hang in `folders`, on a thread of its own and answer
 /// what it answered, or the folder that went silent meanwhile, which leaves
-/// `work` waiting on it and hands `late` its answer when it comes. Work that
+/// `work` waiting on it and hands `late` how it ended when it does. Work that
 /// hears the silence itself has [`HEARD_SILENCE_GRACE`] to answer first, so
 /// only work stuck on the drive is given up on. Blocking.
 ///
+/// # Errors
+///
+/// The folder that went silent, or that `work` never ran because its thread
+/// could not start.
+///
 /// # Panics
 ///
-/// When `work` does.
+/// When `work` does before dux gives up on it.
 pub(crate) fn unless_silent<T: Send + 'static>(
     folders: &[PathBuf],
     work: impl FnOnce() -> T + Send + 'static,
-    late: impl FnOnce(T) + Send + 'static,
-) -> Result<T, PathBuf> {
+    late: impl FnOnce(Result<T, Panicked>) + Send + 'static,
+) -> Result<T, NoAnswer> {
     let hand_off = Arc::new(HandOff::<T> {
         slot: Mutex::new(Handed::Waiting),
         changed: Condvar::new(),
@@ -656,11 +666,10 @@ pub(crate) fn unless_silent<T: Send + 'static>(
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
                 let mut slot = lock(&hand_off.slot);
                 match (&*slot, answer) {
-                    (Handed::GaveUp, Ok(answer)) => {
+                    (Handed::GaveUp, answer) => {
                         drop(slot);
-                        late(answer);
+                        late(answer.map_err(|_| Panicked));
                     }
-                    (Handed::GaveUp, Err(_)) => {}
                     (_, answer) => {
                         *slot = Handed::Answered(answer);
                         hand_off.changed.notify_all();
@@ -670,7 +679,7 @@ pub(crate) fn unless_silent<T: Send + 'static>(
         });
     if let Err(err) = worker {
         crate::logger::error(&format!("could not start work on a folder: {err}"));
-        return Err(folders.first().cloned().unwrap_or_default());
+        return Err(NoAnswer::NotStarted(err.to_string()));
     }
     let mut checks: Vec<(Instant, Option<Look<Place>>)> =
         folders.iter().map(|_| (Instant::now(), None)).collect();
@@ -702,11 +711,24 @@ pub(crate) fn unless_silent<T: Send + 'static>(
             return match std::mem::replace(&mut *slot, Handed::GaveUp) {
                 Handed::Answered(Ok(answer)) => Ok(answer),
                 Handed::Answered(Err(panic)) => std::panic::resume_unwind(panic),
-                Handed::Waiting | Handed::GaveUp => Err(silent.clone()),
+                Handed::Waiting | Handed::GaveUp => Err(NoAnswer::Silent(silent.clone())),
             };
         }
     }
 }
+
+/// Why [`unless_silent`] answered in the place of its work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// This folder stopped answering while the work ran; the work goes on.
+    Silent(PathBuf),
+    /// The work's thread could not start, for the reason given: nothing ran.
+    NotStarted(String),
+}
+
+/// Work [`unless_silent`] stopped waiting for panicked later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Panicked;
 
 /// Where the work of [`unless_silent`] leaves its answer, or learns that
 /// nobody waits for it any more.
@@ -809,6 +831,14 @@ impl Doing {
         }
     }
 
+    fn nothing_done(self) -> &'static str {
+        match self {
+            Self::Deleting => "nothing was deleted",
+            Self::Moving => "nothing was moved",
+            Self::Discarding => "nothing was discarded",
+        }
+    }
+
     fn maybe_done(self) -> &'static str {
         match self {
             Self::Deleting => "part of it may already be gone",
@@ -818,9 +848,25 @@ impl Doing {
     }
 }
 
+/// The sentence for the operation `doing` at `at` that dux does not wait for,
+/// for the reason `why`.
+pub(crate) fn gave_up(doing: Doing, at: &Path, why: &NoAnswer) -> crate::prose::Prose {
+    match why {
+        NoAnswer::Silent(silent) => stopped_answering(doing, at, silent),
+        NoAnswer::NotStarted(err) => crate::prose::Prose::new()
+            .text(format!("dux could not start {} ", doing.ongoing()))
+            .name(crate::home_path::shorten_home(at))
+            .text(format!(
+                " because the system refused it a thread ({err}), so {}. Close programs you \
+                 do not need to free memory, then try again.",
+                doing.nothing_done()
+            )),
+    }
+}
+
 /// The sentence for the operation `doing` at `at` dux no longer waits for
 /// because `silent`, itself or the folder of its project, stopped answering.
-pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
+fn stopped_answering(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")
         .name(crate::home_path::shorten_home(silent))
@@ -835,6 +881,21 @@ pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::P
             doing.maybe_done(),
             doing.noun()
         ))
+}
+
+/// The sentence for the operation `doing` at `at` that dux stopped waiting for
+/// and that then panicked.
+pub(crate) fn panicked_after_giving_up(doing: Doing, at: &Path) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(format!("The {} of ", doing.noun()))
+        .name(crate::home_path::shorten_home(at))
+        .text(format!(
+            ", which dux stopped waiting for, failed inside dux, so {}. Look at what is there \
+             now; ",
+            doing.maybe_done()
+        ))
+        .name("dux.log")
+        .text(" says what went wrong.")
 }
 
 fn check_every() -> Duration {
@@ -920,6 +981,9 @@ pub(crate) struct GitHangs {
     /// Another name for the pipe, so it can be opened after the config is real.
     pipe: PathBuf,
     text: Vec<u8>,
+    /// The pipe held open to write once a git has opened it, so that git waits
+    /// on its read until the drop.
+    held: Option<std::fs::File>,
 }
 
 #[cfg(test)]
@@ -938,33 +1002,91 @@ impl GitHangs {
         assert!(made.success());
         let pipe = config.with_extension("hung");
         std::fs::hard_link(&config, &pipe).expect("a second name for the pipe");
-        Self { config, pipe, text }
+        Self {
+            config,
+            pipe,
+            text,
+            held: None,
+        }
     }
 
-    /// Open the pipe for reading and writing and hold it until what is written
-    /// has been read, so that every git waiting on it goes on and reads to the
-    /// end. Whether a git that wakes after the writer has gone goes on or waits
-    /// again depends on the system, so this is repeated for a git that is late.
-    fn let_git_go(pipe: &Path, text: &[u8]) -> bool {
+    /// Wait until a git has opened the config and hangs on it.
+    ///
+    /// # Panics
+    ///
+    /// When no git opens it within ten seconds.
+    pub(crate) fn wait_for_git(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Self::reader_at(&self.pipe) {
+                Reader::There(held) => {
+                    self.held = Some(held);
+                    return;
+                }
+                Reader::Nobody => {}
+                Reader::PipeGone => panic!("the pipe is gone"),
+            }
+            assert!(Instant::now() < deadline, "no git opened the config");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Open the pipe for reading and writing and hold it, for at most `longest`,
+    /// until what is written has been read, so that every git waiting on it
+    /// goes on and reads to the end. Whether a git that wakes after the writer
+    /// has gone goes on or waits again depends on the system, so this is
+    /// repeated for a git that is late. Answers whether a git began to take the
+    /// text, as one that reads slowly may still be reading, or `None` when the
+    /// pipe could not be opened.
+    fn let_git_go(pipe: &Path, text: &[u8], longest: Duration) -> Option<bool> {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let Ok(mut held) = std::fs::OpenOptions::new()
+        let held = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(pipe)
-        else {
-            return false;
-        };
-        if held.write_all(text).is_ok() {
-            let until = Instant::now() + Duration::from_millis(200);
-            while Instant::now() < until && rustix::io::ioctl_fionread(&held).is_ok_and(|n| n > 0) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            .ok()?;
+        let unread = || rustix::io::ioctl_fionread(&held).unwrap_or(0);
+        if (&held).write_all(text).is_err() {
+            return Some(false);
+        }
+        let until = Instant::now() + longest;
+        while Instant::now() < until && unread() > 0 {
+            std::thread::sleep(Duration::from_millis(5));
         }
         // Closing it ends the read of whoever has taken the text.
-        true
+        Some(usize::try_from(unread()).is_ok_and(|left| left < text.len()))
     }
+
+    /// Whether a reader has the pipe open or waits to open it, asked by
+    /// opening it to write without waiting: the open stays held while the
+    /// answer is used, so a reader it wakes is not left with an empty pipe.
+    fn reader_at(pipe: &Path) -> Reader {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(pipe)
+        {
+            Ok(held) => Reader::There(held),
+            Err(err) if err.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {
+                Reader::Nobody
+            }
+            Err(_) => Reader::PipeGone,
+        }
+    }
+}
+
+/// What [`GitHangs::reader_at`] found at the pipe.
+#[cfg(test)]
+enum Reader {
+    /// A reader, with the pipe held open to write.
+    There(std::fs::File),
+    /// No reader has it open.
+    Nobody,
+    /// The pipe cannot be opened any more.
+    PipeGone,
 }
 
 #[cfg(test)]
@@ -973,17 +1095,34 @@ impl Drop for GitHangs {
         let aside = self.config.with_extension("kept");
         let _ = std::fs::write(&aside, &self.text);
         let _ = std::fs::rename(&aside, &self.config);
-        if !Self::let_git_go(&self.pipe, &self.text) {
+        let held = self.held.take();
+        let opened = Self::let_git_go(&self.pipe, &self.text, Duration::from_millis(200));
+        drop(held);
+        let Some(taken) = opened else {
             return;
-        }
+        };
         let (pipe, text) = (self.pipe.clone(), std::mem::take(&mut self.text));
         // Detached: a git that never turns up must not hold the test back.
         std::thread::spawn(move || {
             let until = Instant::now() + Self::LATE_GIT;
+            // A git that has the text reads to the end only while nothing
+            // writes, so it gets nothing more until it has closed the pipe. When
+            // nobody took the text above, the next reader is the first one.
+            let mut served = taken;
             while Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(50));
-                if !Self::let_git_go(&pipe, &text) {
-                    return;
+                match Self::reader_at(&pipe) {
+                    Reader::There(_held) if served => {}
+                    Reader::There(_held) => {
+                        // The open held here wakes the reader, so it has a
+                        // writer until it takes the text.
+                        match Self::let_git_go(&pipe, &text, Duration::from_secs(5)) {
+                            Some(taken) => served = taken,
+                            None => return,
+                        }
+                    }
+                    Reader::Nobody => served = false,
+                    Reader::PipeGone => return,
                 }
             }
             let _ = std::fs::remove_file(&pipe);
@@ -1065,6 +1204,21 @@ mod tests {
         assert!(is_link(&link));
         let asked = std::panic::catch_unwind(|| crate::git::is_git_repo(&real));
         assert!(asked.is_err(), "git ran on a thread that asks nothing");
+    }
+
+    /// Two marks on one thread let it ask again once both are gone, whichever
+    /// goes first.
+    #[test]
+    fn a_thread_asks_again_once_its_marks_are_gone_in_any_order() {
+        let first = ask_nothing();
+        let second = ask_nothing();
+        drop(first);
+        assert!(
+            std::panic::catch_unwind(|| may_reach_disk("a folder")).is_err(),
+            "the second mark still holds"
+        );
+        drop(second);
+        may_reach_disk("a folder");
     }
 
     /// An agent's folder an earlier run learned, a plain folder below a linked
@@ -1177,7 +1331,8 @@ mod tests {
     }
 
     /// A git that looked the pipe up before the drop and opens it only after
-    /// goes on too, however late it runs.
+    /// goes on too, however late it runs, and reads the config once, however
+    /// slowly it reads.
     #[test]
     fn git_hangs_lets_a_reader_that_comes_late_go_on() {
         let root = ScratchDir::new();
@@ -1192,12 +1347,45 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let (sent, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sent.send(std::fs::read(&looked_up));
+            use std::io::Read as _;
+            let read = std::fs::File::open(&looked_up).and_then(|mut pipe| {
+                let mut first = [0_u8; 1];
+                pipe.read_exact(&mut first)?;
+                // A reader slowed down by a loaded machine.
+                std::thread::sleep(Duration::from_millis(300));
+                let mut rest = first.to_vec();
+                pipe.read_to_end(&mut rest)?;
+                Ok(rest)
+            });
+            let _ = sent.send(read);
         });
         let read = got
             .recv_timeout(Duration::from_secs(10))
             .expect("the late reader is still waiting on the pipe")
             .expect("the pipe read");
         assert_eq!(read, b"text\n");
+    }
+
+    /// A git that opens the pipe right after the drop, before anything has
+    /// served it, reads the config rather than an empty file.
+    #[test]
+    fn git_hangs_gives_a_reader_that_opens_right_after_the_drop_the_config() {
+        let root = ScratchDir::new();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("a repository");
+        std::fs::write(repo.join(".git").join("config"), "text\n").expect("a config");
+        let hangs = GitHangs::at(&repo);
+        let looked_up = repo.join("looked-up");
+        std::fs::hard_link(repo.join(".git").join("config"), &looked_up).expect("a link");
+        drop(hangs);
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(std::fs::read(&looked_up));
+        });
+        let read = got
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the reader is still waiting on the pipe")
+            .expect("the pipe read");
+        assert_eq!(String::from_utf8_lossy(&read), "text\n");
     }
 }

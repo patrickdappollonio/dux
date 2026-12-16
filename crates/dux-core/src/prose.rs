@@ -75,6 +75,31 @@ impl Prose {
         self
     }
 
+    /// This sentence or clause as a sentence of its own: its first word upper
+    /// case, unless that is a name, dux's own or a command's that is typed in
+    /// lower case, and a full stop at its end unless it has one.
+    #[must_use]
+    pub fn into_sentence(mut self) -> Self {
+        const AS_TYPED: [&str; 3] = ["dux", "git", "gh"];
+        if let Some(ProseSegment::Text(first)) = self.segments.first_mut()
+            && !first
+                .split(|c: char| !c.is_alphanumeric())
+                .next()
+                .is_some_and(|word| AS_TYPED.contains(&word))
+            && let Some(letter) = first.chars().next()
+        {
+            *first = letter.to_uppercase().chain(first.chars().skip(1)).collect();
+        }
+        let ended = match self.segments.last() {
+            Some(ProseSegment::Text(last)) => last.trim_end().ends_with(['.', '!', '?']),
+            Some(ProseSegment::Name { .. }) | None => false,
+        };
+        if !ended && !self.segments.is_empty() {
+            self.push_text(".");
+        }
+        self
+    }
+
     /// Appends constant words, merging them into the text before.
     pub fn push_text(&mut self, text: impl AsRef<str>) {
         let text = text.as_ref();
@@ -234,6 +259,18 @@ mod tests {
             ]
         );
         assert_eq!(prose.plain(), "On \"feattxt.exe\" in /src/x");
+    }
+
+    /// A clause that begins with a command's name keeps the name as it is
+    /// typed; any other first word is upper case.
+    #[test]
+    fn a_sentence_keeps_a_leading_command_name_as_typed() {
+        let sentence = |clause: &str| Prose::from(clause).into_sentence().plain();
+        assert_eq!(sentence("git exited with 128"), "git exited with 128.");
+        assert_eq!(sentence("gh is not installed"), "gh is not installed.");
+        assert_eq!(sentence("dux's folder"), "dux's folder.");
+        assert_eq!(sentence("ghost folders remain"), "Ghost folders remain.");
+        assert_eq!(sentence("the folder is gone."), "The folder is gone.");
     }
 
     #[test]

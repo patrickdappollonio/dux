@@ -216,6 +216,35 @@ fn own_resume_args_sentence(
     sentence
 }
 
+/// What a person is told when the record of a tab's new `provider`
+/// conversation could not be saved, so the tab did not start.
+fn record_not_saved_sentence(provider: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("dux could not save the new ")
+        .name(provider)
+        .text(
+            " conversation of this tab in its database, so the tab did not start. Check that the \
+             disk with dux's database has room and can be written, then start the tab again; ",
+        )
+        .name("dux.log")
+        .text(" says what failed.")
+}
+
+/// What a new agent's create adds when its first tab's new conversation could not
+/// be saved: its CLI already runs, so it goes on, untracked.
+fn create_record_not_saved_sentence(provider: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("dux could not save the new ")
+        .name(provider)
+        .text(
+            " conversation of its first tab in its database, so dux does not follow that \
+             conversation and a later start of the tab does not reopen it. Check that the disk \
+             with dux's database has room and can be written; ",
+        )
+        .name("dux.log")
+        .text(" says what failed.")
+}
+
 fn notice_status(key: &str, notice: &OnceNotice) -> super::StatusUpdate {
     if notice.warning {
         super::StatusUpdate::warning(notice.sentence.clone()).with_key(key)
@@ -286,6 +315,10 @@ const UNSAID_STATE_PREFIX: &str = "unsaid_notice:";
 /// The prefix of the name of the message that a tab reopened at startup
 /// started a new conversation, followed by the tab.
 pub(super) const REOPENED_NEW_NOTICE_PREFIX: &str = "reopened_new:";
+
+/// The prefix of the name of the message that says where an agent's earlier
+/// conversations are, followed by the agent and the provider.
+const EARLIER_CONVERSATIONS_NOTICE_PREFIX: &str = "earlier_conversations:";
 
 /// The prefix of every one-time message's status key.
 pub const ONCE_NOTICE_KEY_PREFIX: &str = "conversation-notice:";
@@ -476,6 +509,17 @@ pub(super) enum Prepared {
     Parked,
     /// Nothing starts, for this reason.
     Blocked(Blocked),
+    /// Nothing starts: the record the CLI would start from could not be saved, as this says.
+    RecordNotSaved(crate::prose::Prose),
+}
+
+/// Why [`Engine::begin_tracked_launch`] lets nothing start.
+#[derive(Debug)]
+pub(super) enum NotBegun {
+    /// Another tab is in the way.
+    Blocked(Blocked),
+    /// The new record could not be saved, as this says.
+    RecordNotSaved(crate::prose::Prose),
 }
 
 impl Engine {
@@ -667,11 +711,18 @@ impl Engine {
         }
     }
 
+    /// Whether the one-time message under `status_key` is about a tab or an
+    /// agent that no longer exists.
     fn notice_about_a_gone_tab(&self, status_key: &str) -> bool {
-        status_key
-            .strip_prefix(ONCE_NOTICE_KEY_PREFIX)
-            .and_then(|name| name.strip_prefix(REOPENED_NEW_NOTICE_PREFIX))
-            .is_some_and(|tab| self.owning_session_for_tab(tab).is_none())
+        let Some(name) = status_key.strip_prefix(ONCE_NOTICE_KEY_PREFIX) else {
+            return false;
+        };
+        if let Some(tab) = name.strip_prefix(REOPENED_NEW_NOTICE_PREFIX) {
+            return self.owning_session_for_tab(tab).is_none();
+        }
+        name.strip_prefix(EARLIER_CONVERSATIONS_NOTICE_PREFIX)
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(session_id, _)| self.session_by_id(session_id).is_none())
     }
 
     /// Take back the one-time message `name`, also from a surface that shows it.
@@ -809,7 +860,18 @@ impl Engine {
             })
             .filter(|(id, _)| id.as_ref_id() != tab_id)
             .collect();
-        let recorded = self.session_store.tab_conversations().unwrap_or_default();
+        let recorded = match self.session_store.tab_conversations() {
+            Ok(recorded) => recorded,
+            Err(err) => {
+                // Continuing may pick a conversation dux cannot see, so the tab
+                // starts as an untracked provider would and its record stays.
+                crate::logger::error(&format!(
+                    "could not read the conversations of the tabs in the folder of tab {tab_id}, \
+                     so it starts as configured: {err:#}"
+                ));
+                return TabStart::AsToday(ConversationStart::Fresh);
+            }
+        };
         let in_the_way = tabs_here.into_iter().find(|(id, _)| {
             let running = self
                 .conversations
@@ -923,25 +985,37 @@ impl Engine {
                 self.word_launch_by_its_start(&mut request, wording);
             }
         }
+        self.look_again_for_a_start(&request.provider_config);
         if self.codex_start_waits(&mut request) {
             self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
             self.conversations.parked.push(*request);
             return Prepared::Parked;
         }
         match self.begin_tracked_launch(&request) {
-            Some(blocked) => Prepared::Blocked(blocked),
+            Some(NotBegun::Blocked(blocked)) => Prepared::Blocked(blocked),
+            Some(NotBegun::RecordNotSaved(sentence)) => Prepared::RecordNotSaved(sentence),
             None => Prepared::Go(request),
         }
     }
 
     /// Save the record a tracked launch starts from and remember the launch, or
-    /// answer why it is blocked. An untracked launch needs neither.
-    pub(super) fn begin_tracked_launch(&mut self, request: &AgentLaunchRequest) -> Option<Blocked> {
-        let cli = request.plan.cli?;
+    /// answer why nothing starts. An untracked launch needs neither, and drops
+    /// what an earlier tracked launch of the tab left.
+    pub(super) fn begin_tracked_launch(
+        &mut self,
+        request: &AgentLaunchRequest,
+    ) -> Option<NotBegun> {
+        let Some(cli) = request.plan.cli else {
+            self.drop_tracked_launch(&request.tab_id);
+            return None;
+        };
         let provider = request.provider.as_str().to_string();
         let showing = match &request.plan.start {
-            TabStart::Blocked(blocked) => return Some(blocked.clone()),
-            TabStart::AsToday(_) => return None,
+            TabStart::Blocked(blocked) => return Some(NotBegun::Blocked(blocked.clone())),
+            TabStart::AsToday(_) => {
+                self.drop_tracked_launch(&request.tab_id);
+                return None;
+            }
             TabStart::New(id) => {
                 let had_record = self
                     .session_store
@@ -949,9 +1023,6 @@ impl Engine {
                     .ok()
                     .flatten()
                     .is_some();
-                if !had_record {
-                    self.tell_where_earlier_conversations_are(request, cli);
-                }
                 let row = TabConversation {
                     tab_id: request.tab_id.as_str().to_string(),
                     provider: provider.clone(),
@@ -965,6 +1036,12 @@ impl Engine {
                         "could not save the new conversation of tab {}: {err:#}",
                         request.tab_id
                     ));
+                    return Some(NotBegun::RecordNotSaved(record_not_saved_sentence(
+                        request.provider.as_str(),
+                    )));
+                }
+                if !had_record {
+                    self.tell_where_earlier_conversations_are(request, cli);
                 }
                 id.clone()
             }
@@ -1001,6 +1078,21 @@ impl Engine {
         None
     }
 
+    /// [`Self::begin_tracked_launch`] for a new agent's create, whose CLI already
+    /// runs: a record that cannot be saved leaves it running untracked, as the
+    /// answer says.
+    pub(super) fn begin_created_agents_launch(
+        &mut self,
+        request: &AgentLaunchRequest,
+    ) -> Option<crate::status_text::StatusText> {
+        match self.begin_tracked_launch(request)? {
+            NotBegun::RecordNotSaved(_) => {
+                Some(create_record_not_saved_sentence(request.provider.as_str()).into())
+            }
+            NotBegun::Blocked(_) => None,
+        }
+    }
+
     /// The first tracked start of an agent's first tab that ran `cli` before dux kept conversations
     /// starts a new one; for a CLI dux never resumed, say where the earlier ones are.
     fn tell_where_earlier_conversations_are(
@@ -1019,7 +1111,7 @@ impl Engine {
             return;
         };
         let name = format!(
-            "earlier_conversations:{}:{}",
+            "{EARLIER_CONVERSATIONS_NOTICE_PREFIX}{}:{}",
             session.id,
             request.provider.as_str()
         );
@@ -1144,12 +1236,30 @@ impl Engine {
     /// Forget the tracked launch of `tab_id`, with its secret, and drop a start
     /// of it still parked, which a restart waiting on it learns.
     pub(super) fn forget_tracked_launch(&mut self, tab_id: &TabIdRef) {
+        self.drop_tracked_launch(tab_id);
+        self.stop_waiting_start(tab_id);
+    }
+
+    /// Forget the tracked launch of `tab_id`, with its secret.
+    fn drop_tracked_launch(&mut self, tab_id: &TabIdRef) {
         if let Some(launch) = self.conversations.launches.remove(tab_id)
             && let Some(follow) = launch.codex
         {
             self.settle_codex_launch(tab_id, &launch.provider, follow, launch.showing);
         }
-        self.stop_waiting_start(tab_id);
+    }
+
+    /// Forget launch `launch_id` of `tab_id`, which never came up, unless a
+    /// later launch of the tab has taken its place.
+    pub(super) fn forget_launch_that_never_came_up(&mut self, tab_id: &TabIdRef, launch_id: u64) {
+        if self
+            .conversations
+            .launches
+            .get(tab_id)
+            .is_some_and(|launch| launch.launch_id == launch_id)
+        {
+            self.drop_tracked_launch(tab_id);
+        }
     }
 
     /// Whether the tracked launch of `tab_id` reopened a conversation that no
@@ -1172,7 +1282,7 @@ impl Engine {
     ) -> (Option<KnownCli>, Option<StartAgain>) {
         self.take_conversation_reports_of(tab_id);
         let again = self
-            .chosen_id_was_taken(tab_id, exit_success, excerpt)
+            .note_chosen_id_taken(tab_id, exit_success, excerpt)
             .map(|cli| StartAgain::IdTaken(cli, excerpt.to_vec()))
             .or_else(|| {
                 self.duxs_options_refused(tab_id, exit_success, excerpt)
@@ -1225,9 +1335,10 @@ impl Engine {
         }
     }
 
-    /// The CLI of `tab_id`'s launch whose new conversation failed since `excerpt` says the CLI
-    /// already has one under that id; marks the record used so the next start reopens it.
-    fn chosen_id_was_taken(
+    /// Mark the record of `tab_id` used when its launch's new conversation failed since
+    /// `excerpt` says the CLI already has one under that id, so the next start reopens it;
+    /// answers the launch's CLI when it did.
+    fn note_chosen_id_taken(
         &self,
         tab_id: &TabIdRef,
         exit_success: Option<bool>,
@@ -1381,11 +1492,17 @@ impl Engine {
                 crate::tab_verdict::verdict_excerpt(&client.visible_text_excerpt(usize::MAX))
             });
             let wording = cli.missing_wording(&excerpt);
-            if !self.kill_tab_runtime(tab_id.as_str()).killed {
+            if !self.providers.contains_key(&tab_id) {
                 crate::logger::warn(&format!(
                     "tab {tab_id} reopened a conversation that did not open, but dux found no process running in the tab to stop"
                 ));
                 continue;
+            }
+            // Not the person's stop: the tab and its agent still want to run,
+            // so the next start of dux tries the reopen again.
+            self.clear_tab_runtime(&tab_id);
+            if let Some(session_id) = self.owning_session_for_tab(tab_id.as_str()) {
+                self.detach_when_nothing_runs(&session_id);
             }
             crate::logger::info(&format!(
                 "tab {tab_id} reopened a conversation that did not open, so dux stopped it and kept its record"
@@ -3511,6 +3628,82 @@ mod tests {
         engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
     }
 
+    /// Agent `s1`'s startup reopen on a `copilot` no look has asked about yet,
+    /// dispatched with looks every `interval` seconds, so it waits for its CLI.
+    fn park_until_the_cli_is_known(engine: &mut Engine, interval: u16) {
+        engine.config.ui.provider_probe_interval_secs = interval;
+        let mut config = engine.config.providers.commands["copilot"].clone();
+        config.command = "copilot".to_string();
+        engine
+            .config
+            .providers
+            .commands
+            .insert("copilot".to_string(), config);
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_agent_launch_request(
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        engine
+            .apply(super::super::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+    }
+
+    #[test]
+    fn a_start_waiting_for_a_look_that_panics_goes_ahead_as_configured() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        park_until_the_cli_is_known(&mut engine, 0);
+        assert_eq!(engine.parked_launches().len(), 1, "it waits");
+        // What the look's panic sends: no answer for any command.
+        let generation = engine.provider_commands.generation();
+        let _ =
+            engine.process_provider_commands_checked(generation, HashMap::new(), HashMap::new());
+        assert!(engine.parked_launches().is_empty(), "the start went ahead");
+        assert_eq!(row(&engine, "s1-slot"), None, "as an untracked provider");
+        engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+
+        // With no looks on a timer, the next start is what asks again.
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_agent_launch_request(
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        engine
+            .apply(super::super::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert_eq!(
+            engine.provider_commands.generation(),
+            generation + 1,
+            "the CLI stays untracked until dux restarts"
+        );
+        engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
+    #[test]
+    fn a_start_waiting_for_a_look_that_cannot_start_goes_ahead_as_configured() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine.force_worker_spawn_failure = true;
+        park_until_the_cli_is_known(&mut engine, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine.parked_launches().is_empty() {
+            assert!(Instant::now() < deadline, "the start waits for good");
+            if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+                let _ = engine.process_worker_event(event);
+            }
+        }
+        engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
     #[test]
     fn a_used_tab_whose_cli_exits_cleanly_says_how_to_reopen_its_conversation() {
         let folder = tempfile::tempdir().expect("folder");
@@ -4067,6 +4260,253 @@ mod tests {
             verdict.ending
         );
         assert!(verdict.excerpt.is_empty(), "{:?}", verdict.excerpt);
+    }
+
+    /// Agent `s1`'s first tab reopening a used Claude conversation, readied as
+    /// the dispatch readies it; answers the request.
+    fn ready_claude_reopen(engine: &mut Engine) -> crate::worker::AgentLaunchRequest {
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "s1-slot".into(),
+                provider: "claude".into(),
+                cli: "claude".into(),
+                conversation_id: Some("bb9c6591-ae2f-450d-9004-873c512a900a".into()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("seed");
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_tab_launch_request(
+            TabId::new("s1-slot"),
+            Some(ProviderKind::new("claude")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(matches!(request.plan.start, TabStart::Reopen(_)));
+        assert!(engine.begin_tracked_launch(&request).is_none());
+        request
+    }
+
+    #[test]
+    fn a_tracked_reopen_that_never_came_up_leaves_nothing_a_later_run_reads() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        let request = ready_claude_reopen(&mut engine);
+        let _ = engine.process_agent_launch_failed(crate::worker::AgentLaunchFailedData {
+            request,
+            message: "it could not start".into(),
+        });
+        assert_eq!(
+            engine.tracked_reopen_unconfirmed(TabIdRef::new("s1-slot")),
+            None,
+            "the next run's ending does not take it for Claude's reopen"
+        );
+    }
+
+    /// A tab closed while its tracked launch was on its way leaves nothing of
+    /// that launch behind when the launch fails.
+    #[test]
+    fn a_tracked_launch_of_a_closed_tab_that_never_came_up_leaves_nothing() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine
+            .agent_tabs
+            .insert(TabId::new("t2"), sample_tab("t2", "s1", "copilot", 1));
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_tab_launch_request(
+            TabId::new("t2"),
+            Some(ProviderKind::new("copilot")),
+            session,
+            ConversationStart::Fresh,
+            (24, 80),
+            AgentLaunchKind::Tab {
+                is_fresh: true,
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        assert!(engine.begin_tracked_launch(&request).is_none());
+        engine.agent_tabs.remove(TabIdRef::new("t2"));
+        let _ = engine.process_agent_launch_failed(crate::worker::AgentLaunchFailedData {
+            request,
+            message: "it could not start".into(),
+        });
+        assert!(
+            !engine
+                .conversations
+                .launches
+                .contains_key(TabIdRef::new("t2")),
+            "the closed tab's launch is still followed"
+        );
+    }
+
+    #[test]
+    fn a_run_of_a_cli_dux_does_not_track_that_fails_gets_no_card_of_the_earlier_cli() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        let mut request = ready_claude_reopen(&mut engine);
+        // The tab moves to a command dux does not track before the reopen ran.
+        request.plan = LaunchPlan::as_today(ConversationStart::Fresh);
+        assert!(engine.begin_tracked_launch(&request).is_none());
+        run_and_prune(&mut engine, folder.path(), "exit 1");
+        let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
+        assert!(
+            !matches!(
+                verdict.ending,
+                crate::tab_verdict::TabRunEnding::ConversationMissing { .. }
+            ),
+            "{:?}",
+            verdict.ending
+        );
+    }
+
+    #[test]
+    fn a_new_conversation_whose_record_cannot_be_saved_does_not_start_and_says_why() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        rusqlite::Connection::open(&engine.paths.sessions_db_path)
+            .expect("open")
+            .execute_batch(
+                "create trigger refuse before insert on tab_conversations \
+                 begin select raise(abort, 'disk full'); end;",
+            )
+            .expect("trigger");
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_tab_launch_request(
+            TabId::new("s1-slot"),
+            Some(ProviderKind::new("copilot")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(matches!(request.plan.start, TabStart::New(Some(_))));
+        let reaction = engine
+            .apply(super::super::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("answered");
+        let super::super::EventReaction::DispatchAgentLaunchView(view) = reaction else {
+            panic!("{reaction:?}");
+        };
+        assert!(!view.launched, "no CLI runs under an id nobody recorded");
+        assert!(
+            view.failed,
+            "a record dux could not save is dux's own failure, not a refusal"
+        );
+        let status = view.status.expect("the person is told");
+        let said = status.message;
+        assert!(
+            said.contains("could not save") && said.contains("start the tab again"),
+            "{said}"
+        );
+        assert!(
+            !engine
+                .conversations
+                .launches
+                .contains_key(TabIdRef::new("s1-slot"))
+        );
+        assert!(
+            engine.tab_run_verdict("s1-slot").is_some(),
+            "the tab's card says it too"
+        );
+    }
+
+    /// A create's CLI is already running when its tab's new record is written, so
+    /// a record that cannot be saved cannot stop it: the create's final says so.
+    #[test]
+    fn a_create_whose_new_conversation_cannot_be_saved_says_so() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        // The create writes the agent's row once its launch came up.
+        let session = engine.sessions.pop().expect("the agent");
+        engine
+            .session_store
+            .delete_session(&session.id)
+            .expect("not written yet");
+        rusqlite::Connection::open(&engine.paths.sessions_db_path)
+            .expect("open")
+            .execute_batch(
+                "create trigger refuse before insert on tab_conversations \
+                 begin select raise(abort, 'disk full'); end;",
+            )
+            .expect("trigger");
+        let request = engine.build_agent_launch_request(
+            session,
+            ConversationStart::Fresh,
+            (24, 80),
+            AgentLaunchKind::Create {
+                status_message: "Created agent s1.".into(),
+                status_warns: false,
+                status_notes: None,
+                pull_request_pin: None,
+                repo_path: String::new(),
+                owns_worktree: false,
+                startup_result: None,
+                status_op_id: "op-create".to_string(),
+                birth_identity: None,
+            },
+        );
+        assert!(matches!(request.plan.start, TabStart::New(Some(_))));
+        let client = PtyClient::spawn_with_env("cat", &[], folder.path(), 24, 80, 100, &[])
+            .expect("a pty running cat");
+        let (outcome, _final) =
+            engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
+                spawn_ticket: None,
+                request,
+                client,
+            });
+        let super::super::AgentLaunchReadyView::CreateCommitted { status_message, .. } =
+            outcome.view
+        else {
+            panic!("the create commits");
+        };
+        let said = status_message.message();
+        assert!(
+            said.starts_with("Created agent s1. ") && said.contains("could not save"),
+            "{said}"
+        );
+        engine.providers.clear();
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_read_never_continues_another_agents_conversation() {
+        crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let mut other = crate::engine::test_support::sample_standalone_session(
+            "s2",
+            &folder.path().to_string_lossy(),
+        );
+        other.provider = ProviderKind::new("copilot");
+        engine.sessions.push(other);
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "s2-slot".into(),
+                provider: "copilot".into(),
+                cli: "copilot".into(),
+                conversation_id: Some("theirs".into()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("seed");
+        rusqlite::Connection::open(&engine.paths.sessions_db_path)
+            .expect("open")
+            .execute("drop table tab_conversations", [])
+            .expect("drop");
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let start = engine.tab_resume_decision(
+            &session,
+            session.slot_tab_id(),
+            &ProviderKind::new("copilot"),
+            ConversationStart::Resume,
+            ResumeStart::Required,
+        );
+        crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
+        assert_eq!(start, TabStart::AsToday(ConversationStart::Fresh));
     }
 
     #[test]

@@ -415,6 +415,16 @@ mod tests {
                     status_message,
                     "Started a fresh codex conversation in this tab."
                 );
+                assert!(
+                    status_message
+                        .segments()
+                        .is_some_and(|parts| parts.contains(&crate::prose::ProseSegment::Name {
+                            name: "codex".into(),
+                            quoted: false,
+                        })),
+                    "the provider is a chip: {:?}",
+                    status_message.segments()
+                );
             }
             other => panic!("expected a Tab launch, got {other:?}"),
         }

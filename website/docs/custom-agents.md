@@ -237,7 +237,7 @@ provider's `command` changes, and then on an interval you set:
 
 ```toml
 [ui]
-provider_probe_interval_secs = 30  # 0 looks only at startup and when a command changes
+provider_probe_interval_secs = 30  # 0 looks only at startup, when a command changes, and when a provider starts after a look that could not run
 ```
 
 So installing or removing a command is reflected within that many seconds, with no

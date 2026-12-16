@@ -123,22 +123,25 @@ impl DestructiveCheck {
         };
         let told = self.told.clone();
         let shown = crate::home_path::shorten_home(&target);
-        let late = move |ended: Result<T, E>| {
+        let late_target = target.clone();
+        let late = move |ended: Result<Result<T, E>, crate::folder_wait::Panicked>| {
             let status = match ended {
-                Ok(_) => crate::engine::StatusUpdate::info(
+                Err(crate::folder_wait::Panicked) => crate::engine::StatusUpdate::warning(
+                    crate::folder_wait::panicked_after_giving_up(doing, &late_target),
+                ),
+                Ok(Ok(_)) => crate::engine::StatusUpdate::info(
                     crate::prose::Prose::new()
                         .text(format!("dux finished {} ", doing.ongoing()))
                         .name(shown)
                         .text(" once its folder answered again."),
                 ),
-                Err(why) => crate::engine::StatusUpdate::warning(
+                Ok(Err(why)) => crate::engine::StatusUpdate::warning(
                     crate::prose::Prose::new()
                         .text(format!("dux did not finish {} ", doing.ongoing()))
                         .name(shown)
-                        .text(format!(
-                            " once its folder answered again: {why}. Look at the changes again \
-                             to see what is left."
-                        )),
+                        .text(" once its folder answered again. ")
+                        .then(crate::prose::Prose::from(why.to_string()).into_sentence())
+                        .text(" Look at the changes again to see what is left."),
                 ),
             };
             match told {
@@ -147,7 +150,7 @@ impl DestructiveCheck {
             }
         };
         crate::folder_wait::unless_silent(&folders, work, late)
-            .map_err(|silent| crate::folder_wait::gave_up(doing, &target, &silent))
+            .map_err(|why| crate::folder_wait::gave_up(doing, &target, &why))
     }
 
     /// Says what kind of thing the occupant given to [`Self::new`] is.
