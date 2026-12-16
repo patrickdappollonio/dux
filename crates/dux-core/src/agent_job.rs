@@ -4109,6 +4109,21 @@ fn ready_launch(
     Ok(preparation.args)
 }
 
+/// The person's `[env]` and dux's own variables for a launch; dux's win, so the
+/// person's cannot take the launch's report secret.
+fn launch_variables(
+    persons: &[(String, String)],
+    duxs: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut variables: Vec<(String, String)> = persons
+        .iter()
+        .filter(|(name, _)| !duxs.iter().any(|(own, _)| own == name))
+        .cloned()
+        .collect();
+    variables.extend(duxs.iter().cloned());
+    variables
+}
+
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
 /// worktree back if the launch fails.
 fn run_agent_launch_job_with(
@@ -4117,10 +4132,7 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    // dux's own variables come after every other, so the person's `[env]`
-    // cannot take a launch's report secret.
-    let mut launch_env = request.env.clone();
-    launch_env.extend(request.plan.env.iter().cloned());
+    let mut launch_env = launch_variables(&request.env, &request.plan.env);
 
     // Every failure ends the same way: take back what the create made, then
     // tell the engine the launch failed.
@@ -4289,6 +4301,30 @@ mod tests {
 
     use super::*;
     use crate::model::{Project, ProjectBranchStatus, ProviderKind};
+
+    #[test]
+    fn the_launch_sees_duxs_report_secret_over_one_the_person_set() {
+        let token = crate::conversation::report::TOKEN_VARIABLE;
+        let persons = vec![
+            (token.to_string(), "the person's".to_string()),
+            ("MINE".to_string(), "kept".to_string()),
+        ];
+        let duxs = vec![(token.to_string(), "dux's".to_string())];
+        let folder = tempfile::tempdir().expect("folder");
+        let seen = crate::pty::launch_environment(
+            folder.path(),
+            &launch_variables(&persons, &duxs),
+            &crate::term_identity::TerminalIdentity::default(),
+            None,
+        );
+        let value = |name: &str| {
+            seen.iter()
+                .find(|(set, _)| set == name)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(value(token).as_deref(), Some("dux's"));
+        assert_eq!(value("MINE").as_deref(), Some("kept"));
+    }
 
     /// Creating an agent from a pull request whose branch git cannot compare:
     /// the review copy warning carries git's words tidied and cut.
