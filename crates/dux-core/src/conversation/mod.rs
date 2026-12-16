@@ -564,9 +564,52 @@ pub(crate) fn new_secret() -> String {
         .collect()
 }
 
-/// The first of `args` that picks a conversation or a mode without a screen,
-/// by the long names in `long` and the one-letter names in `short`: `--flag`,
-/// `--flag=value`, `-f` and `-f` joined with other one-letter flags.
+/// What one of the person's arguments does that turns tracking off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UntrackingEffect {
+    /// It chooses the conversation the CLI opens.
+    ChoosesConversation,
+    /// It runs the CLI without a screen.
+    RunsWithoutScreen,
+}
+
+/// One of the person's arguments that turns tracking off, and what it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UntrackingArg {
+    /// The argument as written.
+    pub(crate) arg: String,
+    /// What it does.
+    pub(crate) effect: UntrackingEffect,
+}
+
+/// Names of arguments, long ones with their `--` and one-letter ones.
+pub(crate) struct ArgNames {
+    pub(crate) long: &'static [&'static str],
+    pub(crate) short: &'static [char],
+}
+
+/// The first of `args` named in `chooses` or in `no_screen`, with what it does.
+pub(crate) fn first_untracking_arg(
+    args: &[String],
+    chooses: &ArgNames,
+    no_screen: &ArgNames,
+) -> Option<UntrackingArg> {
+    args.iter().find_map(|arg| {
+        let one = std::slice::from_ref(arg);
+        [
+            (chooses, UntrackingEffect::ChoosesConversation),
+            (no_screen, UntrackingEffect::RunsWithoutScreen),
+        ]
+        .into_iter()
+        .find_map(|(names, effect)| {
+            first_listed_arg(one, names.long, names.short).map(|arg| UntrackingArg { arg, effect })
+        })
+    })
+}
+
+/// The first of `args` named by the long names in `long` and the one-letter
+/// names in `short`: `--flag`, `--flag=value`, `-f` and `-f` joined with other
+/// one-letter flags.
 pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {
     args.iter().find_map(|arg| {
         if let Some(name) = arg.strip_prefix("--") {
@@ -687,7 +730,7 @@ impl KnownCli {
 
     /// The first of the person's `args` that chooses a conversation or a mode
     /// without a screen, which turns tracking off for the provider.
-    pub(crate) fn untracking_arg(self, args: &[String]) -> Option<String> {
+    pub(crate) fn untracking_arg(self, args: &[String]) -> Option<UntrackingArg> {
         match self {
             Self::Claude => claude::untracking_arg(args),
             Self::Codex => codex::untracking_arg(args),

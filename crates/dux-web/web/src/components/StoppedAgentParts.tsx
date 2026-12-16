@@ -9,9 +9,9 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { useSecondTicks } from "@/hooks/use-second-ticks"
-import { startStoppedAgent } from "@/lib/store"
+import { selectTab, startNewConversation, startStoppedAgent } from "@/lib/store"
 import { chip, prose, renderProse } from "@/lib/prose"
-import { renderVerdictNow } from "@/lib/tabVerdict"
+import { offersNewConversation, renderVerdictNow } from "@/lib/tabVerdict"
 import type { AgentTabView } from "@/lib/types"
 
 /** Top band replacing a stopped agent's tab strip, showing its last failure
@@ -78,7 +78,8 @@ export function StoppedAgentBand({
   )
 }
 
-/** Compact stopped-agent card shown beside a running terminal dock. */
+/** Compact stopped-agent card shown beside a running terminal dock. The band
+ * above it says how the last run ended; the card offers what the full card does. */
 export function StoppedAgentShortCard({
   sessionId,
   tab,
@@ -86,6 +87,9 @@ export function StoppedAgentShortCard({
   sessionId: string
   tab: AgentTabView
 }) {
+  const verdict = tab.last_run_failed ? tab.last_run_verdict : null
+  const offersNew = offersNewConversation(verdict)
+  const blocked = verdict?.ending === "conversation_blocked" ? verdict.blocked : null
   return (
     <NotRunningCard
       testId="stopped-agent-short-card"
@@ -96,14 +100,34 @@ export function StoppedAgentShortCard({
           <ProviderWarningIcon provider={tab.provider} />
         </>
       }
-      details="Start picks up its last conversation."
+      details={
+        tab.conversation_tracked === true
+          ? "Starting it reopens its conversation."
+          : "Start picks up its last conversation."
+      }
       note={<ProviderTrackingNote provider={tab.provider} />}
       start={{
         sessionId,
         tabId: tab.id,
         onStart: () => startStoppedAgent(sessionId, tab.id),
-        label: "Start",
+        label: offersNew ? "Try again" : "Start",
       }}
+      also={
+        offersNew
+          ? {
+              onPress: () => startNewConversation(sessionId, tab.id),
+              label: "Start a new conversation",
+            }
+          : undefined
+      }
+      goTo={
+        blocked
+          ? {
+              onPress: () => selectTab(blocked.session_id, blocked.tab_id),
+              label: "Go to that tab",
+            }
+          : undefined
+      }
     />
   )
 }

@@ -24,7 +24,45 @@ pub(crate) enum DormantCardAct {
     },
 }
 
+/// Which button has focus on which stopped tab's card. Focus moved on one
+/// card is not carried to another: every other card starts on its first button.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DormantCardFocus {
+    /// The tab whose card the focus was moved on.
+    tab_id: Option<String>,
+    /// The focused button's place on that card.
+    index: usize,
+}
+
+impl DormantCardFocus {
+    /// The focused button's place on `tab_id`'s card of `count` buttons.
+    pub(crate) fn on(&self, tab_id: Option<&str>, count: usize) -> usize {
+        if self.tab_id.as_deref() == tab_id && self.index < count {
+            self.index
+        } else {
+            0
+        }
+    }
+
+    /// Put the focus on button `index` of `tab_id`'s card.
+    pub(crate) fn set(&mut self, tab_id: Option<&str>, index: usize) {
+        self.tab_id = tab_id.map(str::to_string);
+        self.index = index;
+    }
+}
+
 impl DormantCardAct {
+    /// The words on its button on a card of `card`'s acts; `Start` reads "Try
+    /// again" on a card that also offers a new conversation.
+    pub(crate) fn label(&self, card: &[Self]) -> &'static str {
+        match self {
+            Self::Start if card.contains(&Self::NewConversation) => "Try again",
+            Self::Start => "Start session",
+            Self::NewConversation => "Start a new conversation",
+            Self::GoToTab { .. } => "Go to that tab",
+        }
+    }
+
     /// The press target its button rides.
     fn target(&self) -> ButtonPressedTarget {
         match self {
@@ -36,19 +74,39 @@ impl DormantCardAct {
 }
 
 impl App {
-    /// The card's buttons, `acts` in order with `labels`: the focused one shows
-    /// focus while the agent pane has it, and a pressed one shows its press.
+    /// What the buttons on `tab_id`'s card do, in order, from its last run's
+    /// verdict as it stands now.
+    pub(super) fn dormant_card_acts(&self, tab_id: Option<&str>) -> Vec<DormantCardAct> {
+        let mut acts = vec![DormantCardAct::Start];
+        let Some(verdict) = tab_id.and_then(|id| self.engine.tab_run_verdict(id)) else {
+            return acts;
+        };
+        if verdict.ending.offers_new_conversation() {
+            acts.push(DormantCardAct::NewConversation);
+        }
+        if let dux_core::tab_verdict::TabRunEnding::ConversationBlocked { blocked } =
+            &verdict.ending
+        {
+            acts.push(DormantCardAct::GoToTab {
+                session_id: blocked.session_id.clone(),
+                tab_id: blocked.tab_id.clone(),
+            });
+        }
+        acts
+    }
+
+    /// The buttons of `tab_id`'s card for `acts`: the focused one shows focus
+    /// while the agent pane has it, and a pressed one shows its press.
     pub(super) fn dormant_card_buttons(
         &self,
+        tab_id: Option<&str>,
         acts: &[DormantCardAct],
-        labels: &[&str],
     ) -> Vec<CardButton> {
-        let focused = self.dormant_card_focus.min(acts.len().saturating_sub(1));
+        let focused = self.dormant_card_focus.on(tab_id, acts.len());
         acts.iter()
-            .zip(labels)
             .enumerate()
-            .map(|(index, (act, label))| CardButton {
-                label: (*label).to_string(),
+            .map(|(index, act)| CardButton {
+                label: act.label(acts).to_string(),
                 state: components::button::button_state_for(
                     act.target(),
                     self.dormant_tab_press,
@@ -70,32 +128,50 @@ impl App {
     ) {
         self.mouse_layout.dormant_tab_button = rects.first().copied();
         self.mouse_layout.dormant_card_acts = rects.into_iter().zip(acts).collect();
-        if self.dormant_card_focus >= self.mouse_layout.dormant_card_acts.len() {
-            self.dormant_card_focus = 0;
-        }
+    }
+
+    /// The stopped tab whose card the agent pane shows now: the selected
+    /// agent's focused tab while it is not running.
+    fn selected_dormant_card_tab(&self) -> Option<String> {
+        let session_id = self.selected_session()?.id.clone();
+        let tab_id = self.focused_tab_id(&session_id);
+        (!self
+            .engine
+            .providers
+            .contains_key(dux_core::ids::TabIdRef::new(&tab_id)))
+        .then_some(tab_id)
     }
 
     /// A key on the stopped tab's card while it shows more than one act: the
     /// focus keys move between its buttons and the start key or Space presses
-    /// the one with focus. Answers whether the key was the card's.
+    /// the one with focus. The card is the one selected now, not the one the
+    /// last frame drew. Answers whether the key was the card's.
     pub(super) fn handle_dormant_card_key(&mut self, key: KeyEvent) -> bool {
-        let acts = self.mouse_layout.dormant_card_acts.len();
-        if acts < 2
-            || self.focus != FocusPane::Center
+        if self.focus != FocusPane::Center
             || self.resize_mode
             || !matches!(self.center_mode, CenterMode::Agent)
             || self.center_typeable()
         {
             return false;
         }
+        let Some(tab_id) = self.selected_dormant_card_tab() else {
+            return false;
+        };
+        let card_acts = self.dormant_card_acts(Some(&tab_id));
+        let acts = card_acts.len();
+        if acts < 2 {
+            return false;
+        }
+        let focused = self.dormant_card_focus.on(Some(&tab_id), acts);
         // Tab keeps moving between panes; the other focus keys move between buttons.
         let moves = !matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
             && self.bindings.lookup(&key, BindingScope::Dialog) == Some(Action::ToggleSelection);
         if moves {
-            self.dormant_card_focus = match super::modal::focus_move_step(key) {
-                components::FocusStep::Forward => (self.dormant_card_focus + 1) % acts,
-                components::FocusStep::Backward => (self.dormant_card_focus + acts - 1) % acts,
+            let index = match super::modal::focus_move_step(key) {
+                components::FocusStep::Forward => (focused + 1) % acts,
+                components::FocusStep::Backward => (focused + acts - 1) % acts,
             };
+            self.dormant_card_focus.set(Some(&tab_id), index);
             self.mark_frame_dirty();
             return true;
         }
@@ -104,9 +180,7 @@ impl App {
         if !presses {
             return false;
         }
-        let act = self.mouse_layout.dormant_card_acts[self.dormant_card_focus.min(acts - 1)]
-            .1
-            .clone();
+        let act = card_acts[focused].clone();
         self.act_on_dormant_card(act);
         true
     }
@@ -130,7 +204,8 @@ impl App {
                     return false;
                 };
                 self.focus = FocusPane::Center;
-                self.dormant_card_focus = index;
+                let tab_id = self.selected_dormant_card_tab();
+                self.dormant_card_focus.set(tab_id.as_deref(), index);
                 self.dormant_tab_press = Some(components::PressedButton {
                     target: self.mouse_layout.dormant_card_acts[index].1.target(),
                     inside: true,
@@ -198,7 +273,6 @@ impl App {
         };
         self.select_left_agent_item(index);
         self.set_focused_tab(session_id, tab_id);
-        self.dormant_card_focus = 0;
         self.focus = FocusPane::Center;
         self.mark_frame_dirty();
     }

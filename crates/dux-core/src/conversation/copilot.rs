@@ -41,18 +41,24 @@ const SECRET_VARIABLE: &str = "OSC7577_TOKEN";
 /// The update switch: Copilot does not update itself inside dux.
 const NO_UPDATE: &str = "--no-auto-update";
 
-/// The person's arguments that choose a conversation or a mode without a screen.
-const UNTRACKING_LONG: &[&str] = &[
-    "--continue",
-    "--resume",
-    "--session-id",
-    "--connect",
-    "--name",
-    "--prompt",
-    "--acp",
-    "--worktree",
-];
-const UNTRACKING_SHORT: &[char] = &['n', 'p'];
+/// The person's arguments that choose the conversation.
+const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+    long: &[
+        "--continue",
+        "--resume",
+        "--session-id",
+        "--connect",
+        "--name",
+        "--worktree",
+    ],
+    short: &['n'],
+};
+
+/// The person's arguments that run Copilot without a screen.
+const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+    long: &["--prompt", "--acp"],
+    short: &['p'],
+};
 
 pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
     let mut args = Vec::new();
@@ -75,8 +81,8 @@ pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
     vec![(SECRET_VARIABLE.to_string(), secret.to_string())]
 }
 
-pub(super) fn untracking_arg(args: &[String]) -> Option<String> {
-    super::first_listed_arg(args, UNTRACKING_LONG, UNTRACKING_SHORT)
+pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
+    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
 }
 
 /// Why a Copilot report was not accepted. Never carries the secret.
@@ -254,11 +260,28 @@ mod tests {
     #[test]
     fn the_persons_conversation_choosing_arguments_are_found_in_every_form() {
         let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let found = |arg: &str, effect| {
+            Some(super::super::UntrackingArg {
+                arg: arg.to_string(),
+                effect,
+            })
+        };
         assert_eq!(
             untracking_arg(&args(&["--model", "x", "--resume=abc"])),
-            Some("--resume=abc".to_string())
+            found(
+                "--resume=abc",
+                super::super::UntrackingEffect::ChoosesConversation
+            )
         );
-        assert_eq!(untracking_arg(&args(&["-yp"])), Some("-yp".to_string()));
+        assert_eq!(
+            untracking_arg(&args(&["-yp"])),
+            found("-yp", super::super::UntrackingEffect::RunsWithoutScreen)
+        );
+        assert_eq!(
+            untracking_arg(&args(&["--acp", "-n", "mine"])),
+            found("--acp", super::super::UntrackingEffect::RunsWithoutScreen),
+            "the first one written"
+        );
         assert_eq!(untracking_arg(&args(&["--model", "gpt"])), None);
         assert_eq!(untracking_arg(&args(&["--prompts-dir"])), None);
     }

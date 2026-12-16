@@ -130,10 +130,12 @@ The default provider.
   that tab's card names the agent that has it.
 - **Not followed:** with `COPILOT_HOME` set, or a session started with `--sandbox`,
   Copilot does not report switches, so the tab keeps the conversation it started with.
-  Arguments that choose a conversation themselves (`--resume`, `--continue`,
-  `--session-id`, `--name`, `--prompt`, `--connect`, `--acp`, `--worktree`) make dux run
-  the provider as configured, and say so once in the status line and in a browser notice;
-  `track_conversations = false` does the same.
+  Arguments that choose the conversation themselves (`--resume`, `--continue`,
+  `--session-id`, `--name`, `--connect`, `--worktree`) or run Copilot without a screen
+  (`--prompt`, `--acp`) make dux run the provider as configured. dux names the argument
+  and what it does once, in the status line and in a browser notice; a notice raised
+  with no browser open waits for the next one to open. `track_conversations = false`
+  runs it as configured too.
 - **Your own `resume_args`:** a provider whose `resume_args` are not the shipped ones (for
   Copilot, anything but none or `--continue`) is your choice, so dux writes
   `track_conversations = false` to its block once and says how to turn tracking back on:
