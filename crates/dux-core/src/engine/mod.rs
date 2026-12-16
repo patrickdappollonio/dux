@@ -3006,9 +3006,11 @@ impl Engine {
     }
 
     /// Whether this tab's LAST run ended badly (a failed launch, or a non-zero
-    /// exit). See [`Engine::failed_tab_runs`] for what the answer is for.
+    /// exit). See [`Engine::failed_tab_runs`] for what the answer is for. It holds
+    /// exactly when [`Engine::tab_run_verdict`] has a verdict, so a start whose
+    /// blocker has gone reads as a tab that is simply not running.
     pub fn tab_last_run_failed(&self, tab_id: &str) -> bool {
-        self.failed_tab_runs.contains_key(TabIdRef::new(tab_id))
+        self.tab_run_verdict(tab_id).is_some()
     }
 
     /// This tab's recorded verdict, when its last run ended badly; the card is a
@@ -16972,6 +16974,10 @@ mod tab_ops_tests {
         assert!(
             engine.tab_run_verdict("s1-slot").is_none(),
             "the card still names a closed tab"
+        );
+        assert!(
+            !engine.tab_last_run_failed("s1-slot"),
+            "a tab that never ran is said to have failed its last run"
         );
     }
 

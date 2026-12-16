@@ -112,6 +112,9 @@ pub struct ProviderCommandProbe {
     last_probe_at: Option<Instant>,
     /// Whether the look still running was already reported as stuck.
     stuck_logged: bool,
+    /// The tracked providers the latest look gave no answer for, because it
+    /// panicked or could not start: a start of one asks for a new look.
+    unanswered: BTreeSet<ProviderCliKey>,
 }
 
 /// A look that runs this long without the interval being longer is stuck.
@@ -346,6 +349,17 @@ impl Engine {
         }
     }
 
+    /// Look again for a start of `config` when the latest look gave no answer
+    /// for it, so a look that panicked or could not start leaves it untracked
+    /// only until it is started again.
+    pub(super) fn look_again_for_a_start(&mut self, config: &crate::config::ProviderCommandConfig) {
+        if provider_cli_key(config)
+            .is_some_and(|key| self.provider_commands.unanswered.contains(&key))
+        {
+            self.spawn_provider_command_check();
+        }
+    }
+
     /// Adopt a finished look. A browser holds the warnings in its bootstrap document, so it
     /// refetches when they moved; a terminal UI reads them live.
     pub(super) fn process_provider_commands_checked(
@@ -364,12 +378,14 @@ impl Engine {
         );
         self.provider_commands.found = found;
         // A command the look gave no answer for runs as configured until the
-        // next look, so no start waits for it.
+        // next look, so no start waits for it; its next start asks for one.
         let mut recognised = recognised;
+        self.provider_commands.unanswered.clear();
         for key in &self.provider_commands.covered_clis {
-            recognised
-                .entry(key.clone())
-                .or_insert(Recognition::Unanswered);
+            if !recognised.contains_key(key) {
+                recognised.insert(key.clone(), Recognition::Unanswered);
+                self.provider_commands.unanswered.insert(key.clone());
+            }
         }
         self.provider_commands.recognised = recognised;
         // A provider whose resume_args are the person's own is untracked before

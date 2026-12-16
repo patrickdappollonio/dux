@@ -1446,7 +1446,12 @@ impl Engine {
                     error: sentence.plain(),
                 };
                 let status = super::StatusUpdate::error(sentence);
-                return self.launch_not_begun(launched, ending, status);
+                // dux's own failure, not a refusal of the launch.
+                let failed = DispatchAgentLaunchView {
+                    failed: true,
+                    ..launched
+                };
+                return self.launch_not_begun(failed, ending, status);
             }
         };
         // Worded from the start as decided, after any wait for it.

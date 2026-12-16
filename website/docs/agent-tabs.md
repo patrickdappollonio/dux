@@ -361,8 +361,8 @@ When the conversation is open in another tab, nothing starts: the card names the
 whose tab has it and adds a third button, **Go to that tab**, on both surfaces. In the
 browser, a stopped agent's band says the same sentence, and the short card shown beside
 its running terminals offers the same buttons as the full card. Once the tab that had the
-conversation is closed, or its agent deleted, the card no longer names it and shows the
-plain **Start** button again.
+conversation is closed, or its agent deleted, the card goes: the tab is simply not running
+again, with the idle screen's *Start session* button.
 
 Closing such a tab tells you where its conversation went: the message names the command
 and the folder that open it in the CLI itself, in the terminal UI's status line and in the

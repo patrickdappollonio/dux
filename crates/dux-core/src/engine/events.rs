@@ -25,6 +25,20 @@ use crate::worker::{
     ProjectWorktreeEntry, PullTarget, ResolvedPullRequest, ResourceStats, WorkerEvent,
 };
 
+/// Add `told` to a create's success line and to the notes its startup failure
+/// keeps.
+fn add_to_create_final(
+    status_message: &mut StatusText,
+    status_notes: &mut Option<Box<StatusText>>,
+    told: StatusText,
+) {
+    *status_message = crate::status_text![std::mem::take(status_message), " ", told.clone()];
+    *status_notes = Some(Box::new(match status_notes.take() {
+        Some(notes) => crate::status_text![*notes, " ", told],
+        None => told,
+    }));
+}
+
 /// Log line for an intentional branch rename, written once the git rename
 /// succeeded; `label` is the agent's display name.
 pub(crate) fn branch_rename_log_line(
@@ -2134,7 +2148,8 @@ pub struct DispatchAgentLaunchView {
     /// Whether a launch worker was started.
     pub launched: bool,
     /// Whether no launch started because of dux's own failure (its worker
-    /// thread could not start) rather than a refusal of the launch.
+    /// thread could not start, or the record it starts from could not be
+    /// saved) rather than a refusal of the launch.
     pub failed: bool,
     /// The status to show when no launch started.
     pub status: Option<StatusUpdate>,
@@ -2578,7 +2593,7 @@ impl Engine {
         self.mark_tab_desired_running(&tab_id, crate::model::DesiredRunning::Running);
         // The new agent's conversation is recorded with its tab, and its launch
         // is known before any of its reports is read.
-        let _never_blocked = self.begin_tracked_launch(&request);
+        let record_not_saved = self.begin_created_agents_launch(&request);
         // The insert decides first, and everything that speaks for the launched
         // process is gated on it joining the tab; see the non-create path. A
         // create's tab is new, so its client is never the latecomer.
@@ -2620,6 +2635,10 @@ impl Engine {
         else {
             unreachable!("matched AgentLaunchKind::Create above")
         };
+        if let Some(told) = record_not_saved {
+            status_warns = true;
+            add_to_create_final(&mut status_message, &mut status_notes, told);
+        }
         // A fresh copy of a pull request is pinned to it now that its row exists.
         // A pin that cannot be written is logged, told in the create's final, and
         // leaves the agent committed; the user can attach it by hand.
@@ -2631,11 +2650,7 @@ impl Engine {
                     told
                 }
             };
-            status_message = crate::status_text![status_message, " ", told.clone()];
-            status_notes = Some(Box::new(match status_notes {
-                Some(notes) => crate::status_text![*notes, " ", told],
-                None => told,
-            }));
+            add_to_create_final(&mut status_message, &mut status_notes, told);
         } else {
             // An agent created on an existing branch may already have a pull
             // request, so ask once now; a pinned copy was resolved moments ago.
@@ -4079,6 +4094,7 @@ impl Engine {
                 // promotion may have moved the slot.
                 let is_slot_tab = self.is_slot_tab_of(SessionIdRef::new(&session.id), &tab_id);
                 if !is_slot_tab && !self.agent_tabs.contains_key(&tab_id) {
+                    self.forget_launch_that_never_came_up(&tab_id, request.plan.launch_id);
                     self.drop_launch_failure_of_closed_tab(&session.id, &tab_id);
                     return (AgentLaunchFailedOutcome::Silent, None);
                 }
