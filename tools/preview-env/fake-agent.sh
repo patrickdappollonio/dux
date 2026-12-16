@@ -1,6 +1,7 @@
 #!/bin/sh
 # A fake agent provider with deterministic screenshot fixtures. Normal preview
 # use defaults to a live stream so working and idle transitions remain visible.
+# Its DUX_FAKE_* variables reach it only from dux's [env] table.
 fixture="${DUX_FAKE_FIXTURE:-live}"
 
 case "$fixture" in

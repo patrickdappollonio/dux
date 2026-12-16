@@ -297,6 +297,9 @@ pub mod test_scripts {
     #[cfg(test)]
     mod tests {
         use super::*;
+        // macOS runs a file that is open for writing, so only Linux has a
+        // busy script to wait for.
+        #[cfg(target_os = "linux")]
         #[test]
         fn a_script_still_open_for_writing_is_waited_for() {
             let dir = tempfile::tempdir().expect("tempdir");

@@ -2846,9 +2846,13 @@ mod tests {
         ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
         let before = row(&engine, tab.as_str());
         // The report's maker outlives its arrival in another session, and both
-        // are gone by the time the reports are judged.
+        // are gone by the time the reports are judged. macOS has no `setsid`
+        // program, so there perl makes the new session.
         let script = format!(
-            "setsid sh -c '{}'; exit 0",
+            "maker='{}'; \
+             if command -v setsid >/dev/null 2>&1; then setsid sh -c \"$maker\"; \
+             else perl -MPOSIX -e 'POSIX::setsid() or die \"setsid: $!\"; exec @ARGV' \
+             sh -c \"$maker\"; fi; exit 0",
             reporting_script("foreign", "sleep 1").replace('\'', "'\\''")
         );
         let ((), lines) = crate::logger::capture_for_test(|| {

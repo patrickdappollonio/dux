@@ -222,7 +222,7 @@ fn open_child_folder(parent: &fs::File, path: &Path) -> Result<fs::File, Launche
     let open = || rustix::fs::openat(parent.as_fd(), name, folder_flags(), Mode::empty());
     let opened = match open() {
         Err(Errno::NOENT) => {
-            match rustix::fs::mkdirat(parent.as_fd(), name, Mode::from_raw_mode(PRIVATE_DIR_MODE)) {
+            match rustix::fs::mkdirat(parent.as_fd(), name, Mode::RWXU) {
                 Ok(()) | Err(Errno::EXIST) => {}
                 Err(errno) => return Err(LauncherRefused::Io(path.to_path_buf(), errno.into())),
             }
