@@ -24,6 +24,7 @@ import {
   currentBranchWarningProse,
   folderBoxLabelProse,
   folderFilesProse,
+  folderKeptForAgentProse,
   otherBranchesLabelProse,
   otherBranchesWarningProse,
   protectedBranchesProse,
@@ -327,9 +328,13 @@ export function DeleteSessionDialog() {
   const firstBoxShown =
     ready === null || current !== null || currentBranchFailed(ready)
 
-  const createdFolder = folder?.created_by_dux === true ? folder : null
+  const madeFolder = folder?.created_by_dux === true ? folder : null
   const currentFolderFiles =
     folderFiles !== null && folderFiles.target === deleteTarget ? folderFiles : null
+  // Another agent using the folder keeps it, so there is no box to offer.
+  const sharedWith =
+    currentFolderFiles?.state === "ready" ? (currentFolderFiles.reply.shared_with ?? null) : null
+  const createdFolder = sharedWith === null ? madeFolder : null
   const filesWarning =
     createdFolder !== null && deleteFolder && currentFolderFiles?.state === "ready"
       ? folderFilesProse(currentFolderFiles.reply.files)
@@ -378,7 +383,7 @@ export function DeleteSessionDialog() {
     }
   }, [askOffer, deleteTarget, asked])
 
-  const askFiles = isOpen && createdFolder !== null
+  const askFiles = isOpen && madeFolder !== null
   useEffect(() => {
     if (!askFiles || !deleteTarget) return
     let live = true
@@ -411,7 +416,9 @@ export function DeleteSessionDialog() {
         ? branchAnswers(offer, deleteCurrent, deleteOthers)
         : null
     const target = deleteTarget
-    const folderAnswer = createdFolder !== null ? deleteFolder : null
+    // Where the dialog says another agent uses the folder, it asks to keep it,
+    // so the folder stays even if that agent is gone by the confirm.
+    const folderAnswer = madeFolder === null ? null : createdFolder !== null && deleteFolder
     const done = await confirm((accepted) =>
       deleteSession(target, removeWorktree, branchesToSend, accepted, folderAnswer),
     )
@@ -469,7 +476,12 @@ export function DeleteSessionDialog() {
           )}
         </div>
       )}
-      {folder && createdFolder === null && (
+      {madeFolder !== null && sharedWith !== null && (
+        <p className="text-sm text-muted-foreground">
+          {renderProse(folderKeptForAgentProse(madeFolder.folder_label, sharedWith))}
+        </p>
+      )}
+      {folder && madeFolder === null && (
         <p className="text-sm text-muted-foreground">
           Its folder <InlineCode>{folder.folder_label}</InlineCode> is left
           untouched: dux never moves or removes a folder you chose for a

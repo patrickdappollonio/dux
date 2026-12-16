@@ -1294,6 +1294,70 @@ impl Engine {
         None
     }
 
+    /// Why a reopen at startup, which is otherwise silent, started a new
+    /// conversation when another agent in the folder is the reason, decided as
+    /// its launch was.
+    fn startup_fresh_note(
+        &self,
+        request: &AgentLaunchRequest,
+    ) -> Option<crate::status_text::StatusText> {
+        if !matches!(
+            request.kind,
+            crate::worker::AgentLaunchKind::StartupAutoReopen
+        ) || request.resume
+        {
+            return None;
+        }
+        let note = self.shared_folder_fresh_note(
+            &request.session,
+            &request.tab_id,
+            &request.provider,
+            crate::model::ConversationStart::Resume,
+            super::ResumeStart::Eligible,
+        )?;
+        let mut sentence = crate::status_text![
+            "Reopened agent ",
+            q(request.session.display_label()),
+            " at startup."
+        ];
+        sentence.push(note);
+        Some(sentence)
+    }
+
+    /// The view of a launch on its way, which shows the note
+    /// [`Self::startup_fresh_note`] made for it.
+    fn launch_dispatched(
+        &mut self,
+        tab_id: &crate::ids::TabId,
+        session_id: String,
+        tab_id_view: String,
+        startup_note: Option<crate::status_text::StatusText>,
+    ) -> EventReaction {
+        // A launch is on its way, so the previous run's verdict stops
+        // counting. A refusal leaves the verdict standing: nothing ran.
+        self.clear_tab_run_failure(tab_id);
+        if let Some(note) = startup_note {
+            // Kept until a surface shows it: several reopens at startup each
+            // have their own, and no browser may be open yet.
+            let sentence = note
+                .prose()
+                .cloned()
+                .unwrap_or_else(|| crate::prose::Prose::from(note.message()));
+            self.say_once(
+                &format!("reopened_new:{tab_id}"),
+                super::conversations::SaidMark::Elsewhere,
+                sentence,
+            );
+        }
+        EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
+            session_id,
+            tab_id: tab_id_view,
+            launched: true,
+            failed: false,
+            status: None,
+        }))
+    }
+
     /// [`Command::DispatchAgentLaunch`]: start one tab's launch worker, refusing
     /// an agent that is being deleted.
     fn apply_dispatch_agent_launch(&mut self, request: Box<AgentLaunchRequest>) -> EventReaction {
@@ -1313,6 +1377,7 @@ impl Engine {
                 status: Some(status),
             }));
         }
+        let startup_note = self.startup_fresh_note(&request);
         let request = match self.prepare_conversation(request) {
             super::conversations::Prepared::Go(request) => request,
             super::conversations::Prepared::Parked => {
@@ -1389,16 +1454,7 @@ impl Engine {
         // callers keep a single pattern-match shape.
         match reaction {
             EventReaction::Nothing => {
-                // A launch is on its way, so the previous run's verdict stops
-                // counting. A refusal leaves the verdict standing: nothing ran.
-                self.clear_tab_run_failure(&tab_id);
-                EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
-                    session_id,
-                    tab_id: tab_id_view.clone(),
-                    launched: true,
-                    failed: false,
-                    status: None,
-                }))
+                self.launch_dispatched(&tab_id, session_id, tab_id_view, startup_note)
             }
             // The launch already in flight was refused above, so a status here
             // is a worker thread that could not start.

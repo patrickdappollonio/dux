@@ -1514,6 +1514,29 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Every app-wide value whose key starts with `prefix`, as (key, value), in
+    /// key order.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database read fails.
+    pub(crate) fn app_states_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "select key, value from app_state where substr(key, 1, length(?1)) = ?1 \
+             order by key",
+        )?;
+        let rows = stmt.query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Remove one app-wide value; a missing key is no error.
+    pub(crate) fn remove_app_state(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("delete from app_state where key = ?1", params![key])?;
+        Ok(())
+    }
+
     /// The conversation `tab_id` has with `provider`, or `None` when it has no row.
     ///
     /// # Errors

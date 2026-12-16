@@ -375,6 +375,11 @@ export function folderBoxLabelProse(folderLabel: string): Prose {
   return ["Also delete its folder ", chip(folderLabel)]
 }
 
+/** Mirrors dux-core's `folder_kept_for_agent_prose`. */
+export function folderKeptForAgentProse(folderLabel: string, agent: string): Prose {
+  return ["Its folder ", chip(folderLabel), " stays, because agent ", chip(agent), " also uses it."]
+}
+
 /** Mirrors dux-core's `folder_files_prose`; returns `null` if empty, missing, or pending. */
 export function folderFilesProse(files: FolderFilesReply["files"] | undefined): Prose | null {
   if (files === null || files === undefined) return null

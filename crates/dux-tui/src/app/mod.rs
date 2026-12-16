@@ -594,9 +594,8 @@ pub(crate) struct App {
     /// The delete-agent dialog's pending unpushed-commit count, one-shot.
     pub(crate) unpushed_count_rx: Option<mpsc::Receiver<BranchOfferAnswer>>,
     /// The delete-agent dialog's pending file count for a folder dux created,
-    /// tagged with the agent asked for.
-    pub(crate) folder_files_rx:
-        Option<mpsc::Receiver<(String, dux_core::agent_folders::FolderFiles)>>,
+    /// and another agent using it, tagged with the agent asked for.
+    pub(crate) folder_files_rx: Option<mpsc::Receiver<FolderFilesAnswer>>,
     /// The Delete Project dialog's uncommitted-file counter; dropping it stops
     /// the count.
     pub(crate) project_worktree_files: Option<ProjectWorktreeFilesJob>,
@@ -2755,6 +2754,10 @@ pub(crate) enum DeleteAgentTarget {
     },
 }
 
+/// What the delete dialog's worker found about a folder dux created: the agent
+/// asked for, the folder's file count, and another agent using the folder.
+pub(crate) type FolderFilesAnswer = (String, dux_core::agent_folders::FolderFiles, Option<String>);
+
 /// The delete dialog's "also delete its folder" box, for a folder dux created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CreatedFolderBox {
@@ -2763,6 +2766,9 @@ pub(crate) struct CreatedFolderBox {
     /// How many files the folder holds, counted off the UI thread; `None`
     /// until the count lands.
     pub(crate) files: Option<dux_core::agent_folders::FolderFiles>,
+    /// Another agent using the folder, by its label, found with the count.
+    /// The folder then stays, so the box is not offered.
+    pub(crate) shared_with: Option<String>,
 }
 
 impl DeleteAgentTarget {
@@ -2787,25 +2793,33 @@ impl DeleteAgentTarget {
     }
 
     /// Whether this dialog offers the "also delete its folder" checkbox: only for
-    /// a folder dux created.
+    /// a folder dux created that no other agent uses.
     pub(crate) fn offers_folder_checkbox(&self) -> bool {
+        self.folder_box().is_some()
+    }
+
+    /// The folder box, for a folder dux created that no other agent uses.
+    pub(crate) fn folder_box(&self) -> Option<&CreatedFolderBox> {
         match self {
-            Self::Managed { .. } | Self::Folder { created: None, .. } => false,
+            Self::Managed { .. } | Self::Folder { created: None, .. } => None,
             Self::Folder {
-                created: Some(_), ..
-            } => true,
+                created: Some(folder_box),
+                ..
+            } => folder_box.shared_with.is_none().then_some(folder_box),
         }
     }
 
-    /// The folder box's answer as the delete sends it: `None` where no box is
-    /// offered, which leaves a folder the user chose as it is.
+    /// The folder answer as the delete sends it: the box's for a folder dux
+    /// created, and keep where the dialog says another agent uses it, so the
+    /// folder stays even if that agent is gone by the confirm. `None` for a
+    /// folder the user chose, which dux never removes.
     pub(crate) fn folder_answer(&self) -> Option<bool> {
         match self {
             Self::Managed { .. } | Self::Folder { created: None, .. } => None,
             Self::Folder {
                 created: Some(folder_box),
                 ..
-            } => Some(folder_box.delete),
+            } => Some(folder_box.shared_with.is_none() && folder_box.delete),
         }
     }
 
@@ -5190,6 +5204,7 @@ impl App {
             worker_tx.clone(),
             &config,
         );
+        let conversations = dux_core::engine::ConversationRuntime::restored(&session_store);
         let engine = Engine {
             config,
             paths,
@@ -5263,7 +5278,8 @@ impl App {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: HashMap::new(),
             resumed_tab_runs: HashSet::new(),
-            conversations: dux_core::engine::ConversationRuntime::default(),
+            conversations,
+            real_folders: std::collections::HashMap::new(),
             pending_deletions: HashSet::new(),
             folder_repo_statuses: HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),

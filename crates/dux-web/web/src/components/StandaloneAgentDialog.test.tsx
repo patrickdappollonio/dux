@@ -83,7 +83,7 @@ const SHORTCUTS: ProjectShortcutListView = {
       name: "api",
       folder_label: "~/code/api",
       path: "/home/u/code/api",
-      state: "already_has_standalone_agent",
+      state: "already_has_agent",
       reason: "reason from the server",
     },
   ],

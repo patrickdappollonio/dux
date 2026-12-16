@@ -3,7 +3,7 @@ import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useSecondTicks } from "@/hooks/use-second-ticks"
 import { NotRunningCard } from "@/components/NotRunningCard"
 import { selectTab, startDormantTab, startNewConversation } from "@/lib/store"
-import { chip, prose, renderProse } from "@/lib/prose"
+import { chip, prose, renderProse, type Prose } from "@/lib/prose"
 import {
   genericEndingSentence,
   offersNewConversation,
@@ -19,6 +19,7 @@ export function DormantTabCard({
   provider,
   lastRunVerdict,
   conversationTracked = false,
+  startNote = null,
 }: {
   sessionId: string
   tabId: string
@@ -26,6 +27,8 @@ export function DormantTabCard({
   lastRunVerdict?: TabRunVerdict | null
   /** Whether dux keeps this tab's own conversation. */
   conversationTracked?: boolean
+  /** What starting it does instead of continuing, when a folder neighbour is why. */
+  startNote?: Prose | null
 }) {
   useSecondTicks(lastRunVerdict != null)
   const offersNew = offersNewConversation(lastRunVerdict)
@@ -44,7 +47,9 @@ export function DormantTabCard({
       }
       output={lastRunVerdict?.excerpt ?? []}
       details={
-        conversationTracked ? (
+        startNote ? (
+          renderProse(startNote)
+        ) : conversationTracked ? (
           <>Starting it reopens this tab&rsquo;s conversation.</>
         ) : (
           <>

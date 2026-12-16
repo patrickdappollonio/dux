@@ -784,14 +784,17 @@ impl App {
             return;
         };
         let provider = self.focused_tab_provider(session).as_str().to_string();
+        let start_note = self.tab_start_note(&self.focused_tab_id(&session.id));
         let warning = self.stopped_tab_warning();
         let note = self.stopped_tab_note();
         let mut blocks = vec![
             PaneCardBlock::new(
                 0,
-                CardContent::Prose(format!(
-                    "{provider} isn't running. Start picks up its last conversation."
-                )),
+                CardContent::Prose(if start_note.is_some() {
+                    format!("{provider} isn't running.")
+                } else {
+                    format!("{provider} isn't running. Start picks up its last conversation.")
+                }),
             ),
             PaneCardBlock::new(
                 1,
@@ -818,6 +821,9 @@ impl App {
         }
         if let Some(note) = note {
             blocks.insert(1, PaneCardBlock::new(1, CardContent::Note(note)));
+        }
+        if let Some(start_note) = start_note {
+            blocks.insert(1, PaneCardBlock::new(0, CardContent::Warning(start_note)));
         }
         self.mouse_layout.dormant_tab_button = self.render_pane_card(frame, area, "", 40, &blocks);
     }

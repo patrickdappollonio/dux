@@ -211,6 +211,16 @@ impl Engine {
                 resolved.provider.as_str()
             )
         };
+        let mut status_message = crate::status_text::StatusText::from(status_message);
+        if let Some(note) = self.shared_folder_fresh_note(
+            &session,
+            tab_id,
+            &resolved.provider,
+            crate::model::ConversationStart::Resume,
+            crate::engine::ResumeStart::Eligible,
+        ) {
+            status_message.push(note);
+        }
         // A resumed tab already paints the prior conversation, so its status stays quiet.
         Some(
             self.build_tab_launch_request(
@@ -221,7 +231,7 @@ impl Engine {
                 pty_size,
                 AgentLaunchKind::Tab {
                     is_fresh: false,
-                    status_message: status_message.into(),
+                    status_message,
                 },
             )
             .quiet_status_on(if resume.is_resume() {
