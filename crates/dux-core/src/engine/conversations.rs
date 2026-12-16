@@ -63,6 +63,10 @@ pub(crate) fn tracking_from(
     if cli.untracking_arg(&config.args).is_some() || !resume_args_are_plain(config, cli) {
         return Tracking::Untracked;
     }
+    if cli.reports_only_over_socket() && !crate::conversation::report::serves_report_socket() {
+        crate::conversation::report::say_no_socket_once(cli);
+        return Tracking::Untracked;
+    }
     Tracking::Tracked(cli)
 }
 
@@ -163,8 +167,13 @@ fn untracking_argument_sentence(
         crate::conversation::UntrackingEffect::OpensWithPrompt => {
             " is an opening prompt, after which it cannot reopen a conversation. Remove it from "
         }
-        crate::conversation::UntrackingEffect::KeepsItsOwnSettings => {
-            " gives settings dux does not add its own to, such as a file. Give them as JSON text in "
+        crate::conversation::UntrackingEffect::NamesSettingsFile => {
+            " names a settings file, which dux does not add its own settings to. Give them as \
+             JSON text in "
+        }
+        crate::conversation::UntrackingEffect::SettingsNotJson => {
+            " gives settings text that is not a JSON object, so dux cannot add its own settings \
+             to it. Make it one in "
         }
     };
     crate::prose::Prose::new()
@@ -370,6 +379,9 @@ struct TrackedLaunch {
     /// The last lines of the run whose taken id this launch reopens, which the
     /// tab's card shows when the reopen cannot start.
     reopens_after: Option<Vec<String>>,
+    /// The tab's record as this launch last read or wrote it, and the store's
+    /// count of changes to records then.
+    record: Option<(u64, Option<TabConversation>)>,
 }
 
 impl TrackedLaunch {
@@ -891,6 +903,7 @@ impl Engine {
                 may_leave_out_duxs_options: cli
                     .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
+                record: None,
             },
         );
         None
@@ -1441,11 +1454,7 @@ impl Engine {
         launch.confirmed = true;
         launch.showing = Some(id.clone());
         let (cli, provider) = (launch.cli, launch.provider.clone());
-        let current = self
-            .session_store
-            .tab_conversation(tab_id.as_str(), &provider)
-            .ok()
-            .flatten();
+        let current = self.launch_record(tab_id);
         let same_id = current
             .as_ref()
             .is_some_and(|row| row.conversation_id.as_deref() == Some(id.as_str()));
@@ -1457,41 +1466,56 @@ impl Engine {
             used: used || (same_id && current.as_ref().is_some_and(|row| row.used)),
             continue_once: false,
         };
-        if current.as_ref() != Some(&next)
-            && let Err(err) = self.session_store.put_tab_conversation(&next)
-        {
-            crate::logger::error(&format!(
-                "could not save the conversation tab {tab_id} shows: {err:#}"
-            ));
+        if current.as_ref() != Some(&next) {
+            self.write_launch_record(tab_id, next);
         }
         Ok(())
     }
 
-    /// Mark the record of `tab_id` used, when it names `id`.
-    fn mark_used_if_showing(&self, tab_id: &TabIdRef, id: &ConversationId) {
-        let Some(provider) = self
-            .conversations
-            .launches
-            .get(tab_id)
-            .map(|launch| launch.provider.clone())
-        else {
-            return;
-        };
-        let Ok(Some(row)) = self
+    /// The record of the launch in `tab_id`, read from the database only when
+    /// it changed since the launch last read or wrote it.
+    fn launch_record(&mut self, tab_id: &TabIdRef) -> Option<TabConversation> {
+        let changes = self.session_store.tab_conversation_changes();
+        let launch = self.conversations.launches.get(tab_id)?;
+        if let Some((seen, record)) = &launch.record
+            && *seen == changes
+        {
+            return record.clone();
+        }
+        let read = self
             .session_store
-            .tab_conversation(tab_id.as_str(), &provider)
-        else {
+            .tab_conversation(tab_id.as_str(), &launch.provider);
+        let record = read.as_ref().ok().cloned().flatten();
+        if let (Ok(_), Some(launch)) = (read, self.conversations.launches.get_mut(tab_id)) {
+            launch.record = Some((changes, record.clone()));
+        }
+        record
+    }
+
+    /// Write `record` for the launch in `tab_id`, and keep it as what the
+    /// launch knows.
+    fn write_launch_record(&mut self, tab_id: &TabIdRef, record: TabConversation) {
+        let written = self.session_store.put_tab_conversation(&record);
+        let changes = self.session_store.tab_conversation_changes();
+        if let Err(err) = &written {
+            crate::logger::error(&format!(
+                "could not save the conversation tab {tab_id} shows: {err:#}"
+            ));
+        }
+        if let Some(launch) = self.conversations.launches.get_mut(tab_id) {
+            launch.record = written.is_ok().then_some((changes, Some(record)));
+        }
+    }
+
+    /// Mark the record of `tab_id` used, when it names `id`.
+    fn mark_used_if_showing(&mut self, tab_id: &TabIdRef, id: &ConversationId) {
+        let Some(row) = self.launch_record(tab_id) else {
             return;
         };
         if row.used || row.conversation_id.as_deref() != Some(id.as_str()) {
             return;
         }
-        let next = TabConversation { used: true, ..row };
-        if let Err(err) = self.session_store.put_tab_conversation(&next) {
-            crate::logger::error(&format!(
-                "could not save the conversation tab {tab_id} shows: {err:#}"
-            ));
-        }
+        self.write_launch_record(tab_id, TabConversation { used: true, ..row });
     }
 
     /// The conversation tab `tab_id` of agent `session_id` leaves behind when it

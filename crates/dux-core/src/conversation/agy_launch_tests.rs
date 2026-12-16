@@ -115,10 +115,12 @@ fn engine_for(
     (engine, tmp)
 }
 
-/// What one launch gave the stand-in: its arguments and its variables.
+/// What one launch gave the stand-in, its arguments and its variables, and
+/// what its worker said to the engine before the launch was ready.
 struct Received {
     args: Vec<String>,
     env: Vec<(String, String)>,
+    said: Vec<WorkerEvent>,
 }
 
 impl Received {
@@ -157,6 +159,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
     let plan_start = request.plan.start.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+    let mut said = Vec::new();
     let client = loop {
         match rx
             .recv_timeout(Duration::from_secs(10))
@@ -166,7 +169,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
             WorkerEvent::AgentLaunchFailed(failed) => {
                 panic!("the launch failed: {}", failed.message)
             }
-            _ => {}
+            other => said.push(other),
         }
     };
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -185,6 +188,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
             .filter_map(|line| line.split_once('='))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
+        said,
     };
     (plan_start, received)
 }
@@ -216,7 +220,9 @@ fn check(dir: &Path, start: Start, theirs: Theirs) {
         "command": format!("'{}' report-conversation agy", dir.join("dux").display()),
     });
     let before: Vec<String> = match (start, &plan_start) {
-        (Start::New, TabStart::New(None)) => vec!["--model".into(), "x".into()],
+        (Start::New, TabStart::New(None)) | (Start::ContinueOnce, TabStart::ContinueOnce) => {
+            vec!["--model".into(), "x".into()]
+        }
         (Start::Reopen, TabStart::Reopen(id)) => {
             assert_eq!(id, &ConversationId::parse(REOPENED).expect("id"));
             vec![
@@ -226,16 +232,17 @@ fn check(dir: &Path, start: Start, theirs: Theirs) {
                 REOPENED.into(),
             ]
         }
-        (Start::ContinueOnce, TabStart::ContinueOnce) => {
-            vec!["--model".into(), "x".into(), "--continue".into()]
-        }
         other => panic!("{case}: {other:?}"),
     };
     let mut args = received.args.clone();
-    if start == Start::ContinueOnce && args.last().map(String::as_str) == Some("--continue") {
+    if start == Start::ContinueOnce {
         // The person's arguments, then dux's, then the provider's "continue".
-        args.pop();
-        args.insert(2, "--continue".to_string());
+        assert_eq!(
+            args.pop().as_deref(),
+            Some("--continue"),
+            "{case}: {:?}",
+            received.args
+        );
     }
     let (got_before, settings) = split_settings(&args);
     assert_eq!(got_before, before, "{case}");
@@ -269,6 +276,32 @@ fn check(dir: &Path, start: Start, theirs: Theirs) {
             .is_some_and(|secret| secret.len() == 32),
         "{case}"
     );
+}
+
+/// A title in agy's settings file that is not a command: dux's title runs in
+/// its place, the launch says so once under the provider's name, and its
+/// words carry none of the file's text.
+fn check_title_not_a_command(dir: &Path, file: &Path) {
+    std::fs::write(file, r#"{"title":{"type":"text","text":"secret-words"}}"#)
+        .expect("agy's settings");
+    let (_, received) = launch(dir, Start::New, Theirs::None);
+    assert_eq!(received.variable(super::TITLE_COMMAND_VARIABLE), None);
+    let told: Vec<(&String, String)> = received
+        .said
+        .iter()
+        .filter_map(|event| match event {
+            WorkerEvent::SayOnce { name, sentence } => Some((name, sentence.plain())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "agy_title_not_a_command:agy");
+    assert!(
+        told[0].1.contains(&file.display().to_string()),
+        "{}",
+        told[0].1
+    );
+    assert!(!told[0].1.contains("secret-words"), "{}", told[0].1);
 }
 
 /// A provider whose `--settings` names a file runs as any other command: the
@@ -306,6 +339,10 @@ fn launch_agy_in_a_home_of_its_own() {
     crate::conversation::report::set_report_binary(dir.join("dux"));
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("file") => check_file(&dir),
+        Ok("title_not_a_command") => {
+            check_title_not_a_command(&dir, &file);
+            return;
+        }
         Ok("json") => {
             for start in [Start::New, Start::Reopen, Start::ContinueOnce] {
                 check(&dir, start, Theirs::Json);
@@ -361,6 +398,11 @@ fn each_start_gets_duxs_title_and_hands_the_title_command_of_agys_own_file_to_th
 #[test]
 fn each_start_merges_the_persons_json_settings_and_hands_their_title_command_to_the_helper() {
     in_a_home_of_its_own("json");
+}
+
+#[test]
+fn a_title_in_agys_own_file_that_is_not_a_command_is_said_once() {
+    in_a_home_of_its_own("title_not_a_command");
 }
 
 #[test]

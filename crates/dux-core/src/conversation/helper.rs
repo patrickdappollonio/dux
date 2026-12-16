@@ -9,8 +9,9 @@
 //! delays the CLI: whatever happens, its own work ends within [`TIME_LIMIT`],
 //! it exits 0, and it loads no config, writes no log and resolves no remote.
 //! Where dux's hook takes the place of one of the person's own, the helper
-//! then runs theirs with the same input, as the CLI would have, and waits for
-//! it.
+//! starts theirs at once, beside its own work, passes it the whole input as it
+//! arrives, as the CLI would have, and waits for it; neither waits for the
+//! other.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -73,7 +74,14 @@ pub fn run(args: &[OsString]) -> ! {
         time_ms: now_ms(),
     };
     let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
-    let (sender, receiver) = std::sync::mpsc::channel::<(Option<String>, Vec<u8>)>();
+    let mut beside = cli
+        .and_then(KnownCli::command_beside_report)
+        .and_then(|command| start_beside(&command));
+    let pass_on = beside
+        .as_mut()
+        .and_then(|child| child.stdin.take())
+        .map(pass_on_to);
+    let (sender, receiver) = std::sync::mpsc::channel::<Option<String>>();
     // The work runs beside the clock, so a stdin that never closes or a socket
     // that never answers is left behind at the deadline. The text goes back
     // before the report is posted, so it is printed whether or not dux takes
@@ -81,55 +89,60 @@ pub fn run(args: &[OsString]) -> ! {
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(cli) = cli else { return };
-            let Some(bytes) = read_bytes(std::io::stdin().lock()) else {
-                return;
-            };
+            let bytes = read_bytes(std::io::stdin().lock(), pass_on.as_ref());
+            // The person's command sees the end of its input once it is read.
+            drop(pass_on);
+            let Some(bytes) = bytes else { return };
             let (output, report) = serde_json::from_slice(&bytes)
                 .map_or((None, None), |input| answer(cli, &input, &env));
-            let _ = sender.send((output, bytes));
+            let _ = sender.send(output);
             if let (Some(report), Some(socket)) = (report, socket) {
                 let _ = post_report(&socket, &report, deadline);
             }
         }));
     });
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    let mut input = None;
-    if let Ok((output, bytes)) = receiver.recv_timeout(remaining()) {
-        if let Some(output) = output {
-            let mut stdout = std::io::stdout().lock();
-            let _ = stdout.write_all(output.as_bytes());
-            let _ = stdout.flush();
+    if let Ok(Some(output)) = receiver.recv_timeout(remaining()) {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(output.as_bytes());
+        let _ = stdout.flush();
+    }
+    if let Some(mut child) = beside {
+        let _ = child.wait();
+        // What it printed is all the CLI reads, so its output ends now, while
+        // the report may still be on its way.
+        if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+            let _ = rustix::stdio::dup2_stdout(&null);
         }
-        input = Some(bytes);
     }
     // Answers at once when the thread has ended, else at the deadline.
     let _ = receiver.recv_timeout(remaining());
-    if let (Some(command), Some(input)) = (cli.and_then(KnownCli::command_after_report), input) {
-        run_after_report(&command, input);
-    }
     std::process::exit(0)
 }
 
-/// Run the person's `command` through the shell with `input` as its standard
-/// input and this process's output as its own, and wait for it to end.
-fn run_after_report(command: &str, input: Vec<u8>) {
-    let Ok(mut child) = std::process::Command::new("/bin/sh")
+/// Start the person's `command` through the shell, its input to come through
+/// a pipe and its output this process's own.
+fn start_beside(command: &str) -> Option<std::process::Child> {
+    std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(std::process::Stdio::piped())
         .spawn()
-    else {
-        return;
-    };
-    // A command that never reads its input must not hold the write up.
-    let writer = child.stdin.take().map(|mut stdin| {
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        })
+        .ok()
+}
+
+/// A sender whose pieces of input a thread of their own writes to `stdin`, so
+/// a command that reads slowly or not at all holds no reader up; its input
+/// ends once the sender is dropped.
+fn pass_on_to(mut stdin: std::process::ChildStdin) -> std::sync::mpsc::Sender<Vec<u8>> {
+    let (sender, pieces) = std::sync::mpsc::channel::<Vec<u8>>();
+    let _ = std::thread::Builder::new().spawn(move || {
+        for piece in pieces {
+            if stdin.write_all(&piece).is_err() {
+                return;
+            }
+        }
     });
-    let _ = child.wait();
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
+    sender
 }
 
 /// What `cli`'s code makes of the hook's `input`: the text to print, and the
@@ -179,14 +192,37 @@ pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<He
     })
 }
 
-/// The hook's input, `None` when it is longer than [`INPUT_LIMIT`].
-fn read_bytes(input: impl Read) -> Option<Vec<u8>> {
+/// The hook's input, `None` when it is longer than [`INPUT_LIMIT`]. With
+/// `pass_on`, every piece of it is sent there as it is read, to its end however
+/// long it is.
+fn read_bytes(
+    mut input: impl Read,
+    pass_on: Option<&std::sync::mpsc::Sender<Vec<u8>>>,
+) -> Option<Vec<u8>> {
+    let limit = usize::try_from(INPUT_LIMIT).ok()?;
     let mut bytes = Vec::new();
-    input.take(INPUT_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    if u64::try_from(bytes.len()).ok()? > INPUT_LIMIT {
-        return None;
+    let mut too_long = false;
+    let mut piece = [0u8; 16 * 1024];
+    loop {
+        let read = match input.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if let Some(pass_on) = pass_on {
+            let _ = pass_on.send(piece[..read].to_vec());
+        }
+        if !too_long {
+            bytes.extend_from_slice(&piece[..read]);
+            too_long = bytes.len() > limit;
+            if too_long {
+                pass_on?;
+                bytes = Vec::new();
+            }
+        }
     }
-    Some(bytes)
+    (!too_long).then_some(bytes)
 }
 
 /// Post `body` to the control socket at `socket` and answer the response's
@@ -249,13 +285,13 @@ mod tests {
     #[test]
     fn input_over_the_limit_is_not_read() {
         assert_eq!(
-            read_bytes(&br#"{"session_id":"abc"}"#[..]),
+            read_bytes(&br#"{"session_id":"abc"}"#[..], None),
             Some(br#"{"session_id":"abc"}"#.to_vec())
         );
         let mut long = b"\"".to_vec();
         long.extend(std::iter::repeat_n(b'a', 1024 * 1024));
         long.push(b'"');
-        assert_eq!(read_bytes(&long[..]), None);
+        assert_eq!(read_bytes(&long[..], None), None);
     }
 
     #[test]

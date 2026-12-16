@@ -307,16 +307,23 @@ Google's Antigravity CLI, started as `agy`.
   conversation on screen. agy keeps only the last `--settings` it is given, so dux takes
   your own JSON `--settings` into its value: every key you set still applies, and your
   title command, from your `--settings` or else from `~/.gemini/antigravity-cli/settings.json`
-  in the launch's home, runs right after dux's with the same input and shows its title as
-  before. dux only reads that file, takes nothing from it but the title command, and
-  never writes it; if dux cannot read it, the launch goes on without your title command
-  and `dux.log` says so. dux keeps nothing else of what agy gives the title command.
+  in the launch's home, starts beside dux's with the same input, keeps the title's other
+  settings such as its padding, and shows its title as before, without waiting for dux.
+  dux only reads that file, takes nothing from it but the title setting, and never writes
+  it. If dux cannot read the file, or your title is not a command, the launch goes on
+  without your title and dux says so once, with what to change. dux keeps nothing else of
+  what agy gives the title command.
+- **Without a control socket:** agy's reports reach dux only through it, so a dux that
+  runs without one starts agy tabs the way an untracked provider's start, continuing with
+  `resume_args`, records nothing for them and says so once in `dux.log`. The next start
+  of dux with its socket keeps each tab's conversation again.
 - **Reopening:** a conversation agy does not have opens empty, with a warning. dux sees
   that before you type anything, stops the run, and keeps the tab's conversation; its card
   offers **Try again** and **Start a new conversation**. A conversation open in one tab
   cannot be opened in a second one.
-- **Not followed:** a `--settings` that names a file is left as you wrote it, so dux adds
-  nothing to it, runs the provider as configured and says so once. Arguments that choose
+- **Not followed:** a `--settings` that names a file, or gives text that is not a JSON
+  object, is left as you wrote it, so dux adds nothing to it, runs the provider as
+  configured and says once which of the two it is. Arguments that choose
   the conversation themselves (`--continue`, `--resume`, `--conversation`), send an
   opening prompt (`--prompt-interactive`), or run agy without a screen (`--print`,
   `--prompt`, `--remote-agent`, or a subcommand such as `models`) do the same, as does

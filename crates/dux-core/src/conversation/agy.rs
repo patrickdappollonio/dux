@@ -8,9 +8,9 @@
 //! conversation over the control socket. agy keeps only the last `--settings`,
 //! whole, so dux merges the person's own JSON `--settings` into its value, and
 //! hands the title command it replaces, theirs or the one of agy's settings
-//! file, to the helper, which runs it after its report and prints what it
-//! prints. A `--settings` that names a file turns tracking off for the
-//! provider, so dux never reads that file.
+//! file, to the helper, which starts it beside its report and prints what it
+//! prints. A `--settings` that names a file or text that is not a JSON object
+//! turns tracking off for the provider, so dux never reads that file.
 //!
 //! A conversation that does not exist opens empty with a warning, so a reopen
 //! counts as opened only once a report names the conversation dux asked for.
@@ -195,15 +195,25 @@ fn last_settings(args: &[String]) -> Option<(&String, &str)> {
     })
 }
 
-/// `text` as the JSON object of a `--settings` written inline; `None` for a
-/// file's path or text that is not one.
-fn inline_settings(text: &str) -> Option<Map<String, Value>> {
+/// What the value of a `--settings` is.
+enum SettingsValue {
+    /// A JSON object written inline.
+    Inline(Map<String, Value>),
+    /// A file's path.
+    File,
+    /// Text written as a JSON object that does not read as one.
+    NotJson,
+}
+
+/// Read the value `text` of a `--settings`: inline when it starts as a JSON
+/// object does, else a file's path.
+fn settings_value(text: &str) -> SettingsValue {
     if !text.trim_start().starts_with('{') {
-        return None;
+        return SettingsValue::File;
     }
-    match serde_json::from_str(text).ok()? {
-        Value::Object(object) => Some(object),
-        _ => None,
+    match serde_json::from_str(text) {
+        Ok(Value::Object(object)) => SettingsValue::Inline(object),
+        Ok(_) | Err(_) => SettingsValue::NotJson,
     }
 }
 
@@ -229,9 +239,12 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
                 .then(|| found(word, UntrackingEffect::RunsWithoutScreen)),
         })
         .or_else(|| {
-            last_settings(args)
-                .filter(|(_, value)| inline_settings(value).is_none())
-                .map(|(arg, _)| found(arg, UntrackingEffect::KeepsItsOwnSettings))
+            let (arg, value) = last_settings(args)?;
+            match settings_value(value) {
+                SettingsValue::Inline(_) => None,
+                SettingsValue::File => Some(found(arg, UntrackingEffect::NamesSettingsFile)),
+                SettingsValue::NotJson => Some(found(arg, UntrackingEffect::SettingsNotJson)),
+            }
         })
 }
 
@@ -275,13 +288,16 @@ pub(super) fn helper_answer(
     }
 }
 
-/// The person's title command the helper runs after its report, from
+/// The person's title command the helper runs beside its report, from
 /// [`TITLE_COMMAND_VARIABLE`].
-pub(super) fn command_after_report() -> Option<String> {
+pub(super) fn command_beside_report() -> Option<String> {
     std::env::var(TITLE_COMMAND_VARIABLE)
         .ok()
         .filter(|command| !command.trim().is_empty())
 }
+
+/// A title command, and the settings object it is in.
+type TitleCommand = (String, Map<String, Value>);
 
 /// What a settings value says about the title.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,13 +340,14 @@ struct Settled {
     title_command: Option<String>,
 }
 
-/// Where the person's title command came from, when dux could not take it.
+/// Why dux could not take the person's title command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TitleTrouble {
-    /// The settings file could not be read, with the reason.
+    /// agy's settings file could not be read, with the reason.
     FileUnread(PathBuf, String),
-    /// A title that is not a command, in their `--settings` or in the file.
-    NotACommand,
+    /// A title that is not a command: in agy's settings file when given, else
+    /// in the person's `--settings`.
+    NotACommand(Option<PathBuf>),
 }
 
 /// Settle a launch whose person's arguments are `persons_args`: dux's title
@@ -343,23 +360,19 @@ fn settle(
     dux: &Path,
     home: Option<&Path>,
 ) -> Option<(Settled, Option<TitleTrouble>)> {
-    let mut settings = match last_settings(persons_args) {
-        Some((_, value)) => inline_settings(value)?,
+    let mut settings = match last_settings(persons_args).map(|(_, value)| settings_value(value)) {
+        Some(SettingsValue::Inline(settings)) => settings,
+        Some(SettingsValue::File | SettingsValue::NotJson) => return None,
         None => Map::new(),
     };
-    let mut trouble = None;
-    let (title_command, mut duxs_title) = match title_of(&settings) {
-        Title::Command(command, object) => (Some(command), object),
-        Title::Other => {
-            trouble = Some(TitleTrouble::NotACommand);
-            (None, Map::new())
-        }
-        Title::Absent => {
-            let (command, problem) = home.map_or((None, None), home_title_command);
-            trouble = problem;
-            (command, Map::new())
-        }
+    let (title, trouble) = match title_of(&settings) {
+        Title::Command(command, object) => (Some((command, object)), None),
+        Title::Other => (None, Some(TitleTrouble::NotACommand(None))),
+        Title::Absent => home.map_or((None, None), home_title_command),
     };
+    let (title_command, mut duxs_title) = title.map_or((None, Map::new()), |(command, object)| {
+        (Some(command), object)
+    });
     duxs_title.insert("type".to_string(), Value::from("command"));
     duxs_title.insert(
         "command".to_string(),
@@ -412,9 +425,9 @@ fn without_settings(args: &[String]) -> Vec<String> {
     kept
 }
 
-/// The title command in agy's settings file under `home`, and what kept dux
-/// from taking one. A missing file has none.
-fn home_title_command(home: &Path) -> (Option<String>, Option<TitleTrouble>) {
+/// The title command in agy's settings file under `home` with its title
+/// settings object, and what kept dux from taking one. A missing file has none.
+fn home_title_command(home: &Path) -> (Option<TitleCommand>, Option<TitleTrouble>) {
     let path = home.join(SETTINGS_FILE);
     let unread = |why: String| (None, Some(TitleTrouble::FileUnread(path.clone(), why)));
     let text = match std::fs::read(&path) {
@@ -425,10 +438,51 @@ fn home_title_command(home: &Path) -> (Option<String>, Option<TitleTrouble>) {
     match serde_json::from_slice::<Value>(&text) {
         Ok(Value::Object(settings)) => match title_of(&settings) {
             Title::Absent => (None, None),
-            Title::Command(command, _) => (Some(command), None),
-            Title::Other => (None, Some(TitleTrouble::NotACommand)),
+            Title::Command(command, object) => (Some((command, object)), None),
+            Title::Other => (None, Some(TitleTrouble::NotACommand(Some(path)))),
         },
         Ok(_) | Err(_) => unread("it is not a JSON object".to_string()),
+    }
+}
+
+/// What the person is told once about `trouble` with their title for
+/// `provider`'s tabs, and the name it is said under. It names the file and the
+/// reason, never the file's text.
+fn title_notice(provider: &str, trouble: &TitleTrouble) -> (String, crate::prose::Prose) {
+    let start = crate::prose::Prose::new()
+        .text("Tabs of ")
+        .name(provider)
+        .text(" show no title of yours: ");
+    match trouble {
+        TitleTrouble::FileUnread(path, why) => (
+            format!("agy_title_unread:{provider}"),
+            start
+                .text("dux could not read the title command in ")
+                .name(path.display().to_string())
+                .text(format!(
+                    " ({why}). Make that file readable JSON, or give the title in a "
+                ))
+                .name(format!("--{SETTINGS_OPTION}"))
+                .text(" JSON text in the provider's ")
+                .name("args")
+                .text(", to have it shown again."),
+        ),
+        TitleTrouble::NotACommand(source) => {
+            let mut sentence = start.text("your title in ");
+            if let Some(path) = source {
+                sentence.push_name(path.display().to_string());
+            } else {
+                sentence.push_text("the provider's ");
+                sentence.push_name(format!("--{SETTINGS_OPTION}"));
+            }
+            (
+                format!("agy_title_not_a_command:{provider}"),
+                sentence
+                    .text(" is not a command, which is the only kind dux can run beside its own. Make it a title of type ")
+                    .name("command")
+                    .text(" that prints your title to have it shown again."),
+            )
+        }
     }
 }
 
@@ -469,16 +523,16 @@ pub(super) fn prepare_launch(
     else {
         return LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config));
     };
-    match trouble {
+    match &trouble {
         Some(TitleTrouble::FileUnread(path, why)) => crate::logger::warn(&format!(
             "tab {} starts Antigravity without the title command of {}, because dux could not \
              read it: {why}.",
             request.tab_id,
             path.display()
         )),
-        Some(TitleTrouble::NotACommand) => crate::logger::warn(&format!(
+        Some(TitleTrouble::NotACommand(_)) => crate::logger::warn(&format!(
             "tab {} starts Antigravity with dux's title command in place of your title, which \
-             is not a command dux can run after its own.",
+             is not a command dux can run beside its own.",
             request.tab_id
         )),
         None => {}
@@ -497,6 +551,7 @@ pub(super) fn prepare_launch(
             .map(|command| (TITLE_COMMAND_VARIABLE.to_string(), command))
             .into_iter()
             .collect(),
+        said_once: trouble.map(|trouble| title_notice(request.provider.as_str(), &trouble)),
         ..LaunchPreparation::with_args(request.plan.launch_args(&config))
     }
 }
@@ -533,7 +588,7 @@ mod tests {
 
     #[test]
     fn the_persons_options_are_read_with_one_dash_or_two_and_with_an_equals_sign() {
-        use UntrackingEffect::{ChoosesConversation, KeepsItsOwnSettings, OpensWithPrompt};
+        use UntrackingEffect::{ChoosesConversation, NamesSettingsFile, OpensWithPrompt};
         assert_eq!(
             untracking(&["-continue"]),
             Some(("-continue".to_string(), ChoosesConversation))
@@ -552,7 +607,7 @@ mod tests {
         );
         assert_eq!(
             untracking(&["-settings", "mine.json"]),
-            Some(("-settings".to_string(), KeepsItsOwnSettings))
+            Some(("-settings".to_string(), NamesSettingsFile))
         );
         assert_eq!(
             untracking(&["--model", "c"]),
@@ -579,7 +634,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_settings_counts_and_a_file_there_turns_tracking_off() {
+    fn only_the_last_settings_counts_and_a_file_or_text_that_is_not_json_there_turns_tracking_off()
+    {
         assert_eq!(
             untracking(&["--settings", "mine.json", "--settings", r#"{"a":1}"#]),
             None
@@ -588,16 +644,16 @@ mod tests {
             untracking(&["--settings", r#"{"a":1}"#, "--settings=mine.json"]),
             Some((
                 "--settings=mine.json".to_string(),
-                UntrackingEffect::KeepsItsOwnSettings
+                UntrackingEffect::NamesSettingsFile
             ))
         );
-        assert_eq!(
-            untracking(&["--settings", "{broken"]),
-            Some((
-                "--settings".to_string(),
-                UntrackingEffect::KeepsItsOwnSettings
-            ))
-        );
+        for not_json in ["{broken", r#"{"a":1}x"#] {
+            assert_eq!(
+                untracking(&["--settings", not_json]),
+                Some(("--settings".to_string(), UntrackingEffect::SettingsNotJson)),
+                "{not_json}"
+            );
+        }
     }
 
     const DUX: &str = "/opt/my dux/dux";
@@ -660,9 +716,9 @@ mod tests {
             settings_of(&settled),
             serde_json::json!({
                 "model": "x",
-                "title": {"type": "command", "command": DUXS_COMMAND}
+                "title": {"type": "command", "command": DUXS_COMMAND, "padding": 3}
             }),
-            "agy still reads the rest of its file itself"
+            "the title keeps its other fields, and agy still reads the rest of its file itself"
         );
         let (settled, _) = settle_for(
             &[
@@ -688,11 +744,56 @@ mod tests {
         let home = home_with(r#"{"title":"static text"}"#);
         let (settled, trouble) = settle_for(&[], Some(home.path()));
         assert_eq!(settled.title_command, None);
-        assert_eq!(trouble, Some(TitleTrouble::NotACommand));
+        assert_eq!(
+            trouble,
+            Some(TitleTrouble::NotACommand(Some(
+                home.path().join(SETTINGS_FILE)
+            )))
+        );
         assert_eq!(
             settings_of(&settled)["title"]["command"],
             DUXS_COMMAND,
             "dux's title still runs"
+        );
+    }
+
+    #[test]
+    fn trouble_with_the_persons_title_is_told_with_what_to_do_and_none_of_the_files_text() {
+        let told = |persons: &[&str], home: &tempfile::TempDir| {
+            let (_, trouble) = settle_for(persons, Some(home.path()));
+            let (name, sentence) = title_notice("mine", &trouble.expect("trouble"));
+            (name, sentence.plain())
+        };
+        let file = |home: &tempfile::TempDir| home.path().join(SETTINGS_FILE).display().to_string();
+
+        let unread = home_with("{secret-words");
+        let (unread_name, text) = told(&[], &unread);
+        assert!(text.contains(&file(&unread)), "{text}");
+        assert!(text.contains("is not a JSON object"), "{text}");
+        assert!(text.contains("Tabs of mine "), "{text}");
+        assert!(!text.contains("secret-words"), "{text}");
+
+        let static_title = home_with(r#"{"title":"secret-words"}"#);
+        let (file_name, text) = told(&[], &static_title);
+        assert!(text.contains(&file(&static_title)), "{text}");
+        assert!(text.contains("of type command"), "{text}");
+        assert!(!text.contains("secret-words"), "{text}");
+
+        let (theirs_name, text) = told(
+            &[
+                "--settings",
+                r#"{"title":{"type":"text","text":"secret-words"}}"#,
+            ],
+            &static_title,
+        );
+        assert!(text.contains("--settings"), "{text}");
+        assert!(!text.contains(&file(&static_title)), "{text}");
+        assert!(!text.contains("secret-words"), "{text}");
+
+        assert_ne!(unread_name, file_name);
+        assert_eq!(
+            file_name, theirs_name,
+            "one title that is not a command is said once"
         );
     }
 

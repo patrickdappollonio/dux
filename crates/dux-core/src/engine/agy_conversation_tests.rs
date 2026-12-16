@@ -243,3 +243,176 @@ fn two_reports_that_arrive_out_of_order_end_on_the_newer() {
     );
     stop(&mut engine);
 }
+
+fn recorded(id: &str) -> crate::storage::TabConversation {
+    crate::storage::TabConversation {
+        tab_id: TAB.to_string(),
+        provider: "agy".to_string(),
+        cli: "agy".to_string(),
+        conversation_id: Some(id.to_string()),
+        used: true,
+        continue_once: false,
+    }
+}
+
+#[test]
+fn a_report_of_what_the_launch_recorded_touches_no_database_and_a_change_made_since_is_followed() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = agy_engine(folder.path());
+    launch(&mut engine, folder.path(), None, "Antigravity");
+    let showing = |id: &str| serde_json::json!({"agent_state": "idle", "conversation_id": id});
+    post(&mut engine, &showing(FIRST), 100);
+    assert_eq!(row(&engine), Some(recorded(FIRST)));
+
+    // Written on a connection of its own, which dux's never hears of: a report
+    // that read or wrote the database would put FIRST back.
+    crate::storage::SessionStore::open_live(&engine.paths.sessions_db_path)
+        .expect("another connection")
+        .put_tab_conversation(&recorded(AFTER_NEW))
+        .expect("write behind dux's back");
+    post(&mut engine, &showing(FIRST), 200);
+    assert_eq!(
+        row(&engine),
+        Some(recorded(AFTER_NEW)),
+        "the same report again, at a later time, reads and writes nothing"
+    );
+
+    // Changed through dux, as a new conversation the person asked for would be.
+    engine
+        .session_store
+        .put_tab_conversation(&recorded(RESUMED))
+        .expect("write through dux");
+    post(&mut engine, &showing(FIRST), 300);
+    assert_eq!(
+        row(&engine),
+        Some(recorded(FIRST)),
+        "the report is judged against the record as it is now"
+    );
+    stop(&mut engine);
+}
+
+/// The launch dux would dispatch now for the agent's first tab, restarting it.
+fn restart_request(engine: &Engine) -> crate::worker::AgentLaunchRequest {
+    let session = engine.session_by_id("s1").cloned().expect("agent");
+    engine.build_tab_launch_request(
+        TabId::new(TAB),
+        Some(ProviderKind::new("agy")),
+        session,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    )
+}
+
+#[test]
+fn without_a_control_socket_agy_continues_as_configured_and_records_nothing_while_other_clis_are_tracked()
+ {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = agy_engine(folder.path());
+    engine.sessions[0].started_providers = vec!["agy".to_string()];
+    // Its own command, so that what dux learns of it is not also agy's.
+    let codex = engine
+        .config
+        .providers
+        .commands
+        .get_mut("codex")
+        .expect("a codex provider");
+    codex.command = "codex".to_string();
+    codex.args = Vec::new();
+    engine.know_provider_cli_for_tests("codex", KnownCli::Codex, "0.177.4");
+    crate::conversation::report::test_hooks::SERVES_SOCKET.with(|serves| serves.set(false));
+
+    let (requests, lines) = crate::logger::capture_for_test(|| {
+        let first = restart_request(&engine);
+        let second = restart_request(&engine);
+        [first, second]
+    });
+    let [request, _] = requests;
+    assert!(
+        matches!(request.plan.start, TabStart::AsToday(_)),
+        "{:?}",
+        request.plan.start
+    );
+    assert_eq!(
+        request.plan.launch_args(&request.provider_config),
+        ["--continue"],
+        "it continues with resume_args, as an untracked provider does"
+    );
+    assert!(
+        request
+            .plan
+            .env
+            .iter()
+            .all(|(name, _)| !name.starts_with("DUX_REPORT_")),
+        "{:?}",
+        request.plan.env
+    );
+    assert!(engine.begin_tracked_launch(&request).is_none());
+    assert_eq!(row(&engine), None, "nothing is recorded for it");
+    let said: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("no control socket"))
+        .collect();
+    assert_eq!(said.len(), 1, "dux.log says so once: {lines:?}");
+    assert!(
+        engine.provider_is_tracked(&ProviderKind::new("codex")),
+        "a CLI that reports through its terminal is still tracked"
+    );
+
+    crate::conversation::report::test_hooks::SERVES_SOCKET.with(|serves| serves.set(true));
+    assert_eq!(
+        restart_request(&engine).plan.start,
+        TabStart::New(None),
+        "with its socket, dux keeps agy's conversations again"
+    );
+}
+
+#[test]
+fn the_sentence_about_a_settings_dux_cannot_add_to_tells_a_file_from_text_that_is_not_json() {
+    for (value, says) in [
+        ("mine.json", "names a settings file"),
+        ("{\"model\":", "is not a JSON object"),
+    ] {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = agy_engine(folder.path());
+        engine
+            .config
+            .providers
+            .commands
+            .get_mut("agy")
+            .expect("agy")
+            .args = vec!["--settings".to_string(), value.to_string()];
+        engine.announce_untracked_providers();
+        let said: Vec<String> = engine
+            .unsaid_notices()
+            .into_iter()
+            .map(|status| status.message)
+            .filter(|message| message.starts_with("Tabs of agy "))
+            .collect();
+        assert_eq!(said.len(), 1, "{value}: {said:?}");
+        assert!(said[0].contains(says), "{value}: {}", said[0]);
+    }
+}
+
+#[test]
+fn trouble_with_the_persons_title_is_said_once_on_every_surface() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = agy_engine(folder.path());
+    let sentence = crate::prose::Prose::new().text("Your title is not a command.");
+    let said = |engine: &mut Engine| {
+        engine.process_worker_event(crate::worker::WorkerEvent::SayOnce {
+            name: "agy_title:agy:not_a_command".to_string(),
+            sentence: sentence.clone(),
+        });
+        engine
+            .unsaid_notices()
+            .into_iter()
+            .filter(|status| status.message == "Your title is not a command.")
+            .collect::<Vec<_>>()
+    };
+    let first = said(&mut engine);
+    assert_eq!(first.len(), 1);
+    assert_eq!(said(&mut engine).len(), 1, "a second launch adds none");
+    engine.notice_shown(first[0].key.as_deref().expect("keyed"));
+    assert_eq!(said(&mut engine).len(), 0, "never again once shown");
+}
