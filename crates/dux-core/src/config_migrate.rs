@@ -5,7 +5,7 @@
 //! block for a retired provider is pruned; a customized block is kept.
 
 use anyhow::{Result, bail};
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 use crate::config::ProviderCommandConfig;
 use crate::config_write::{ensure_table, remove_table_key_item};
@@ -19,7 +19,47 @@ use crate::config_write::{ensure_table, remove_table_key_item};
 pub fn apply_load_migrations(doc: &mut DocumentMut) -> Result<bool> {
     let deprecations_changed = apply_config_deprecations(doc)?;
     let retired_changed = prune_retired_providers(doc);
-    Ok(deprecations_changed || retired_changed)
+    let environment_changed = add_agent_environment(doc);
+    Ok(deprecations_changed || retired_changed || environment_changed)
+}
+
+/// A file written before `[agent_environment]` existed keeps passing every
+/// variable until the person shortens the list.
+fn add_agent_environment(doc: &mut DocumentMut) -> bool {
+    if doc.contains_key("agent_environment") {
+        return false;
+    }
+    let mut table = Table::new();
+    let mut add = |key: &str, value: Value, comment: &str| {
+        table.insert(key, Item::Value(value));
+        if let Some(mut key) = table.key_mut(key) {
+            key.leaf_decor_mut().set_prefix(comment);
+        }
+    };
+    add(
+        "cli_variables",
+        true.into(),
+        "# The launched CLI's own variables, such as ANTHROPIC_* for Claude.\n",
+    );
+    add(
+        "connection",
+        true.into(),
+        "# Proxy, certificate and SSH agent variables.\n",
+    );
+    add(
+        "desktop",
+        true.into(),
+        "# Display, session bus and XDG_* variables.\n",
+    );
+    add(
+        "passthrough",
+        Array::from_iter(["*"]).into(),
+        "# Names, or beginnings such as \"AWS_*\", that reach every agent's CLI. \"*\" passes\n\
+         # everything, as dux did before this table existed. To pass only the groups above\n\
+         # and the names you list, replace it with [] or a shorter list.\n",
+    );
+    doc.insert("agent_environment", Item::Table(table));
+    true
 }
 
 /// Log `message` once per process: migrations run on every read of the file, so
@@ -550,7 +590,7 @@ mod tests {
     #[test]
     fn keeps_a_customized_gemini_block() {
         let mut d = doc(
-            "[providers.gemini]\ncommand = \"/opt/my-gemini\"\nargs = []\nresume_args = [\"--resume\"]\nresume_wait_timeout_ms = 0\n",
+            "[providers.gemini]\ncommand = \"/opt/my-gemini\"\nargs = []\nresume_args = [\"--resume\"]\nresume_wait_timeout_ms = 0\n[agent_environment]\n",
         );
         // Only the customized block is present; nothing else to migrate.
         assert!(!apply_load_migrations(&mut d).expect("migrate"));
@@ -559,7 +599,30 @@ mod tests {
 
     #[test]
     fn no_migrations_leaves_the_document_unchanged() {
-        let mut d = doc("[server]\nhost = \"127.0.0.1\"\nport = 8080\n");
+        let mut d = doc("[server]\nhost = \"127.0.0.1\"\nport = 8080\n[agent_environment]\n");
         assert!(!apply_load_migrations(&mut d).expect("migrate"));
+    }
+
+    #[test]
+    fn an_existing_file_gains_the_agent_environment_table_passing_everything_once() {
+        let mut d = doc("[server]\nport = 8080\n");
+        assert!(apply_load_migrations(&mut d).expect("migrate"));
+        let text = d.to_string();
+        let config = crate::config::config_from_text_as_loaded(&text).expect("loads");
+        assert_eq!(config.agent_environment.passthrough, ["*"]);
+        assert!(config.agent_environment.cli_variables);
+        assert!(text.contains("# Names, or beginnings"), "{text}");
+        assert!(
+            !apply_load_migrations(&mut d).expect("migrate"),
+            "only once"
+        );
+    }
+
+    #[test]
+    fn a_list_the_person_shortened_stays_shortened() {
+        let mut d = doc("[agent_environment]\npassthrough = []\n");
+        assert!(!apply_load_migrations(&mut d).expect("migrate"));
+        let config = crate::config::config_from_text_as_loaded(&d.to_string()).expect("loads");
+        assert_eq!(config.agent_environment.passthrough, Vec::<String>::new());
     }
 }

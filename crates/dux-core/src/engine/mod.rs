@@ -9742,6 +9742,7 @@ mod tests {
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
                 identity: crate::term_identity::TerminalIdentity::default(),
+                agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
                 pty_size: (24, 80),
                 scrollback_lines: 100,
@@ -10795,6 +10796,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn signaling pty");
@@ -10897,6 +10899,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn passthrough pty");

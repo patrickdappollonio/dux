@@ -171,6 +171,7 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::ToggleTabReachesAgent
         | Action::ToggleNerdFontIcons
         | Action::OpenAgentInfo
+        | Action::ShowHeldBackVariables
         | Action::ShowWelcomeScreen
         | Action::ShowReleaseNotes
         | Action::MoveAgentUp
@@ -927,6 +928,7 @@ mod tests {
         (Action::ToggleHelp, "read-only"),
         (Action::ForceRedraw, "read-only"),
         (Action::OpenAgentInfo, "read-only"),
+        (Action::ShowHeldBackVariables, "read-only"),
         (Action::ReadStartupCommandLogs, "read-only"),
         (Action::ViewServerLog, "read-only"),
         (Action::ResourceMonitor, "read-only"),

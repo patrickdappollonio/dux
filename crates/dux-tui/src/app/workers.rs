@@ -4763,6 +4763,7 @@ mod tests {
             scrollback_lines: 1_000,
             env: Vec::new(),
             identity: TerminalIdentity::default(),
+            agent_environment: dux_core::agent_environment::AgentEnvironment::default(),
             kind: AgentLaunchKind::Reconnect {
                 status_message: "reconnect".to_string().into(),
             },

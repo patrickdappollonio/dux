@@ -213,6 +213,8 @@ API_KEY = "${FOOBAR_API_KEY}"
 
 Project `env` values override global keys, because sometimes one repo deserves special treatment and the rest of your machine should not have to hear about it. Edit the global set from the palette with `configure-global-env`, and edit the selected project with `configure-project-env`.
 
+An agent's CLI does not inherit everything dux was started with: the `[agent_environment]` table in `config.toml` says which groups of variables pass, and `passthrough` names the rest. The [configuration docs](https://getdux.app/docs/configuration#which-variables-an-agent-inherits) have the groups, and the `show-held-back-variables` palette command lists the names dux held back from a running agent, never their values.
+
 Project paths support `$HOME`, `${HOME}`, and `~` so the file can travel between machines without hardcoding your username like a tiny portability crime. Env values reach new agents, companion terminals, and startup commands. Values support the same `$VAR` and `${VAR}` expansion, so `API_KEY = "${FOOBAR_API_KEY}"` copies a secret from the parent environment while `EDITOR = "true"` can keep agents out of interactive editors. A terminal or agent may still start a shell that evaluates your profile files again; if those files reconfigure the same variables, dux cannot prevent that. Write shell defaults so they keep incoming values when present:
 
 ```bash

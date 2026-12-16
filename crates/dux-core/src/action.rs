@@ -347,6 +347,9 @@ pub enum Action {
     /// Open the read-only Agent Info modal for the focused agent (name, provider,
     /// branch lineage, worktree, status).
     OpenAgentInfo,
+    /// Open the read-only list of the variables dux held back from the focused
+    /// agent's running tabs, by name and never by value.
+    ShowHeldBackVariables,
     /// Open the welcome screen on demand, even when
     /// `[ui] disable_automated_welcome_screen` suppresses automatic display.
     ShowWelcomeScreen,
@@ -538,6 +541,7 @@ impl Action {
             Action::ToggleTabReachesAgent => "toggle_tab_reaches_agent",
             Action::ToggleNerdFontIcons => "toggle_nerd_font_icons",
             Action::OpenAgentInfo => "open_agent_info",
+            Action::ShowHeldBackVariables => "show_held_back_variables",
             Action::ShowWelcomeScreen => "show_welcome_screen",
             Action::ShowReleaseNotes => "show_release_notes",
             Action::ServerScreenReturn => "server_screen_return",
@@ -856,6 +860,9 @@ impl Action {
             Action::OpenAgentInfo => {
                 "Show the selected agent's details: provider, branch lineage, worktree, and status."
             }
+            Action::ShowHeldBackVariables => {
+                "Show the names of the variables dux held back from the selected agent's running tabs."
+            }
             Action::ShowWelcomeScreen => "Open the dux welcome screen.",
             Action::ShowReleaseNotes => "Open the release notes for the running dux version.",
             Action::ServerScreenReturn => {
@@ -970,6 +977,7 @@ impl Action {
             | Action::ToggleTabReachesAgent
             | Action::ToggleNerdFontIcons
             | Action::OpenAgentInfo
+            | Action::ShowHeldBackVariables
             | Action::ShowWelcomeScreen
             | Action::ShowReleaseNotes
             | Action::MoveAgentUp

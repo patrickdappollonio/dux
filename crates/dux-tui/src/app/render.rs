@@ -9717,7 +9717,7 @@ impl App {
 
         let close_key = self.bindings.label_for(Action::CloseOverlay);
         let outer = self
-            .themed_overlay_block("Agent Info")
+            .themed_overlay_block(prompt.title)
             .title_bottom(modal_hint_line(
                 &self.theme,
                 &[Hint::key(close_key, "close").pinned()],
@@ -32306,6 +32306,7 @@ mod tests {
     fn the_agent_info_body_hangs_its_indent() {
         let mut app = test_app(default_bindings());
         app.prompt = PromptState::AgentInfo(AgentInfoPrompt {
+            title: "Agent Info",
             session_label: "feature".to_string(),
             lines: vec![
                 (LONG_BODY_LINE.to_string(), AgentInfoTone::Neutral),

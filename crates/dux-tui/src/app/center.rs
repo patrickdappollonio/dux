@@ -157,6 +157,7 @@ impl App {
             Action::DeleteSession => self.confirm_delete_selected_session(),
             Action::RenameSession => self.open_rename_session(),
             Action::OpenAgentInfo => self.open_agent_info(),
+            Action::ShowHeldBackVariables => self.show_held_back_variables(),
             Action::OpenCurrentPullRequest if self.current_pr_info().is_some() => {
                 self.open_current_pr_in_browser();
             }

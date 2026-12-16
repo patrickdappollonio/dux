@@ -6727,6 +6727,7 @@ mod tests {
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
                 identity: crate::term_identity::TerminalIdentity::default(),
+                agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
                 pty_size: (24, 80),
                 scrollback_lines: 100,

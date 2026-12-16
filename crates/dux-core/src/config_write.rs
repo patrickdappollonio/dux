@@ -2457,6 +2457,28 @@ fn patch_terminals_keys_and_lists(doc: &mut DocumentMut, config: &Config) {
         &config.startup_command_terminal.args,
     );
 
+    // --- [agent_environment] ---
+    let environment = &config.agent_environment;
+    patch_table_value(
+        doc,
+        "agent_environment",
+        "cli_variables",
+        environment.cli_variables,
+    );
+    patch_table_value(
+        doc,
+        "agent_environment",
+        "connection",
+        environment.connection,
+    );
+    patch_table_value(doc, "agent_environment", "desktop", environment.desktop);
+    patch_table_string_array(
+        doc,
+        "agent_environment",
+        "passthrough",
+        &environment.passthrough,
+    );
+
     // --- [keys] ---
     patch_table_value(
         doc,

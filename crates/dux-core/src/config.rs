@@ -1851,6 +1851,33 @@ impl Default for CapabilitiesConfig {
     }
 }
 
+/// The `[agent_environment]` table: which of dux's own environment variables an
+/// agent's CLI receives. The basics always pass; the groups below and the
+/// `passthrough` list add to them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentEnvironmentConfig {
+    /// Whether the launched CLI's own variables pass, such as `ANTHROPIC_*` for Claude.
+    pub cli_variables: bool,
+    /// Whether the proxy, certificate and SSH agent variables pass.
+    pub connection: bool,
+    /// Whether the display, session bus and `XDG_*` variables pass.
+    pub desktop: bool,
+    /// Further names that pass, or beginnings such as `AWS_*`; `*` passes everything.
+    pub passthrough: Vec<String>,
+}
+
+impl Default for AgentEnvironmentConfig {
+    fn default() -> Self {
+        Self {
+            cli_variables: true,
+            connection: true,
+            desktop: true,
+            passthrough: Vec::new(),
+        }
+    }
+}
+
 /// Default `ui.upload_directory`: inside the worktree (so a CLI that restricts
 /// reads to its workspace can still open the file), and self-ignoring.
 pub(crate) const DEFAULT_UPLOAD_DIRECTORY: &str = ".dux/uploads";
@@ -2862,6 +2889,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// The `[startup_command_terminal]` table.
     pub startup_command_terminal: StartupCommandTerminalConfig,
+    /// The `[agent_environment]` table.
+    pub agent_environment: AgentEnvironmentConfig,
     /// The `[logging]` table.
     pub logging: LoggingConfig,
     /// The `[[projects]]` entries.
@@ -3018,6 +3047,7 @@ impl Default for Config {
             providers: ProvidersConfig::default(),
             terminal: TerminalConfig::default(),
             startup_command_terminal: StartupCommandTerminalConfig::default(),
+            agent_environment: AgentEnvironmentConfig::default(),
             logging: LoggingConfig::default(),
             projects: Vec::new(),
             ui: UiConfig::default(),

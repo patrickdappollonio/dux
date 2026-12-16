@@ -522,6 +522,7 @@ export interface DuxState {
   startupLogsFailedName: string | null
   projectInfoTarget: string | null
   agentInfoTarget: string | null
+  heldBackTarget: string | null
   forceReconnectTarget: string | null
   // Retry payload after the server refused an unconfirmed create on an existing branch.
   existingBranchTarget: {
@@ -912,6 +913,7 @@ let state: DuxState = {
   startupLogsFailedName: null,
   projectInfoTarget: null,
   agentInfoTarget: null,
+  heldBackTarget: null,
   forceReconnectTarget: null,
   existingBranchTarget: null,
   addProjectOpen: false,
@@ -6413,6 +6415,14 @@ export function openAgentInfo(sessionId: string): void {
 
 export function closeAgentInfo(): void {
   setState({ agentInfoTarget: null })
+}
+
+export function openHeldBackVariables(sessionId: string): void {
+  setState({ heldBackTarget: sessionId })
+}
+
+export function closeHeldBackVariables(): void {
+  setState({ heldBackTarget: null })
 }
 
 export function openForceReconnect(sessionId: string): void {

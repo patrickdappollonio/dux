@@ -1758,6 +1758,8 @@ pub(crate) enum AgentInfoTone {
 /// tagged with its [`AgentInfoTone`].
 #[derive(Clone, Debug)]
 pub(crate) struct AgentInfoPrompt {
+    /// The modal's title.
+    pub(crate) title: &'static str,
     pub(crate) session_label: String,
     pub(crate) lines: Vec<(String, AgentInfoTone)>,
 }
@@ -1804,6 +1806,46 @@ pub(crate) fn agent_search_location(
 /// A branch the record holds, or the browser's word for one it never held.
 fn recorded_branch(branch: &str) -> &str {
     if branch.is_empty() { "Unknown" } else { branch }
+}
+
+/// The body of the held-back variables modal: each running tab, then the names
+/// dux held back from it, one to a line. Never a value.
+pub(crate) fn held_back_variable_lines(
+    running: &[(&str, &[String])],
+) -> Vec<(String, AgentInfoTone)> {
+    if running.is_empty() {
+        return vec![(
+            "No tab of this agent is running, so nothing is held back right now. Start a tab to see what dux left out of its environment.".to_string(),
+            AgentInfoTone::Neutral,
+        )];
+    }
+    let mut lines = Vec::new();
+    for (provider, held) in running {
+        if !lines.is_empty() {
+            lines.push((String::new(), AgentInfoTone::Neutral));
+        }
+        if held.is_empty() {
+            lines.push((
+                format!("{provider}: nothing was held back."),
+                AgentInfoTone::Neutral,
+            ));
+            continue;
+        }
+        lines.push((
+            format!("{provider}: held back at launch"),
+            AgentInfoTone::Neutral,
+        ));
+        lines.extend(
+            held.iter()
+                .map(|name| (format!("  {name}"), AgentInfoTone::Neutral)),
+        );
+    }
+    lines.push((String::new(), AgentInfoTone::Neutral));
+    lines.push((
+        "To pass one on, list its name in passthrough under [agent_environment] in config.toml, then reopen the tab.".to_string(),
+        AgentInfoTone::Neutral,
+    ));
+    lines
 }
 
 /// Build the body lines of the Agent Info modal from a session, each with its
@@ -7091,6 +7133,10 @@ impl App {
                 self.open_agent_info();
                 Ok(())
             }
+            "show-held-back-variables" => {
+                self.show_held_back_variables();
+                Ok(())
+            }
             "kill-running" => {
                 self.open_kill_running();
                 Ok(())
@@ -8652,12 +8698,38 @@ impl App {
             };
             let lines = agent_info_lines(&session, project_default, &prs, directory_missing);
             self.prompt = PromptState::AgentInfo(AgentInfoPrompt {
+                title: "Agent Info",
                 session_label: label,
                 lines,
             });
         } else {
             self.set_error("No agent session selected. Select an agent to see its info.");
         }
+    }
+
+    /// Open the read-only list of the variables dux held back from the focused
+    /// agent's running tabs.
+    pub(crate) fn show_held_back_variables(&mut self) {
+        let Some(session) = self.selected_session().cloned() else {
+            self.set_error("No agent session selected. Select an agent to see what dux held back.");
+            return;
+        };
+        let tabs = self
+            .engine
+            .session_view(&session.id)
+            .map_or_else(Vec::new, |view| view.tabs);
+        let running: Vec<(&str, &[String])> = tabs
+            .iter()
+            .filter(|tab| tab.has_live_process)
+            .map(|tab| (tab.provider.as_str(), tab.held_back_variables.as_slice()))
+            .collect();
+        self.input_target = InputTarget::None;
+        self.fullscreen_overlay = FullscreenOverlay::None;
+        self.prompt = PromptState::AgentInfo(AgentInfoPrompt {
+            title: "Held-back variables",
+            session_label: session.display_label(),
+            lines: held_back_variable_lines(&running),
+        });
     }
 
     pub(crate) fn open_rename_session(&mut self) {
@@ -13157,6 +13229,45 @@ leading_branch = "main"
         // Opening the read-only modal drops any interactive/fullscreen surface.
         assert_eq!(app.input_target, InputTarget::None);
         assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+    }
+
+    #[test]
+    fn held_back_variable_lines_name_each_running_tab_and_never_a_value() {
+        let held = vec!["AWS_SECRET_ACCESS_KEY".to_string()];
+        let text = |running: &[(&str, &[String])]| {
+            held_back_variable_lines(running)
+                .into_iter()
+                .map(|(line, _)| line)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let some = text(&[("claude", held.as_slice()), ("codex", &[])]);
+        assert!(
+            some.contains("claude: held back at launch\n  AWS_SECRET_ACCESS_KEY"),
+            "{some}"
+        );
+        assert!(some.contains("codex: nothing was held back."), "{some}");
+        assert!(text(&[]).contains("No tab of this agent is running"));
+    }
+
+    #[test]
+    fn show_held_back_variables_without_selection_sets_error() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        app.show_held_back_variables();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+    }
+
+    #[test]
+    fn show_held_back_variables_for_an_agent_with_nothing_running_says_so() {
+        let mut app = test_app(default_bindings());
+        app.show_held_back_variables();
+        let PromptState::AgentInfo(info) = &app.prompt else {
+            panic!("{:?}", app.prompt);
+        };
+        assert_eq!(info.title, "Held-back variables");
+        assert!(info.lines[0].0.contains("No tab of this agent is running"));
     }
 
     #[test]

@@ -893,6 +893,9 @@ pub struct AgentTabView {
     /// Whether a live PTY exists for this tab right now; a dormant tab has none, and
     /// the web renders its dormant card from this flag without subscribing.
     pub has_live_process: bool,
+    /// The names of the variables dux held back from this tab's live process, sorted;
+    /// never their values. Empty when none is live.
+    pub held_back_variables: Vec<String>,
     /// Whether this tab's last run ended badly, meaningful only while
     /// `has_live_process` is false: the web starts a not-yet-running tab on
     /// selection and shows a failed one its diagnosis card instead.
@@ -1615,6 +1618,10 @@ impl Engine {
                 .get(id)
                 .is_some_and(super::pty::PtyClient::has_output),
             has_live_process: self.providers.contains_key(id),
+            held_back_variables: self
+                .providers
+                .get(id)
+                .map_or_default(|client| client.held_back_variables().to_vec()),
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
             // Both halves come from the one recorded launch entry, never topped up
@@ -2723,6 +2730,39 @@ mod tests {
     }
 
     #[test]
+    fn a_live_tab_names_the_variables_it_was_launched_without() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        engine.sessions.push(sample_session("s1", "p1", "feature"));
+        let dir = tempfile::tempdir().expect("dir");
+        let allowed = crate::agent_environment::AgentEnvironment::default();
+        // Cargo gives every test process this variable, and no group passes it.
+        let value = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+        let client = crate::pty::PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &["-c".to_string(), "sleep 5".to_string()],
+            dir.path(),
+            5,
+            40,
+            100,
+            crate::pty::PtySpawnOptions {
+                env: &[],
+                track_agent_signals: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: Some(&allowed),
+            },
+        )
+        .expect("spawn");
+        engine
+            .providers
+            .insert(crate::ids::TabId::new("s1-slot"), client);
+
+        let json = serde_json::to_string(&engine.spine().sessions[0].tabs[0]).expect("json");
+        assert!(json.contains("CARGO_MANIFEST_DIR"), "{json}");
+        assert!(!json.contains(&value), "names only: {json}");
+    }
+
+    #[test]
     fn single_tab_session_projects_just_the_session_slot_tab() {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
@@ -3122,7 +3162,9 @@ mod tests {
             &[],
         )
         .expect("spawn cat provider");
-        engine.providers.insert(TabId::new("s1-slot"), client);
+        engine
+            .providers
+            .insert(crate::ids::TabId::new("s1-slot"), client);
 
         assert!(!engine.spine().sessions[0].has_output);
 

@@ -267,6 +267,7 @@ impl Engine {
                 // A companion shell still gets the terminal identity so it sees the
                 // same terminal an agent would.
                 identity: &self.resolved_identity(),
+                agent_environment: None,
             },
         )
         .map_err(crate::answer::Failed)?;

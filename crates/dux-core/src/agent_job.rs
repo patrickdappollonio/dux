@@ -1,6 +1,7 @@
 //! Standalone background-job functions that spawn a CLI provider PTY for a
 //! new or relaunching agent; results go back to the App's worker threads via `worker_tx`.
 
+use crate::agent_environment::AgentEnvironment;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -3258,6 +3259,10 @@ fn launch_standalone_session(
         // per-provider resume rule applies to later launches like any agent's.
         resume: false,
         session,
+        agent_environment: AgentEnvironment::new(
+            &config.agent_environment,
+            &prepared.provider_config,
+        ),
         provider_config: prepared.provider_config,
         env: prepared.env,
         identity,
@@ -3579,6 +3584,7 @@ impl ProvisionedCreate {
             provider: session.provider.clone(),
             replaced_missing_provider: None,
             session,
+            agent_environment: AgentEnvironment::new(&config.agent_environment, &provider_cfg),
             provider_config: provider_cfg,
             env,
             identity,
@@ -4119,9 +4125,22 @@ fn run_agent_launch_job_with(
             env: &request.env,
             track_agent_signals: true,
             identity: &request.identity,
+            agent_environment: Some(&request.agent_environment),
         },
     ) {
-        Ok(client) => client,
+        Ok(client) => {
+            let held = client.held_back_variables();
+            if !held.is_empty() {
+                logger::info(&format!(
+                    "tab {} of {} started without {} inherited variables, by name: {}",
+                    request.tab_id,
+                    request.session.id,
+                    held.len(),
+                    held.join(", ")
+                ));
+            }
+            client
+        }
         Err(err) => {
             // Nothing started, so nothing is left to register; the rollback
             // below is a removal of this very folder and must not wait for it.
@@ -4940,6 +4959,7 @@ mod tests {
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
                 identity: crate::term_identity::TerminalIdentity::default(),
+                agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 pty_size: (24, 80),
                 scrollback_lines: 100,
                 kind: AgentLaunchKind::Create {

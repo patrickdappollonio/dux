@@ -515,6 +515,51 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Providers,
         ConfigEntry::Terminal,
         ConfigEntry::StartupCommandTerminal,
+        ConfigEntry::Section("agent_environment"),
+        ConfigEntry::Comment(
+            "# Which of dux's own environment variables an agent's CLI receives. The basics\n\
+             # (PATH, HOME, USER, SHELL, TMPDIR, the locale, TERM and the terminal identity)\n\
+             # always pass, and so does everything under [env] and a project's environment.\n\
+             # Companion terminals and startup commands are your login shells and get everything.\n\
+             # dux lists the names it held back, never their values: the show-held-back-variables\n\
+             # palette command in the terminal UI, the web agent menu and `dux agents show`.",
+        ),
+        ConfigEntry::Field {
+            key: "cli_variables",
+            comment: Some(CommentSource::Static(
+                "# The launched CLI's own variables: ANTHROPIC_* and CLAUDE_* for Claude, OPENAI_*\n\
+                 # and CODEX_* for Codex, OPENCODE_*, COPILOT_* with GH_TOKEN, GITHUB_TOKEN and\n\
+                 # GH_HOST, GROK_* and XAI_*, AGY_*, ANTIGRAVITY_* and GEMINI_*. A command dux\n\
+                 # does not recognise gets none of these.",
+            )),
+            value_fn: |c| FieldValue::Bool(c.agent_environment.cli_variables),
+        },
+        ConfigEntry::Field {
+            key: "connection",
+            comment: Some(CommentSource::Static(
+                "# SSH_AUTH_SOCK, SSH_AGENT_PID, the proxy variables (HTTP_PROXY, HTTPS_PROXY,\n\
+                 # ALL_PROXY, NO_PROXY and their lower-case forms), SSL_CERT_FILE, SSL_CERT_DIR\n\
+                 # and NODE_EXTRA_CA_CERTS.",
+            )),
+            value_fn: |c| FieldValue::Bool(c.agent_environment.connection),
+        },
+        ConfigEntry::Field {
+            key: "desktop",
+            comment: Some(CommentSource::Static(
+                "# DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, XDG_*, DBUS_*, BROWSER and __CF*.",
+            )),
+            value_fn: |c| FieldValue::Bool(c.agent_environment.desktop),
+        },
+        ConfigEntry::Field {
+            key: "passthrough",
+            comment: Some(CommentSource::Static(
+                "# Further variables to pass to every agent's CLI: names, or beginnings such as\n\
+                 # \"AWS_*\". \"*\" passes everything. A file written before this table existed\n\
+                 # keeps [\"*\"] until you shorten it; a new file starts empty.",
+            )),
+            value_fn: |c| FieldValue::StrList(c.agent_environment.passthrough.clone()),
+        },
+        ConfigEntry::Blank,
         ConfigEntry::Keys,
         ConfigEntry::Macros,
         ConfigEntry::Blank,
@@ -5309,7 +5354,11 @@ args = [\"-l\"]
             worktrees_root: root.join("worktrees"),
             root,
         };
-        fs::write(&paths.config_path, "[ui]\nleft_width_pct = 30\n").expect("seed");
+        fs::write(
+            &paths.config_path,
+            "[ui]\nleft_width_pct = 30\n[agent_environment]\npassthrough = []\n",
+        )
+        .expect("seed");
         let lock = dux_core::config_write::ConfigFileLock::lock_path(&paths.config_path);
         fs::write(&lock, "").unwrap();
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
@@ -5489,8 +5538,11 @@ args = [\"-l\"]
                 "[server] log_path",
             ),
         ] {
-            fs::write(&paths.config_path, body).expect("seed config");
-            let err = ensure_config(&paths).expect_err(body);
+            // The table every older file gains is already there, so the one change a
+            // start could make is the one this test forbids.
+            let body = format!("{body}\n[agent_environment]\npassthrough = []\n");
+            fs::write(&paths.config_path, &body).expect("seed config");
+            let err = ensure_config(&paths).expect_err(&body);
             let text = format!("{err:#}");
             assert!(text.contains(about), "{body:?}: {text}");
             assert!(

@@ -109,6 +109,15 @@ An unrecognized value falls back to `bare` silently.
 > path arrives as plain text instead of attaching, try `single_quoted`; if it arrives
 > mangled with stray quotes or backslashes, the CLI wants it `bare`.
 
+## What a custom command inherits
+
+A command dux does not recognise gets the basics, the connection and desktop groups and
+the names in `passthrough` from `[agent_environment]`, and none of the variables that
+belong to one CLI. On an install that predates the table, `passthrough` is `["*"]` and
+the command inherits everything until you shorten it. A variable you set in `[env]`
+always reaches it. See
+[Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
+
 ## A worked example
 
 Say you have a CLI called `myagent` that you launch interactively with no extra

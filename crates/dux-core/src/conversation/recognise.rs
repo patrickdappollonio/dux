@@ -56,6 +56,15 @@ fn cli_named(command: &str) -> Option<KnownCli> {
     }
 }
 
+/// The CLI a provider stands for by name alone: the `cli` setting, else the
+/// command's file name. Nothing is run, so it is safe on any thread.
+pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
+    match cli.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => KnownCli::parse(value),
+        None => cli_named(command.trim()),
+    }
+}
+
 /// Which CLI `command` runs. `cli` is the provider's `cli` setting: a value that
 /// names no known CLI means the command is not known and is never run. Blocks
 /// for up to the check's limit the first time a file is asked about, so call it

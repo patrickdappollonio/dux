@@ -28,6 +28,11 @@ The same treatment, whichever CLI is behind the agent:
   `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, are not passed on, so an agent you start
   from inside another agent's tab does not take that agent's conversation for its own. A
   variable you set in `[env]` still reaches the CLI.
+- Its own variables and the basics, not everything dux was started with: on a new install
+  an agent gets the basics, the variables of the CLI it runs (such as `ANTHROPIC_*` for
+  Claude), the connection and desktop groups, and the names you list in `passthrough`.
+  [Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)
+  has the groups and how to see what was held back.
 
 Where the agents differ is in resuming, in how they announce that they need you, and in
 how they read a pasted path. That is what the table and notes below cover.

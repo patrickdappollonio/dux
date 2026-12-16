@@ -714,11 +714,11 @@ Anything you type literally into `[env]`, or a project's `env`, is exactly that:
 literal. It sits in `config.toml` on disk, it shows up in `dux config diff --raw`, and it
 travels with the file into your dotfiles repo. Two ways to avoid that:
 
-**Write nothing at all.** Every agent and terminal dux spawns inherits dux's own
-environment, so a variable already exported in the shell you launched dux from is already
-there. If `ANTHROPIC_API_KEY` comes out of your shell profile or a secrets agent, your
-provider CLI finds it without `[env]` mentioning it. Use `[env]` for what dux has to add
-or override.
+**Write nothing at all.** An agent's CLI inherits the variables `[agent_environment]`
+allows (see [Which variables an agent inherits](#which-variables-an-agent-inherits)), and
+a companion terminal inherits all of dux's own environment. If `ANTHROPIC_API_KEY` comes
+out of your shell profile or a secrets agent, a Claude agent finds it without `[env]`
+mentioning it. Use `[env]` for what dux has to add or override.
 
 **When you do need an entry, reference the variable instead of pasting the value.**
 
@@ -743,6 +743,49 @@ Three details that matter:
 > gets committed, pasted into issues and synced between machines. The value still reaches
 > every agent and terminal dux spawns, and dux is a trusted-access tool with no per-user
 > isolation.
+
+## Which variables an agent inherits
+
+An agent's CLI does not receive everything dux was started with. A new install gives it
+the basics, its own variables, and the connection and desktop groups, and nothing else
+unless you list it:
+
+```toml
+[agent_environment]
+cli_variables = true   # the launched CLI's own variables
+connection = true      # proxy, certificate and SSH agent variables
+desktop = true         # display, session bus and XDG_* variables
+passthrough = []       # names, or beginnings such as "AWS_*"; "*" passes everything
+```
+
+- The basics always pass: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `PWD`, `TMPDIR`,
+  `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TERM`, `COLORTERM`, the variables that identify your
+  terminal, and `DUX_HOME`.
+- `cli_variables` passes the variables of the CLI being launched, and only that CLI's:
+  `ANTHROPIC_*` and `CLAUDE_*` for Claude, `OPENAI_*` and `CODEX_*` for Codex,
+  `OPENCODE_*` for OpenCode, `COPILOT_*`, `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` for
+  Copilot, `GROK_*` and `XAI_*` for Grok, and `AGY_*`, `ANTIGRAVITY_*` and `GEMINI_*` for
+  Antigravity. A command dux does not recognise gets none of them. OpenCode can use other
+  companies' keys; name those in `passthrough`.
+- `connection` passes `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, the proxy variables
+  (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and their lower-case forms),
+  `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`.
+- `desktop` passes `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_*`, `DBUS_*`,
+  `BROWSER` and `__CF*`.
+- A variable you set in `[env]`, or in a project's `env`, always reaches the agent, even
+  one such as `GH_TOKEN = "${GH_TOKEN}"` that the groups would hold back.
+- Companion terminals and startup commands run your login shell and keep getting
+  everything.
+
+A config file written before this table existed gets it the next time dux reads the file,
+with `passthrough = ["*"]`, so nothing changes until you shorten the list to `[]` or to
+the names you want.
+
+dux never shows a value, only names. It writes the names it held back from a launch to
+`dux.log`, and shows them for a running agent in the terminal UI with the
+`show-held-back-variables` palette command, in the web UI from the agent menu's
+**Held-back variables…**, and on the command line in the `held_back_variables` line of
+`dux agents show`.
 
 ## Keybindings
 

@@ -868,6 +868,8 @@ pub struct PtyClient {
     /// (see `leader_exit_hook`); once the child is reaped, its group is signalled
     /// only while one of these is alive in it.
     recorded_members: Mutex<Option<RecordedMembers>>,
+    /// Names of the inherited variables the launch did not pass on.
+    held_back_variables: Vec<String>,
 }
 
 impl std::fmt::Debug for PtyClient {
@@ -1103,6 +1105,7 @@ impl PtyClient {
                 env,
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
     }
@@ -1123,14 +1126,14 @@ impl PtyClient {
             env,
             track_agent_signals,
             identity,
+            agent_environment,
         } = opts;
         // Test builds only: exec nothing but the harmless stand-ins, so no test
         // can reach a developer's real agent CLI.
         #[cfg(any(test, feature = "test-support"))]
         crate::test_provider::refuse_unlisted_spawn(command)?;
         let (rows, cols) = bounded_grid(rows, cols);
-        let pty_system = NativePtySystem::default();
-        let pair = pty_system
+        let pair = NativePtySystem::default()
             .openpty(PtySize {
                 rows,
                 cols,
@@ -1139,7 +1142,7 @@ impl PtyClient {
             })
             .context("failed to open PTY")?;
 
-        let cmd = pty_command(command, args, cwd, env, identity);
+        let (cmd, held_back) = pty_command(command, args, cwd, env, identity, agent_environment);
         let mut child = pair
             .slave
             .spawn_command(cmd)
@@ -1233,7 +1236,14 @@ impl PtyClient {
             leader_exit_hook: Mutex::new(None),
             recording: Mutex::new(None),
             recorded_members: Mutex::new(None),
+            held_back_variables: held_back,
         })
+    }
+
+    /// The names of the variables dux held back from this launch, sorted; never
+    /// their values.
+    pub fn held_back_variables(&self) -> &[String] {
+        &self.held_back_variables
     }
 
     /// The group signal this client's drop must defer, or `None` when it is
@@ -2935,6 +2945,9 @@ pub(crate) struct PtySpawnOptions<'a> {
     pub(crate) track_agent_signals: bool,
     /// The terminal-identity env mutation to apply before the caller env.
     pub identity: &'a crate::term_identity::TerminalIdentity,
+    /// What an agent's CLI may inherit; `None` for a companion shell, which gets
+    /// everything.
+    pub agent_environment: Option<&'a crate::agent_environment::AgentEnvironment>,
 }
 
 /// Apply a resolved terminal identity to a spawn command: remove first, then set. A
@@ -3086,36 +3099,60 @@ fn pty_command(
     cwd: &Path,
     env: &[(String, String)],
     identity: &crate::term_identity::TerminalIdentity,
-) -> CommandBuilder {
-    pty_command_from(CommandBuilder::new(command), args, cwd, env, identity)
+    agent_environment: Option<&crate::agent_environment::AgentEnvironment>,
+) -> (CommandBuilder, Vec<String>) {
+    let inherited: Vec<String> = env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    pty_command_from(
+        CommandBuilder::new(command),
+        args,
+        cwd,
+        env,
+        identity,
+        agent_environment,
+        &inherited,
+    )
 }
 
 /// [`pty_command`] on `cmd`, a builder that already holds the program and the
-/// environment the child would inherit.
+/// environment the child would inherit, whose variable names are `inherited`.
+/// With `agent_environment`, only the variables it allows are kept; the second
+/// answer is the names it held back.
 fn pty_command_from(
     mut cmd: CommandBuilder,
     args: &[String],
     cwd: &Path,
     env: &[(String, String)],
     identity: &crate::term_identity::TerminalIdentity,
-) -> CommandBuilder {
+    agent_environment: Option<&crate::agent_environment::AgentEnvironment>,
+    inherited: &[String],
+) -> (CommandBuilder, Vec<String>) {
     for arg in args {
         cmd.arg(arg);
     }
     cmd.cwd(cwd);
+    let marks = crate::conversation::marks_to_remove(inherited.iter().map(String::as_str));
+    let mut held_back = Vec::new();
+    if let Some(allowed) = agent_environment {
+        held_back = allowed.held_back(inherited.iter().map(String::as_str));
+        for name in &held_back {
+            cmd.env_remove(name);
+        }
+        // What the person sets below, or dux's own removal of a mark, is not held back.
+        held_back.retain(|name| !marks.contains(name) && !env.iter().any(|(set, _)| set == name));
+    }
+    for name in marks {
+        cmd.env_remove(name);
+    }
     apply_terminal_env(&mut cmd);
     // Apply the resolved identity between the baseline TERM/COLORTERM and the
     // caller's `[env]`, remove before set, so the user's own overrides always win.
     apply_identity_env(&mut cmd, identity);
-    let marks =
-        crate::conversation::marks_to_remove(cmd.iter_full_env_as_str().map(|(name, _)| name));
-    for name in marks {
-        cmd.env_remove(name);
-    }
     for (name, value) in env {
         cmd.env(name, value);
     }
-    cmd
+    (cmd, held_back)
 }
 
 /// The read and write ends of a PTY's master.
@@ -3507,6 +3544,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn pty");
@@ -3536,6 +3574,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn pty");
@@ -3567,6 +3606,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn pty");
@@ -3598,6 +3638,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn pty");
@@ -3642,6 +3683,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn pty");
@@ -3670,6 +3712,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
             },
         )
         .expect("spawn pty");
@@ -5590,18 +5633,70 @@ mod tests {
             "CLAUDE_CODE_SESSION_ID".to_string(),
             "chosen-in-env".to_string(),
         )];
-        let cmd = pty_command_from(
+        let (cmd, _) = pty_command_from(
             inherited,
             &[],
             Path::new("/"),
             &env,
             &crate::term_identity::TerminalIdentity::default(),
+            None,
+            &["DUX_REPORT_SOCKET".to_string()],
         );
         let seen = |name: &str| cmd.get_env(name).and_then(|value| value.to_str());
         assert_eq!(seen("OSC7577_TOKEN"), None);
         assert_eq!(seen("DUX_REPORT_SOCKET"), None);
         assert_eq!(seen("CLAUDE_CODE_SESSION_ID"), Some("chosen-in-env"));
         assert_eq!(seen("DUX_HOME"), Some("/kept"));
+    }
+
+    #[test]
+    fn an_agent_launch_drops_held_back_variables_and_names_them_without_values() {
+        let seeded = [
+            ("ANTHROPIC_API_KEY", "value-a"),
+            ("OPENAI_API_KEY", "value-o"),
+            ("AWS_SECRET", "value-s"),
+            ("GH_TOKEN", "value-g"),
+            ("PATH", "/bin"),
+            ("CLAUDE_CODE_SESSION_ID", "value-m"),
+        ];
+        let mut inherited = CommandBuilder::new("printf");
+        let names: Vec<String> = seeded.iter().map(|(name, _)| (*name).to_string()).collect();
+        for (name, value) in seeded {
+            inherited.env(name, value);
+        }
+        let provider = crate::config::ProviderCommandConfig {
+            command: "claude".to_string(),
+            ..Default::default()
+        };
+        let allowed = crate::agent_environment::AgentEnvironment::new(
+            &crate::config::AgentEnvironmentConfig::default(),
+            &provider,
+        );
+        let env = vec![("GH_TOKEN".to_string(), "from-env".to_string())];
+        let (cmd, held) = pty_command_from(
+            inherited,
+            &[],
+            Path::new("/"),
+            &env,
+            &crate::term_identity::TerminalIdentity::default(),
+            Some(&allowed),
+            &names,
+        );
+        let seen = |name: &str| cmd.get_env(name).and_then(|value| value.to_str());
+        assert_eq!(seen("ANTHROPIC_API_KEY"), Some("value-a"));
+        assert_eq!(seen("OPENAI_API_KEY"), None);
+        assert_eq!(seen("AWS_SECRET"), None);
+        assert_eq!(seen("PATH"), Some("/bin"));
+        assert_eq!(
+            seen("GH_TOKEN"),
+            Some("from-env"),
+            "[env] passes whatever the groups say"
+        );
+        assert_eq!(held, ["AWS_SECRET", "OPENAI_API_KEY"]);
+        assert!(
+            !held.iter().any(|name| name.contains("value-")),
+            "names only"
+        );
     }
 
     #[test]

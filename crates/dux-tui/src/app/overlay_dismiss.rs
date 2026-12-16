@@ -455,6 +455,7 @@ mod tests {
 
     fn agent_info_prompt() -> PromptState {
         PromptState::AgentInfo(AgentInfoPrompt {
+            title: "Agent Info",
             session_label: "agent-branch".to_string(),
             lines: vec![("Provider: codex".to_string(), AgentInfoTone::Neutral)],
         })

@@ -131,6 +131,9 @@ export interface AgentTabView {
   needs_attention: boolean
   has_output: boolean
   has_live_process: boolean
+  /** Names of the inherited variables dux held back from this tab's live process; never values.
+   * Missing from an older server, which reads as none. */
+  held_back_variables?: string[]
   /** True when the last run failed to launch or exited non-zero (memory-only;
    * meaningful while `!has_live_process` to hold the dormant card for explicit start). */
   last_run_failed?: boolean

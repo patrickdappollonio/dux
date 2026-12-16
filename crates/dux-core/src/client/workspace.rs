@@ -272,6 +272,8 @@ struct Tab {
     #[serde(default)]
     has_live_process: bool,
     #[serde(default)]
+    held_back_variables: Vec<String>,
+    #[serde(default)]
     working: bool,
     #[serde(default)]
     needs_attention: bool,
@@ -854,6 +856,17 @@ pub fn agents_ls(
     ))
 }
 
+/// One line per running tab that was started without some inherited variables:
+/// the tab and the names, never the values.
+fn held_back_lines(agent: &Agent) -> Vec<String> {
+    agent
+        .tabs
+        .iter()
+        .filter(|tab| !tab.held_back_variables.is_empty())
+        .map(|tab| format!("{}: {}", tab.id, tab.held_back_variables.join(", ")))
+        .collect()
+}
+
 /// `dux agents show <a>`.
 ///
 /// # Errors
@@ -883,6 +896,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
         .iter()
         .map(|t| format!("{} ({})", t.id, t.label))
         .collect();
+    let held_back = held_back_lines(&agent);
     let mut shown = json!({
         "id": agent.id,
         "name": agent.name(),
@@ -891,6 +905,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
         "state": agent.state(),
         "tabs": tabs,
         "terminals": terminals,
+        "held_back_variables": (!held_back.is_empty()).then_some(held_back),
         "remote_viewers": agent.remote_viewers,
         "pull_request": agent.pr.as_ref().map(Pr::shown_line),
         "pull_requests": agent.prs.iter().map(Pr::list_line).collect::<Vec<_>>(),
@@ -6476,6 +6491,21 @@ mod pull_request_tests {
             },
         }])
         .to_string()
+    }
+
+    #[test]
+    fn show_lists_the_names_a_running_tab_was_started_without_and_no_values() {
+        let mut listed: Vec<Value> = serde_json::from_str(&agents()).unwrap();
+        listed[1]["tabs"] = json!([
+            {"id": "t1", "provider": "claude", "has_live_process": true,
+             "held_back_variables": ["AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"]},
+            {"id": "t2", "provider": "codex", "has_live_process": true}
+        ]);
+        let agent: Agent = serde_json::from_value(listed[1].clone()).unwrap();
+        assert_eq!(
+            held_back_lines(&agent),
+            ["t1: AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY"]
+        );
     }
 
     const BRANCHES: &str = r#"{"branches":[
