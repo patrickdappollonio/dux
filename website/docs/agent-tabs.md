@@ -107,13 +107,15 @@ resume slot, it passes the provider's own continue flag, and that flag grabs the
 
 Walk it through:
 
-1. You have a Grok tab mid-conversation, and you quit dux.
-2. Every tab comes back dormant, and you launch that Grok tab.
-3. It comes up alone for Grok, so dux passes `--continue`.
-4. Grok reopens the latest conversation in that folder, which is the one you were just in.
+1. You have a tab of such a provider mid-conversation, and you quit dux.
+2. Every tab comes back dormant, and you launch that tab.
+3. It comes up alone for its provider, so dux passes the provider's `resume_args`, such
+   as `--continue`.
+4. The CLI reopens the latest conversation in that folder, which is the one you were just
+   in.
 
-It *looks* like dux resumed that exact tab. It did not: a different Grok tab, launched
-first, would have taken the very same conversation.
+It *looks* like dux resumed that exact tab. It did not: a different tab of the same
+provider, launched first, would have taken the very same conversation.
 
 > [!TIP]
 > dux cannot target an **older** conversation for you. Start a fresh tab and use the

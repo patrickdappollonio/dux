@@ -711,7 +711,18 @@ impl KnownCli {
     pub(crate) const fn first_report_confirms_reopen(self) -> bool {
         match self {
             Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
-            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => false,
+            Self::Grok => grok::FIRST_REPORT_CONFIRMS_REOPEN,
+            Self::Claude | Self::Codex | Self::Copilot | Self::Agy => false,
+        }
+    }
+
+    /// Whether a reopen of this CLI that finds nothing opens another
+    /// conversation by itself, which its first report names even after the
+    /// person typed.
+    pub(crate) const fn missing_reopen_opens_another(self) -> bool {
+        match self {
+            Self::Grok => grok::MISSING_REOPEN_OPENS_ANOTHER,
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
         }
     }
 
@@ -755,7 +766,8 @@ impl KnownCli {
     pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
         match self {
             Self::Claude => claude::may_leave_out_plugin(args),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+            Self::Grok => grok::may_leave_out_plugin(args),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
         }
     }
 
@@ -764,7 +776,8 @@ impl KnownCli {
     pub(crate) fn refused_duxs_options(self, excerpt: &[String]) -> bool {
         match self {
             Self::Claude => claude::sideload_refused(excerpt),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+            Self::Grok => grok::plugin_refused(excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
         }
     }
 
@@ -772,7 +785,8 @@ impl KnownCli {
     pub(crate) fn leave_out_duxs_options(self) {
         match self {
             Self::Claude => claude::leave_out_plugin(),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => {}
+            Self::Grok => grok::leave_out_plugin(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => {}
         }
     }
 
@@ -793,13 +807,30 @@ impl KnownCli {
             Self::Codex => {
                 LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
             }
+            Self::Grok => LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
+                grok::settle_args(args)
+            })),
             Self::OpenCode => {
                 let args = request.plan.launch_args(&request.provider_config);
                 opencode::prepare_launch(args, request, launch_env)
             }
-            Self::Copilot | Self::Grok | Self::Agy => {
+            Self::Copilot | Self::Agy => {
                 LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config))
             }
+        }
+    }
+
+    /// For a CLI that keeps a list of the conversations its processes have
+    /// open, a worker that reads the list of the launch `request` makes, which
+    /// then also decides whether a hook's report names a conversation of the
+    /// tab. Nothing here touches the disk.
+    pub(crate) fn follow_list(
+        self,
+        request: &crate::worker::AgentLaunchRequest,
+    ) -> Option<grok::ListFollow> {
+        match self {
+            Self::Grok => Some(grok::follow_list(request)),
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => None,
         }
     }
 

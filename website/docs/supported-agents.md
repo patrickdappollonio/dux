@@ -43,7 +43,7 @@ how they read a pasted path. That is what the table and notes below cover.
 | Codex | `codex` | Yes, each tab its own | After a one-line setting |
 | OpenCode | `opencode` | Yes, each tab its own | No signal today |
 | Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
-| Grok | `grok` | Yes, per worktree | Not verified yet |
+| Grok | `grok` | Yes, each tab its own | Not verified yet |
 | Antigravity | `agy` | Yes, per worktree | Not verified yet |
 
 When an agent's CLI is missing, dux says so and prints its install line for you:
@@ -271,16 +271,75 @@ The default provider.
 
 ## Grok
 
-xAI's Grok CLI, started as `grok`. dux treats it like Claude Code, because Grok has been
-seen behaving like it inside dux. The pasted-path form and how a running tab handles a
-recreated working copy have not been measured separately for Grok.
+xAI's Grok CLI, started as `grok`. The pasted-path form and how a running tab handles a
+recreated working copy have not been measured separately for Grok; dux treats both as it
+does for Claude Code.
 
+> [!IMPORTANT]
+> Each Grok tab keeps its own conversation. dux chooses a new conversation's id before
+> Grok starts and reopens that conversation by its id. When you switch with `/new`,
+> `/fork`, or `/resume` to a conversation that is not open, the tab follows almost at
+> once. A return to a conversation still open in the same Grok is followed at your next
+> message there, and only in a folder you trusted. Known gap: go back to a conversation
+> still open in the same Grok and close the tab before sending a message, and the tab
+> reopens the conversation before it. An agent that ran Grok before this version
+> continues its earlier conversation once, then keeps it by id.
+
+- **How dux follows it:** Grok keeps a list of the conversations its running processes
+  have open, `active_sessions.json` in `GROK_HOME` (`~/.grok` unless you set it). While a
+  Grok tab runs, dux looks at that list four times a second and follows the conversation
+  the tab's own Grok opened last; a Grok you start in another terminal never moves the
+  tab. When a conversation closes and the one before it is last again, the tab moves to
+  that one only if the list still says so at the next look, a quarter of a second later,
+  because Grok writes a fork or an exit in several steps. Each launch also gets
+  `--plugin-dir` with a folder of dux's, `reporters/grok` in `~/.config/dux` (`~/.dux` on
+  macOS), whose `SessionStart` and `UserPromptSubmit` hooks tell dux which conversation
+  you are in. The folder's path and content are the same for
+  every version and install of dux, only you can write to it, and dux never removes it,
+  because Grok keeps using the folder a conversation was made with. If dux cannot use it,
+  Grok starts without it, and `dux.log` says why. dux writes nothing into Grok's own
+  settings files, and Grok's update prompt is off inside dux
+  (`GROK_DISABLE_AUTOUPDATER=1`).
+- **Trusting the folder:** Grok runs a plugin's hooks only in a folder you trusted, and
+  nothing on its screen says when it skipped them. The list works in every folder, so new,
+  reopened, forked and picked conversations are followed either way. What trusting the
+  folder in Grok adds is the return to a conversation still open in the same Grok, which
+  the list does not show: dux's hook catches it at your next message. dux never trusts a
+  folder for you and never sets `GROK_FOLDER_TRUST`.
+- **A Grok without `--plugin-dir`:** a Grok that does not know the option refuses to start
+  with it. dux then starts the same conversation again without its folder, with no
+  message, leaves the folder out of Grok's launches until dux restarts, and follows the
+  list alone; `dux.log` says so once. When your own arguments hold `--plugin-dir`, the
+  tab's card shows Grok's words instead.
+- **Reopening:** when the tab's conversation does not open, Grok stays up with a picker
+  over a new conversation of its own. If that new conversation shows up before you type
+  anything, dux stops Grok, the tab keeps its conversation, and its card offers **Try
+  again** and **Start a new conversation**. If you typed first, the tab keeps its
+  conversation for as long as Grok shows only the one it opened by itself. In any folder,
+  a conversation you pick in Grok's picker, or one you open after that, becomes the
+  tab's. In a folder you trusted, a message you send in the conversation Grok opened
+  makes that one the tab's too; in a folder you did not trust dux cannot see that
+  message, so the tab keeps its conversation until you pick or open another one. A
+  conversation open in one tab cannot be opened in a second one.
+- **Not followed:** Grok's subagents never change the tab's conversation. An agent you
+  start from Grok's dashboard becomes the tab's conversation; in a trusted folder your next
+  message brings the tab back to the one on screen. A switch the hook does not see, made
+  less than a quarter of a second before Grok exits, is lost. Arguments that choose the
+  conversation or where it runs (`--continue`, `--resume`, `--session-id`,
+  `--fork-session`, `--cwd`, `--worktree`) or run Grok without a screen (`-p`,
+  `--single`, `--prompt-file`, `--prompt-json`, or a subcommand such as `sessions`) make
+  dux run the provider as configured, and dux says which argument once.
+  `track_conversations = false` runs it as configured too.
+- **Your own `resume_args`:** anything but the shipped `--continue` or `-c` is your
+  choice, so dux writes `track_conversations = false` to the provider's block once and
+  says how to turn tracking back on.
 - **Sign-in:** Grok asks you to sign in the first time it runs. Run `grok login` in a
   terminal if you would rather do it ahead of time. When you drive a remote dux, the first-run
   sign-in opens a browser on the server, so run `grok login --device-auth` instead.
-- **Resume:** reopen a stopped agent and Grok continues the most recent conversation for
-  that worktree's directory, using its own `--continue`. If resuming hangs before Grok
-  shows anything, dux waits three seconds, then starts it fresh.
+- **Run as configured:** an older Grok, or one dux does not track, continues the most
+  recent conversation for that worktree's directory with its own `--continue`. If
+  resuming hangs before Grok shows anything, dux waits three seconds, then starts it
+  fresh.
 - **Needs-you indicator:** not verified yet, so its rows may not light up on their own.
 - **Pasted paths:** go in as written, the form dux uses for Claude Code. That is assumed
   rather than measured for Grok, and `web_dragdrop_paste` in its provider block
