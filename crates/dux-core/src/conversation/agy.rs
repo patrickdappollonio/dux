@@ -56,7 +56,7 @@ const SETTINGS_OPTION: &str = "settings";
 const TITLE_KEY: &str = "title";
 
 /// The update switch: agy does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+pub(super) const NO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// agy's own settings file, under the launch's home folder; no other variable
 /// moves it.

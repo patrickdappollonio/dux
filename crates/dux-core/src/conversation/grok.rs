@@ -88,7 +88,7 @@ const HOOK_TIMEOUT_SECONDS: u64 = 5;
 const HOOK_EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
 
 /// The update switch: Grok does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
+pub(super) const NO_UPDATE: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
 
 /// The variable that moves Grok's home folder, which holds its list.
 const HOME_VARIABLE: &str = "GROK_HOME";

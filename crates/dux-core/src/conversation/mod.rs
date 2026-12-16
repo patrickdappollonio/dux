@@ -93,8 +93,8 @@ impl KnownCli {
     /// The CLIs whose switch is a variable return none; see [`UPDATE_SWITCH_VARIABLES`].
     pub(crate) const fn update_switch_args(self) -> &'static [&'static str] {
         match self {
-            Self::Codex => &["-c", "check_for_update_on_startup=false"],
-            Self::Copilot => &["--no-auto-update"],
+            Self::Codex => &["-c", codex::NO_UPDATE_CHECK],
+            Self::Copilot => &[copilot::NO_UPDATE],
             Self::Claude | Self::OpenCode | Self::Grok | Self::Agy => &[],
         }
     }
@@ -109,10 +109,10 @@ impl fmt::Display for KnownCli {
 /// The variables that keep Claude, `OpenCode`, Grok and agy from updating
 /// themselves. Each is read by one CLI only, so a check sets them all.
 pub(crate) const UPDATE_SWITCH_VARIABLES: &[(&str, &str)] = &[
-    ("DISABLE_AUTOUPDATER", "1"),
-    ("OPENCODE_DISABLE_AUTOUPDATE", "true"),
-    ("GROK_DISABLE_AUTOUPDATER", "1"),
-    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+    claude::NO_UPDATE,
+    opencode::NO_UPDATE,
+    grok::NO_UPDATE,
+    agy::NO_UPDATE,
 ];
 
 /// A version number as a CLI prints it: dot-separated numbers, compared part

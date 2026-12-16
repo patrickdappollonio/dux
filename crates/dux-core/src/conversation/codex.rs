@@ -36,12 +36,15 @@ pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
     ("no rollout found for thread id", MissingWording::Gone),
 ];
 
+/// The `-c` setting that keeps Codex from checking for an update at start.
+pub(super) const NO_UPDATE_CHECK: &str = "check_for_update_on_startup=false";
+
 /// dux's arguments for every tracked launch: no shared background server, no
 /// update check, and a title that carries the conversation's id and name.
 const BASE_ARGS: &[&str] = &[
     "--no-daemon",
     "-c",
-    "check_for_update_on_startup=false",
+    NO_UPDATE_CHECK,
     "-c",
     r#"tui.terminal_title=["thread-id","thread-title"]"#,
 ];

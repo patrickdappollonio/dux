@@ -84,7 +84,7 @@ const PLUGIN_MANIFEST: ReporterFile<'static> = ReporterFile {
 const PLUGIN_HOOKS_PATH: &str = "hooks/hooks.json";
 
 /// The update switch: Claude does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
+pub(super) const NO_UPDATE: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
 
 /// How long Claude waits for dux's hook, in seconds.
 const HOOK_TIMEOUT_SECONDS: u64 = 5;

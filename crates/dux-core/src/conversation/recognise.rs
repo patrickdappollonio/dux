@@ -479,6 +479,28 @@ mod tests {
     }
 
     #[test]
+    fn a_check_runs_with_every_update_switch_variable_and_codexs_update_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seen = dir.path().join("seen");
+        let path = dir.path().join("codex");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "echo \"$*|$DISABLE_AUTOUPDATER|$OPENCODE_DISABLE_AUTOUPDATE|$GROK_DISABLE_AUTOUPDATER|$AGY_CLI_DISABLE_AUTO_UPDATE\" >> '{}'\necho 'codex-cli 0.177.4'\n",
+                seen.display()
+            ),
+        );
+        assert_eq!(
+            recognise(path.to_str().unwrap(), None),
+            identity(KnownCli::Codex, "0.177.4")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&seen).expect("seen"),
+            "-c check_for_update_on_startup=false --version|1|true|1|true\n"
+        );
+    }
+
+    #[test]
     fn a_version_below_the_first_tracked_one_is_not_tracked() {
         let id = |v: &str| CliIdentity {
             cli: KnownCli::Claude,

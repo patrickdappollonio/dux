@@ -35,7 +35,7 @@ pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
 const SECRET_VARIABLE: &str = "OSC7577_TOKEN";
 
 /// The update switch: Copilot does not update itself inside dux.
-const NO_UPDATE: &str = "--no-auto-update";
+pub(super) const NO_UPDATE: &str = "--no-auto-update";
 
 /// The person's arguments that choose the conversation.
 const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {

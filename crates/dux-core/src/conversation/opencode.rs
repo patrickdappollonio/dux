@@ -39,7 +39,7 @@ pub(super) const FIRST_REPORT_CONFIRMS_REOPEN: bool = true;
 const SESSION_OPTION: &str = "--session";
 
 /// The update switch: `OpenCode` does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("OPENCODE_DISABLE_AUTOUPDATE", "true");
+pub(super) const NO_UPDATE: (&str, &str) = ("OPENCODE_DISABLE_AUTOUPDATE", "true");
 
 /// The variable that carries the person's `cli.json` settings for one process.
 /// A `plugins` list in it replaces the one in `cli.json`.
