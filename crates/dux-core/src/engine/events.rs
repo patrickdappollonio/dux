@@ -4653,6 +4653,8 @@ impl Engine {
         self.process_registry.unwatch_pending(&session_id);
         let our_busy_message = self.deletion_busy_messages.remove(&session_id);
         self.removal_coordination.labels.remove(&session_id);
+        // Noted after the removal started when it started at once.
+        self.removal_coordination.final_keys.remove(&session_id);
         // A removal that was one agent of a project deletion reports into that
         // deletion's single final rather than as a delete of its own.
         let cascade_failure = match (&result, kept_reason) {
