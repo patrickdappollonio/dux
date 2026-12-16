@@ -87,9 +87,10 @@ coming up**, meaning no other tab running that provider is already live or launc
 > tab never reaches for a previous conversation.
 
 > [!IMPORTANT]
-> Copilot never resumes. Its `--continue` is not directory-scoped the way the others
-> are, so resuming could reattach to a conversation from a completely different
-> directory. A Copilot tab always starts fresh.
+> A Copilot tab keeps **its own** conversation instead: dux records which conversation
+> each Copilot tab has, follows you when you switch conversations inside it, and
+> reopens exactly that one. Two tabs cannot have one conversation open at once: the
+> second one's card names the agent whose tab has it, and starts nothing.
 
 ### "Resume" reopens the *newest* conversation, not a particular tab
 
@@ -323,6 +324,18 @@ It is the same on the terminal UI and the web UI, and it is one of two things:
 
 That last output is usually where the answer is: a provider refusing to resume a
 conversation that is already open somewhere else says so on its way out.
+
+### When a tab's own conversation does not open
+
+For a tab that keeps its own conversation (Copilot today), a reopen that finds nothing
+never replaces the conversation and never starts anything by itself. The tab's card says
+the conversation could not be reopened, shows the CLI's own last lines, and offers two
+buttons: **Try again**, and **Start a new conversation**, which forgets the old one for
+this tab and starts a new one in it. In the browser it is also in the stopped tab's menu;
+in the terminal UI it is the `start-new-conversation` palette command.
+
+Closing such a tab tells you where its conversation went: the message names the command
+and the folder that open it in the CLI itself.
 
 ### When a resume is refused
 
