@@ -25,11 +25,11 @@
 //! starts the same conversation again without the folder, and this dux leaves it
 //! out of Claude's launches from then on.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
-use super::launcher::{LauncherRefused, ReporterFile};
+use super::launcher::ReporterFile;
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder};
 use super::{ConversationId, KnownCli, MissingWording, ReportEvent};
 
@@ -226,12 +226,6 @@ static PLUGIN: PluginFolder = PluginFolder::new(
      disableSideloadFlags, which refuses --plugin-dir.",
 );
 
-/// The plugin folder for the person whose home is `home`, with the launcher its
-/// hooks run, each written first when missing or different; the error says why not.
-pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
-    PLUGIN.ensure(home)
-}
-
 /// Whether a launch with `args` may start again without the plugin folder after
 /// Claude refuses it; not when `args` hold an option the managed settings refuse.
 pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
@@ -264,6 +258,7 @@ mod tests {
     use crate::conversation::helper::HelperEnv;
     use crate::conversation::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use crate::conversation::report::read_signed_line;
+    use std::path::PathBuf;
 
     const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
     const CLAUDE_PID: u32 = 4242;
@@ -384,7 +379,7 @@ mod tests {
     /// and its arguments.
     fn plugin_home() -> (tempfile::TempDir, PathBuf, Value) {
         let home = tempfile::tempdir().expect("home");
-        let folder = ensure_plugin(home.path()).expect("the plugin");
+        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
         let dux = home.path().join("dux");
         crate::conversation::test_scripts::write(&dux, "echo \"$PPID $*\"\n");
         let hooks = serde_json::from_slice(
@@ -456,7 +451,7 @@ mod tests {
     #[test]
     fn the_plugin_names_no_version_and_only_the_launchers_path() {
         let home = tempfile::tempdir().expect("home");
-        let folder = ensure_plugin(home.path()).expect("the plugin");
+        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
         let text = std::fs::read_to_string(folder.join(PLUGIN_HOOKS_PATH)).expect("the hooks");
         assert_eq!(
             text,

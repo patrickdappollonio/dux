@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::launcher::{LauncherRefused, ReporterFile};
+use super::launcher::ReporterFile;
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder};
 use super::report::SocketEvent;
 use super::{ConversationId, KnownCli, MissingWording, Report, ReportEvent, ReportOrigin};
@@ -281,12 +281,6 @@ static PLUGIN: PluginFolder = PluginFolder::new(
     "Grok starts without dux's hooks while this dux runs, so its tabs follow only Grok's \
      list of open conversations: this Grok does not know --plugin-dir.",
 );
-
-/// The plugin folder for the person whose home is `home`, with the launcher its
-/// hooks run, each written first when missing or different; the error says why not.
-pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
-    PLUGIN.ensure(home)
-}
 
 /// Whether a launch with `args` may start again without the plugin folder after Grok
 /// refuses it; not when `args` hold the person's own `--plugin-dir`.
@@ -698,7 +692,7 @@ mod tests {
      {
         use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().expect("home");
-        let folder = ensure_plugin(home.path()).expect("the plugin");
+        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
         assert_eq!(
             folder,
             super::super::launcher::reporters_dir(home.path()).join(PLUGIN_FOLDER)
