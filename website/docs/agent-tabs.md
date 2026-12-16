@@ -107,12 +107,12 @@ resume slot, it passes the provider's own continue flag, and that flag grabs the
 
 Walk it through:
 
-1. You have a Claude tab mid-conversation, and you quit dux.
-2. Every tab comes back dormant, and you launch that Claude tab.
-3. It comes up alone for Claude, so dux passes `--continue`.
-4. Claude reopens the latest conversation in that folder, which is the one you were just in.
+1. You have a Grok tab mid-conversation, and you quit dux.
+2. Every tab comes back dormant, and you launch that Grok tab.
+3. It comes up alone for Grok, so dux passes `--continue`.
+4. Grok reopens the latest conversation in that folder, which is the one you were just in.
 
-It *looks* like dux resumed that exact tab. It did not: a different Claude tab, launched
+It *looks* like dux resumed that exact tab. It did not: a different Grok tab, launched
 first, would have taken the very same conversation.
 
 > [!TIP]

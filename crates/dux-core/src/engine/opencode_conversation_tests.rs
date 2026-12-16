@@ -355,9 +355,9 @@ fn reopen_launches(api: &str, home: &Path) -> bool {
 /// The variable that gives the process of its own the stand-in's `api` answer.
 const API_ENV: &str = "DUX_TEST_OPENCODE_API";
 
-/// The variable that tells the process of its own what the reopen leads to:
-/// [`LAUNCH`] or [`CARD`].
-const LEADS_TO_ENV: &str = "DUX_TEST_OPENCODE_LEADS_TO";
+/// The variable that tells the process of its own what it checks: [`LAUNCH`],
+/// [`CARD`], [`HELD_FROM_QUESTION`] or [`HELD_FROM_CLI_JSON`].
+const CHECK_ENV: &str = "DUX_TEST_OPENCODE_CHECK";
 
 /// The reopen goes on to start `OpenCode`.
 const LAUNCH: &str = "launch";
@@ -365,20 +365,60 @@ const LAUNCH: &str = "launch";
 /// The reopen gives the card and starts nothing.
 const CARD: &str = "card";
 
-/// Run only by [`reopen_in_a_home_of_its_own`], in a process of its own whose
-/// `HOME` it chose, which that process chooses as its launches' home.
+/// What `[agent_environment]` holds back never reaches the question whether
+/// the conversation exists.
+const HELD_FROM_QUESTION: &str = "held-from-question";
+
+/// What `[agent_environment]` holds back does not decide which `cli.json` is
+/// read.
+const HELD_FROM_CLI_JSON: &str = "held-from-cli-json";
+
+/// A variable of dux's own that `[agent_environment]` holds back.
+const HELD_VARIABLE: &str = "DUX_TEST_OPENCODE_HELD";
+
+/// Run only by [`in_a_home_of_its_own`], in a process of its own whose `HOME`
+/// it chose, which that process chooses as its launches' home.
 #[test]
-#[ignore = "helper process for the OpenCode reopen tests"]
-fn reopen_opencode_in_a_home_of_its_own() {
-    let (Some(api), Some(leads_to)) = (std::env::var_os(API_ENV), std::env::var_os(LEADS_TO_ENV))
-    else {
+#[ignore = "helper process for the OpenCode launch tests"]
+fn opencode_launch_in_a_home_of_its_own() {
+    let Some(check) = std::env::var_os(CHECK_ENV) else {
         return;
     };
     let home = home::home_dir().expect("a home");
     crate::conversation::launcher::test_home::choose(&home);
-    assert_eq!(
-        reopen_launches(api.to_str().expect("text"), &home),
-        leads_to == LAUNCH
+    if check == HELD_FROM_QUESTION || check == HELD_FROM_CLI_JSON {
+        check_held_back(check.to_str().expect("text"));
+        return;
+    }
+    let api = std::env::var(API_ENV).expect("an answer");
+    assert_eq!(reopen_launches(&api, &home), check == LAUNCH);
+}
+
+/// Run [`opencode_launch_in_a_home_of_its_own`] for `check` in a process whose
+/// home is `home`, with `env` set and `removed` unset over this one's.
+fn in_a_home_of_its_own(check: &str, home: &Path, env: &[(&str, &str)], removed: &[&str]) {
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([
+            "--exact",
+            "engine::opencode_conversation_tests::opencode_launch_in_a_home_of_its_own",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHECK_ENV, check)
+        .env("HOME", home)
+        .envs(env.iter().copied())
+        .stdin(std::process::Stdio::null());
+    for name in removed {
+        command.env_remove(name);
+    }
+    let out = command.output().expect("run the child");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{check} {env:?}\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -386,26 +426,7 @@ fn reopen_opencode_in_a_home_of_its_own() {
 /// `api`, asked in a process whose home is a scratch folder.
 fn reopen_in_a_home_of_its_own(api: &str, leads_to: &str) {
     let home = tempfile::tempdir().expect("home");
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "engine::opencode_conversation_tests::reopen_opencode_in_a_home_of_its_own",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(API_ENV, api)
-        .env(LEADS_TO_ENV, leads_to)
-        .env("HOME", home.path())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run the child");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "{api}\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    in_a_home_of_its_own(leads_to, home.path(), &[(API_ENV, api)], &[]);
 }
 
 #[test]
@@ -444,6 +465,89 @@ fn the_existence_question_gets_the_variables_the_launch_gets() {
             "{wanted}: {asked}"
         );
     }
+}
+
+/// The setup of a reopen in this process, whose `[agent_environment]` holds
+/// back `OpenCode`'s own variables and [`HELD_VARIABLE`], which this process
+/// inherited: `check` says whether the question whether the conversation
+/// exists or the choice of `cli.json` does not see them.
+fn check_held_back(check: &str) {
+    let bin = tempfile::tempdir().expect("bin");
+    let folder = tempfile::tempdir().expect("folder");
+    let seen = bin.path().join("seen");
+    let command = stand_in(
+        bin.path(),
+        &format!("env > '{}'; echo '{{\"id\":\"x\"}}'", seen.display()),
+    );
+    let (mut engine, _tmp) = opencode_engine(folder.path(), &command);
+    engine.config.agent_environment = crate::config::AgentEnvironmentConfig {
+        cli_variables: false,
+        connection: false,
+        desktop: false,
+        passthrough: Vec::new(),
+    };
+    record(&engine, Held::AMessage);
+    let request = launch_request(&mut engine);
+    assert!(matches!(request.plan.start, TabStart::Reopen(_)));
+    let mut launch_env = request.env.clone();
+    launch_env.extend(request.plan.env.iter().cloned());
+    let preparation = crate::conversation::prepare_launch(&request, &launch_env);
+
+    if check == HELD_FROM_QUESTION {
+        let asked = std::fs::read_to_string(&seen).expect("asked");
+        for held in [HELD_VARIABLE, "OPENCODE_CONFIG_DIR"] {
+            assert!(
+                !asked
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{held}="))),
+                "{held} reached the question: {asked}"
+            );
+        }
+        return;
+    }
+    let (_, value) = preparation
+        .env
+        .iter()
+        .find(|(name, _)| name == "OPENCODE_CLI_CONFIG_CONTENT")
+        .expect("the plugin is passed");
+    let value: serde_json::Value = serde_json::from_str(value).expect("JSON");
+    assert_eq!(
+        value["plugins"][0], "/from-home",
+        "the cli.json of the launch's own folder is read: {value}"
+    );
+}
+
+/// Run [`check_held_back`] for `check` in a process of its own that inherits
+/// [`HELD_VARIABLE`] and an `OPENCODE_CONFIG_DIR` whose `cli.json` lists
+/// another plugin than the one in its home.
+fn held_back_in_a_process_of_its_own(check: &str) {
+    let dir = tempfile::tempdir().expect("dir");
+    let home = dir.path().join("home");
+    let at_home = home.join(".config/opencode");
+    std::fs::create_dir_all(&at_home).expect("home config");
+    std::fs::write(at_home.join("cli.json"), r#"{"plugins":["/from-home"]}"#).expect("cli.json");
+    let held = dir.path().join("held");
+    std::fs::create_dir(&held).expect("held config");
+    std::fs::write(held.join("cli.json"), r#"{"plugins":["/from-held"]}"#).expect("cli.json");
+    in_a_home_of_its_own(
+        check,
+        &home,
+        &[
+            (HELD_VARIABLE, "held-value"),
+            ("OPENCODE_CONFIG_DIR", held.to_str().expect("text")),
+        ],
+        &["XDG_CONFIG_HOME", "OPENCODE_CLI_CONFIG_CONTENT"],
+    );
+}
+
+#[test]
+fn a_variable_agent_environment_holds_back_never_reaches_the_existence_question() {
+    held_back_in_a_process_of_its_own(HELD_FROM_QUESTION);
+}
+
+#[test]
+fn a_variable_agent_environment_holds_back_does_not_decide_which_cli_json_is_read() {
+    held_back_in_a_process_of_its_own(HELD_FROM_CLI_JSON);
 }
 
 #[test]

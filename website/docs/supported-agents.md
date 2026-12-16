@@ -167,7 +167,10 @@ The default provider.
   the variables `[agent_environment]` lets through reach it. If dux cannot read your
   `cli.json`, that variable or the path of its plugin folder, OpenCode starts without
   dux's plugin, the status line and a browser notice name what could not be read, and the
-  tab keeps the conversation it started with.
+  tab keeps the conversation it started with. In an OpenCode whose plugins cannot tell a
+  subagent's session from its parent's, dux's plugin reports no conversation, so the tab
+  keeps the conversation it has and does not follow a switch inside OpenCode; it still
+  reports the home screen, so a reopen that lands there gives the card.
 - **Reopening:** before reopening, dux asks OpenCode whether the conversation still
   exists, with the variables the launch gets and your `--server` or `--standalone` if you
   pass one. Only OpenCode's own answer that it does not exist counts; any other failure

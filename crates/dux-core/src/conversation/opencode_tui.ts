@@ -23,10 +23,12 @@ export default {
       // The conversation a session on screen belongs to: a subagent's session,
       // at any depth, names the top one's; a fork names its own. undefined
       // until OpenCode has loaded the session and every session above it,
-      // which takes up to some hundred ms.
+      // which takes up to some hundred ms, and always undefined in an OpenCode
+      // that does not offer what tells a subagent's session from its parent's,
+      // so the tab keeps the conversation it has.
       const conversation = (id) => {
         const sessions = context.data?.session
-        if (typeof sessions?.root !== "function" || typeof sessions?.get !== "function") return id
+        if (typeof sessions?.root !== "function" || typeof sessions?.get !== "function") return undefined
         if (!sessions.get(id)) return undefined
         const root = sessions.root(id)
         const top = sessions.get(root)

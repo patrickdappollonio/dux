@@ -797,6 +797,62 @@ mod tests {
         );
     }
 
+    /// Runs the plugin under `node` with a context whose session data is
+    /// `data`, shows the session `child`, then the home screen, and prints
+    /// what each line reported.
+    const PLUGIN_HARNESS: &str = r#"
+const plugin = (await import(process.argv[2])).default
+const write = process.stdout.write.bind(process.stdout)
+const shown = []
+process.stdout.write = (text) => {
+  const report = /DUX1 opencode \d+ \d+ (\S+ \d) /.exec(String(text))
+  if (report) shown.push(report[1])
+  return true
+}
+process.env.DUX_REPORT_TOKEN = "x".repeat(32)
+const data = {
+  none: undefined,
+  "get only": { session: { get: () => ({}) } },
+  "root only": { session: { root: (id) => id } },
+  both: { session: { get: () => ({}), root: (id) => id } },
+}[process.argv[3]]
+let route = { type: "session", sessionID: "child" }
+await plugin.setup({ ui: { router: { current: () => route } }, data })
+await new Promise((done) => setTimeout(done, 250))
+route = { type: "home" }
+await new Promise((done) => setTimeout(done, 250))
+write(JSON.stringify(shown))
+process.exit(0)
+"#;
+
+    /// What the plugin reports under `node` when `OpenCode` offers it the
+    /// session data `data` names.
+    fn plugin_reports(data: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("dir");
+        let plugin = dir.path().join("tui.mjs");
+        std::fs::write(&plugin, PLUGIN.text).expect("plugin");
+        let harness = dir.path().join("harness.mjs");
+        std::fs::write(&harness, PLUGIN_HARNESS).expect("harness");
+        let out = std::process::Command::new("node")
+            .arg(&harness)
+            .arg(&plugin)
+            .arg(data)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("node runs the plugin; it is needed to build dux's web UI");
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).expect("the reports")
+    }
+
+    #[test]
+    fn without_the_session_data_that_tells_a_subagent_from_its_parent_the_plugin_reports_no_session()
+     {
+        for data in ["none", "get only", "root only"] {
+            assert_eq!(plugin_reports(data), ["- 0"], "{data}");
+        }
+        assert_eq!(plugin_reports("both"), ["child 1", "- 0"]);
+    }
+
     #[test]
     fn the_plugin_imports_nothing_at_its_top_that_a_later_opencode_could_refuse() {
         let source = std::str::from_utf8(PLUGIN.text).expect("text");
