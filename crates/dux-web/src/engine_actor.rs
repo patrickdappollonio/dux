@@ -442,6 +442,10 @@ pub(crate) enum EngineRequest {
     /// Bump and return the next monotonic changed-files revision for a session; the
     /// counter is persisted, so it never resets across restarts.
     NextChangesRev(String, oneshot::Sender<u64>),
+    /// A CLI hook's report of the conversation its tab shows, posted over the
+    /// control socket. Nothing answers it: the hook goes on without waiting for
+    /// the engine to judge it.
+    ConversationReport(Box<dux_core::conversation::report::SocketReport>),
     /// The configured preferred editor name for the "open in editor" action; the
     /// detect and launch I/O runs off-thread in the server handler.
     EditorDefault(oneshot::Sender<String>),
@@ -1930,6 +1934,23 @@ impl EngineHandle {
         .await
     }
 
+    /// Hand a hook's conversation report to the engine without waiting for it
+    /// to be judged, so a busy engine never holds the CLI's hook. A full channel
+    /// drops the report, and says so in `dux.log`; a closed one is a shutdown.
+    pub(crate) fn hand_conversation_report(
+        &self,
+        report: dux_core::conversation::report::SocketReport,
+    ) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self
+            .req_tx
+            .try_send(EngineRequest::ConversationReport(Box::new(report)))
+        {
+            dux_core::logger::warn(
+                "engine request channel full: dropped a conversation report from a CLI's hook",
+            );
+        }
+    }
+
     /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
     /// or is a session-slot tab.
     pub(crate) async fn tab_session(&self, tab_id: String) -> Result<Option<String>, Unanswered> {
@@ -2787,6 +2808,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         // Writes that land where the spine does not project: SQLite rows no `SpineView`
         // field reads, a persist-only raw save, and a worker spawn.
         | EngineRequest::NextChangesRev(..)
+        | EngineRequest::ConversationReport(..)
         | EngineRequest::MarkVersionSeen(..)
         | EngineRequest::ReadRawConfig(..)
         | EngineRequest::WriteRawConfig(..)
@@ -4705,6 +4727,8 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::Session(..)
         | EngineRequest::PullRequestBranches(..)
         | EngineRequest::NextChangesRev(..)
+        // The CLI itself reports what its tab shows, which is no device's change.
+        | EngineRequest::ConversationReport(..)
         | EngineRequest::EditorDefault(..)
         | EngineRequest::BrowseStartDir(..)
         | EngineRequest::PullBeforeCreate(..)
@@ -5453,6 +5477,7 @@ fn handle_request(
         EngineRequest::NextChangesRev(session_id, reply) => {
             answer(reply, next_changes_rev(engine, &session_id));
         }
+        EngineRequest::ConversationReport(report) => engine.accept_socket_report(&report),
         EngineRequest::EditorDefault(reply) => answer(reply, engine.config.editor.default.clone()),
         EngineRequest::BrowseStartDir(reply) => answer(reply, browse_start_dir(engine)),
         EngineRequest::PullBeforeCreate(reply) => answer(
@@ -12022,6 +12047,20 @@ mod tests {
             (
                 "NextChangesRev",
                 EngineRequest::NextChangesRev("s1".into(), dead_reply()),
+                false,
+            ),
+            (
+                "ConversationReport",
+                EngineRequest::ConversationReport(Box::new(
+                    dux_core::conversation::report::SocketReport {
+                        token: String::new(),
+                        cli: "codex".into(),
+                        event: dux_core::conversation::report::SocketEvent::Nothing,
+                        id: None,
+                        time_ms: 0,
+                        transcript_path: None,
+                    },
+                )),
                 false,
             ),
             (

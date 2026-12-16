@@ -9,8 +9,11 @@ pub mod claude;
 pub mod codex;
 pub mod copilot;
 pub mod grok;
+pub mod helper;
+pub mod launcher;
 pub mod opencode;
 pub mod recognise;
+pub mod report;
 
 use std::fmt;
 
@@ -518,7 +521,7 @@ pub struct Report {
 /// last report is gone by the time dux judges it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ArrivedReport {
-    /// The bytes after `7577;`, not yet checked.
+    /// The bytes after `7577;`, or the text of a signed line, not yet checked.
     pub payload: Vec<u8>,
     /// The process the report names and its process session as it was then;
     /// `None` when the report names none.
@@ -533,8 +536,12 @@ impl ArrivedReport {
     }
 }
 
-/// The `pid=` field of a report's body, which names the process that made it.
+/// The process a report names: the `pid=` field of an `OSC 7577` body, or the
+/// pid of a signed line.
 fn reporting_pid(payload: &[u8]) -> Option<u32> {
+    if payload.starts_with(report::SIGNED_LINE_PREFIX.as_bytes()) {
+        return report::signed_line_pid(payload);
+    }
     let text = std::str::from_utf8(payload).ok()?;
     text.split(':')
         .find_map(|field| field.strip_prefix("pid="))
@@ -751,6 +758,27 @@ impl KnownCli {
             Self::Copilot => copilot::PLAIN_CONTINUE,
             Self::Grok => grok::PLAIN_CONTINUE,
             Self::Agy => agy::PLAIN_CONTINUE,
+        }
+    }
+
+    /// What the report helper does with this CLI's hook input: the report it
+    /// posts and the text it prints.
+    pub(crate) fn helper_answer(
+        self,
+        input: &serde_json::Value,
+        env: &helper::HelperEnv,
+    ) -> helper::HelperAnswer {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(answer) = helper::test_answer(self, input) {
+            return answer;
+        }
+        match self {
+            Self::Claude => claude::helper_answer(input, env),
+            Self::Codex => codex::helper_answer(input, env),
+            Self::OpenCode => opencode::helper_answer(input, env),
+            Self::Copilot => copilot::helper_answer(input, env),
+            Self::Grok => grok::helper_answer(input, env),
+            Self::Agy => agy::helper_answer(input, env),
         }
     }
 

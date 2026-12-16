@@ -770,6 +770,13 @@ const ROUTE_BODIES: &[RouteBody] = &[
     ),
     (
         "POST",
+        "/api/v1/conversation-reports",
+        BodySpec::json(
+            r#"{"token":"unknown","cli":"codex","event":"used","id":"abc","time_ms":1}"#,
+        ),
+    ),
+    (
+        "POST",
         "/api/v1/sessions/{id}/tabs/{tab}/start",
         BodySpec::Empty,
     ),

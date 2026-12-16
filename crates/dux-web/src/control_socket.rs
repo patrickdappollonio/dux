@@ -39,13 +39,21 @@ pub(crate) fn served_on_control_socket(path: &str) -> bool {
     })
 }
 
+/// The routes only the control socket serves: a CLI's hook reports there with
+/// the secret of the launch it runs in.
+const ONLY_ON_SOCKET: &[&str] = &[dux_core::conversation::report::REPORT_ROUTE];
+
 /// Must be the outermost layer of every router: a request over the control
-/// socket for a route it does not serve is answered 404 before anything else.
+/// socket for a route it does not serve, and a request over any other listener
+/// for a route only the socket serves, are answered 404 before anything else.
 pub(crate) async fn control_socket_routes(request: Request, next: Next) -> Response {
-    if crate::auth::provenance::over_control_socket(&request)
-        && !served_on_control_socket(request.uri().path())
-    {
-        return not_on_control_socket();
+    let path = request.uri().path();
+    if crate::auth::provenance::over_control_socket(&request) {
+        if !served_on_control_socket(path) {
+            return not_on_control_socket();
+        }
+    } else if ONLY_ON_SOCKET.contains(&path) {
+        return crate::answer::unknown(Subject::Route).into_response();
     }
     next.run(request).await
 }

@@ -85,6 +85,14 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
     super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
 }
 
+/// Copilot reports by itself, so its hooks never run the helper.
+pub(super) fn helper_answer(
+    _input: &serde_json::Value,
+    _env: &super::helper::HelperEnv,
+) -> super::helper::HelperAnswer {
+    super::helper::HelperAnswer::default()
+}
+
 /// Why a Copilot report was not accepted. Never carries the secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportFault {
