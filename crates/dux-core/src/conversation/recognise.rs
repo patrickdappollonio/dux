@@ -419,9 +419,13 @@ mod tests {
         crate::conversation::test_scripts::write(
             &path,
             &format!(
-                "echo \"$ANTHROPIC_API_KEY|$OPENAI_API_KEY|$AWS_SECRET|$CLAUDECODE|$DISABLE_AUTOUPDATER\" >> '{}'\necho '2.1.348 (Claude Code)'\n",
+                "echo \"$ANTHROPIC_API_KEY|$OPENAI_API_KEY|$AWS_SECRET|$CLAUDECODE|$DISABLE_AUTOUPDATER|$CARGO_PKG_NAME\" >> '{}'\necho '2.1.348 (Claude Code)'\n",
                 seen.display()
             ),
+        );
+        assert!(
+            std::env::var_os("CARGO_PKG_NAME").is_some(),
+            "cargo names the package to every test process, so the check could inherit it"
         );
         let command = path.to_str().unwrap();
         let allowed =
@@ -441,7 +445,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&seen).expect("seen"),
-            "mine||||1\n",
+            "mine||||1|\n",
             "Claude's own variable and its update switch, nothing else"
         );
     }
