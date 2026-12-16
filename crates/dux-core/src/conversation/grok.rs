@@ -23,10 +23,10 @@
 //! A new conversation Grok starts with `/new` inside a reopened one loads the
 //! hooks only of the folders given at that launch, and a reopened conversation
 //! keeps the folders it was made with, so a new conversation, a reopen and a
-//! "continue once" all get the folder; Grok prints one line about it on a new
-//! conversation and none on a reopen. The folder's path and text are the same
-//! for every version and install, and dux never removes it. A Grok that does
-//! not know `--plugin-dir` refuses to start with it; the tab then starts the
+//! "continue once" all get the folder; Grok prints one line about it each time.
+//! The folder's path and text are the same for every version and install, and
+//! dux never removes it. A Grok that does not know `--plugin-dir` refuses to
+//! start with it; the tab then starts the
 //! same conversation again without the folder, and this dux leaves it out of
 //! Grok's launches from then on.
 
