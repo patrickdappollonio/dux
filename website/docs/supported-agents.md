@@ -113,12 +113,17 @@ The default provider.
   copy them; Claude loads dux's folder beside yours.
 - **In the background:** a copy that `/background` or `/fork` starts loads dux's folder
   again each time it starts, so `claude attach` and `claude respawn` keep working, in dux
-  or outside it. Its hooks write into its own terminal, so they never change which
-  conversation a tab keeps, not even in a tab where you run `claude attach`; outside dux
-  they do nothing.
+  or outside it. Its hooks never change which conversation a tab keeps. In a tab where you
+  run `claude attach`, what they report does reach the tab, and dux refuses it, because it
+  comes from a Claude the tab did not start. Outside dux they do nothing.
 - **Not followed:** `--bare`, hooks turned off, or an organisation's
   `allowManagedHooksOnly` keep the hooks from running, so the tab keeps the conversation
-  it started with. Arguments that choose a conversation or run without a screen
+  it started with. An organisation's `disableSideloadFlags` makes Claude refuse to start
+  with `--plugin-dir`: dux then starts the same conversation again without its folder,
+  with no message, and leaves the folder out of Claude's launches until dux restarts, so
+  the tabs keep the conversations they started with; `dux.log` says so once. When your
+  own arguments hold `--plugin-dir`, `--plugin-url`, `--agents` or `--mcp-config`, Claude
+  refuses those too, and the tab's card shows Claude's words. Arguments that choose a conversation or run without a screen
   (`--continue`, `--resume`, `--session-id`, `--fork-session`, `--from-pr`,
   `--teleport`, `--print`, `--worktree`, `--bg` and the like) make dux run the provider as
   configured, and say so once; `track_conversations = false` does the same.

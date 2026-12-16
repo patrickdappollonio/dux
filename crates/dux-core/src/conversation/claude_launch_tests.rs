@@ -1,11 +1,14 @@
 //! Claude launches run through the launch worker, as dux runs them, with a
 //! stand-in named `claude` that writes down the arguments and variables it got
 //! and runs the `SessionStart` hook of the last `--plugin-dir` it got, as
-//! Claude does, through a shell.
+//! Claude does, through a shell. Where a file `managed` is beside it, it
+//! refuses `--plugin-dir` and `--agents` as Claude does under managed settings
+//! that turn on `disableSideloadFlags`.
 //!
-//! Each runs in a process of its own whose `HOME` is a scratch folder, so the
-//! plugin folder dux writes there is the one a real launch writes, and this
-//! dux's path is recorded as start-up records it.
+//! Each runs in a process of its own whose `HOME` is a scratch folder, which
+//! that process chooses as its launches' home, so the plugin folder dux writes
+//! there is the one a real launch writes, and this dux's path is recorded as
+//! start-up records it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,11 +24,18 @@ use crate::worker::WorkerEvent;
 /// got, the variables dux sets, and its own process id, runs the hook, and
 /// stays until it is ended.
 const STAND_IN: &str = r#"case "$1" in --version) echo "2.1.348 (Claude Code)"; exit 0 ;; esac
+if [ -e "$(dirname "$0")/managed" ]; then
+  for word in "$@"; do
+    case "$word" in
+      --plugin-dir|--plugin-dir=*|--agents|--agents=*)
+        echo "Error: ${word%%=*} is disabled by your organization's managed settings (disableSideloadFlags)"
+        exit 1 ;;
+    esac
+  done
+fi
 out="$(dirname "$0")/record"
 for word in "$@"; do printf '%s\n' "$word"; done > "$out.args"
-printf '%s' "${DISABLE_AUTOUPDATER-unset}" > "$out.noupdate"
-printf '%s' "${DUX_REPORT_TOKEN-unset}" > "$out.token"
-printf '%s' "${DUX_REPORT_BIN-unset}" > "$out.bin"
+env > "$out.env"
 echo $$ > "$out.pid"
 plugin=""
 previous=""
@@ -104,9 +114,8 @@ const REOPENED: &str = "7890f91e-577b-4040-a6d0-140cd8ec1ef3";
 /// What one launch gave the stand-in.
 struct Received {
     args: Vec<String>,
-    no_update: String,
-    token: String,
-    bin: String,
+    /// Every variable dux set for the launch, as the stand-in got it.
+    variables: Vec<(String, String)>,
     /// The stand-in's process id.
     pid: u32,
     /// What dux's helper got from the hook: its parent and its arguments.
@@ -170,20 +179,77 @@ fn engine_for(
     (engine, tmp)
 }
 
-/// Launch agent `s1`'s first tab on the stand-in in `dir` as a real launch
-/// does, the person's `args` being `--model opus` and `theirs`, and answer the
-/// plan's start and what the stand-in received.
-fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
-    for stale in [
-        "args", "noupdate", "token", "bin", "pid", "hook", "helper", "done",
-    ] {
+/// Forget what the stand-in in `dir` wrote down for an earlier launch.
+fn forget_records(dir: &Path) {
+    for stale in ["args", "env", "pid", "hook", "helper", "done"] {
         let _ = std::fs::remove_file(dir.join(format!("record.{stale}")));
     }
+}
+
+/// An engine as [`engine_for`] makes it, on the stand-in written in `dir`.
+fn engine_in(
+    dir: &Path,
+    start: Start,
+    theirs: Theirs,
+) -> (crate::engine::Engine, crate::test_scratch::ScratchDir) {
     let agent = dir.join("agent");
     std::fs::create_dir_all(&agent).expect("agent folder");
     let stand_in = dir.join("claude");
     crate::conversation::test_scripts::write(&stand_in, STAND_IN);
-    let (engine, _tmp) = engine_for(&stand_in, &agent, start, theirs);
+    engine_for(&stand_in, &agent, start, theirs)
+}
+
+/// Wait until the stand-in in `dir` has run, and answer what it received
+/// from the launch that set the variables `variables`.
+fn received(dir: &Path, variables: &[(String, String)]) -> Received {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.join("record.done").exists() {
+        assert!(Instant::now() < deadline, "the stand-in never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let read = |suffix: &str| std::fs::read_to_string(dir.join(format!("record.{suffix}"))).ok();
+    let pid: u32 = read("pid")
+        .and_then(|text| text.trim().parse().ok())
+        .expect("the stand-in's pid");
+    let env = read("env").expect("the variables");
+    let got: Vec<(String, String)> = env
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let variables = variables
+        .iter()
+        .map(|(name, _)| {
+            let value = got
+                .iter()
+                .rev()
+                .find(|(got_name, _)| got_name == name)
+                .map_or_else(
+                    || panic!("the stand-in did not get {name}"),
+                    |(_, value)| value.clone(),
+                );
+            (name.clone(), value)
+        })
+        .collect();
+    Received {
+        args: read("args")
+            .expect("the arguments")
+            .lines()
+            .map(str::to_string)
+            .collect(),
+        variables,
+        pid,
+        helper: read("helper").map(|text| text.trim_end().to_string()),
+        in_tab_session: false,
+    }
+}
+
+/// Launch agent `s1`'s first tab on the stand-in in `dir` as a real launch
+/// does, the person's `args` being `--model opus` and `theirs`, and answer the
+/// plan's start and what the stand-in received.
+fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
+    forget_records(dir);
+    let (engine, _tmp) = engine_in(dir, start, theirs);
     let session = engine.session_by_id("s1").cloned().expect("the agent");
     let request = engine.build_tab_launch_request(
         TabId::new("s1-slot"),
@@ -194,7 +260,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
         crate::worker::AgentLaunchKind::StartupAutoReopen,
     );
     let plan_start = request.plan.start.clone();
-    let secret = request.plan.secret.clone();
+    let variables = request.plan.env.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
     let client = loop {
@@ -209,34 +275,46 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
             _ => {}
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !dir.join("record.done").exists() {
-        assert!(Instant::now() < deadline, "the stand-in never ran");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let read = |suffix: &str| std::fs::read_to_string(dir.join(format!("record.{suffix}"))).ok();
-    let pid: u32 = read("pid")
-        .and_then(|text| text.trim().parse().ok())
-        .expect("the stand-in's pid");
-    let in_tab_session = client
-        .process_session()
-        .is_some_and(|session| crate::conversation::process_session_of(pid) == Some(session.sid));
+    let mut received = received(dir, &variables);
+    received.in_tab_session = client.process_session().is_some_and(|session| {
+        crate::conversation::process_session_of(received.pid) == Some(session.sid)
+    });
     client.terminate();
-    let received = Received {
-        args: read("args")
-            .expect("the arguments")
-            .lines()
-            .map(str::to_string)
-            .collect(),
-        no_update: read("noupdate").expect("the variable"),
-        token: read("token").expect("the token"),
-        bin: read("bin").expect("this dux"),
-        pid,
-        helper: read("helper").map(|text| text.trim_end().to_string()),
-        in_tab_session,
-    };
-    assert_eq!(received.token, secret, "the hooks' secret");
+    assert_eq!(received.variables, variables, "every variable dux set");
     (plan_start, received)
+}
+
+/// The variables dux sets for a Claude launch, by name, whose secret is the
+/// one the stand-in got, with this dux at `dux` and its socket at `socket`.
+fn expected_variables(
+    received: &Received,
+    dux: &Path,
+    socket: Option<&Path>,
+) -> Vec<(String, String)> {
+    let secret = received
+        .variables
+        .iter()
+        .find(|(name, _)| name == crate::conversation::report::TOKEN_VARIABLE)
+        .map(|(_, secret)| secret.clone())
+        .expect("the hooks' secret");
+    let mut variables = vec![
+        ("DISABLE_AUTOUPDATER".to_string(), "1".to_string()),
+        (
+            crate::conversation::report::TOKEN_VARIABLE.to_string(),
+            secret,
+        ),
+    ];
+    if let Some(socket) = socket {
+        variables.push((
+            crate::conversation::report::SOCKET_VARIABLE.to_string(),
+            socket.to_string_lossy().into_owned(),
+        ));
+    }
+    variables.push((
+        crate::conversation::report::BIN_VARIABLE.to_string(),
+        dux.to_string_lossy().into_owned(),
+    ));
+    variables
 }
 
 /// The arguments the stand-in should have got for `start` and `theirs`, with
@@ -263,6 +341,7 @@ fn expected(start: &TabStart, theirs: Theirs, plugin: Option<&Path>) -> Vec<Stri
 fn child_dir() -> Option<(PathBuf, PathBuf)> {
     let dir = PathBuf::from(std::env::var_os(DIR_ENV)?);
     let home = home::home_dir().expect("a home");
+    crate::conversation::launcher::test_home::choose(&home);
     Some((dir, home))
 }
 
@@ -270,6 +349,8 @@ fn child_dir() -> Option<(PathBuf, PathBuf)> {
 /// `--settings` and `--plugin-dir`.
 fn check(start: Start, dir: &Path, home: &Path) {
     let dux = dir.join("dux");
+    let socket = dir.join("dux.sock");
+    crate::conversation::report::set_report_socket(Some(&socket));
     let plugin = crate::conversation::launcher::reporters_dir(home).join(super::PLUGIN_FOLDER);
     for theirs in [Theirs::None, Theirs::Own] {
         let (plan_start, received) = launch(dir, start, theirs);
@@ -287,8 +368,11 @@ fn check(start: Start, dir: &Path, home: &Path) {
             expected(&plan_start, theirs, Some(&plugin)),
             "{case}"
         );
-        assert_eq!(received.no_update, "1", "{case}");
-        assert_eq!(received.bin, dux.to_string_lossy(), "{case}");
+        assert_eq!(
+            received.variables,
+            expected_variables(&received, &dux, Some(&socket)),
+            "{case}"
+        );
         assert_eq!(
             received.helper,
             Some(format!("{} report-conversation claude", received.pid)),
@@ -317,6 +401,11 @@ fn check_unusable(dir: &Path, home: &Path) {
     for (start, received) in [first, second] {
         assert_eq!(received.args, expected(&start, Theirs::Own, None));
         assert_eq!(received.helper, None, "no hook runs");
+        assert_eq!(
+            received.variables,
+            expected_variables(&received, &dir.join("dux"), None),
+            "a dux without a socket sets none"
+        );
     }
     let said: Vec<_> = logged
         .iter()
@@ -326,6 +415,151 @@ fn check_unusable(dir: &Path, home: &Path) {
     assert!(
         said[0].contains(&reporters.to_string_lossy().into_owned()),
         "{said:?}"
+    );
+}
+
+/// Run agent `s1`'s first tab, started as `start` with the person's `theirs`,
+/// through the engine at `pty_size` under managed settings that refuse
+/// `--plugin-dir`, until its first run ended and was pruned; answers the
+/// engine, the plan of that run, what the prune told the surfaces and what it
+/// logged.
+fn run_refused(
+    dir: &Path,
+    start: Start,
+    theirs: Theirs,
+    pty_size: (u16, u16),
+) -> (
+    crate::engine::Engine,
+    crate::test_scratch::ScratchDir,
+    TabStart,
+    Option<crate::engine::PrunedPty>,
+    Vec<String>,
+) {
+    forget_records(dir);
+    std::fs::write(dir.join("managed"), "").expect("the managed settings");
+    let (mut engine, tmp) = engine_in(dir, start, theirs);
+    let session = engine.session_by_id("s1").cloned().expect("the agent");
+    let request = engine.build_tab_launch_request(
+        TabId::new("s1-slot"),
+        Some(ProviderKind::new("claude")),
+        session,
+        ConversationStart::Resume,
+        pty_size,
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    let plan_start = request.plan.start.clone();
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    let ready = next_launch(&engine).expect("the first run starts");
+    let _ = engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+    let tab = TabId::new("s1-slot");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine
+        .providers
+        .get_mut(&tab)
+        .is_some_and(|client| client.is_exited() && client.try_wait().is_some())
+    {
+        assert!(Instant::now() < deadline, "the first run never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (pruned, logged) = crate::logger::capture_for_test(|| {
+        engine
+            .prune_exited_ptys()
+            .into_iter()
+            .find(|pruned| pruned.id == "s1-slot")
+    });
+    (engine, tmp, plan_start, pruned, logged)
+}
+
+/// The next launch of `engine` that came up, or `None` when none comes within
+/// a few seconds.
+fn next_launch(engine: &crate::engine::Engine) -> Option<Box<crate::worker::AgentLaunchReadyData>> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        match engine.worker_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(WorkerEvent::AgentLaunchReady(ready)) => return Some(ready),
+            Ok(WorkerEvent::AgentLaunchFailed(failed)) => {
+                panic!("the launch failed: {}", failed.message)
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    None
+}
+
+/// Lines of `logged` that say Claude starts without dux's hooks.
+fn said_without_hooks(logged: &[String]) -> usize {
+    logged
+        .iter()
+        .filter(|line| line.contains("without dux's hooks"))
+        .count()
+}
+
+/// The launches of the process of its own whose managed settings refuse
+/// `--plugin-dir`.
+fn check_sideload_refused(dir: &Path) {
+    let (mut engine, _tmp, first, pruned, logged) =
+        run_refused(dir, Start::New, Theirs::None, (33, 101));
+    assert!(matches!(first, TabStart::New(Some(_))), "{first:?}");
+    assert_eq!(
+        pruned, None,
+        "the surfaces hear nothing of the run that ended"
+    );
+    assert_eq!(said_without_hooks(&logged), 1, "{logged:?}");
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("disableSideloadFlags")),
+        "{logged:?}"
+    );
+    forget_records(dir);
+    let again = next_launch(&engine).expect("the tab starts again");
+    assert_eq!(again.request.pty_size, (33, 101), "at the tab's own size");
+    assert_eq!(
+        again.request.status_quiet,
+        crate::statusline::QuietSurfaces::BOTH,
+        "without a message"
+    );
+    assert_eq!(again.request.plan.start, first, "the same conversation");
+    let variables = again.request.plan.env.clone();
+    let received = received(dir, &variables);
+    assert_eq!(received.args, expected(&first, Theirs::None, None));
+    assert_eq!(received.variables, variables);
+    again.client.terminate();
+    assert!(engine.tab_run_verdict("s1-slot").is_none(), "no card");
+    engine.providers.clear();
+
+    // Later launches of this dux leave the folder out, and say nothing more.
+    let ((start, later), logged) =
+        crate::logger::capture_for_test(|| launch(dir, Start::Reopen, Theirs::None));
+    assert_eq!(later.args, expected(&start, Theirs::None, None));
+    assert_eq!(said_without_hooks(&logged), 0, "{logged:?}");
+}
+
+/// The launch of the process of its own whose managed settings refuse the
+/// person's own `--plugin-dir`.
+fn check_their_sideload_refused(dir: &Path) {
+    let (engine, _tmp, _, pruned, logged) = run_refused(dir, Start::New, Theirs::Own, (24, 80));
+    assert!(pruned.is_some(), "the surfaces are told the run ended");
+    assert_eq!(said_without_hooks(&logged), 0, "{logged:?}");
+    assert!(next_launch(&engine).is_none(), "nothing starts again");
+    let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
+    assert_eq!(
+        verdict.ending,
+        crate::tab_verdict::TabRunEnding::ExitedWithStatus { status: 1 }
+    );
+    assert!(
+        verdict.excerpt.iter().any(|line| line
+            .contains("--plugin-dir is disabled by your organization's managed settings")),
+        "Claude's words: {:?}",
+        verdict.excerpt
+    );
+    assert!(
+        super::may_leave_out_plugin(&[]),
+        "dux still passes its folder"
     );
 }
 
@@ -341,6 +575,8 @@ fn launch_claude_in_a_home_of_its_own() {
     crate::conversation::report::set_report_binary(dux);
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("unusable") => check_unusable(&dir, &home),
+        Ok("sideload") => check_sideload_refused(&dir),
+        Ok("their-sideload") => check_their_sideload_refused(&dir),
         Ok(name) => check(Start::parse(name).expect("a start"), &dir, &home),
         Err(err) => panic!("no launch named: {err}"),
     }
@@ -392,4 +628,15 @@ fn a_conversation_from_before_continues_once_with_duxs_plugin() {
 #[test]
 fn a_launch_goes_on_without_duxs_hooks_when_the_folder_cannot_be_used_and_says_why_once() {
     in_a_home_of_its_own("unusable");
+}
+
+#[test]
+fn a_tab_whose_plugin_folder_managed_settings_refuse_starts_again_without_it_and_later_ones_leave_it_out()
+ {
+    in_a_home_of_its_own("sideload");
+}
+
+#[test]
+fn a_refusal_of_the_persons_own_plugin_folder_ends_with_claudes_words_and_starts_nothing_again() {
+    in_a_home_of_its_own("their-sideload");
 }

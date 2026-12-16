@@ -976,14 +976,15 @@ impl Engine {
         let was_resume = self.resumed_tab_runs.contains(&tab_id);
         // The last reports count before the launch is forgotten: a reopen that a
         // report confirmed did open its conversation.
-        let (unconfirmed_reopen, id_taken) =
+        let (unconfirmed_reopen, again) =
             self.tracked_launch_ending(&tab_id, exit_success, &verdict_excerpt);
         // Clear every runtime map keyed by this tab through the single-source
         // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
-        // A taken id reopens at once, before the agent could count as stopped.
+        // A run that starts again does so at once, before the agent could count
+        // as stopped.
         let taken =
-            match self.reopen_taken_conversation(id_taken, owning.as_deref(), &tab_id, grid_size) {
+            match self.reopen_taken_conversation(again, owning.as_deref(), &tab_id, grid_size) {
                 super::conversations::TakenReopen::Launched => return None,
                 other => other,
             };

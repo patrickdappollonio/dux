@@ -3904,15 +3904,16 @@ impl Engine {
         // every kind of launch. The guard is existence, not kind: a failed create
         // and a deleted ghost tab leave nothing to record.
         if let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) {
-            // No excerpt: nothing ran, so there is no screen to read. The error
-            // IS the output here, and it rides the ending itself.
-            self.mark_tab_run_failed(
-                &tab_id,
+            // The reopen of a taken id shows the words of the run before it.
+            // Otherwise no excerpt: nothing ran, so there is no screen to read.
+            // The error IS the output here, and it rides the ending itself.
+            let (ending, excerpt) = self.failed_reopen_card(&tab_id).unwrap_or((
                 crate::tab_verdict::TabRunEnding::LaunchFailed {
                     error: launch_error,
                 },
                 Vec::new(),
-            );
+            ));
+            self.mark_tab_run_failed(&tab_id, ending, excerpt);
             self.detach_when_nothing_runs(&owner);
         }
         // A failure reported by agent, not tab: move the records following the

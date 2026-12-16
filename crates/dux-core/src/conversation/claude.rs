@@ -7,10 +7,12 @@
 //! `dux report-conversation claude`. The helper answers with a
 //! `terminalSequence`: Claude writes it to the tab's terminal itself, as an
 //! icon name holding a line signed with the launch's secret that names Claude's
-//! own process. A hook has no terminal of its own, and a background copy of the
-//! conversation (`/fork`, `/background`) writes into its own terminal, so only
-//! the tab's own Claude reaches the tab. Claude ignores the `terminalSequence`
-//! of an `async` hook, so dux's hooks are synchronous.
+//! own process. A hook has no terminal of its own. A background copy of the
+//! conversation (`/fork`, `/background`) writes into its own terminal; when
+//! `claude attach` shows it in a tab, its line reaches that tab, and dux refuses
+//! it because the process it names is not in the tab's session. So only the
+//! tab's own Claude changes the tab's record. Claude ignores the
+//! `terminalSequence` of an `async` hook, so dux's hooks are synchronous.
 //!
 //! `--plugin-dir` adds to the person's own plugins and settings, which dux
 //! passes as they wrote them. Claude keeps the folder's path, not its
@@ -18,6 +20,11 @@
 //! so the folder's path and text are the same for every version and install
 //! and dux never removes it: a copy that runs later, inside dux or not, still
 //! finds it, and outside dux its hooks end quietly.
+//!
+//! Managed settings that turn on `disableSideloadFlags` make Claude refuse to
+//! start with `--plugin-dir`. When none of the person's own arguments is one
+//! that setting refuses, the tab starts the same conversation again without
+//! the folder, and this dux leaves it out of Claude's launches from then on.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +61,20 @@ const ID_TAKEN: (&str, &str) = ("Session ID ", " is already in use");
 
 /// The option that loads a plugin from a folder for one launch.
 const PLUGIN_DIR_OPTION: &str = "--plugin-dir";
+
+/// The options that load something from outside Claude's own settings, which
+/// an organisation's managed settings refuse at start-up with
+/// `disableSideloadFlags`.
+const SIDELOAD_OPTIONS: &[&str] = &[
+    PLUGIN_DIR_OPTION,
+    "--plugin-url",
+    "--agents",
+    "--mcp-config",
+];
+
+/// What Claude says when the managed settings refuse one of
+/// [`SIDELOAD_OPTIONS`], after the option's name.
+const SIDELOAD_REFUSED: &str = "managed settings (disableSideloadFlags)";
 
 /// The plugin folder's name inside the reporters folder.
 const PLUGIN_FOLDER: &str = "claude";
@@ -253,10 +274,10 @@ pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
 /// dux's hooks.
 static SAID_UNUSABLE: AtomicBool = AtomicBool::new(false);
 
-/// [`ensure_plugin`] for this process's user; the first time it cannot be
-/// used, `dux.log` says why.
+/// [`ensure_plugin`] in the launches' home; the first time it cannot be used,
+/// `dux.log` says why.
 fn plugin_for_user() -> Option<PathBuf> {
-    let found = home::home_dir()
+    let found = super::launcher::launch_home()
         .ok_or_else(|| "this user has no home folder".to_string())
         .and_then(|home| {
             ensure_plugin(&home)
@@ -274,9 +295,45 @@ fn plugin_for_user() -> Option<PathBuf> {
         .ok()
 }
 
+/// Whether this dux leaves its plugin folder out of Claude's launches, because
+/// the organisation's managed settings refuse `--plugin-dir`.
+static LEAVES_PLUGIN_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a launch with the arguments `args` starts again without dux's
+/// plugin folder when Claude refuses it: none of `args` is one the managed
+/// settings refuse, and this dux still passes the folder.
+pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
+    !LEAVES_PLUGIN_OUT.load(Ordering::Relaxed)
+        && super::first_listed_arg(args, SIDELOAD_OPTIONS, &[]).is_none()
+}
+
+/// Whether the run's last lines say that the managed settings refused an
+/// option such as `--plugin-dir`, read joined and without spaces as
+/// [`chosen_id_taken`] reads them.
+pub(super) fn sideload_refused(excerpt: &[String]) -> bool {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    squeezed(&excerpt.concat()).contains(&squeezed(SIDELOAD_REFUSED))
+}
+
+/// Leave dux's plugin folder out of Claude's launches while this dux runs;
+/// the first time, `dux.log` says so.
+pub(super) fn leave_out_plugin() {
+    if !LEAVES_PLUGIN_OUT.swap(true, Ordering::Relaxed) {
+        crate::logger::warn(
+            "Claude starts without dux's hooks while this dux runs, so its tabs do not follow a \
+             switch of conversation: the organisation's managed settings turn on \
+             disableSideloadFlags, which refuses --plugin-dir.",
+        );
+    }
+}
+
 /// `args` with dux's `--plugin-dir` last, or unchanged when the plugin folder
-/// cannot be used; it may write the folder, so it runs on the launch worker.
+/// cannot be used or this dux leaves it out; it may write the folder, so it
+/// runs on the launch worker.
 pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
+    if LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
+        return args;
+    }
     if let Some(folder) = plugin_for_user() {
         args.extend([
             PLUGIN_DIR_OPTION.to_string(),
@@ -496,6 +553,34 @@ mod tests {
         assert!(!text.contains(env!("CARGO_PKG_VERSION")));
         let manifest = std::str::from_utf8(PLUGIN_MANIFEST.text).expect("text");
         assert!(!manifest.contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
+        let args = words(&["--model", "opus"]);
+        assert_eq!(settle_args(args.clone()), args);
+    }
+
+    #[test]
+    fn only_the_managed_settings_refusal_of_a_sideload_option_counts_and_only_without_the_persons_own()
+     {
+        assert!(sideload_refused(&words(&[
+            "Error: --plugin-dir is disabled by your organization's managed",
+            "settings (disableSideloadFlags)"
+        ])));
+        assert!(!sideload_refused(&words(&[
+            "Command-sourced plugins are disabled by your organization's managed settings \
+             (disableCommandPluginSources / allowManagedHooksOnly)."
+        ])));
+        assert!(may_leave_out_plugin(&words(&["--model", "opus"])));
+        for theirs in [
+            &["--agents", "{}"][..],
+            &["--plugin-dir=~/mine"],
+            &["--plugin-url", "https://example.com/p.zip"],
+            &["--mcp-config", "mcp.json"],
+        ] {
+            assert!(!may_leave_out_plugin(&words(theirs)), "{theirs:?}");
+        }
     }
 
     #[test]

@@ -300,12 +300,28 @@ struct TrackedLaunch {
     confirmed: bool,
     /// The last accepted report of each origin.
     last: HashMap<ReportOrigin, Report>,
+    /// Whether a refusal of dux's own options starts it again without them:
+    /// the person's arguments hold none that the same refusal would stop.
+    may_leave_out_duxs_options: bool,
+    /// The last lines of the run whose taken id this launch reopens, which the
+    /// tab's card shows when the reopen cannot start.
+    reopens_after: Option<Vec<String>>,
 }
 
-/// What became of a run whose new conversation's chosen id was taken.
+/// Why a tracked run that ended starts again at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum StartAgain {
+    /// The id dux chose for a new conversation already had one, which opens;
+    /// with the run's last lines, which said so.
+    IdTaken(KnownCli, Vec<String>),
+    /// The CLI refused dux's own options, which this dux leaves out from now on.
+    WithoutDuxsOptions(KnownCli),
+}
+
+/// What became of a run that ended, as [`StartAgain`] decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TakenReopen {
-    /// No id was taken.
+    /// It does not start again, and ends as any other run.
     NotTaken,
     /// The tab is starting again on the conversation.
     Launched,
@@ -759,6 +775,10 @@ impl Engine {
                 showing,
                 confirmed: false,
                 last: HashMap::new(),
+                may_leave_out_duxs_options: cli.may_leave_out_duxs_options(
+                    &request.plan.launch_args(&request.provider_config),
+                ),
+                reopens_after: None,
             },
         );
         None
@@ -852,12 +872,49 @@ impl Engine {
         tab_id: &TabIdRef,
         exit_success: Option<bool>,
         excerpt: &[String],
-    ) -> (Option<KnownCli>, Option<KnownCli>) {
+    ) -> (Option<KnownCli>, Option<StartAgain>) {
         self.take_conversation_reports_of(tab_id);
-        (
-            self.tracked_reopen_unconfirmed(tab_id),
-            self.chosen_id_was_taken(tab_id, exit_success, excerpt),
-        )
+        let again = self
+            .chosen_id_was_taken(tab_id, exit_success, excerpt)
+            .map(|cli| StartAgain::IdTaken(cli, excerpt.to_vec()))
+            .or_else(|| {
+                self.duxs_options_refused(tab_id, exit_success, excerpt)
+                    .map(StartAgain::WithoutDuxsOptions)
+            });
+        (self.tracked_reopen_unconfirmed(tab_id), again)
+    }
+
+    /// The CLI of the tracked launch of `tab_id` when it failed before any
+    /// report, its last lines `excerpt` saying it refused dux's own options and
+    /// none of the person's.
+    fn duxs_options_refused(
+        &self,
+        tab_id: &TabIdRef,
+        exit_success: Option<bool>,
+        excerpt: &[String],
+    ) -> Option<KnownCli> {
+        let launch = self.conversations.launches.get(tab_id)?;
+        (exit_success == Some(false)
+            && !launch.confirmed
+            && launch.may_leave_out_duxs_options
+            && launch.cli.refused_duxs_options(excerpt))
+        .then_some(launch.cli)
+    }
+
+    /// The card of tab `tab_id` when its launch could not start and it was the
+    /// reopen of a taken id: the conversation did not open, in the words of the
+    /// run before it.
+    pub(super) fn failed_reopen_card(
+        &self,
+        tab_id: &TabIdRef,
+    ) -> Option<(crate::tab_verdict::TabRunEnding, Vec<String>)> {
+        let launch = self.conversations.launches.get(tab_id)?;
+        let excerpt = launch.reopens_after.clone()?;
+        let wording = launch.cli.missing_wording(&excerpt);
+        Some((
+            crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
+            excerpt,
+        ))
     }
 
     /// The CLI of the tracked launch of `tab_id` when it started a new
@@ -898,67 +955,87 @@ impl Engine {
     }
 
     /// Start tab `tab_id` of agent `session_id` again, at `pty_size`, when
-    /// `taken` says the chosen id of the run that ended has a conversation of
-    /// that CLI: the decision now reopens it. Answers what became of it.
+    /// `again` says why the run that ended starts again: a taken id now reopens its conversation, and a refusal of
+    /// dux's options starts the same conversation without them and without a
+    /// message. Answers what became of it.
     pub(super) fn reopen_taken_conversation(
         &mut self,
-        taken: Option<KnownCli>,
+        again: Option<StartAgain>,
         session_id: Option<&str>,
         tab_id: &TabIdRef,
         pty_size: Option<(u16, u16)>,
     ) -> TakenReopen {
-        let Some(cli) = taken else {
+        let Some(again) = again else {
             return TakenReopen::NotTaken;
         };
+        // A run that cannot start again ends as a taken id's failed reopen, or
+        // as any other run.
+        let not_started = match &again {
+            StartAgain::IdTaken(cli, _) => TakenReopen::Failed(*cli),
+            StartAgain::WithoutDuxsOptions(_) => TakenReopen::NotTaken,
+        };
         let Some(session) = session_id.and_then(|id| self.session_by_id(id)).cloned() else {
-            return TakenReopen::Failed(cli);
+            return not_started;
         };
         let provider = self.tab_running_provider(&session, tab_id);
-        let status_message = crate::prose::Prose::new()
-            .text("Reopened the ")
-            .name(provider.as_str())
-            .text(" conversation this tab already had.");
-        let kind = if self.is_slot_tab(&session, tab_id) {
-            crate::worker::AgentLaunchKind::Reconnect {
-                status_message: status_message.into(),
+        let (status_message, quiet) = match &again {
+            StartAgain::IdTaken(..) => {
+                crate::logger::info(&format!(
+                    "tab {tab_id} reopens its conversation: the id dux chose for it already had one"
+                ));
+                let sentence = crate::prose::Prose::new()
+                    .text("Reopened the ")
+                    .name(provider.as_str())
+                    .text(" conversation this tab already had.");
+                (sentence.into(), crate::statusline::QuietSurfaces::LOUD)
             }
+            StartAgain::WithoutDuxsOptions(cli) => {
+                cli.leave_out_duxs_options();
+                (
+                    crate::status_text::StatusText::default(),
+                    crate::statusline::QuietSurfaces::BOTH,
+                )
+            }
+        };
+        let kind = if self.is_slot_tab(&session, tab_id) {
+            crate::worker::AgentLaunchKind::Reconnect { status_message }
         } else {
             crate::worker::AgentLaunchKind::Tab {
                 is_fresh: false,
-                status_message: status_message.into(),
+                status_message,
             }
         };
-        let request = self.build_tab_launch_request(
-            tab_id.to_owned(),
-            Some(provider),
-            session,
-            ConversationStart::Resume,
-            pty_size.unwrap_or((24, 80)),
-            kind,
-        );
+        let request = self
+            .build_tab_launch_request(
+                tab_id.to_owned(),
+                Some(provider),
+                session,
+                ConversationStart::Resume,
+                pty_size.unwrap_or((24, 80)),
+                kind,
+            )
+            .quiet_status_on(quiet);
         let blocked = matches!(request.plan.start, TabStart::Blocked(_));
-        crate::logger::info(&format!(
-            "tab {tab_id} reopens its conversation: the id dux chose for it already had one"
-        ));
         match self.apply(super::Command::DispatchAgentLaunch {
             request: Box::new(request),
         }) {
             Ok(super::EventReaction::DispatchAgentLaunchView(view)) if view.launched => {
+                if let (StartAgain::IdTaken(_, excerpt), Some(launch)) =
+                    (again, self.conversations.launches.get_mut(tab_id))
+                {
+                    launch.reopens_after = Some(excerpt);
+                }
                 TakenReopen::Launched
             }
             // The dispatch gave the tab the card that names the tab in the way.
             Ok(_) if blocked => TakenReopen::Blocked,
             Ok(other) => {
-                crate::logger::warn(&format!(
-                    "the conversation of tab {tab_id} did not reopen: {other:?}"
-                ));
-                TakenReopen::Failed(cli)
+                crate::logger::warn(&format!("tab {tab_id} did not start again: {other:?}"));
+                not_started
             }
             Err(err) => {
-                crate::logger::error(&format!(
-                    "could not reopen the conversation of tab {tab_id}: {err:#}"
-                ));
-                TakenReopen::Failed(cli)
+                crate::logger::error(&format!("could not start tab {tab_id} again: {err:#}"));
+                not_started
             }
         }
     }
@@ -3213,10 +3290,11 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_id_whose_reopen_cannot_start_leaves_the_agent_stopped_with_a_card() {
+    fn a_taken_id_whose_reopen_cannot_start_leaves_the_agent_stopped_with_claudes_words_on_the_card()
+     {
         let folder = tempfile::tempdir().expect("folder");
         let (mut engine, _tmp) = claude_engine(folder.path());
-        let (_, pruned) = prune_taken_id_run(&mut engine, folder.path(), (24, 80));
+        let (id, pruned) = prune_taken_id_run(&mut engine, folder.path(), (24, 80));
         assert_eq!(pruned, None, "the reopen is on its way");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3247,10 +3325,20 @@ mod tests {
             crate::model::SessionStatus::Detached,
             "nothing of the agent runs"
         );
-        assert!(matches!(
-            engine.tab_run_verdict("s1-slot").map(|v| &v.ending),
-            Some(crate::tab_verdict::TabRunEnding::LaunchFailed { .. })
-        ));
+        let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
+        assert!(
+            verdict.ending.offers_new_conversation(),
+            "{:?}",
+            verdict.ending
+        );
+        assert!(
+            verdict
+                .excerpt
+                .iter()
+                .any(|line| line.contains(&format!("Session ID {id} is already in use"))),
+            "{:?}",
+            verdict.excerpt
+        );
     }
 
     #[test]

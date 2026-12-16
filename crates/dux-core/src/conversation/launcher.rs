@@ -104,9 +104,44 @@ pub fn ensure_launcher(home: &Path) -> Result<PathBuf, LauncherRefused> {
     Ok(script)
 }
 
-/// [`ensure_launcher`] for this process's user, logging why when it is refused.
+/// The home whose reporters folder this process's launches use: this user's.
+/// A test build uses only the home its process chose with
+/// [`test_home::choose`], and none until it chose one, so a test never writes
+/// in the home of the person who runs it.
+pub(crate) fn launch_home() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    let home = test_home::chosen();
+    #[cfg(not(any(test, feature = "test-support")))]
+    let home = home::home_dir();
+    home
+}
+
+/// The home a test process chose for its launches.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_home {
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+    /// Make `home` the home of every launch of this process.
+    ///
+    /// # Panics
+    ///
+    /// When the process already chose another home.
+    pub fn choose(home: &Path) {
+        let chosen = CHOSEN.get_or_init(|| home.to_path_buf());
+        assert_eq!(chosen, home, "this test process already chose a home");
+    }
+
+    pub(crate) fn chosen() -> Option<PathBuf> {
+        CHOSEN.get().cloned()
+    }
+}
+
+/// [`ensure_launcher`] in [`launch_home`], logging why when it is refused.
 pub fn launcher_for_user() -> Option<PathBuf> {
-    let home = home::home_dir()?;
+    let home = launch_home()?;
     ensure_launcher(&home)
         .inspect_err(|refused| {
             crate::logger::warn(&format!(
@@ -547,6 +582,7 @@ mod tests {
         if std::env::var_os(HOME_CHILD_ENV).is_none() {
             return;
         }
+        test_home::choose(&home::home_dir().expect("the home this process was given"));
         let script = launcher_for_user().expect("the launcher");
         print!("{}", script.display());
     }

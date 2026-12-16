@@ -729,6 +729,34 @@ impl KnownCli {
         }
     }
 
+    /// Whether a launch whose arguments, the person's and dux's before the
+    /// launch worker settles them, are `args` starts again without dux's own
+    /// options when the CLI refuses them: none of the person's would meet the
+    /// same refusal, and this dux has not left them out already.
+    pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::may_leave_out_plugin(args),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Whether the last lines of a run say that the CLI refused to start with
+    /// options of the kind dux adds.
+    pub(crate) fn refused_duxs_options(self, excerpt: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::sideload_refused(excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Leave dux's own options out of this CLI's launches while this dux runs.
+    pub(crate) fn leave_out_duxs_options(self) {
+        match self {
+            Self::Claude => claude::leave_out_plugin(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => {}
+        }
+    }
+
     /// A tracked launch's whole argument list as the CLI gets it, settled on the
     /// launch worker, which may write dux's own files: the person's `args` then
     /// dux's, with what this CLI needs joined.
