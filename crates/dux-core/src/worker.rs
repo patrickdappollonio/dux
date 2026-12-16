@@ -529,10 +529,8 @@ pub struct LaunchPlan {
     /// What the launch was asked to start as, which a start decided again
     /// is decided from.
     pub asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
-    /// Set while the decision waits for dux to learn which CLI the provider
-    /// runs, the real folders of the agents that may share the agent's
-    /// folder, or a look at Codex's files: what was asked for, decided again
-    /// once it knows.
+    /// Set while the decision waits for the provider's CLI, the folders of agents that may
+    /// share this one, or Codex's files: what was asked for, decided again once it knows.
     pub awaiting: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
     /// Set when the launch's status sentence is worded from its start, so a
     /// start decided again is worded again.

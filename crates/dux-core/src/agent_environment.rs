@@ -1,9 +1,8 @@
 //! Which of dux's own environment variables an agent's CLI receives.
 //!
-//! An agent starts with the basics, the groups `[agent_environment]` switches on,
-//! and the names its `passthrough` list gives. A variable held back is reported by
-//! name, never by value, in sentences both surfaces print, built here once and
-//! pinned by `tests/fixtures/prose_cross_language.json`.
+//! An agent starts with the basics, the groups `[agent_environment]` switches on and
+//! its `passthrough` names. A held-back variable is reported by name, never by value, in
+//! sentences pinned by `tests/fixtures/prose_cross_language.json`.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -60,7 +59,6 @@ const DESKTOP: &[&str] = &[
     "__CF*",
 ];
 
-/// The variables a CLI reads for itself.
 const fn own_variables(cli: KnownCli) -> &'static [&'static str] {
     match cli {
         KnownCli::Claude => &["ANTHROPIC_*", "CLAUDE_*"],

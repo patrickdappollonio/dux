@@ -1,11 +1,8 @@
-//! `POST /api/v1/conversation-reports`: a CLI's hook, through
-//! `dux report-conversation`, tells dux which conversation its tab shows.
+//! `POST /api/v1/conversation-reports`: a CLI's hook, through `dux report-conversation`,
+//! tells dux which conversation its tab shows. Only the control socket serves it.
 //!
-//! Only the control socket serves it (`control_socket::control_socket_routes`
-//! answers 404 on every other listener). The body carries the secret of the
-//! launch the hook runs in. The route answers an empty 204 as soon as the
-//! engine has the report, before it judges it, so the answer tells a caller
-//! nothing about which secrets are live.
+//! The route answers an empty 204 once the engine has the report, before it judges it, so
+//! the answer says nothing about which secrets are live.
 
 use axum::{
     Router,
@@ -23,9 +20,8 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new().route(REPORT_ROUTE, post(conversation_report))
 }
 
-/// Hand the report to the engine and answer 204 at once, before it is judged:
-/// the hook that posted it waits for this answer, and a busy engine must not
-/// hold the CLI back.
+/// Hand the report to the engine and answer 204 at once, before it is judged: the hook waits
+/// for this answer, and a busy engine must not hold the CLI back.
 async fn conversation_report(
     State(state): State<AppState>,
     DuxJson(report): DuxJson<SocketReport>,

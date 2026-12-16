@@ -122,10 +122,8 @@ fn bare_content_width(area: Rect) -> u16 {
     area.width.saturating_sub(SIDE_PADDING * 2)
 }
 
-/// Plan a card into `area`, returning `None` only when not even one row fits.
-/// `button_width` is the painted button width or `None`; `measure` answers the rows
-/// block `i` needs at a width, a button block's included. Precondition: a button,
-/// if present, is the last block.
+/// Plan a card into `area`; `None` only when not even one row fits. `measure` gives the rows
+/// block `i` takes at a width; a button block, if any, is the last, and `button_width` is its width.
 pub(crate) fn plan_pane_card(
     area: Rect,
     preferred_inner: u16,

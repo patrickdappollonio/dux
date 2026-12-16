@@ -433,13 +433,11 @@ pub(crate) fn recreate_busy_message(agent_label: &str) -> crate::status_text::St
 pub struct TabRestartReport {
     /// Started again, picking its conversation back up.
     pub continued: Vec<String>,
-    /// Started again with a fresh conversation, because another tab of the same
-    /// CLI got the conversation back: only one can, for a CLI whose
-    /// conversations dux does not keep per tab.
+    /// Started again fresh: another tab of the same CLI got the conversation back, and a CLI
+    /// whose conversations dux does not keep per tab allows one.
     pub fresh: Vec<String>,
-    /// Started again with a new conversation, because the tab had no
-    /// conversation of its own holding a message, for a CLI whose conversations
-    /// dux keeps per tab.
+    /// Started again with a new conversation: the tab had none of its own holding a message,
+    /// for a CLI whose conversations dux keeps per tab.
     pub started_new: Vec<String>,
     /// Not started again: closed, already running again, or refused when its
     /// start went.

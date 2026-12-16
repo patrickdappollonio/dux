@@ -34,19 +34,16 @@ struct Logger {
     log: RotatingLog,
 }
 
-/// The most lines held for a log that is not open yet.
 const MAX_HELD_LINES: usize = 256;
 
-/// A line raised before the log opened, with the time it was raised.
 struct HeldLine {
     at: String,
     level: LogLevel,
     message: String,
 }
 
-/// Lines raised before [`init`] opens the log, such as the config load's warnings,
-/// which run first. Taken by the open, so a process that opens no log only fills it
-/// up to [`MAX_HELD_LINES`] and prints nothing.
+/// Lines raised before [`init`] opens the log, such as the config load's warnings; the open
+/// takes them. A process that opens no log holds at most [`MAX_HELD_LINES`] and prints none.
 static HELD: Mutex<Vec<HeldLine>> = Mutex::new(Vec::new());
 
 fn format_line(at: &str, level: LogLevel, message: &str) -> String {

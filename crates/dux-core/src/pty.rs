@@ -929,8 +929,8 @@ struct ReaderLoopState {
     progress: Arc<Mutex<Option<ProgressReport>>>,
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
     track_agent_signals: bool,
-    /// Conversation reports read and not yet taken by the engine, oldest first:
-    /// two can arrive in one read.
+    /// Conversation reports read and not yet taken by the engine, oldest first: a
+    /// read can carry several.
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// Whether the scanner reads conversation reports at all.
     reads_conversation_reports: bool,
@@ -3135,9 +3135,8 @@ fn default_palette_rgb(index: usize) -> Option<Rgb> {
     }
 }
 
-/// The variables a launch with `env`, `identity` and `agent_environment` in
-/// `cwd` gives its program: what [`PtyClient::spawn_with_env_opts`] passes,
-/// for a process dux runs in its place first.
+/// The variables a launch gives its program: what [`PtyClient::spawn_with_env_opts`]
+/// passes, for a process dux runs in its place first.
 pub(crate) fn launch_environment(
     cwd: &Path,
     env: &[(String, String)],
@@ -3202,10 +3201,8 @@ fn pty_command(
     )
 }
 
-/// [`pty_command`] on `cmd`, a builder that already holds the program and the
-/// environment the child would inherit, whose variable names are `inherited`.
-/// With `agent_environment`, only the variables it allows are kept; the second
-/// answer is the names it held back.
+/// [`pty_command`] on a builder holding the inherited environment, whose names are `inherited`.
+/// With `agent_environment` only what it allows is kept; the second answer is the names held back.
 fn pty_command_from(
     mut cmd: CommandBuilder,
     args: &[String],

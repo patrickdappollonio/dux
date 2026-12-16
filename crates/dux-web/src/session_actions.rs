@@ -763,9 +763,8 @@ struct FolderFilesResponse {
     shared_with: Option<String>,
 }
 
-/// `GET /api/v1/sessions/{id}/folder-files`: whether dux created a standalone
-/// agent's folder and, when it did, how many files it holds and which other
-/// agent uses it. Runs off the reactor.
+/// `GET /api/v1/sessions/{id}/folder-files`: whether dux created a standalone agent's folder
+/// and, if it did, how many files it holds and which other agent uses it. Runs off the reactor.
 async fn session_folder_files(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
