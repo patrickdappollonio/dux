@@ -1400,7 +1400,7 @@ impl Engine {
         // tabs of one session can launch concurrently.
         let tab_id = request.tab_id.clone();
         // The View is a surface payload, so it carries the id as a plain
-        // string; the engine-side decisions above keep the typed form.
+        // string; the engine's decisions keep the typed form.
         let launched = DispatchAgentLaunchView {
             session_id: session_id.clone(),
             tab_id: tab_id.as_str().to_string(),
