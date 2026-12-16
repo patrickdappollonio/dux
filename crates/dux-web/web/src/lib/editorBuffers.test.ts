@@ -340,6 +340,18 @@ describe("fileSignalMoved", () => {
     expect(fileSignalMoved(loadedBuffer(), "a.ts", s)).toBe(true)
   })
 
+  it("is false when only another file's stamp moved", () => {
+    const rows = (otherStamp: string) =>
+      slice({
+        unstaged: [
+          { path: "a.ts", status: "M", additions: 3, deletions: 1, stamp: "1:9" },
+          { path: "b.ts", status: "M", additions: 2, deletions: 0, stamp: otherStamp },
+        ],
+      })
+    const open = loadedBuffer({ fileLoadedSignal: changeSignalFor(rows("1:5"), "a.ts") })
+    expect(fileSignalMoved(open, "a.ts", rows("2:5"))).toBe(false)
+  })
+
   it("is true when the file left the changed list entirely (reverted)", () => {
     expect(fileSignalMoved(loadedBuffer(), "a.ts", slice({ unstaged: [] }))).toBe(
       true,

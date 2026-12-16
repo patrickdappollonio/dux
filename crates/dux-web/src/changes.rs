@@ -1361,10 +1361,6 @@ mod tests {
         set_mtime(&file, 2_000);
         let after = rows();
         assert_ne!(before[0].stamp, after[0].stamp);
-        assert_eq!(
-            (before[0].additions, before[0].deletions),
-            (after[0].additions, after[0].deletions)
-        );
     }
 
     #[test]
@@ -1710,6 +1706,79 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("expected Ok"));
         assert_eq!(again.rev, resp.rev, "rev must not advance without a change");
+    }
+
+    /// The read for a git worktree stamps its rows, and an edit that keeps the
+    /// status and the counts moves only the stamp.
+    #[tokio::test]
+    async fn a_worktree_read_stamps_its_rows_and_an_edit_with_the_same_counts_moves_the_stamp() {
+        let (engine, bus, _tmp, wt) = boot();
+        let svc = ChangesService::new(engine, bus);
+        let row = |resp: &ChangesResponse| {
+            resp.unstaged
+                .iter()
+                .find(|f| f.path == "f.txt")
+                .cloned()
+                .expect("f.txt is unstaged")
+        };
+
+        let before = row(&svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok")));
+        assert!(before.stamp.is_some(), "{before:?}");
+
+        std::fs::write(wt.join("f.txt"), "line1\nCHANGEX\n").unwrap();
+        set_mtime(&wt.join("f.txt"), 2_000);
+        svc.invalidate("s1".to_string());
+        let after = row(&svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok")));
+
+        assert_eq!(
+            (before.additions, before.deletions, &before.status),
+            (after.additions, after.deletions, &after.status)
+        );
+        assert!(after.stamp.is_some(), "{after:?}");
+        assert_ne!(before.stamp, after.stamp);
+    }
+
+    /// The read for a plain folder stamps its rows too.
+    #[tokio::test]
+    async fn a_plain_folder_read_stamps_its_rows() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let paths = crate::test_support::test_paths(&root);
+        let folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").unwrap();
+        std::fs::write(folder.path.join("notes.md"), "one\n").unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            seed_plain_folder_session(&store, "made", &folder);
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let handle = crate::test_support::spawn_test_engine(engine, &tmp);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if folder_repo_status_wire(&handle, "made").await.as_deref() == Some("no_repo") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let svc = ChangesService::new(handle, Arc::new(EventBus::new()));
+
+        let resp = svc
+            .get("made")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok"));
+
+        let row = resp.unstaged.iter().find(|f| f.path == "notes.md");
+        assert!(
+            row.is_some_and(|f| f.stamp.is_some()),
+            "{:?}",
+            resp.unstaged
+        );
     }
 
     /// One untracked dependency directory must not become one wire row PER
