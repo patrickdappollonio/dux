@@ -20,6 +20,8 @@
 //!   `<state>` must be a 1-2 character ASCII-digit token or the whole sequence is a
 //!   Notify; a notification body that begins `4;<one-or-two-digits>` is read as
 //!   progress, an ambiguity inherent to the shared OSC 9 prefix.
+//! - For a launch whose conversation dux tracks, a conversation report: `OSC 7577`,
+//!   or a title or icon name (`OSC 0`, `1`, `2`) whose text starts `DUX1 `.
 //! - tmux passthrough, `ESC P tmux ; <payload with every ESC doubled> ESC \`:
 //!   unwrapped, and the inner content scanned.
 //! - A sequence split across reads: the unterminated tail is carried to the next
@@ -140,7 +142,8 @@ pub(crate) struct AttentionScanner {
     /// Whether this run's conversation reports are read: only for a launch whose
     /// conversation dux tracks.
     reads_reports: bool,
-    /// The payloads of the reports found and not yet taken, after `7577;`.
+    /// The reports found and not yet taken: the bytes after `7577;`, or the text
+    /// of a signed title line.
     reports: Vec<Vec<u8>>,
 }
 
@@ -149,8 +152,8 @@ impl AttentionScanner {
         Self::default()
     }
 
-    /// A scanner that also reads conversation reports (`OSC 7577`), plain or
-    /// inside a tmux envelope.
+    /// A scanner that also reads conversation reports (`OSC 7577`, and signed
+    /// lines in `OSC 0`, `1` and `2`), plain or inside a tmux envelope.
     pub(crate) fn reading_reports() -> Self {
         Self {
             reads_reports: true,
@@ -253,7 +256,7 @@ fn scan_buf(
                     } => {
                         let payload = &buf[i + 2..i + 2 + payload_len];
                         if let Some(found) = reports.as_deref_mut()
-                            && let Some(report) = payload.strip_prefix(REPORT_OSC)
+                            && let Some(report) = report_in_osc(payload)
                         {
                             found.push(report.to_vec());
                         }
@@ -318,6 +321,20 @@ fn scan_buf(
         }
     }
     (buf.len(), None)
+}
+
+/// The conversation report an OSC payload carries: the bytes after `7577;`, or
+/// the whole text of a title or icon name (`OSC 0`, `1` or `2`) that is a signed
+/// line, read here because the CLI may overwrite the title moments later.
+fn report_in_osc(payload: &[u8]) -> Option<&[u8]> {
+    if let Some(report) = payload.strip_prefix(REPORT_OSC) {
+        return Some(report);
+    }
+    let (cmd, text) = split_once(payload, b';');
+    let text = text?;
+    (matches!(cmd, b"0" | b"1" | b"2")
+        && text.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes()))
+    .then_some(text)
 }
 
 /// Whether a carried tail is the start of a conversation report, plain or in a
@@ -644,6 +661,31 @@ mod tests {
         let found = reports_from(&[head, tail]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].len(), 10 * 1024);
+    }
+
+    #[test]
+    fn a_signed_title_line_split_at_every_byte_is_read_as_it_passes() {
+        let stream =
+            b"a\x1b]1;DUX1 claude 7 10 abc 1 0123\x07b\x1b]0;DUX1 codex 8 11 - 0 4567\x1b\\c";
+        let expected = vec![
+            b"DUX1 claude 7 10 abc 1 0123".to_vec(),
+            b"DUX1 codex 8 11 - 0 4567".to_vec(),
+        ];
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(reports_from(&[head, tail]), expected, "split at {cut}");
+        }
+        let wrapped = b"\x1bPtmux;\x1b\x1b]2;DUX1 grok 7 10 abc 1 0123\x07\x1b\\";
+        assert_eq!(
+            reports_from(&[wrapped]),
+            vec![b"DUX1 grok 7 10 abc 1 0123".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_title_that_merely_contains_the_signed_prefix_is_not_a_report() {
+        let stream = b"\x1b]0;build DUX1 claude 7 10 abc 1 0123\x07\x1b]3;DUX1 claude 7 10 abc 1 0123\x07\x1b]2;DUX1\x07";
+        assert_eq!(reports_from(&[stream]), Vec::<Vec<u8>>::new());
     }
 
     #[test]

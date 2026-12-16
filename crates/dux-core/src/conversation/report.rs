@@ -1,0 +1,390 @@
+//! The two ways a CLI's hook or plugin tells the dux that started it which
+//! conversation its tab shows: a signed line in the terminal, and a report over
+//! the control socket.
+//!
+//! **The signed line** is the text of an `OSC 0`, `1` or `2` (a title or icon
+//! name): `DUX1 <cli> <pid> <unix ms> <id or -> <used 0|1> <mac>`, where `<mac>`
+//! is the first 32 hex digits of the SHA-256 of the text before it, without the
+//! space, then `:` and the launch's secret. A hook whose output Claude writes to
+//! the terminal, or a plugin running in the terminal's own process, prints it.
+//!
+//! **The socket report** is a JSON body posted to `/api/v1/conversation-reports`
+//! on the control socket, carrying the launch's secret itself, for a hook that
+//! has no terminal of the tab.
+//!
+//! Both carry what the launch's environment gives them: the secret in
+//! `DUX_REPORT_TOKEN`, the socket's path in `DUX_REPORT_SOCKET` and this dux's
+//! path in `DUX_REPORT_BIN`, which runs `dux report-conversation <cli>`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, PoisonError, RwLock};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use super::{ConversationId, KnownCli, Report, ReportEvent, ReportOrigin};
+
+/// What a signed line's text starts with.
+pub const SIGNED_LINE_PREFIX: &str = "DUX1 ";
+
+/// How many hex digits of the signature a signed line carries.
+const SIGNED_MAC_DIGITS: usize = 32;
+
+/// The variable that carries the launch's secret.
+pub const TOKEN_VARIABLE: &str = "DUX_REPORT_TOKEN";
+
+/// The variable that carries the control socket's path.
+pub const SOCKET_VARIABLE: &str = "DUX_REPORT_SOCKET";
+
+/// The variable that carries the path of the dux that started the launch.
+pub const BIN_VARIABLE: &str = "DUX_REPORT_BIN";
+
+/// The path the socket report is posted to.
+pub const REPORT_ROUTE: &str = "/api/v1/conversation-reports";
+
+/// The text of a signed line about `event`, made by process `pid` of `cli` at
+/// `time_ms`, signed with `secret`.
+pub fn signed_line(
+    cli: KnownCli,
+    pid: u32,
+    time_ms: u64,
+    event: &ReportEvent,
+    secret: &str,
+) -> String {
+    let (id, used) = match event {
+        ReportEvent::Showing { id, used } => (id.as_str(), if *used { "1" } else { "0" }),
+        ReportEvent::NothingOpen => ("-", "0"),
+    };
+    let body = format!("{SIGNED_LINE_PREFIX}{cli} {pid} {time_ms} {id} {used}");
+    let mac = line_signature(&body, secret);
+    format!("{body} {mac}")
+}
+
+/// Why a signed line was not accepted. Never carries the secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineFault {
+    /// The signature does not match this launch's secret.
+    Signature,
+    /// The line does not have the fields of a signed line.
+    Malformed,
+    /// It names a CLI other than the one this launch runs.
+    OtherCli,
+    /// The id it names is not a valid conversation id.
+    InvalidId,
+}
+
+impl std::fmt::Display for LineFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Signature => "its signature does not match this launch",
+            Self::Malformed => "it is not a signed line dux reads",
+            Self::OtherCli => "it names a CLI this launch does not run",
+            Self::InvalidId => "it names no valid conversation id",
+        })
+    }
+}
+
+/// Read and check one signed line, the text of a title that starts with
+/// [`SIGNED_LINE_PREFIX`], against the secret and CLI of the launch that runs in
+/// the tab.
+pub(crate) fn read_signed_line(
+    line: &[u8],
+    secret: &str,
+    cli: KnownCli,
+) -> Result<Report, LineFault> {
+    let text = std::str::from_utf8(line).map_err(|_| LineFault::Malformed)?;
+    let (body, mac) = text.rsplit_once(' ').ok_or(LineFault::Malformed)?;
+    if !same_text(&line_signature(body, secret), &mac.to_ascii_lowercase()) {
+        return Err(LineFault::Signature);
+    }
+    let fields: Vec<&str> = body
+        .strip_prefix(SIGNED_LINE_PREFIX)
+        .ok_or(LineFault::Malformed)?
+        .split(' ')
+        .collect();
+    let [named, pid, time_ms, id, used] = fields.as_slice() else {
+        return Err(LineFault::Malformed);
+    };
+    if KnownCli::parse(named) != Some(cli) {
+        return Err(LineFault::OtherCli);
+    }
+    let pid = pid.parse::<u32>().map_err(|_| LineFault::Malformed)?;
+    let time_ms = time_ms.parse::<u64>().map_err(|_| LineFault::Malformed)?;
+    let used = match *used {
+        "0" => false,
+        "1" => true,
+        _ => return Err(LineFault::Malformed),
+    };
+    let event = if *id == "-" {
+        ReportEvent::NothingOpen
+    } else {
+        ReportEvent::Showing {
+            id: ConversationId::parse(id).ok_or(LineFault::InvalidId)?,
+            used,
+        }
+    };
+    Ok(Report {
+        origin: ReportOrigin::Feature,
+        time_ms,
+        pid: Some(pid),
+        event,
+    })
+}
+
+/// The process a signed line names, read before its signature is checked so
+/// the process can be looked at while it still runs.
+pub(crate) fn signed_line_pid(line: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(line).ok()?;
+    text.strip_prefix(SIGNED_LINE_PREFIX)?
+        .split(' ')
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The first [`SIGNED_MAC_DIGITS`] hex digits of the SHA-256 of `<body>:<secret>`.
+fn line_signature(body: &str, secret: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(body.as_bytes());
+    hasher.update(b":");
+    hasher.update(secret.as_bytes());
+    let mut hex = crate::text::hex_lower(&hasher.finalize());
+    hex.truncate(SIGNED_MAC_DIGITS);
+    hex
+}
+
+/// Compare two strings without stopping at the first difference.
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+/// What a socket report says is on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocketEvent {
+    /// The conversation `id` is on screen and holds no message yet, as far as
+    /// the hook knows.
+    Showing,
+    /// The conversation `id` is on screen and holds a message.
+    Used,
+    /// No conversation is on screen. It changes nothing.
+    Nothing,
+}
+
+/// The body of a report posted to [`REPORT_ROUTE`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocketReport {
+    /// The launch's secret, from [`TOKEN_VARIABLE`].
+    pub token: String,
+    /// The CLI the hook ran in, as `KnownCli::as_str` spells it.
+    pub cli: String,
+    /// What is on screen.
+    pub event: SocketEvent,
+    /// The conversation, for [`SocketEvent::Showing`] and [`SocketEvent::Used`].
+    #[serde(default)]
+    pub id: Option<String>,
+    /// When the hook ran, in milliseconds since the Unix epoch.
+    pub time_ms: u64,
+    /// The file the CLI keeps the conversation in, when its hook names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
+}
+
+impl std::fmt::Display for SocketEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Showing => "showing",
+            Self::Used => "used",
+            Self::Nothing => "nothing",
+        })
+    }
+}
+
+impl SocketReport {
+    /// The report, once checked against the launch that runs `cli`, as the
+    /// engine accepts it; `Err` names what is wrong.
+    pub(crate) fn read(&self, cli: KnownCli) -> Result<Report, LineFault> {
+        if KnownCli::parse(&self.cli) != Some(cli) {
+            return Err(LineFault::OtherCli);
+        }
+        let id = || {
+            self.id
+                .as_deref()
+                .and_then(ConversationId::parse)
+                .ok_or(LineFault::InvalidId)
+        };
+        let event = match self.event {
+            SocketEvent::Showing => ReportEvent::Showing {
+                id: id()?,
+                used: false,
+            },
+            SocketEvent::Used => ReportEvent::Showing {
+                id: id()?,
+                used: true,
+            },
+            SocketEvent::Nothing => ReportEvent::NothingOpen,
+        };
+        Ok(Report {
+            origin: ReportOrigin::Feature,
+            time_ms: self.time_ms,
+            pid: None,
+            event,
+        })
+    }
+}
+
+/// Where a launch's hook finds this dux: its own path, taken once at start-up,
+/// and the control socket it serves, while it serves one.
+static REPORT_BINARY: OnceLock<PathBuf> = OnceLock::new();
+static REPORT_SOCKET: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Remember this dux's own path, for [`BIN_VARIABLE`]. Called once at start-up,
+/// before an update can replace the file.
+pub fn set_report_binary(path: PathBuf) {
+    let _ = REPORT_BINARY.set(path);
+}
+
+/// This dux's own path, as [`set_report_binary`] recorded it.
+pub fn report_binary() -> Option<&'static Path> {
+    REPORT_BINARY.get().map(PathBuf::as_path)
+}
+
+/// Remember the control socket this dux serves, for [`SOCKET_VARIABLE`].
+pub(crate) fn set_report_socket(path: Option<&Path>) {
+    *REPORT_SOCKET
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = path.map(Path::to_path_buf);
+}
+
+/// The variables a launch whose hooks report through the helper gets, for its
+/// secret `secret`. A variable whose value dux does not have is left out, and
+/// the helper then sends nothing that needs it.
+pub fn report_variables(secret: &str) -> Vec<(String, String)> {
+    let socket = REPORT_SOCKET
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let mut variables = vec![(TOKEN_VARIABLE.to_string(), secret.to_string())];
+    if let Some(socket) = socket.as_deref().and_then(Path::to_str) {
+        variables.push((SOCKET_VARIABLE.to_string(), socket.to_string()));
+    }
+    if let Some(binary) = report_binary().and_then(Path::to_str) {
+        variables.push((BIN_VARIABLE.to_string(), binary.to_string()));
+    }
+    variables
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
+    const EARLIER_SECRET: &str = "earliertoken0123456789abcdefABCDE";
+
+    fn showing(id: &str) -> ReportEvent {
+        ReportEvent::Showing {
+            id: ConversationId::parse(id).unwrap(),
+            used: true,
+        }
+    }
+
+    #[test]
+    fn a_signed_line_reads_back_and_a_changed_id_or_an_earlier_secret_does_not() {
+        let line = signed_line(
+            KnownCli::Claude,
+            4242,
+            1_797_355_405_123,
+            &showing("abc-1"),
+            SECRET,
+        );
+        let report = read_signed_line(line.as_bytes(), SECRET, KnownCli::Claude).unwrap();
+        assert_eq!(report.event, showing("abc-1"));
+        assert_eq!(report.pid, Some(4242));
+        assert_eq!(report.time_ms, 1_797_355_405_123);
+        assert_eq!(report.origin, ReportOrigin::Feature);
+
+        let changed = line.replace(" abc-1 ", " abc-2 ");
+        assert_eq!(
+            read_signed_line(changed.as_bytes(), SECRET, KnownCli::Claude),
+            Err(LineFault::Signature)
+        );
+        let earlier = signed_line(KnownCli::Claude, 4242, 1, &showing("abc-1"), EARLIER_SECRET);
+        assert_eq!(
+            read_signed_line(earlier.as_bytes(), SECRET, KnownCli::Claude),
+            Err(LineFault::Signature)
+        );
+    }
+
+    #[test]
+    fn a_signed_line_carries_a_thirty_two_digit_mac_of_the_text_before_it() {
+        let line = signed_line(KnownCli::OpenCode, 7, 10, &ReportEvent::NothingOpen, SECRET);
+        let (body, mac) = line.rsplit_once(' ').unwrap();
+        assert_eq!(body, "DUX1 opencode 7 10 - 0");
+        let mut hasher = Sha256::new();
+        hasher.update(format!("{body}:{SECRET}").as_bytes());
+        let full = crate::text::hex_lower(&hasher.finalize());
+        assert_eq!(mac, &full[..32]);
+        let report = read_signed_line(line.as_bytes(), SECRET, KnownCli::OpenCode).unwrap();
+        assert_eq!(report.event, ReportEvent::NothingOpen);
+    }
+
+    #[test]
+    fn a_line_for_another_cli_or_with_an_invalid_id_is_refused_even_when_signed() {
+        let line = signed_line(KnownCli::Grok, 7, 10, &showing("abc"), SECRET);
+        assert_eq!(
+            read_signed_line(line.as_bytes(), SECRET, KnownCli::Claude),
+            Err(LineFault::OtherCli)
+        );
+        let body = "DUX1 claude 7 10 --resume 1";
+        let forged_id = format!("{body} {}", line_signature(body, SECRET));
+        assert_eq!(
+            read_signed_line(forged_id.as_bytes(), SECRET, KnownCli::Claude),
+            Err(LineFault::InvalidId)
+        );
+    }
+
+    #[test]
+    fn a_socket_report_reads_its_event_and_refuses_another_cli_or_a_missing_id() {
+        let report = |event, id: Option<&str>, cli: &str| SocketReport {
+            token: SECRET.to_string(),
+            cli: cli.to_string(),
+            event,
+            id: id.map(str::to_string),
+            time_ms: 5,
+            transcript_path: None,
+        };
+        assert_eq!(
+            report(SocketEvent::Used, Some("abc"), "codex")
+                .read(KnownCli::Codex)
+                .map(|r| r.event),
+            Ok(showing("abc"))
+        );
+        assert_eq!(
+            report(SocketEvent::Showing, Some("abc"), "codex")
+                .read(KnownCli::Codex)
+                .map(|r| r.event),
+            Ok(ReportEvent::Showing {
+                id: ConversationId::parse("abc").unwrap(),
+                used: false
+            })
+        );
+        assert_eq!(
+            report(SocketEvent::Nothing, None, "agy")
+                .read(KnownCli::Agy)
+                .map(|r| r.event),
+            Ok(ReportEvent::NothingOpen)
+        );
+        assert_eq!(
+            report(SocketEvent::Used, Some("abc"), "grok").read(KnownCli::Codex),
+            Err(LineFault::OtherCli)
+        );
+        assert_eq!(
+            report(SocketEvent::Used, None, "codex").read(KnownCli::Codex),
+            Err(LineFault::InvalidId)
+        );
+    }
+}

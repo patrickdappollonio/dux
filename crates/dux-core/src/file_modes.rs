@@ -22,6 +22,14 @@ pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 /// the bit another user would need to reach anything inside.
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
 
+/// A program dux writes for itself and CLIs run, such as the report launcher:
+/// owner read/write/execute, `0700`.
+pub(crate) const PRIVATE_PROGRAM_MODE: u32 = 0o700;
+
+/// The group and other write bits: a file or folder with either can be changed
+/// by somebody other than its owner.
+pub(crate) const WRITABLE_BY_OTHERS: u32 = 0o022;
+
 /// The group and other bits, the ones dux always clears from its own files.
 const GROUP_AND_OTHER: u32 = 0o077;
 

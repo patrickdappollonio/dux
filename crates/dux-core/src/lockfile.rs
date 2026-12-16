@@ -41,6 +41,7 @@ impl Drop for SingleInstanceLock {
         // A clean exit takes the socket file and its line with it, before the
         // lock is let go, so the next holder never finds a socket of ours.
         if !matches!(self.control_socket, ControlSocketState::NotOpened) {
+            crate::conversation::report::set_report_socket(None);
             self.control_socket = ControlSocketState::NotOpened;
             self.rewrite();
         }
@@ -56,10 +57,12 @@ impl SingleInstanceLock {
     pub(crate) fn open_control_socket(&mut self, path: &Path) -> Result<(), Unavailable> {
         let result = match ControlSocket::bind(path) {
             Ok(socket) => {
+                crate::conversation::report::set_report_socket(Some(socket.path()));
                 self.control_socket = ControlSocketState::Open(socket);
                 Ok(())
             }
             Err(reason) => {
+                crate::conversation::report::set_report_socket(None);
                 self.control_socket = ControlSocketState::Unavailable(reason.to_string());
                 Err(reason)
             }
