@@ -39,6 +39,8 @@ pub use spawn_worker::fail_next_worker_spawn;
 pub mod status_op;
 
 #[cfg(test)]
+mod agy_conversation_tests;
+#[cfg(test)]
 mod classic_keys_tests;
 #[cfg(test)]
 mod clean_quit_removal_tests;

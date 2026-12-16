@@ -156,6 +156,12 @@ fn untracking_argument_sentence(
         crate::conversation::UntrackingEffect::RunsWithoutScreen => {
             " runs it without a screen. Remove it from "
         }
+        crate::conversation::UntrackingEffect::OpensWithPrompt => {
+            " is an opening prompt, after which it cannot reopen a conversation. Remove it from "
+        }
+        crate::conversation::UntrackingEffect::KeepsItsOwnSettings => {
+            " gives settings dux does not add its own to, such as a file. Give them as JSON text in "
+        }
     };
     crate::prose::Prose::new()
         .text("Tabs of ")
@@ -1143,6 +1149,13 @@ impl Engine {
             let excerpt = self.providers.get(&tab_id).map_or_else(Vec::new, |client| {
                 crate::tab_verdict::verdict_excerpt(&client.visible_text_excerpt(usize::MAX))
             });
+            let wording = self
+                .conversations
+                .launches
+                .get(&tab_id)
+                .map_or(crate::conversation::MissingWording::DidNotOpen, |launch| {
+                    launch.cli.missing_wording(&excerpt)
+                });
             if !self.kill_tab_runtime(tab_id.as_str()).killed {
                 crate::logger::warn(&format!(
                     "tab {tab_id} reopened a conversation that did not open, but dux found no process running in the tab to stop"
@@ -1154,9 +1167,7 @@ impl Engine {
             ));
             self.mark_tab_run_failed(
                 &tab_id,
-                crate::tab_verdict::TabRunEnding::ConversationMissing {
-                    wording: crate::conversation::MissingWording::DidNotOpen,
-                },
+                crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
                 excerpt,
             );
         }

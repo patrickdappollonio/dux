@@ -6,8 +6,11 @@
 //! gives it, whether or not dux takes the report, and posts the report to the
 //! control socket when there is one: a session-start hook's output becomes
 //! text for the model. It never breaks or
-//! delays the CLI: whatever happens, it exits 0 within [`TIME_LIMIT`], and it
-//! loads no config, writes no log and resolves no remote.
+//! delays the CLI: whatever happens, its own work ends within [`TIME_LIMIT`],
+//! it exits 0, and it loads no config, writes no log and resolves no remote.
+//! Where dux's hook takes the place of one of the person's own, the helper
+//! then runs theirs with the same input, as the CLI would have, and waits for
+//! it.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -70,7 +73,7 @@ pub fn run(args: &[OsString]) -> ! {
         time_ms: now_ms(),
     };
     let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = std::sync::mpsc::channel::<(Option<String>, Vec<u8>)>();
     // The work runs beside the clock, so a stdin that never closes or a socket
     // that never answers is left behind at the deadline. The text goes back
     // before the report is posted, so it is printed whether or not dux takes
@@ -78,25 +81,55 @@ pub fn run(args: &[OsString]) -> ! {
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(cli) = cli else { return };
-            let Some(input) = read_input(std::io::stdin().lock()) else {
+            let Some(bytes) = read_bytes(std::io::stdin().lock()) else {
                 return;
             };
-            let (output, report) = answer(cli, &input, &env);
-            let _ = sender.send(output);
+            let (output, report) = serde_json::from_slice(&bytes)
+                .map_or((None, None), |input| answer(cli, &input, &env));
+            let _ = sender.send((output, bytes));
             if let (Some(report), Some(socket)) = (report, socket) {
                 let _ = post_report(&socket, &report, deadline);
             }
         }));
     });
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    if let Ok(Some(output)) = receiver.recv_timeout(remaining()) {
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(output.as_bytes());
-        let _ = stdout.flush();
+    let mut input = None;
+    if let Ok((output, bytes)) = receiver.recv_timeout(remaining()) {
+        if let Some(output) = output {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(output.as_bytes());
+            let _ = stdout.flush();
+        }
+        input = Some(bytes);
     }
     // Answers at once when the thread has ended, else at the deadline.
     let _ = receiver.recv_timeout(remaining());
+    if let (Some(command), Some(input)) = (cli.and_then(KnownCli::command_after_report), input) {
+        run_after_report(&command, input);
+    }
     std::process::exit(0)
+}
+
+/// Run the person's `command` through the shell with `input` as its standard
+/// input and this process's output as its own, and wait for it to end.
+fn run_after_report(command: &str, input: Vec<u8>) {
+    let Ok(mut child) = std::process::Command::new("/bin/sh")
+        .args(["-c", command])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    // A command that never reads its input must not hold the write up.
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        })
+    });
+    let _ = child.wait();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
 }
 
 /// What `cli`'s code makes of the hook's `input`: the text to print, and the
@@ -146,15 +179,14 @@ pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<He
     })
 }
 
-/// The hook's input as JSON, `None` when it is longer than [`INPUT_LIMIT`] or
-/// is not JSON.
-fn read_input(input: impl Read) -> Option<serde_json::Value> {
+/// The hook's input, `None` when it is longer than [`INPUT_LIMIT`].
+fn read_bytes(input: impl Read) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     input.take(INPUT_LIMIT + 1).read_to_end(&mut bytes).ok()?;
     if u64::try_from(bytes.len()).ok()? > INPUT_LIMIT {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    Some(bytes)
 }
 
 /// Post `body` to the control socket at `socket` and answer the response's
@@ -215,16 +247,15 @@ mod tests {
     }
 
     #[test]
-    fn input_that_is_not_json_or_is_over_the_limit_is_not_read() {
-        assert_eq!(read_input(&b"{\"session_id\":"[..]), None);
+    fn input_over_the_limit_is_not_read() {
         assert_eq!(
-            read_input(&br#"{"session_id":"abc"}"#[..]),
-            Some(serde_json::json!({"session_id": "abc"}))
+            read_bytes(&br#"{"session_id":"abc"}"#[..]),
+            Some(br#"{"session_id":"abc"}"#.to_vec())
         );
         let mut long = b"\"".to_vec();
         long.extend(std::iter::repeat_n(b'a', 1024 * 1024));
         long.push(b'"');
-        assert_eq!(read_input(&long[..]), None);
+        assert_eq!(read_bytes(&long[..]), None);
     }
 
     #[test]

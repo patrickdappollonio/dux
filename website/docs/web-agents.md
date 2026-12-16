@@ -321,7 +321,7 @@ refuses to close (detach the agent instead).
 
 Resume is automatic, never a toggle. A tab of a CLI whose conversations dux tracks reopens
 its own conversation, and a stopped one offers **Start a new conversation** in its `⋯`
-menu. A CLI dux does not track yet (Codex, Grok and `agy`), or any other command, resumes
+menu. A CLI dux does not track yet (Codex and Grok), or any other command, resumes
 per provider and per folder: a Codex tab and a Grok tab can both resume side by side,
 while of two Codex tabs only the first one up resumes. The full model, including closing
 a tab and the per-agent tab cap, is in [Agent tabs](/docs/agent-tabs).

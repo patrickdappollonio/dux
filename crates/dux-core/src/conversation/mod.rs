@@ -578,6 +578,10 @@ pub(crate) enum UntrackingEffect {
     ChoosesConversation,
     /// It runs the CLI without a screen.
     RunsWithoutScreen,
+    /// It is an opening prompt, after which the CLI takes no reopen of its own.
+    OpensWithPrompt,
+    /// It gives settings dux leaves as they are, so the CLI gets none of dux's.
+    KeepsItsOwnSettings,
 }
 
 /// One of the person's arguments that turns tracking off, and what it does.
@@ -707,7 +711,8 @@ impl KnownCli {
     pub(crate) const fn first_report_confirms_reopen(self) -> bool {
         match self {
             Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
-            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => false,
+            Self::Agy => agy::FIRST_REPORT_CONFIRMS_REOPEN,
+            Self::Claude | Self::Codex | Self::Copilot | Self::Grok => false,
         }
     }
 
@@ -795,9 +800,8 @@ impl KnownCli {
         match self {
             Self::Claude => LaunchPreparation::with_args(claude::settle_args(args)),
             Self::OpenCode => opencode::prepare_launch(args, request, launch_env),
-            Self::Codex | Self::Copilot | Self::Grok | Self::Agy => {
-                LaunchPreparation::with_args(args)
-            }
+            Self::Agy => agy::prepare_launch(request, launch_env),
+            Self::Codex | Self::Copilot | Self::Grok => LaunchPreparation::with_args(args),
         }
     }
 
@@ -869,6 +873,15 @@ impl KnownCli {
             Self::Copilot => copilot::helper_answer(input, env),
             Self::Grok => grok::helper_answer(input, env),
             Self::Agy => agy::helper_answer(input, env),
+        }
+    }
+
+    /// The person's own command the report helper runs after its report, with
+    /// the same input, printing what it prints.
+    pub(crate) fn command_after_report(self) -> Option<String> {
+        match self {
+            Self::Agy => agy::command_after_report(),
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => None,
         }
     }
 

@@ -44,7 +44,7 @@ how they read a pasted path. That is what the table and notes below cover.
 | OpenCode | `opencode` | Yes, each tab its own | No signal today |
 | Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
 | Grok | `grok` | Yes, per worktree | Not verified yet |
-| Antigravity | `agy` | Yes, per worktree | Not verified yet |
+| Antigravity | `agy` | Yes, each tab its own | Not verified yet |
 
 When an agent's CLI is missing, dux says so and prints its install line for you:
 
@@ -258,7 +258,38 @@ recreated working copy have not been measured separately for Grok.
 
 Google's Antigravity CLI, started as `agy`.
 
-- **Resume:** reopen a stopped agent and `agy` continues with its own `--continue`.
+> [!IMPORTANT]
+> From agy 1.5.31 on, each Antigravity tab keeps its own conversation. agy chooses a new
+> conversation's id itself, so a new tab starts plain and is recorded from its first
+> message; dux reopens it with `--conversation`. When you switch conversations inside agy
+> while it is idle (`/new`, `/clear`, `/resume`, `/fork`), the tab follows. An agent that
+> ran agy before this version continues its earlier conversation once with the provider's
+> `resume_args`, then keeps it by id. agy's `--continue` does not keep to the folder: it
+> can pick a conversation made in a parent or a child folder.
+
+- **How dux follows it:** each launch gets one `--settings` value whose `title` is a
+  command of dux's, which agy runs whenever it redraws and which tells dux the
+  conversation on screen. agy keeps only the last `--settings` it is given, so dux takes
+  your own JSON `--settings` into its value: every key you set still applies, and your
+  title command, from your `--settings` or else from `~/.gemini/antigravity-cli/settings.json`
+  in the launch's home, runs right after dux's with the same input and shows its title as
+  before. dux only reads that file, takes nothing from it but the title command, and
+  never writes it; if dux cannot read it, the launch goes on without your title command
+  and `dux.log` says so. dux keeps nothing else of what agy gives the title command.
+- **Reopening:** a conversation agy does not have opens empty, with a warning. dux sees
+  that before you type anything, stops the run, and keeps the tab's conversation; its card
+  offers **Try again** and **Start a new conversation**. A conversation open in one tab
+  cannot be opened in a second one.
+- **Not followed:** a `--settings` that names a file is left as you wrote it, so dux adds
+  nothing to it, runs the provider as configured and says so once. Arguments that choose
+  the conversation themselves (`--continue`, `--resume`, `--conversation`), send an
+  opening prompt (`--prompt-interactive`), or run agy without a screen (`--print`,
+  `--prompt`, `--remote-agent`, or a subcommand such as `models`) do the same, as does
+  `track_conversations = false`.
+- **Your own `resume_args`:** anything but the shipped `--continue` or `-c` is your
+  choice, so dux writes `track_conversations = false` to the provider's block once and
+  says how to turn tracking back on.
+- **Updates:** agy does not update itself inside dux.
 - **Needs-you indicator:** not verified yet, so its rows may not light up on their own.
 - **Pasted paths:** go in as written; not measured for `agy`, and `web_dragdrop_paste` in
   its provider block changes it.
