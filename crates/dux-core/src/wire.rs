@@ -1426,27 +1426,6 @@ impl WireDispatch {
     }
 }
 
-/// The command that begins the delete a `DeleteSession` asks for.
-fn begin_delete_session(command: WireCommand) -> Command {
-    let WireCommand::DeleteSession {
-        session_id,
-        delete_worktree,
-        delete_branch,
-        branches,
-        delete_folder,
-    } = command
-    else {
-        unreachable!("only a DeleteSession is handed here");
-    };
-    Command::BeginDeleteSession {
-        session_id,
-        delete_worktree,
-        delete_branch,
-        branches,
-        delete_folder,
-    }
-}
-
 /// What the client learns synchronously from applying a command. Fresh domain
 /// state arrives separately via `view_model()`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -6000,6 +5979,19 @@ impl Engine {
 
     fn map_agent_command(&self, command: WireCommand) -> anyhow::Result<WireCommandMapping> {
         let mapped = match command {
+            WireCommand::DeleteSession {
+                session_id,
+                delete_worktree,
+                delete_branch,
+                branches,
+                delete_folder,
+            } => Command::BeginDeleteSession {
+                session_id,
+                delete_worktree,
+                delete_branch,
+                branches,
+                delete_folder,
+            },
             WireCommand::CreateStandaloneAgent {
                 folder,
                 name,
@@ -6183,7 +6175,6 @@ impl Engine {
         Ok(match command {
             WireCommand::DeleteTerminal { terminal_id } => Command::DeleteTerminal { terminal_id },
             WireCommand::DeleteTerminalRow { row_id } => Command::DeleteTerminalRow { row_id },
-            delete @ WireCommand::DeleteSession { .. } => begin_delete_session(delete),
             // Rename, Reconnect, CheckoutProjectDefaultBranch and
             // ChangeAgentProvider are NOT reconstructible into a single
             // `Command`: each needs `&mut self`. `apply_wire` intercepts them
@@ -6204,6 +6195,7 @@ impl Engine {
             | WireCommand::AddProject { .. }
             | WireCommand::RemoveProject { .. }
             | WireCommand::DeleteProject { .. }
+            | WireCommand::DeleteSession { .. }
             | WireCommand::CreateStandaloneAgent { .. }
             | WireCommand::CreateStandaloneAgentInNewFolder { .. }
             | WireCommand::CreateAgent { .. }

@@ -1105,7 +1105,7 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
             )
         })?;
         // Where earlier runs learned each folder leads, for a folder that does not answer now.
-        let _ = dux_core::engine::RealFolders::restored(&store);
+        dux_core::engine::RealFolders::recall_earlier_answers(&store);
         sessions = store.load_sessions().map_err(|error| {
             ResetRefused::unreadable_records(
                 format_args!("the agents recorded in {db} could not be read"),

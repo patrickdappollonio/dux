@@ -35,14 +35,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 thread_local! {
-    static ASKS_NOTHING: Cell<bool> = const { Cell::new(false) };
+    /// How many marks from [`ask_nothing`] live on this thread.
+    static ASKS_NOTHING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether this thread is marked by [`ask_nothing`].
+fn asks_nothing() -> bool {
+    ASKS_NOTHING.get() > 0
 }
 
 /// While this lives, its thread compares folders by what dux last learned and
 /// asks the disk nothing; see [`ask_nothing`].
 #[derive(Debug)]
 pub struct AsksNothing {
-    previous: bool,
     // The mark is the thread's, so it cannot be dropped on another one.
     _thread: std::marker::PhantomData<*const ()>,
 }
@@ -51,15 +56,15 @@ pub struct AsksNothing {
 /// interface's, and any that holds a lock those take.
 #[must_use = "the thread asks nothing only while the mark lives"]
 pub fn ask_nothing() -> AsksNothing {
+    ASKS_NOTHING.set(ASKS_NOTHING.get() + 1);
     AsksNothing {
-        previous: ASKS_NOTHING.replace(true),
         _thread: std::marker::PhantomData,
     }
 }
 
 impl Drop for AsksNothing {
     fn drop(&mut self) {
-        ASKS_NOTHING.set(self.previous);
+        ASKS_NOTHING.set(ASKS_NOTHING.get().saturating_sub(1));
     }
 }
 
@@ -122,7 +127,7 @@ pub fn reach_disk(path: &Path) {
 pub(crate) fn may_reach_disk(what: &str) {
     #[cfg(any(test, feature = "test-support"))]
     assert!(
-        !ASKS_NOTHING.get(),
+        !asks_nothing(),
         "{what} was asked on a thread that asks no folder anything"
     );
     #[cfg(not(any(test, feature = "test-support")))]
@@ -579,7 +584,7 @@ pub(crate) fn is_link(path: &Path) -> bool {
 /// What a look finds at `path` now, off a thread that asks nothing, when the
 /// folder answers without an error.
 fn heard_now(path: &Path) -> Option<Place> {
-    if ASKS_NOTHING.get() {
+    if asks_nothing() {
         return None;
     }
     place_now(path).filter(|place| !place.is_unheard())
@@ -1026,13 +1031,13 @@ impl GitHangs {
         }
     }
 
-    /// Open the pipe for reading and writing and hold it, for at most `hold`,
+    /// Open the pipe for reading and writing and hold it, for at most `longest`,
     /// until what is written has been read, so that every git waiting on it
     /// goes on and reads to the end. Whether a git that wakes after the writer
     /// has gone goes on or waits again depends on the system, so this is
     /// repeated for a git that is late. Answers whether the text was taken, or
     /// `None` when the pipe could not be opened.
-    fn let_git_go(pipe: &Path, text: &[u8], hold: Duration) -> Option<bool> {
+    fn let_git_go(pipe: &Path, text: &[u8], longest: Duration) -> Option<bool> {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
         let held = std::fs::OpenOptions::new()
@@ -1045,7 +1050,7 @@ impl GitHangs {
         if (&held).write_all(text).is_err() {
             return Some(false);
         }
-        let until = Instant::now() + hold;
+        let until = Instant::now() + longest;
         while Instant::now() < until && unread() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1197,6 +1202,21 @@ mod tests {
         assert!(is_link(&link));
         let asked = std::panic::catch_unwind(|| crate::git::is_git_repo(&real));
         assert!(asked.is_err(), "git ran on a thread that asks nothing");
+    }
+
+    /// Two marks on one thread let it ask again once both are gone, whichever
+    /// goes first.
+    #[test]
+    fn a_thread_asks_again_once_its_marks_are_gone_in_any_order() {
+        let first = ask_nothing();
+        let second = ask_nothing();
+        drop(first);
+        assert!(
+            std::panic::catch_unwind(|| may_reach_disk("a folder")).is_err(),
+            "the second mark still holds"
+        );
+        drop(second);
+        may_reach_disk("a folder");
     }
 
     /// An agent's folder an earlier run learned, a plain folder below a linked

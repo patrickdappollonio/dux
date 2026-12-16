@@ -959,7 +959,7 @@ fn a_folder_the_dialog_said_stays_stays_after_the_other_agent_is_gone() {
         std::time::Duration::from_secs(10),
         |app| app.status.text().contains("Deleted"),
     );
-    let said = app.status.text().to_string();
+    let said = app.status.text().clone();
     assert!(said.contains("was kept"), "{said}");
     assert!(
         created.path.join("notes.md").exists(),
@@ -1014,7 +1014,7 @@ fn confirming_with_the_folder_box_deletes_the_folder_dux_created() {
                 std::time::Duration::from_secs(10),
                 |app| app.status.text().contains("Deleted"),
             );
-            let said = app.status.text().to_string();
+            let said = app.status.text().clone();
             assert!(said.contains("was kept"), "{said}");
             assert!(
                 created.path.join("notes.md").exists(),

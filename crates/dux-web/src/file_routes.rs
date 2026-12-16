@@ -1737,7 +1737,7 @@ async fn rename_entry<R: EditorRoot>(
         root.path(),
         &from_target,
         Some(&to_target),
-        "move",
+        dux_core::folder_wait::Doing::Moving,
         move |clear| {
             check_editor_marker(
                 &wt,
@@ -1800,7 +1800,7 @@ async fn delete_entry<R: EditorRoot>(
         root.path(),
         &target,
         None,
-        "delete",
+        dux_core::folder_wait::Doing::Deleting,
         move |clear| {
             check_editor_marker(
                 &wt,
@@ -1822,13 +1822,22 @@ async fn delete_entry<R: EditorRoot>(
     StatusCode::OK.into_response()
 }
 
+/// The verb a refusal of the editor's `doing` says dux did not do.
+fn editor_verb(doing: dux_core::folder_wait::Doing) -> &'static str {
+    match doing {
+        dux_core::folder_wait::Doing::Moving => "move",
+        dux_core::folder_wait::Doing::Deleting => "delete",
+        dux_core::folder_wait::Doing::Discarding => "discard",
+    }
+}
+
 /// The editor op `op` on a worker, behind `check` and the claims of `guard`: its
 /// result and the refusal that stopped it, or the sentence that its folder
 /// stopped answering meanwhile.
 fn cleared_editor_op(
     check: Option<dux_core::engine::DestructiveCheck>,
     guard: crate::rest_common::DestructiveGuard,
-    what: &'static str,
+    doing: dux_core::folder_wait::Doing,
     op: impl for<'c> FnOnce(
         &mut dyn FnMut()
             -> Result<dux_core::destructive::Cleared<'c>, dux_core::destructive::Refused>,
@@ -1837,6 +1846,7 @@ fn cleared_editor_op(
     + 'static,
 ) -> Result<(anyhow::Result<()>, Option<Prose>), Prose> {
     let guarded = check.clone();
+    let what = editor_verb(doing);
     let work = move || {
         let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = guard.claims.iter().collect();
         let mut refused_prose: Option<Prose> = None;
@@ -1857,11 +1867,6 @@ fn cleared_editor_op(
             error,
             refused: refused_prose,
         })
-    };
-    let doing = if what == "move" {
-        dux_core::folder_wait::Doing::Moving
-    } else {
-        dux_core::folder_wait::Doing::Deleting
     };
     let bounded = match guarded {
         Some(guarded) => guarded.unless_silent(doing, None, work),
@@ -1894,7 +1899,7 @@ async fn destructive_editor_op(
     root: &std::path::Path,
     source: &str,
     destination: Option<&str>,
-    what: &'static str,
+    doing: dux_core::folder_wait::Doing,
     op: impl for<'c> FnOnce(
         &mut dyn FnMut()
             -> Result<dux_core::destructive::Cleared<'c>, dux_core::destructive::Refused>,
@@ -1917,14 +1922,14 @@ async fn destructive_editor_op(
         targets.push(dest);
         target_paths.push(dest_path);
     }
-    let doing = format!("{what} the entry");
+    let entry = format!("{} the entry", editor_verb(doing));
     let guard = crate::rest_common::guard_destructive_targets_answered(
         state,
         root.to_path_buf(),
         target_paths,
         dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
         "an editor delete or move",
-        &doing,
+        &entry,
     )
     .await?;
     let mut check: Option<dux_core::engine::DestructiveCheck> = None;
@@ -1940,7 +1945,7 @@ async fn destructive_editor_op(
         });
     }
     let outcome =
-        tokio::task::spawn_blocking(move || cleared_editor_op(check, guard, what, op)).await;
+        tokio::task::spawn_blocking(move || cleared_editor_op(check, guard, doing, op)).await;
     let outcome = match outcome {
         Ok(Err(silent)) => {
             return Err(Answer::prose(Reason::NoAnswer, silent)
@@ -1982,11 +1987,11 @@ async fn destructive_editor_op(
                 None => (source, "path"),
             };
             Err(
-                worktree_file_error_response(&e, err_path, Some(field), Subject::File, &doing)
+                worktree_file_error_response(&e, err_path, Some(field), Subject::File, &entry)
                     .into(),
             )
         }
-        Err(e) => Err(crate::answer::task_failed(&doing, &e)
+        Err(e) => Err(crate::answer::task_failed(&entry, &e)
             .into_response()
             .into()),
     }
