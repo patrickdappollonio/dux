@@ -658,6 +658,19 @@ pub(crate) fn first_untracking_arg_or_subcommand(
     })
 }
 
+/// The text of the variable `name` in a launch's `environment`; none when it is
+/// unset or not text.
+pub(crate) fn environment_text(
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+    name: &str,
+) -> Option<String> {
+    environment
+        .iter()
+        .find(|(set, _)| set == name)
+        .and_then(|(_, value)| value.to_str())
+        .map(str::to_string)
+}
+
 /// The first of `args` named by `long` (`--flag`, `--flag=value`) or `short`
 /// (`-f`, alone or joined with other one-letter flags).
 pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {

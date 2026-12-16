@@ -201,13 +201,7 @@ pub(super) fn prepare_launch(
         &request.identity,
         Some(&request.agent_environment),
     );
-    let lookup = |name: &str| {
-        environment
-            .iter()
-            .find(|(set, _)| set == name)
-            .and_then(|(_, value)| value.to_str())
-            .map(str::to_string)
-    };
+    let lookup = |name: &str| super::environment_text(&environment, name);
     if let TabStart::Reopen(id) = &request.plan.start {
         let existence = conversation_exists(
             &request.provider_config.command,

@@ -704,13 +704,7 @@ pub(crate) fn follow_list(request: &crate::worker::AgentLaunchRequest) -> ListFo
         move || {
             let environment =
                 crate::pty::launch_environment(&cwd, &env, &identity, Some(&agent_environment));
-            list_path(&|name: &str| {
-                environment
-                    .iter()
-                    .find(|(set, _)| set == name)
-                    .and_then(|(_, value)| value.to_str())
-                    .map(str::to_string)
-            })
+            list_path(&|name: &str| super::environment_text(&environment, name))
         },
         request.tab_id.to_string(),
     ))
