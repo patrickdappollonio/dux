@@ -1033,7 +1033,7 @@ impl Engine {
                 };
                 if let Err(err) = self.session_store.put_tab_conversation(&row) {
                     crate::logger::error(&format!(
-                        "could not save the new conversation of tab {}, so it does not start: {err:#}",
+                        "could not save the new conversation of tab {}: {err:#}",
                         request.tab_id
                     ));
                     return Some(NotBegun::RecordNotSaved(record_not_saved_sentence(
@@ -1079,8 +1079,8 @@ impl Engine {
     }
 
     /// [`Self::begin_tracked_launch`] for a new agent's create, whose CLI already
-    /// runs: a start that is always new is never blocked, and a record that
-    /// cannot be saved leaves the CLI running untracked, as the answer says.
+    /// runs: a record that cannot be saved leaves it running untracked, as the
+    /// answer says.
     pub(super) fn begin_created_agents_launch(
         &mut self,
         request: &AgentLaunchRequest,
