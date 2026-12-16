@@ -1179,17 +1179,20 @@ impl PtyClient {
         opts: PtySpawnOptions<'_>,
     ) -> Result<Self> {
         // The shell gives way to the program, so its pid and session are the program's.
-        // The watch prints $3 after $2 seconds unless the folder answers first; its
-        // sleep holds no end of the terminal, so it never keeps the terminal open.
-        const ENTER: &str = r#"( trap 'kill $s 2>/dev/null; exit 3' TERM
-  sleep "$2" </dev/null >/dev/null 2>&1 & s=$!
-  wait $s && printf '%s\r\n' "$3" ) &
-w=$!
-if cd -- "$1" 2>/dev/null; then
-  kill $w 2>/dev/null; wait $w 2>/dev/null && printf '\033[H\033[2J'
-  unset OLDPWD; shift 4; exec "$@"
+        // A child tries the folder while the shell waits on the timer; both end by SIGKILL,
+        // which no shell can miss. bash reports a killed job on stderr, silenced until exec.
+        const ENTER: &str = r#"exec 3>&2 2>/dev/null
+sleep "$2" </dev/null >/dev/null 3>&- & dux_timer=$!
+( cd -- "$1"; kill -s KILL $dux_timer ) </dev/null >/dev/null 3>&- & dux_probe=$!
+dux_said=
+if wait $dux_timer; then
+  printf '%s\r\n' "$3"; dux_said=1; kill -s KILL $dux_probe
 fi
-kill $w 2>/dev/null; wait $w 2>/dev/null
+wait $dux_probe
+if cd -- "$1"; then
+  [ -z "$dux_said" ] || printf '\033[H\033[2J'
+  unset OLDPWD; shift 4; exec "$@" 2>&3 3>&-
+fi
 printf '%s\r\n' "$4"
 while read -r _; do :; done"#;
         #[cfg(any(test, feature = "test-support"))]
@@ -3428,23 +3431,51 @@ mod tests {
         );
     }
 
+    /// A `PATH` whose `sleep` ignores SIGTERM and outlasts any test, so a watch
+    /// that a TERM must stop, or a wait that a TERM must end, shows at once.
+    fn path_with_a_sleep_that_ignores_term(dir: &Path) -> Vec<(String, String)> {
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).expect("the bin folder");
+        let sleep = bin.join("sleep");
+        std::fs::write(&sleep, "#!/bin/sh\ntrap '' TERM\nexec /bin/sleep 60\n").expect("sleep");
+        std::fs::set_permissions(&sleep, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("sleep runs");
+        let path = std::env::var("PATH").unwrap_or_default();
+        vec![("PATH".to_string(), format!("{}:{path}", bin.display()))]
+    }
+
+    /// The processes in `client`'s session other than its own child.
+    fn others_in_session(client: &PtyClient) -> Vec<String> {
+        let session = client.process_session().expect("a session");
+        let child = client.child_process_id().expect("a child");
+        let table = crate::process_sessions::read_process_table();
+        crate::process_sessions::members(&table, &[session], &[], std::process::id())
+            .into_iter()
+            .filter(|row| row.pid != child)
+            .map(|row| format!("{} {}", row.pid, row.name))
+            .collect()
+    }
+
     /// A terminal whose child enters its folder itself is the same terminal: it
     /// opens there, its process is the program asked for, and its environment
     /// names the folder. A program that is not there is still refused at once.
+    /// The watch over the folder is gone once the program runs, even when its
+    /// sleep ignores SIGTERM.
     #[test]
     fn a_terminal_that_enters_its_folder_itself_opens_there() {
         let dir = tempfile::tempdir().expect("a folder");
         let folder = dir.path().join("it's here");
         std::fs::create_dir(&folder).expect("the folder");
+        let env = path_with_a_sleep_that_ignores_term(dir.path());
         let opts = PtySpawnOptions {
-            env: &[],
+            env: &env,
             track_agent_signals: false,
             reads_conversation_reports: false,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
         };
-        let script =
-            r#"printf '%s\n' "$(pwd -P)" "$PWD" "${OLDPWD-none}" "$1" > said; exec sleep 30"#;
+        let script = r#"printf '%s\n' "$(pwd -P)" "$PWD" "${OLDPWD-none}" "$1" "$$" > said
+exec /bin/sleep 30"#;
         let args: Vec<String> = ["-c", script, "name", "an arg"].map(str::to_string).into();
         let client =
             PtyClient::spawn_entering("bash", &args, &folder, (5, 40), 100, opts).expect("spawned");
@@ -3452,7 +3483,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let said = loop {
             match std::fs::read_to_string(folder.join("said")) {
-                Ok(said) if said.lines().count() == 4 => break said,
+                Ok(said) if said.lines().count() == 5 => break said,
                 _ => assert!(Instant::now() < deadline, "the program never ran"),
             }
             thread::sleep(Duration::from_millis(20));
@@ -3464,9 +3495,11 @@ mod tests {
                 real.to_str().expect("utf-8"),
                 folder.to_str().expect("utf-8"),
                 "none",
-                "an arg"
+                "an arg",
+                &client.child_process_id().expect("a child").to_string(),
             ]
         );
+        assert_eq!(others_in_session(&client), Vec::<String>::new());
         assert!(!can_be_run("no-such-program-for-dux", &[]));
         assert!(can_be_run("sh", &[]));
         assert!(!can_be_run(
@@ -3476,14 +3509,15 @@ mod tests {
     }
 
     /// A terminal whose folder is gone by the time its child enters it starts
-    /// nothing anywhere else, and says why.
+    /// nothing anywhere else, says why, and keeps no watch over the folder.
     #[test]
     fn a_terminal_whose_folder_is_gone_starts_nothing_and_says_why() {
         let dir = tempfile::tempdir().expect("a folder");
         let gone = dir.path().join("gone");
         let said = dir.path().join("said");
+        let env = path_with_a_sleep_that_ignores_term(dir.path());
         let opts = PtySpawnOptions {
-            env: &[],
+            env: &env,
             track_agent_signals: false,
             reads_conversation_reports: false,
             identity: &crate::term_identity::TerminalIdentity::default(),
@@ -3504,6 +3538,7 @@ mod tests {
             client.is_live(),
             "the terminal closed before it could be read"
         );
+        assert_eq!(others_in_session(&client), Vec::<String>::new());
         client.terminate();
     }
 
