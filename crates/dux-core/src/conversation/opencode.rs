@@ -485,9 +485,8 @@ fn conversation_exists(
     environment: &[(std::ffi::OsString, std::ffi::OsString)],
     limit: Duration,
 ) -> Existence {
-    // Test builds run only stand-ins a test wrote, never a developer's real CLI.
     #[cfg(any(test, feature = "test-support"))]
-    if !Path::new(command).starts_with(std::env::temp_dir()) {
+    if !crate::test_provider::is_test_stand_in(Path::new(command)) {
         return Existence::Unknown;
     }
     let mut asking = std::process::Command::new(command);

@@ -78,6 +78,12 @@ pub(crate) fn harmless_provider_args() -> Vec<String> {
     ]
 }
 
+/// Whether a test build may run `program` to ask a CLI something: only a stand-in a
+/// test wrote under the temporary folder, never a developer's real CLI.
+pub(crate) fn is_test_stand_in(program: &std::path::Path) -> bool {
+    program.starts_with(std::env::temp_dir())
+}
+
 /// Whether a test may spawn `command`, judged by its file name, so `sh` and
 /// `/bin/sh` both count and `claude`, `Cat` and `/bin/claude-notes` do not.
 pub(crate) fn is_allowed_test_command(command: &str) -> bool {

@@ -228,9 +228,8 @@ impl Drop for RunningCheck<'_> {
 
 /// Run the file with `--version` and read its answer.
 fn ask(key: &CheckKey) -> Asked {
-    // Test builds run only stand-ins a test wrote, never a developer's real CLI.
     #[cfg(any(test, feature = "test-support"))]
-    if !key.path.starts_with(std::env::temp_dir()) {
+    if !crate::test_provider::is_test_stand_in(&key.path) {
         crate::logger::warn(&format!(
             "test guard: did not ask {} for its version, which is outside the temporary folder",
             key.path.display()
