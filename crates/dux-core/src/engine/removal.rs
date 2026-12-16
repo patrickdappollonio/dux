@@ -1485,7 +1485,7 @@ mod tests {
         let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
         let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
         engine.note_delete_final_key("s-agent", "op-the-delete");
-        let hangs = crate::folder_wait::GitHangs::at(&repo);
+        let mut hangs = crate::folder_wait::GitHangs::at(&repo);
         let _ = engine.dispatch_deferred_worktree_removal(crate::engine::DeferredWorktreeRemoval {
             session_id: "s-agent".to_string(),
             project_path: engine.projects[0].path.clone(),
@@ -1494,8 +1494,8 @@ mod tests {
             busy_message: "Removing\u{2026}".into(),
             processes: crate::engine::RemovalProcesses::none(),
         });
-        // Let the removal reach git, which hangs, before the drive goes silent.
-        std::thread::sleep(Duration::from_millis(1500));
+        // The removal reaches git, which hangs, before the drive goes silent.
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(&worktrees[0]);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let ended = loop {

@@ -5093,7 +5093,7 @@ mod tests {
         let file = repo.path().join("a.txt");
         std::fs::write(&file, "edited\n").expect("edit");
         let (mut engine, _tmp) = test_engine();
-        let hangs = crate::folder_wait::GitHangs::at(repo.path());
+        let mut hangs = crate::folder_wait::GitHangs::at(repo.path());
         let reaction = engine
             .apply(Command::DiscardFileLive {
                 worktree_path: repo.path().to_path_buf(),
@@ -5104,8 +5104,8 @@ mod tests {
             panic!("expected a busy status");
         };
         let key = busy.key.clone().expect("keyed");
-        // Let the discard reach git, which hangs, before the drive goes silent.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // The discard reaches git, which hangs, before the drive goes silent.
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(repo.path());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let ended = loop {
@@ -5157,13 +5157,13 @@ mod tests {
     ) {
         let repo = discard_test_repo();
         let (mut engine, _tmp) = test_engine();
-        let hangs = crate::folder_wait::GitHangs::at(repo.path());
+        let mut hangs = crate::folder_wait::GitHangs::at(repo.path());
         let reaction = engine.apply(command(repo.path())).expect("apply");
         assert!(
             matches!(&reaction, EventReaction::Status(s) if s.tone == StatusTone::Busy),
             "a busy"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(repo.path());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {

@@ -951,7 +951,16 @@ fn a_folder_the_dialog_said_stays_stays_after_the_other_agent_is_gone() {
     app.engine.sessions.retain(|s| s.id != "second-look");
     app.resolve_confirm_delete_agent(ConfirmAnswer::Confirm);
     assert!(!app.engine.sessions.iter().any(|s| s.id == id));
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The delete's final says what became of the folder: one dux goes on to
+    // delete reads "is deleted once the agent has stopped".
+    super::test_support::drain_until_with_timeout(
+        &mut app,
+        "the delete's final",
+        std::time::Duration::from_secs(10),
+        |app| app.status.text().contains("Deleted"),
+    );
+    let said = app.status.text().to_string();
+    assert!(said.contains("was kept"), "{said}");
     assert!(
         created.path.join("notes.md").exists(),
         "the dialog said the folder stays"
@@ -999,7 +1008,14 @@ fn confirming_with_the_folder_box_deletes_the_folder_dux_created() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         if !delete {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            super::test_support::drain_until_with_timeout(
+                &mut app,
+                "the delete's final",
+                std::time::Duration::from_secs(10),
+                |app| app.status.text().contains("Deleted"),
+            );
+            let said = app.status.text().to_string();
+            assert!(said.contains("was kept"), "{said}");
             assert!(
                 created.path.join("notes.md").exists(),
                 "an unticked box keeps the folder"

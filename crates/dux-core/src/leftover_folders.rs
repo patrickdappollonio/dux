@@ -1441,7 +1441,7 @@ mod tests {
     #[test]
     fn a_leftover_delete_whose_drive_dies_half_way_says_later_how_it_ended() {
         let fx = fixture();
-        let hangs = crate::folder_wait::GitHangs::at(&fx.repo);
+        let mut hangs = crate::folder_wait::GitHangs::at(&fx.repo);
         let LeftoverAdmission::Admitted(ticket) = fx
             .engine
             .admit_leftover_removal("p1", &fx.folder, vec!["feat".to_string()])
@@ -1451,8 +1451,8 @@ mod tests {
         };
         let ticket = ticket.ending_under("op-leftover");
         let run = std::thread::spawn(move || ticket.run());
-        // Let the delete reach git, which hangs, before the drive goes silent.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // The delete reaches git, which hangs, before the drive goes silent.
+        hangs.wait_for_git();
         let dead = crate::folder_wait::silence(&fx.repo);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !run.is_finished() {

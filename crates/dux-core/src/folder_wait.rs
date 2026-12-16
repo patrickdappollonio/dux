@@ -976,6 +976,9 @@ pub(crate) struct GitHangs {
     /// Another name for the pipe, so it can be opened after the config is real.
     pipe: PathBuf,
     text: Vec<u8>,
+    /// The pipe held open to write once a git has opened it, so that git waits
+    /// on its read until the drop.
+    held: Option<std::fs::File>,
 }
 
 #[cfg(test)]
@@ -994,7 +997,33 @@ impl GitHangs {
         assert!(made.success());
         let pipe = config.with_extension("hung");
         std::fs::hard_link(&config, &pipe).expect("a second name for the pipe");
-        Self { config, pipe, text }
+        Self {
+            config,
+            pipe,
+            text,
+            held: None,
+        }
+    }
+
+    /// Wait until a git has opened the config and hangs on it.
+    ///
+    /// # Panics
+    ///
+    /// When no git opens it within ten seconds.
+    pub(crate) fn wait_for_git(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Self::reader_at(&self.pipe) {
+                Reader::There(held) => {
+                    self.held = Some(held);
+                    return;
+                }
+                Reader::Nobody => {}
+                Reader::PipeGone => panic!("the pipe is gone"),
+            }
+            assert!(Instant::now() < deadline, "no git opened the config");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Open the pipe for reading and writing and hold it, for at most `hold`,
@@ -1060,7 +1089,10 @@ impl Drop for GitHangs {
         let aside = self.config.with_extension("kept");
         let _ = std::fs::write(&aside, &self.text);
         let _ = std::fs::rename(&aside, &self.config);
-        if Self::let_git_go(&self.pipe, &self.text, Duration::from_millis(200)).is_none() {
+        let held = self.held.take();
+        let opened = Self::let_git_go(&self.pipe, &self.text, Duration::from_millis(200));
+        drop(held);
+        if opened.is_none() {
             return;
         }
         let (pipe, text) = (self.pipe.clone(), std::mem::take(&mut self.text));
