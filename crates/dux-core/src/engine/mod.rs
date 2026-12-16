@@ -14212,6 +14212,7 @@ mod tests {
         let sync = || {
             crate::worker::WorkerEvent::PrStatusReady(vec![crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 answers: vec![crate::worker::PrSyncAnswer::Found(pr.clone())],
                 asked: Vec::new(),
                 own_repo: None,

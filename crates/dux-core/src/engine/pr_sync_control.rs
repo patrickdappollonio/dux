@@ -12,13 +12,28 @@
 //! either sees the slot still taken (and the poller then sees the re-enable and
 //! keeps running) or sees it free and spawns a replacement, never zero.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 /// Shared control for pull-request background work. Held behind an `Arc` by the
 /// engine and by the poller thread.
 #[derive(Debug, Default)]
 pub struct PrSyncControl {
     state: Mutex<PrSyncState>,
+    /// When the newest answers applied for each agent were asked.
+    applied_asks: Mutex<HashMap<String, AppliedAsks>>,
+}
+
+/// When the newest information applied for one agent was asked. Only answers
+/// that carry information are recorded, so a request that learned nothing never
+/// shadows a later-arriving answer that did.
+#[derive(Debug, Default)]
+struct AppliedAsks {
+    /// Per pull request, when the newest answer about it was asked.
+    pulls: Vec<(crate::model::PrKey, Instant)>,
+    /// When the newest branch records were asked.
+    branches: Option<Instant>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +98,55 @@ impl PrSyncControl {
         self.lock().refresh_starts += 1;
     }
 
+    /// Whether an answer about `key` for `session_id`, asked at `asked_at`, may
+    /// apply: not when an answer about the same pull request, asked later,
+    /// already did. An admitted answer becomes the newest for that pull request.
+    pub(crate) fn admit_answer(
+        &self,
+        session_id: &str,
+        key: &crate::model::PrKey,
+        asked_at: Instant,
+    ) -> bool {
+        let mut applied = self.applied();
+        let asks = applied.entry(session_id.to_string()).or_default();
+        match asks.pulls.iter_mut().find(|(known, _)| known == key) {
+            Some((_, newest)) if asked_at < *newest => false,
+            Some((_, newest)) => {
+                *newest = asked_at;
+                true
+            }
+            None => {
+                asks.pulls.push((key.clone(), asked_at));
+                true
+            }
+        }
+    }
+
+    /// Whether the branch records a result brought for `session_id`, asked at
+    /// `asked_at`, may apply: not when records asked later already did.
+    pub(crate) fn admit_branch_records(&self, session_id: &str, asked_at: Instant) -> bool {
+        let mut applied = self.applied();
+        let newest = &mut applied.entry(session_id.to_string()).or_default().branches;
+        match newest {
+            Some(known) if asked_at < *known => false,
+            _ => {
+                *newest = Some(asked_at);
+                true
+            }
+        }
+    }
+
+    /// Forget what was applied for a removed agent.
+    pub(crate) fn forget_answers(&self, session_id: &str) {
+        self.applied().remove(session_id);
+    }
+
+    fn applied(&self) -> MutexGuard<'_, HashMap<String, AppliedAsks>> {
+        self.applied_asks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Whether pull-request work is armed.
     pub fn is_armed(&self) -> bool {
         self.lock().enabled
@@ -107,6 +171,49 @@ impl PrSyncControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_asked_before_the_newest_applied_one_about_the_same_pull_request_is_not_admitted() {
+        let control = PrSyncControl::default();
+        let base = Instant::now();
+        let at = |secs| base + std::time::Duration::from_secs(secs);
+        let one = crate::model::PrKey::new("github.com", "o/r", 1);
+        let two = crate::model::PrKey::new("github.com", "o/r", 2);
+        assert!(control.admit_answer("s1", &one, at(2)));
+        assert!(
+            !control.admit_answer("s1", &one, at(1)),
+            "older than the newest"
+        );
+        assert!(
+            control.admit_answer("s1", &one, at(3)),
+            "newer than the newest"
+        );
+        assert!(
+            !control.admit_answer("s1", &one, at(2)),
+            "the newest moved on"
+        );
+        assert!(
+            control.admit_answer("s1", &two, at(1)),
+            "another pull request"
+        );
+        assert!(
+            control.admit_answer("s2", &one, at(1)),
+            "another agent's record"
+        );
+        control.forget_answers("s1");
+        assert!(control.admit_answer("s1", &one, at(1)), "a forgotten agent");
+    }
+
+    #[test]
+    fn branch_records_asked_before_the_newest_applied_ones_are_not_admitted() {
+        let control = PrSyncControl::default();
+        let base = Instant::now();
+        let at = |secs| base + std::time::Duration::from_secs(secs);
+        assert!(control.admit_branch_records("s1", at(2)));
+        assert!(!control.admit_branch_records("s1", at(1)));
+        assert!(control.admit_branch_records("s1", at(3)));
+        assert!(control.admit_branch_records("s2", at(1)));
+    }
 
     #[test]
     fn arming_twice_claims_the_poller_slot_once() {
