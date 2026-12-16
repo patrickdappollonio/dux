@@ -18,7 +18,7 @@
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Mode, OFlags};
@@ -246,8 +246,7 @@ fn checked_folder(path: &Path, opened: OwnedFd) -> Result<fs::File, LauncherRefu
         .map_err(|err| LauncherRefused::Io(path.to_path_buf(), err))?;
     check_owned(path, &meta)?;
     if meta.mode() & 0o777 != PRIVATE_DIR_MODE {
-        folder
-            .set_permissions(fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+        crate::file_modes::set_mode_of_open(&folder, PRIVATE_DIR_MODE)
             .map_err(|err| LauncherRefused::Io(path.to_path_buf(), err))?;
     }
     Ok(folder)
@@ -359,7 +358,7 @@ fn write_file(
         let fd: OwnedFd = rustix::fs::openat(folder, temporary.as_str(), flags, Mode::RWXU)?;
         let mut file = fs::File::from(fd);
         file.write_all(text)?;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        crate::file_modes::set_mode_of_open(&file, mode)?;
         file.sync_all()?;
         rustix::fs::renameat(folder, temporary.as_str(), folder, name)?;
         Ok(())
@@ -373,6 +372,7 @@ fn write_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     fn mode_of(path: &Path) -> u32 {
         fs::symlink_metadata(path)

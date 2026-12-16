@@ -244,6 +244,7 @@ fn plugin_hooks(launcher: &Path) -> String {
 
 /// `text` as one single-quoted shell word.
 fn shell_quoted(text: &str) -> String {
+    // quote-ok: a shell word written into a hook command, not a sentence a surface shows.
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -344,7 +345,6 @@ pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "claude_launch_tests.rs"]
 mod launch_tests;
 
 #[cfg(test)]

@@ -107,6 +107,8 @@ const ALLOWED: { file: string; rule: Hit["rule"]; contains: string; count: numbe
   { file: "components/ui/command.tsx", rule: "magnifier", contains: "SearchIcon", count: 1, reason: "cmdk's own input, which the macro popover's combobox is built on; it cannot render the shared field's input" },
   { file: "components/MacroPopover.tsx", rule: "field", contains: "Search macros", count: 1, reason: "the same cmdk input: a combobox whose role and keys cmdk owns, so it cannot be the shared field" },
   { file: "components/ConfigEditorDialog.tsx", rule: "retry", contains: "Retry", count: 1, reason: "a modal footer button, which the modal contract takes as data (a label and an action); there is no slot for the shared button" },
+  { file: "components/DormantTabCard.tsx", rule: "retry", contains: "Try again", count: 1, reason: "the word a stopped tab's card gives its start button, which launches the tab; it retries no failed load" },
+  { file: "components/StoppedAgentParts.tsx", rule: "retry", contains: "Try again", count: 1, reason: "the word a stopped tab's card gives its start button, which launches the tab; it retries no failed load" },
   { file: "components/LoginPage.tsx", rule: "retry", contains: "Try again", count: 3, reason: "the words the gate pages hand to the shared button through GateRetry; the sentences with Try again in them are longer strings and are not seen" },
   { file: "components/LoginPage.tsx", rule: "retry", contains: "Retry", count: 1, reason: "the word the unreachable page hands to the shared button through GateRetry" },
   { file: "components/FileTree.tsx", rule: "retry", contains: "Failed to load. Retry", count: 1, reason: "the tree row's own wording, handed to the shared button" },

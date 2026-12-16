@@ -68,6 +68,12 @@ pub(crate) fn make_socket_private(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_FILE_MODE))
 }
 
+/// Set the open file or folder `file` to `mode` exactly, through its descriptor
+/// so no path and no link is followed.
+pub(crate) fn set_mode_of_open(file: &fs::File, mode: u32) -> io::Result<()> {
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
 /// Tighten `path` if it can be tightened, and warn rather than fail if it
 /// cannot. Permissions are hardening, never a precondition for dux working;
 /// `what` names the thing for the warning.
