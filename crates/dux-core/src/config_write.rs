@@ -2702,6 +2702,12 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
                 tbl.remove("track_conversations");
             }
         }
+        match config.approval_hook {
+            Some(value) => tbl["approval_hook"] = toml_edit::value(value),
+            None => {
+                tbl.remove("approval_hook");
+            }
+        }
     }
 
     // Order keys and section positions to match `providers.commands` so

@@ -1306,6 +1306,10 @@ pub struct ProviderCommandConfig {
     /// Whether dux keeps each tab's own conversation for a known CLI. `None`
     /// (key absent) means true; false runs the CLI as any other command.
     pub track_conversations: Option<bool>,
+    /// Codex only: whether dux passes its conversation hook, which Codex asks
+    /// the person to approve once. `None` (key absent) means true; dux writes
+    /// false when the person declines, and true makes Codex ask again.
+    pub approval_hook: Option<bool>,
 }
 
 /// The form a dragged and dropped file's path takes when the web UI writes it into
@@ -2099,6 +2103,12 @@ impl ProviderCommandConfig {
         self.track_conversations.unwrap_or(true)
     }
 
+    /// Whether dux passes Codex its conversation hook: the `approval_hook`
+    /// setting, true when absent.
+    pub fn approves_hook(&self) -> bool {
+        self.approval_hook.unwrap_or(true)
+    }
+
     /// The `cli` setting with surrounding blanks gone; `None` when absent or blank.
     pub fn cli_setting(&self) -> Option<&str> {
         self.cli
@@ -2127,6 +2137,7 @@ impl ProviderCommandConfig {
             web_dragdrop_paste: Some(self.resolved_web_dragdrop_paste().as_str().to_string()),
             cli: self.cli_setting().map(str::to_string),
             track_conversations: Some(self.tracks_conversations()),
+            approval_hook: self.approval_hook,
         }
     }
 
@@ -2302,6 +2313,9 @@ impl ProvidersConfig {
                     if entry.get().track_conversations.is_none() {
                         entry.get_mut().track_conversations = config.track_conversations;
                     }
+                    if entry.get().approval_hook.is_none() {
+                        entry.get_mut().approval_hook = config.approval_hook;
+                    }
                     if entry.get().resume_args.is_none() {
                         entry.get_mut().resume_args = config.resume_args;
                     }
@@ -2354,6 +2368,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                approval_hook: None,
             },
         ),
         (
@@ -2370,6 +2385,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::SingleQuoted.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                approval_hook: Some(true),
             },
         ),
         (
@@ -2385,6 +2401,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                approval_hook: None,
             },
         ),
         (
@@ -2404,6 +2421,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                approval_hook: None,
             },
         ),
         (
@@ -2422,6 +2440,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                approval_hook: None,
             },
         ),
         (
@@ -2437,6 +2456,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                approval_hook: None,
             },
         ),
     ]

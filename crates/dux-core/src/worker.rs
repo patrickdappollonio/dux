@@ -524,7 +524,12 @@ impl LaunchPlan {
         match &self.start {
             TabStart::AsToday(start) => config.interactive_args(*start),
             TabStart::ContinueOnce => {
-                config.interactive_args(crate::model::ConversationStart::Resume)
+                // dux's arguments come before the "continue", which may be a
+                // subcommand such as Codex's `resume --last`.
+                let mut args = config.args.clone();
+                args.extend(self.args.iter().cloned());
+                args.extend(config.resume_args.iter().flatten().cloned());
+                args
             }
             TabStart::New(_) | TabStart::Reopen(_) | TabStart::Blocked(_) => {
                 let mut args = config.args.clone();
@@ -940,6 +945,32 @@ pub enum WorkerEvent {
             crate::engine::ProviderCliKey,
             crate::conversation::recognise::Recognition,
         >,
+    },
+    /// What one Codex title in tab `tab_id` showed, once Codex's files were read.
+    CodexTitleRead {
+        /// The tab whose terminal showed the title.
+        tab_id: crate::ids::TabId,
+        /// The launch that showed it.
+        launch_id: u64,
+        /// The title's number in its launch, so an older answer arriving late
+        /// is dropped.
+        seq: u64,
+        /// When the title arrived, in milliseconds since the Unix epoch.
+        at_ms: u64,
+        /// The conversation it shows.
+        outcome: crate::conversation::codex::TitleOutcome,
+        /// Whether the person approved dux's hook, when this title asked.
+        approved: Option<bool>,
+    },
+    /// The last look, at a Codex launch's end, for a cut id its titles left
+    /// pending in tab `tab_id`.
+    CodexPendingRead {
+        /// The tab.
+        tab_id: crate::ids::TabId,
+        /// The provider the tab ran.
+        provider: String,
+        /// The conversation the cut id names, if it is found now.
+        outcome: crate::conversation::codex::TitleOutcome,
     },
     /// Pull-request answers for the agents a sync cycle asked about.
     PrStatusReady(Vec<PrStatusResult>),

@@ -2232,6 +2232,7 @@ impl Engine {
             client,
             spawn_ticket: _spawn_ticket,
         } = data;
+        self.tracked_launch_ready(&request);
         let session = request.session.clone();
         let pty_size = request.pty_size;
         // Runtime PTY/provider state is keyed by tab id (the slot tab id for the
@@ -5887,6 +5888,25 @@ impl Engine {
                 found,
                 recognised,
             } => self.process_provider_commands_checked(generation, found, recognised),
+            WorkerEvent::CodexTitleRead {
+                tab_id,
+                launch_id,
+                seq,
+                at_ms,
+                outcome,
+                approved,
+            } => {
+                self.process_codex_title_read(&tab_id, launch_id, seq, at_ms, outcome, approved);
+                EventReaction::Nothing
+            }
+            WorkerEvent::CodexPendingRead {
+                tab_id,
+                provider,
+                outcome,
+            } => {
+                self.process_codex_pending_read(&tab_id, &provider, outcome);
+                EventReaction::Nothing
+            }
             WorkerEvent::PrStatusReady(results) => self.process_pr_status_ready(results),
             WorkerEvent::PrCheckOwedDue(session_id) => {
                 self.retry_owed_branch_check(&session_id);

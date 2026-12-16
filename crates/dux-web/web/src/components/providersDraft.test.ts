@@ -27,6 +27,7 @@ import {
   providerRowSubtitle,
   removeProvider,
   resetToShipped,
+  runsCodex,
   savedProvidersEdit,
   scrollModeOf,
   shippedFieldNote,
@@ -44,6 +45,7 @@ const CLAUDE_SHIPPED: ProviderSettings = {
   web_dragdrop_paste: "bare",
   cli: null,
   track_conversations: true,
+  approval_hook: true,
 }
 
 const CODEX_SHIPPED: ProviderSettings = {
@@ -56,6 +58,7 @@ const CODEX_SHIPPED: ProviderSettings = {
   web_dragdrop_paste: "single_quoted",
   cli: null,
   track_conversations: true,
+  approval_hook: true,
 }
 
 const EMPTY_USAGE = { is_default: false, projects: [], agents: [], tabs: [] }
@@ -89,6 +92,7 @@ function makeSnapshot(overrides?: Partial<ProvidersSnapshot>): ProvidersSnapshot
         web_dragdrop_paste: "bare",
         cli: null,
         track_conversations: true,
+        approval_hook: true,
       },
       shipped: null,
       usage: {
@@ -139,6 +143,20 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
       cli: null,
       trackConversations: true,
     })
+  })
+
+  it("saves the Codex hook setting and offers it only for a provider that runs Codex", () => {
+    const edit = savedProvidersEdit(makeSnapshot())
+    const items = updateProvider(edit.items, edit.items[0].key, { approvalHook: false })
+    expect(fieldDiffersFromShipped(items[0], "approval_hook")).toBe(true)
+    expect(changeCount({ ...edit, items })).toBe(1)
+    expect(buildSaveRequest({ ...edit, items }).providers[0].settings.approval_hook).toBe(false)
+    expect(resetToShipped(items, items[0].key)[0].approvalHook).toBe(true)
+
+    expect(runsCodex({ cli: null, command: "/opt/bin/codex" })).toBe(true)
+    expect(runsCodex({ cli: "codex", command: "work-ai" })).toBe(true)
+    expect(runsCodex({ cli: "claude", command: "codex" })).toBe(false)
+    expect(runsCodex({ cli: null, command: "codex-wrapper" })).toBe(false)
   })
 
   it("distinguishes built-in changed from shipped versus modified since loaded", () => {

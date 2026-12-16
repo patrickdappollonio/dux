@@ -1,46 +1,854 @@
-//! How dux starts and follows Codex conversations. Not tracked yet: until this
-//! CLI's own change lands, a provider running it runs as configured.
+//! How dux starts and follows Codex conversations.
+//!
+//! Codex chooses a new conversation's id itself, so dux learns it from two
+//! places. The window title, which dux asks for with `tui.terminal_title`,
+//! changes at the moment of every switch: `<the id's first 29 characters>... |
+//! <the name>`, where an unnamed conversation's name is its whole id. A
+//! `SessionStart` hook, which runs dux's report launcher, reports the whole id
+//! over the control socket at the next message. The hook is Codex's own feature,
+//! so it wins; the title stands in until the hook next reports.
+//!
+//! Codex asks the person once to approve the hook, and remembers the answer
+//! against a hash of the hook's definition. So the definition is the same text
+//! for every version and install, and dux never passes a trust value of its own.
+//! A person who declines has no `trusted_hash` for it in Codex's `config.toml`,
+//! which dux reads at the first title and answers by no longer passing the hook.
+
+use std::fmt::Write as _;
+use std::io::{BufRead as _, Read as _};
+use std::path::{Path, PathBuf};
 
 use super::{ConversationId, MissingWording};
+use crate::config::ProviderCommandConfig;
 
 /// Whether dux keeps Codex's conversations.
-pub(super) const TRACKED: bool = false;
+pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
-/// Whether dux chooses a new conversation's id.
+/// Whether dux chooses a new conversation's id: Codex chooses its own.
 pub(super) const PICKS_ID: bool = false;
 
-/// `resume_args` that are the plain "continue".
+/// `resume_args` that are the plain "continue", besides the shipped `resume --last`.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[];
 
 /// What Codex says when a conversation does not open, and how dux words it.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[];
+pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
+    ("No saved session found with ID", MissingWording::Gone),
+    ("no rollout found for thread id", MissingWording::Gone),
+];
+
+/// dux's arguments for every tracked launch: no shared background server, no
+/// update check, and a title that carries the conversation's id and name.
+const BASE_ARGS: &[&str] = &[
+    "--no-daemon",
+    "-c",
+    "check_for_update_on_startup=false",
+    "-c",
+    r#"tui.terminal_title=["thread-id","thread-title"]"#,
+];
+
+/// How many characters of the id the title shows before `...`.
+const TITLE_ID_CHARS: usize = 29;
+
+/// What separates the cut id from the name in the title.
+const TITLE_SEPARATOR: &str = "... | ";
+
+/// The key under which Codex keeps the person's approval of the first
+/// `SessionStart` hook passed on the command line.
+const APPROVAL_KEY: &str = "/<session-flags>/config.toml:session_start:0:0";
+
+/// The most of a history file's first line dux reads.
+const FIRST_LINE_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// The person's arguments that choose the conversation or its folder.
+const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+    long: &["--cd", "--worktree"],
+    short: &['C'],
+};
+
+/// The person's arguments that run Codex somewhere other than this tab's screen.
+const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+    long: &["--cloud", "--remote"],
+    short: &[],
+};
+
+/// Codex's subcommands. Any of them runs something other than a new interactive
+/// conversation dux can follow.
+const SUBCOMMANDS: &[&str] = &[
+    "exec",
+    "e",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "mcp-server",
+    "app-server",
+    "app",
+    "completion",
+    "sandbox",
+    "debug",
+    "apply",
+    "a",
+    "resume",
+    "fork",
+    "cloud",
+    "features",
+    "help",
+    "responses-api-proxy",
+    "stdio-to-uds",
+];
+
+/// The subcommands that pick an existing conversation.
+const CHOOSING_SUBCOMMANDS: &[&str] = &["resume", "fork"];
+
+/// Options that take the next argument as their value.
+const OPTIONS_WITH_VALUE: &[&str] = &[
+    "-c",
+    "--config",
+    "-m",
+    "--model",
+    "-p",
+    "--profile",
+    "-s",
+    "--sandbox",
+    "-a",
+    "--ask-for-approval",
+    "-i",
+    "--image",
+    "-C",
+    "--cd",
+    "--add-dir",
+    "--enable",
+    "--disable",
+    "--local-provider",
+];
 
 pub(super) fn create_args(_id: Option<&ConversationId>) -> Vec<String> {
-    Vec::new()
+    BASE_ARGS.iter().map(|arg| (*arg).to_string()).collect()
 }
 
-pub(super) fn reopen_args(_id: &ConversationId) -> Vec<String> {
-    Vec::new()
+pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
+    let mut args = create_args(None);
+    args.extend(resume_command_args(id));
+    args
 }
 
-pub(super) fn resume_command_args(_id: &ConversationId) -> Vec<String> {
-    Vec::new()
+pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
+    vec!["resume".to_string(), id.as_str().to_string()]
 }
 
-pub(super) fn launch_variables(_secret: &str) -> Vec<(String, String)> {
-    Vec::new()
+pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
+    super::report::report_variables(secret)
 }
 
-pub(super) fn untracking_arg(_args: &[String]) -> Option<super::UntrackingArg> {
+pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
+    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
+        .or_else(|| subcommand(args))
+}
+
+/// The person's first word that is a Codex subcommand, with what it does.
+fn subcommand(args: &[String]) -> Option<super::UntrackingArg> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return None;
+        }
+        if word.starts_with('-') {
+            if OPTIONS_WITH_VALUE.contains(&word.as_str()) {
+                words.next();
+            }
+            continue;
+        }
+        // The first plain word is a subcommand or the opening prompt.
+        let effect = if CHOOSING_SUBCOMMANDS.contains(&word.as_str()) {
+            super::UntrackingEffect::ChoosesConversation
+        } else {
+            super::UntrackingEffect::RunsWithoutScreen
+        };
+        return SUBCOMMANDS
+            .contains(&word.as_str())
+            .then(|| super::UntrackingArg {
+                arg: word.clone(),
+                effect,
+            });
+    }
     None
 }
 
+/// The hook's input names the conversation at the person's next message, so it
+/// is used. A subagent's hook reports nothing, and the helper prints nothing:
+/// a `SessionStart` hook's output becomes text for the model.
 pub(super) fn helper_answer(
-    _input: &serde_json::Value,
+    input: &serde_json::Value,
     _env: &super::helper::HelperEnv,
 ) -> super::helper::HelperAnswer {
-    super::helper::HelperAnswer::default()
+    let Some(id) = input
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ConversationId::parse)
+    else {
+        return super::helper::HelperAnswer::default();
+    };
+    let transcript = input
+        .get("transcript_path")
+        .and_then(serde_json::Value::as_str);
+    if transcript.is_some_and(|path| history_is_subagent(Path::new(path))) {
+        return super::helper::HelperAnswer::default();
+    }
+    super::helper::HelperAnswer {
+        report: Some(super::helper::HookReport {
+            event: super::report::SocketEvent::Used,
+            id: Some(id.as_str().to_string()),
+            transcript_path: transcript.map(str::to_string),
+        }),
+        output: None,
+    }
+}
+
+/// The arguments the launch worker adds for the hook: none while the provider's
+/// `approval_hook` is off, while the person's own `args` set a `hooks.` key, or
+/// when dux does not use its report launcher.
+pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
+    if !config.approves_hook() || sets_hooks(&config.args) {
+        return Vec::new();
+    }
+    super::launcher::launcher_for_user()
+        .and_then(|script| hook_definition(&script))
+        .map_or_else(Vec::new, |definition| vec!["-c".to_string(), definition])
+}
+
+/// Whether dux's own arguments `args` pass the hook.
+pub(crate) fn passes_hook(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg.starts_with("hooks.SessionStart="))
+}
+
+/// The hook's definition, for the launcher at `script`. Its text depends on
+/// nothing else, because Codex asks again whenever it changes.
+pub(crate) fn hook_definition(script: &Path) -> Option<String> {
+    let script = script.to_str()?;
+    let plain = !script.is_empty()
+        && script
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b));
+    let word = if plain {
+        script.to_string()
+    } else {
+        crate::shell_quote::single_quote(script)
+    };
+    let command = toml_basic_string(&format!("{word} codex"));
+    Some(format!(
+        "hooks.SessionStart=[{{hooks=[{{type=\"command\",command={command}}}]}}]"
+    ))
+}
+
+/// `text` as a TOML basic string, quotes included.
+fn toml_basic_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Whether the person's `args` set a `hooks` key with `-c` or `--config`.
+fn sets_hooks(args: &[String]) -> bool {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let value = match word.as_str() {
+            "-c" | "--config" => words.next().map(String::as_str),
+            other => other
+                .strip_prefix("--config=")
+                .or_else(|| other.strip_prefix("-c")),
+        };
+        let Some(value) = value else { continue };
+        let key = value.split('=').next().unwrap_or_default().trim();
+        if key == "hooks" || key.starts_with("hooks.") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Where Codex keeps its files for a launch: `CODEX_HOME` as the launch gets it,
+/// from dux's `[env]` first and then from what the launch inherits, else
+/// `~/.codex`.
+pub(crate) fn codex_home(
+    env: &[(String, String)],
+    inherited: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    env.iter()
+        .rev()
+        .find(|(name, _)| name == "CODEX_HOME")
+        .map(|(_, value)| PathBuf::from(value))
+        .or_else(|| inherited.map(PathBuf::from))
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| home::home_dir().map(|home| home.join(".codex")))
+}
+
+/// What a Codex title says about the conversation on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TitleShows {
+    /// A conversation with no name, whose whole id the title shows.
+    Unnamed(ConversationId),
+    /// A named conversation, of which the title shows the id's first 29 characters.
+    Named(String),
+}
+
+impl TitleShows {
+    /// The id's first 29 characters.
+    fn prefix(&self) -> &str {
+        match self {
+            Self::Unnamed(id) => id.as_str().get(..TITLE_ID_CHARS).unwrap_or(id.as_str()),
+            Self::Named(prefix) => prefix,
+        }
+    }
+}
+
+/// What a title's text says, `None` for text that is not a Codex title with an
+/// id, such as the empty title Codex sets at exit.
+pub(crate) fn read_title(text: &[u8]) -> Option<TitleShows> {
+    let text = std::str::from_utf8(text).ok()?;
+    let (cut, name) = text.split_once(TITLE_SEPARATOR)?;
+    let id_like = cut.chars().count() == TITLE_ID_CHARS
+        && cut
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !id_like {
+        return None;
+    }
+    match ConversationId::parse(name) {
+        Some(id) if name.starts_with(cut) => Some(TitleShows::Unnamed(id)),
+        _ => Some(TitleShows::Named(cut.to_string())),
+    }
+}
+
+/// Whether a title's text is a Codex title with an id: the terminal scanner
+/// hands such titles to the engine.
+pub(crate) fn is_title(text: &[u8]) -> bool {
+    read_title(text).is_some()
+}
+
+/// What dux learned from one title, once Codex's files were read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TitleOutcome {
+    /// The conversation on screen, used when it holds a message.
+    Showing {
+        /// The conversation.
+        id: ConversationId,
+        /// Whether it holds a message.
+        used: bool,
+    },
+    /// The person is only looking at a subagent.
+    Subagent(ConversationId),
+    /// A cut id that no id seen in this launch and no history file completes.
+    Pending(String),
+}
+
+/// Complete and check what `shows` says, with the ids already seen in this
+/// launch and the history files under `codex_home`. Reads files, so it runs on
+/// a worker.
+pub(crate) fn look_up_title(
+    shows: &TitleShows,
+    seen: &[ConversationId],
+    codex_home: Option<&Path>,
+) -> TitleOutcome {
+    let sessions = codex_home.map(|home| home.join("sessions"));
+    let files = sessions
+        .as_deref()
+        .map_or_else(Vec::new, |dir| history_files(dir, shows.prefix()));
+    let (id, named) = match shows {
+        TitleShows::Unnamed(id) => (id.clone(), false),
+        TitleShows::Named(prefix) => {
+            let mut from_seen: Vec<&ConversationId> = seen
+                .iter()
+                .filter(|id| id.as_str().starts_with(prefix.as_str()))
+                .collect();
+            from_seen.dedup();
+            let completed = match from_seen.as_slice() {
+                [one] => Some((*one).clone()),
+                _ => match files.as_slice() {
+                    [(one, _)] => Some(one.clone()),
+                    _ => None,
+                },
+            };
+            let Some(id) = completed else {
+                return TitleOutcome::Pending(prefix.clone());
+            };
+            (id, true)
+        }
+    };
+    let file = files
+        .iter()
+        .find(|(found, _)| *found == id)
+        .map(|(_, path)| path);
+    if file.is_some_and(|path| history_is_subagent(path)) {
+        return TitleOutcome::Subagent(id);
+    }
+    TitleOutcome::Showing {
+        used: named || file.is_some(),
+        id,
+    }
+}
+
+/// The history files under `sessions` whose id starts with `prefix`, with that
+/// id. Codex names them `rollout-<time>-<id>.jsonl`, in a folder per day.
+fn history_files(sessions: &Path, prefix: &str) -> Vec<(ConversationId, PathBuf)> {
+    let mut found = Vec::new();
+    let mut folders = vec![sessions.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let id = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_suffix(".jsonl"))
+                .and_then(|stem| {
+                    let start = stem.char_indices().rev().nth(35)?.0;
+                    ConversationId::parse(&stem[start..])
+                })
+                .filter(|id| id.as_str().starts_with(prefix));
+            if let (true, Some(id)) = (kind.is_file(), id) {
+                found.push((id, path));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    found.dedup_by(|a, b| a.0 == b.0);
+    found
+}
+
+/// Whether the history file at `path` is a subagent's: its first line's
+/// `source` is an object with `subagent`.
+pub(crate) fn history_is_subagent(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut line = Vec::new();
+    if std::io::BufReader::new(file.take(FIRST_LINE_LIMIT))
+        .read_until(b'\n', &mut line)
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(first) = serde_json::from_slice::<serde_json::Value>(&line) else {
+        return false;
+    };
+    let source = first
+        .get("payload")
+        .and_then(|payload| payload.get("source"))
+        .or_else(|| first.get("source"));
+    source.is_some_and(|source| source.get("subagent").is_some())
+}
+
+/// Whether the person approved dux's hook, from Codex's `config.toml` under
+/// `codex_home`: `Some(false)` when it holds no `trusted_hash` for it, `None`
+/// when the file cannot be read as TOML. Reads a file, so it runs on a worker.
+pub(crate) fn hook_approved(codex_home: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let config: toml::Table = toml::from_str(&text).ok()?;
+    let trusted = config
+        .get("hooks")
+        .and_then(|hooks| hooks.get("state"))
+        .and_then(|state| state.get(APPROVAL_KEY))
+        .and_then(|entry| entry.get("trusted_hash"))
+        .and_then(toml::Value::as_str)
+        .is_some_and(|hash| !hash.is_empty());
+    Some(trusted)
+}
+
+/// What dux keeps about one Codex launch's titles.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TitleFollow {
+    /// Where Codex keeps its files for this launch.
+    pub codex_home: Option<PathBuf>,
+    /// The whole ids seen in this launch, to complete a named title's cut id.
+    pub seen: Vec<ConversationId>,
+    /// The last title text handed to a worker, so a repeat is not read again.
+    pub last_title: Option<Vec<u8>>,
+    /// The number of the last title handed to a worker.
+    pub asked: u64,
+    /// The number of the last title whose answer was applied.
+    pub applied: u64,
+    /// Whether the launch passed the hook and the first title has not yet
+    /// asked whether the person approved it.
+    pub approval_unchecked: bool,
+    /// A cut id no file completed yet.
+    pub pending: Option<String>,
+}
+
+impl TitleFollow {
+    /// Remember a whole id seen in this launch.
+    pub(crate) fn saw(&mut self, id: &ConversationId) {
+        if !self.seen.contains(id) {
+            self.seen.push(id.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex");
+
+    fn id(text: &str) -> ConversationId {
+        ConversationId::parse(text).expect("an id")
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    /// A Codex home holding a history file for each id, named as Codex names
+    /// them, with the first line of `meta`.
+    fn codex_home_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let home = tempfile::tempdir().expect("home");
+        let day = home.path().join("sessions/2026/12/15");
+        std::fs::create_dir_all(&day).expect("day");
+        for (id, meta) in files {
+            let text = std::fs::read_to_string(Path::new(FIXTURES).join(meta)).expect("fixture");
+            std::fs::write(
+                day.join(format!("rollout-2026-12-15T23-42-55-{id}.jsonl")),
+                text,
+            )
+            .expect("write");
+        }
+        home
+    }
+
+    #[test]
+    fn a_title_reads_as_a_whole_id_or_a_cut_one_and_anything_else_is_none() {
+        assert_eq!(
+            read_title(b"01a27d29-197b-7ae1-a1cf-7b80a... | 01a27d29-197b-7ae1-a1cf-7b80a4684873"),
+            Some(TitleShows::Unnamed(id(
+                "01a27d29-197b-7ae1-a1cf-7b80a4684873"
+            )))
+        );
+        assert_eq!(
+            read_title(b"01a27d29-197b-7ae1-a1cf-7b80a... | Reply ok"),
+            Some(TitleShows::Named("01a27d29-197b-7ae1-a1cf-7b80a".into()))
+        );
+        assert_eq!(
+            read_title(b"01a27d29-197b-7ae1-a1cf-7b80a... | 01a27d2a-143c-78f3-99c6-9871acb29662"),
+            Some(TitleShows::Named("01a27d29-197b-7ae1-a1cf-7b80a".into())),
+            "a name that is another id is a name"
+        );
+        assert_eq!(read_title(b""), None);
+        assert_eq!(read_title(b"my shell ... | x"), None);
+        assert_eq!(read_title(b"DUX1 codex 7 10 - 0 abc"), None);
+    }
+
+    #[test]
+    fn a_named_title_is_completed_from_the_ids_seen_and_then_from_one_file() {
+        let home = codex_home_with(&[(
+            "01a27d29-da84-7be0-8a38-d6423fdd8039",
+            "session-meta-cli.jsonl",
+        )]);
+        let seen = [id("01a27d29-197b-7ae1-a1cf-7b80a4684873")];
+        assert_eq!(
+            look_up_title(
+                &TitleShows::Named("01a27d29-197b-7ae1-a1cf-7b80a".into()),
+                &seen,
+                Some(home.path())
+            ),
+            TitleOutcome::Showing {
+                id: seen[0].clone(),
+                used: true
+            },
+            "seen, with no file, is used: a named conversation holds a message"
+        );
+        assert_eq!(
+            look_up_title(
+                &TitleShows::Named("01a27d29-da84-7be0-8a38-d6423".into()),
+                &seen,
+                Some(home.path())
+            ),
+            TitleOutcome::Showing {
+                id: id("01a27d29-da84-7be0-8a38-d6423fdd8039"),
+                used: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_cut_id_with_no_file_stays_pending_and_resolves_once_the_file_appears() {
+        let home = codex_home_with(&[]);
+        let shows = TitleShows::Named("01a27d29-da84-7be0-8a38-d6423".into());
+        assert_eq!(
+            look_up_title(&shows, &[], Some(home.path())),
+            TitleOutcome::Pending("01a27d29-da84-7be0-8a38-d6423".into())
+        );
+        let day = home.path().join("sessions/2026/12/16");
+        std::fs::create_dir_all(&day).expect("day");
+        std::fs::copy(
+            Path::new(FIXTURES).join("session-meta-cli.jsonl"),
+            day.join("rollout-2026-12-16T00-00-01-01a27d29-da84-7be0-8a38-d6423fdd8039.jsonl"),
+        )
+        .expect("the file appears");
+        assert_eq!(
+            look_up_title(&shows, &[], Some(home.path())),
+            TitleOutcome::Showing {
+                id: id("01a27d29-da84-7be0-8a38-d6423fdd8039"),
+                used: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_cut_id_two_files_fit_stays_pending() {
+        let home = codex_home_with(&[
+            (
+                "01a27d29-da84-7be0-8a38-d6423fdd8039",
+                "session-meta-cli.jsonl",
+            ),
+            (
+                "01a27d29-da84-7be0-8a38-d6423fdd8040",
+                "session-meta-cli.jsonl",
+            ),
+        ]);
+        assert!(matches!(
+            look_up_title(
+                &TitleShows::Named("01a27d29-da84-7be0-8a38-d6423".into()),
+                &[],
+                Some(home.path())
+            ),
+            TitleOutcome::Pending(_)
+        ));
+    }
+
+    #[test]
+    fn a_whole_id_is_used_only_with_a_file_and_a_subagents_file_is_refused() {
+        let home = codex_home_with(&[(
+            "01a27d2a-143c-78f3-99c6-9871acb29662",
+            "session-meta-subagent.jsonl",
+        )]);
+        let fresh = id("01a27d29-7f15-7692-8ceb-9263b96e1e2f");
+        assert_eq!(
+            look_up_title(&TitleShows::Unnamed(fresh.clone()), &[], Some(home.path())),
+            TitleOutcome::Showing {
+                id: fresh,
+                used: false
+            },
+            "no file means a new conversation"
+        );
+        let subagent = id("01a27d2a-143c-78f3-99c6-9871acb29662");
+        assert_eq!(
+            look_up_title(
+                &TitleShows::Unnamed(subagent.clone()),
+                &[],
+                Some(home.path())
+            ),
+            TitleOutcome::Subagent(subagent)
+        );
+    }
+
+    #[test]
+    fn the_hook_reports_its_conversation_as_used_and_a_subagents_not_at_all() {
+        let env = super::super::helper::HelperEnv {
+            token: Some("t".into()),
+            time_ms: 1,
+        };
+        let input = serde_json::json!({
+            "session_id": "01a27ace-4615-7cf0-9230-328aef25941b",
+            "transcript_path": "/nowhere/rollout.jsonl",
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+        });
+        let answer = helper_answer(&input, &env);
+        assert_eq!(answer.output, None, "a SessionStart hook prints nothing");
+        let report = answer.report.expect("a report");
+        assert_eq!(report.event, super::super::report::SocketEvent::Used);
+        assert_eq!(
+            report.id.as_deref(),
+            Some("01a27ace-4615-7cf0-9230-328aef25941b")
+        );
+
+        let subagent = serde_json::json!({
+            "session_id": "01a27d2a-143c-78f3-99c6-9871acb29662",
+            "transcript_path": format!("{FIXTURES}/session-meta-subagent.jsonl"),
+        });
+        assert_eq!(
+            helper_answer(&subagent, &env),
+            super::super::helper::HelperAnswer::default()
+        );
+        assert_eq!(
+            helper_answer(&serde_json::json!({"session_id": "--evil"}), &env),
+            super::super::helper::HelperAnswer::default()
+        );
+    }
+
+    #[test]
+    fn the_hook_definition_is_one_fixed_text_for_a_launcher() {
+        assert_eq!(
+            hook_definition(Path::new("/home/ada/.config/dux/reporters/report")).as_deref(),
+            Some(
+                r#"hooks.SessionStart=[{hooks=[{type="command",command="/home/ada/.config/dux/reporters/report codex"}]}]"#
+            )
+        );
+        assert_eq!(
+            hook_definition(Path::new("/home/a b/it's/report")).as_deref(),
+            Some(
+                r#"hooks.SessionStart=[{hooks=[{type="command",command="'/home/a b/it'\\''s/report' codex"}]}]"#
+            ),
+            "a path that needs it is quoted for the shell, then for TOML"
+        );
+        let definition = hook_definition(Path::new("/home/a\"b/report")).expect("text");
+        let value = definition
+            .strip_prefix("hooks.SessionStart=")
+            .expect("the key");
+        let parsed: toml::Table = toml::from_str(&format!("v = {value}")).expect("valid TOML");
+        assert_eq!(
+            parsed["v"][0]["hooks"][0]["command"].as_str(),
+            Some("'/home/a\"b/report' codex")
+        );
+        assert!(!definition.contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    const HOOK_CHILD_ENV: &str = "DUX_TEST_CODEX_HOOK_HOME";
+
+    /// Run only by `the_hook_argument_is_byte_identical_for_every_dux_home`, in a
+    /// process of its own whose `HOME` it chose.
+    #[test]
+    #[ignore = "helper process for the_hook_argument_is_byte_identical_for_every_dux_home"]
+    fn print_the_hook_argument_for_this_user() {
+        if std::env::var_os(HOOK_CHILD_ENV).is_none() {
+            return;
+        }
+        let config = ProviderCommandConfig {
+            command: "codex".into(),
+            ..ProviderCommandConfig::default()
+        };
+        print!("{}", hook_args(&config).join("\n"));
+    }
+
+    #[test]
+    fn the_hook_argument_is_byte_identical_for_every_dux_home() {
+        let home = tempfile::tempdir().expect("home");
+        let printed: Vec<Vec<u8>> = [("one", "xdg-one"), ("two", "xdg-two")]
+            .into_iter()
+            .map(|(dux_home, config_home)| {
+                let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                    .args([
+                        "--exact",
+                        "conversation::codex::tests::print_the_hook_argument_for_this_user",
+                        "--ignored",
+                        "--nocapture",
+                        "--quiet",
+                    ])
+                    .env(HOOK_CHILD_ENV, "1")
+                    .env("HOME", home.path())
+                    .env("DUX_HOME", home.path().join(dux_home))
+                    .env("XDG_CONFIG_HOME", home.path().join(config_home))
+                    .output()
+                    .expect("run the child");
+                assert!(out.status.success(), "{out:?}");
+                let text = String::from_utf8_lossy(&out.stdout);
+                let start = text.find("-c\n").expect("the hook argument");
+                let end = text[start..].find("]}]").expect("its end") + start + 3;
+                text.as_bytes()[start..end].to_vec()
+            })
+            .collect();
+        let script = super::super::launcher::launcher_path(home.path());
+        let expected = format!(
+            "-c\nhooks.SessionStart=[{{hooks=[{{type=\"command\",command=\"{} codex\"}}]}}]",
+            script.display()
+        );
+        assert_eq!(String::from_utf8_lossy(&printed[0]), expected);
+        assert_eq!(printed[0], printed[1]);
+    }
+
+    #[test]
+    fn the_persons_hooks_keep_dux_from_passing_its_own() {
+        assert!(sets_hooks(&args(&["-c", "hooks.Stop=[]"])));
+        assert!(sets_hooks(&args(&["--config=hooks.state={}"])));
+        assert!(sets_hooks(&args(&["-chooks={}"])));
+        assert!(!sets_hooks(&args(&["-c", "model=\"o4\"", "--search"])));
+        assert!(!sets_hooks(&args(&["-c", "hooksmith=1"])));
+        let off = ProviderCommandConfig {
+            command: "codex".into(),
+            approval_hook: Some(false),
+            ..ProviderCommandConfig::default()
+        };
+        assert_eq!(hook_args(&off), Vec::<String>::new());
+        let own = ProviderCommandConfig {
+            command: "codex".into(),
+            args: args(&["-c", "hooks.SessionStart=[]"]),
+            ..ProviderCommandConfig::default()
+        };
+        assert_eq!(hook_args(&own), Vec::<String>::new());
+    }
+
+    #[test]
+    fn subcommands_and_folder_options_turn_tracking_off_and_a_prompt_does_not() {
+        let found = |list: &[&str]| untracking_arg(&args(list)).map(|found| found.arg);
+        assert_eq!(found(&["exec", "do it"]), Some("exec".into()));
+        assert_eq!(found(&["-m", "o4", "resume"]), Some("resume".into()));
+        assert_eq!(found(&["-C", "/elsewhere"]), Some("-C".into()));
+        assert_eq!(found(&["--cd=/elsewhere"]), Some("--cd=/elsewhere".into()));
+        assert_eq!(found(&["--remote", "x"]), Some("--remote".into()));
+        assert_eq!(found(&["-m", "exec"]), None, "a value is not a subcommand");
+        assert_eq!(found(&["fix the build"]), None, "an opening prompt");
+        assert_eq!(found(&["--search", "-c", "model=\"o4\""]), None);
+    }
+
+    #[test]
+    fn approval_is_read_from_the_trusted_hash_codex_writes() {
+        let home = tempfile::tempdir().expect("home");
+        assert_eq!(hook_approved(home.path()), Some(false), "no file");
+        for (fixture, approved) in [
+            ("config-approved.toml", Some(true)),
+            ("config-declined.toml", Some(false)),
+        ] {
+            std::fs::copy(
+                Path::new(FIXTURES).join(fixture),
+                home.path().join("config.toml"),
+            )
+            .expect("copy");
+            assert_eq!(hook_approved(home.path()), approved, "{fixture}");
+        }
+        std::fs::write(home.path().join("config.toml"), "not = [toml").expect("write");
+        assert_eq!(hook_approved(home.path()), None);
+    }
+
+    #[test]
+    fn codex_home_comes_from_env_then_what_is_inherited_then_the_home_folder() {
+        let env = vec![("CODEX_HOME".to_string(), "/from/env".to_string())];
+        assert_eq!(
+            codex_home(&env, Some("/inherited".into())),
+            Some(PathBuf::from("/from/env"))
+        );
+        assert_eq!(
+            codex_home(&[], Some("/inherited".into())),
+            Some(PathBuf::from("/inherited"))
+        );
+        assert_eq!(
+            codex_home(&[], None),
+            home::home_dir().map(|home| home.join(".codex"))
+        );
+    }
 }

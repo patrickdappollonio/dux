@@ -20,6 +20,7 @@ import {
   SAMPLE_DROPPED_PATH,
   SCROLL_MODE_OPTIONS,
   addProvider,
+  approvalHookLabel,
   changeCount,
   cliLabel,
   cliOptionsFor,
@@ -43,6 +44,7 @@ import {
   providerRowSubtitle,
   removeProvider,
   resetToShipped,
+  runsCodex,
   scrollModeOf,
   shippedFieldNote,
   shouldShowProviderErrors,
@@ -868,6 +870,37 @@ function ProviderFields({
           />
         )}
       </FormGroup>
+
+      {runsCodex(item) && (
+        <FormGroup
+          layout="stacked"
+          control="group"
+          label="Codex hook"
+          changed={changedFor("approval_hook")}
+          notes={[
+            {
+              words: item.approvalHook
+                ? "Codex asks once to approve dux's hook, which reports the conversation at each message."
+                : "dux does not pass its hook and follows the conversation by the window title alone. Turn it on to have Codex ask again.",
+            },
+            ...shippedNotesFor(item, "approval_hook"),
+          ]}
+        >
+          {(field) => (
+            <SegmentedChoice
+              field={field}
+              value={item.approvalHook ? "on" : "off"}
+              disabled={disabled}
+              options={[
+                { value: "on", label: approvalHookLabel(true) },
+                { value: "off", label: approvalHookLabel(false) },
+              ]}
+              onChange={(choice) => onChange({ approvalHook: choice === "on" })}
+              width={phone ? "full" : "fit"}
+            />
+          )}
+        </FormGroup>
+      )}
     </div>
   )
 }

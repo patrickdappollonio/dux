@@ -117,13 +117,6 @@ fn build_provider_config(
         None
     };
 
-    let install_hint = settings
-        .install_hint
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
     // A value in the file dux cannot read is shown as bare; saving bare
     // replaces it rather than keeping the unreadable text.
     let web_dragdrop_paste = if let Some(prev) = existing
@@ -147,11 +140,12 @@ fn build_provider_config(
         args: settings.args.clone(),
         resume_args,
         resume_wait_timeout_ms,
-        install_hint,
+        install_hint: saved_install_hint(settings),
         forward_scroll: settings.forward_scroll,
         web_dragdrop_paste,
         cli: saved_cli(name, settings, existing)?,
         track_conversations: saved_tracking(settings, existing, shipped.as_ref()),
+        approval_hook: saved_approval_hook(settings, existing, shipped.as_ref()),
     })
 }
 
@@ -199,6 +193,37 @@ fn saved_tracking(
         prev.track_conversations
     } else if shipped.is_some() || !settings.track_conversations {
         Some(settings.track_conversations)
+    } else {
+        None
+    }
+}
+
+/// The install hint a save writes: none for a blank one.
+fn saved_install_hint(settings: &WireProviderSettings) -> Option<String> {
+    settings
+        .install_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The `approval_hook` a save writes. An unchanged value keeps the file as it
+/// was. The shipped Codex block carries the value written out; for another
+/// provider only false is written, since an absent key already means true.
+fn saved_approval_hook(
+    settings: &WireProviderSettings,
+    existing: Option<&ProviderCommandConfig>,
+    shipped: Option<&ProviderCommandConfig>,
+) -> Option<bool> {
+    if let Some(prev) = existing
+        && prev.approves_hook() == settings.approval_hook
+    {
+        prev.approval_hook
+    } else if shipped.is_some_and(|shipped| shipped.approval_hook.is_some())
+        || !settings.approval_hook
+    {
+        Some(settings.approval_hook)
     } else {
         None
     }
@@ -1356,6 +1381,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        approval_hook: true,
                     },
                 }
             })
@@ -1409,6 +1435,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        approval_hook: true,
                     },
                 }
             })
@@ -2503,6 +2530,7 @@ mod tests {
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: true,
+            approval_hook: true,
         };
         let entry = |name: &str, renamed_from: Option<&str>| WireProviderEntry {
             name: name.to_string(),

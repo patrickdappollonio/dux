@@ -68,9 +68,9 @@ it, or when the first tab closes and its place passes on.
 ## How resume works
 
 A provider's "continue where we left off" flag is tied to the *directory* **and to that
-provider**, not to a specific conversation. Claude, Codex (on a recent enough build), Grok (its `--continue` is per directory) and
-OpenCode each keep their own history scoped to the worktree, so a Claude tab and a Codex
-tab can both resume at once. Two tabs of the *same* provider would both reopen the
+provider**, not to a specific conversation. Claude, Grok (its `--continue` is per directory) and
+OpenCode each keep their own history scoped to the worktree, so a Claude tab and an
+OpenCode tab can both resume at once. Two tabs of the *same* provider would both reopen the
 identical conversation.
 
 So dux hands the resume slot to a tab **only when it is the sole tab of its provider
@@ -87,9 +87,9 @@ coming up**, meaning no other tab running that provider is already live or launc
 > tab never reaches for a previous conversation.
 
 > [!IMPORTANT]
-> A Copilot tab keeps **its own** conversation instead: dux records which conversation
-> each Copilot tab has, follows you when you switch conversations inside it, and
-> reopens exactly that one. Two tabs cannot have one conversation open at once: the
+> A Copilot or Codex tab keeps **its own** conversation instead: dux records which
+> conversation each such tab has, follows you when you switch conversations inside it,
+> and reopens exactly that one. Two tabs cannot have one conversation open at once: the
 > second one's card names the agent whose tab has it, and starts nothing.
 
 ### "Resume" reopens the *newest* conversation, not a particular tab
@@ -327,7 +327,7 @@ conversation that is already open somewhere else says so on its way out.
 
 ### When a tab's own conversation does not open
 
-For a tab that keeps its own conversation (Copilot today), a reopen that finds nothing
+For a tab that keeps its own conversation (Copilot and Codex today), a reopen that finds nothing
 never replaces the conversation and never starts anything by itself. The tab's card shows
 the CLI's own last lines and says what dux knows: that the conversation could not be
 reopened, when the CLI said it does not exist or is open somewhere else, and otherwise only

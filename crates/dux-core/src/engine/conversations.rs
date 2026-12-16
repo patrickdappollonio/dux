@@ -21,6 +21,8 @@ use crate::worker::{AgentLaunchRequest, LaunchPlan};
 
 use super::{Engine, ResumeStart};
 
+mod codex;
+
 /// Whether dux keeps a provider's conversations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tracking {
@@ -116,7 +118,10 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
     let args = match &start {
         TabStart::New(id) => cli.create_args(id.as_ref()),
         TabStart::Reopen(id) => cli.reopen_args(id),
-        TabStart::ContinueOnce | TabStart::AsToday(_) | TabStart::Blocked(_) => Vec::new(),
+        // "Continue" is followed like a new conversation, so it gets the same
+        // arguments without an id.
+        TabStart::ContinueOnce => cli.create_args(None),
+        TabStart::AsToday(_) | TabStart::Blocked(_) => Vec::new(),
     };
     LaunchPlan {
         env: cli.launch_variables(&secret),
@@ -298,6 +303,8 @@ struct TrackedLaunch {
     confirmed: bool,
     /// The last accepted report of each origin.
     last: HashMap<ReportOrigin, Report>,
+    /// What dux keeps about a Codex launch's titles.
+    codex: Option<crate::conversation::codex::TitleFollow>,
 }
 
 /// Why a report changed nothing. Logged with the tab, never with the secret.
@@ -744,6 +751,7 @@ impl Engine {
                 showing,
                 confirmed: false,
                 last: HashMap::new(),
+                codex: (cli == KnownCli::Codex).then(|| Self::codex_follow_for(request)),
             },
         );
         None
@@ -812,7 +820,11 @@ impl Engine {
 
     /// Forget the tracked launch of `tab_id`, with its secret.
     pub(super) fn forget_tracked_launch(&mut self, tab_id: &TabIdRef) {
-        self.conversations.launches.remove(tab_id);
+        if let Some(launch) = self.conversations.launches.remove(tab_id)
+            && let Some(follow) = launch.codex
+        {
+            self.look_for_pending_codex_id(tab_id, &launch.provider, follow);
+        }
         self.conversations
             .parked
             .retain(|request| request.tab_id.as_ref_id() != tab_id);
@@ -887,11 +899,8 @@ impl Engine {
             }
             KnownCli::Copilot => crate::conversation::copilot::read_report(payload, &launch.secret)
                 .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?,
-            KnownCli::Claude
-            | KnownCli::Codex
-            | KnownCli::OpenCode
-            | KnownCli::Grok
-            | KnownCli::Agy => {
+            KnownCli::Codex => return self.follow_codex_title(tab_id, payload),
+            KnownCli::Claude | KnownCli::OpenCode | KnownCli::Grok | KnownCli::Agy => {
                 return Err(ReportRejection::Unreadable(format!(
                     "{} sends no terminal report dux reads",
                     launch.cli.display_name()
@@ -988,10 +997,45 @@ impl Engine {
                 return Err(ReportRejection::Late);
             }
         }
+        let output_showed =
+            launch
+                .last
+                .get(&ReportOrigin::Output)
+                .and_then(|last| match &last.event {
+                    ReportEvent::Showing { id, .. } => Some(id.clone()),
+                    ReportEvent::NothingOpen => None,
+                });
         launch.last.insert(report.origin, report.clone());
         let ReportEvent::Showing { id, used } = report.event else {
             // An ending, or nothing on screen, never changes the record.
             return Ok(());
+        };
+        let output_repeats = output_showed.as_ref() == Some(&id);
+        match report.origin {
+            // Output that shows the conversation it showed last moves nothing, so
+            // a feature's report that named another one keeps the record.
+            ReportOrigin::Output if output_repeats => {
+                if used {
+                    self.mark_used_if_showing(tab_id, &id);
+                }
+                return Ok(());
+            }
+            ReportOrigin::Output => {}
+            ReportOrigin::Feature => {
+                if let Some(shown) = output_showed.filter(|_| !output_repeats) {
+                    crate::logger::info(&format!(
+                        "the {} hook in tab {tab_id} names conversation {id} where its output \
+                         showed {shown}; the hook wins",
+                        launch.cli.display_name()
+                    ));
+                }
+                if launch.cli == KnownCli::Codex {
+                    self.codex_feature_report(tab_id, &id);
+                }
+            }
+        }
+        let Some(launch) = self.conversations.launches.get_mut(tab_id) else {
+            return Err(ReportRejection::NoLaunch);
         };
         launch.confirmed = true;
         launch.showing = Some(id.clone());
@@ -1020,6 +1064,33 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// Mark the record of `tab_id` used, when it names `id`.
+    fn mark_used_if_showing(&self, tab_id: &TabIdRef, id: &ConversationId) {
+        let Some(provider) = self
+            .conversations
+            .launches
+            .get(tab_id)
+            .map(|launch| launch.provider.clone())
+        else {
+            return;
+        };
+        let Ok(Some(row)) = self
+            .session_store
+            .tab_conversation(tab_id.as_str(), &provider)
+        else {
+            return;
+        };
+        if row.used || row.conversation_id.as_deref() != Some(id.as_str()) {
+            return;
+        }
+        let next = TabConversation { used: true, ..row };
+        if let Err(err) = self.session_store.put_tab_conversation(&next) {
+            crate::logger::error(&format!(
+                "could not save the conversation tab {tab_id} shows: {err:#}"
+            ));
+        }
     }
 
     /// The conversation tab `tab_id` of agent `session_id` leaves behind when it

@@ -735,6 +735,18 @@ impl KnownCli {
         }
     }
 
+    /// dux's arguments the launch worker adds before the others, from files it
+    /// may have to write: Codex's hook.
+    pub(crate) fn launch_worker_args(
+        self,
+        config: &crate::config::ProviderCommandConfig,
+    ) -> Vec<String> {
+        match self {
+            Self::Codex => codex::hook_args(config),
+            Self::Claude | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
+        }
+    }
+
     /// The first of the person's `args` that chooses a conversation or a mode
     /// without a screen, which turns tracking off for the provider.
     pub(crate) fn untracking_arg(self, args: &[String]) -> Option<UntrackingArg> {

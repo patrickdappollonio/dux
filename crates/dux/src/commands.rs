@@ -1555,6 +1555,10 @@ pub(crate) struct ProviderSettingsArgs {
     /// the CLI runs like any other command.
     #[arg(long, value_name = "YES_OR_NO", value_parser = ["yes", "no"])]
     pub track_conversations: Option<String>,
+    /// Codex only: whether dux passes Codex its conversation hook, which Codex
+    /// asks once to approve; yes after a decline makes Codex ask again.
+    #[arg(long, value_name = "YES_OR_NO", value_parser = ["yes", "no"])]
+    pub approval_hook: Option<String>,
 }
 
 impl ProviderSettingsArgs {
@@ -1589,6 +1593,7 @@ impl ProviderSettingsArgs {
                 .track_conversations
                 .as_deref()
                 .map(|answer| answer == "yes"),
+            approval_hook: self.approval_hook.as_deref().map(|answer| answer == "yes"),
         }
     }
 }
@@ -1625,6 +1630,7 @@ pub(crate) struct AddProviderArgs {
             "file_drop_paste",
             "cli",
             "track_conversations",
+            "approval_hook",
         ])
         .required(true)
         .multiple(true)
@@ -2496,6 +2502,18 @@ these exit codes:
     }
 
     #[test]
+    fn approval_hook_alone_is_an_edit_read_as_yes_or_no() {
+        assert_eq!(
+            provider_settings(&["edit", "codex", "--approval-hook", "no"]).approval_hook,
+            Some(false)
+        );
+        assert_eq!(
+            provider_settings(&["edit", "codex", "--approval-hook", "yes"]).approval_hook,
+            Some(true)
+        );
+    }
+
+    #[test]
     fn provider_settings_are_read_as_typed_and_an_edit_needs_one() {
         use dux_core::client::providers::Settings;
         assert_eq!(
@@ -2543,6 +2561,7 @@ these exit codes:
                 file_drop_paste: Some("double_quoted".into()),
                 cli: Some(None),
                 track_conversations: Some(false),
+                approval_hook: None,
             }
         );
         assert_eq!(
