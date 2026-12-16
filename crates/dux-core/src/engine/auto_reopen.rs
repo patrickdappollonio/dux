@@ -46,11 +46,8 @@ impl Engine {
         }
     }
 
-    /// The tabs a startup reopen launches, every agent's first tab before any
-    /// other, each agent's other tabs in strip order. A tab returns when it was
-    /// running, the agent and its project allow it, its folder exists, and its
-    /// provider's conversations are tracked; an untracked provider returns only
-    /// in the first tab, and only when it has `resume_args`.
+    /// The tabs a startup reopen launches, every agent's first tab before the others in strip
+    /// order: those that were running and whose agent, project, folder and provider allow it.
     pub fn auto_reopen_candidates(&self) -> Vec<AutoReopenTab> {
         if !self.config.ui.auto_reopen_agents {
             return Vec::new();
@@ -81,9 +78,8 @@ impl Engine {
             .collect()
     }
 
-    /// The launch that brings `tab` back, decided now, or `None` when its
-    /// agent or tab is gone. Build each one right before it is dispatched, so
-    /// a tab sees the launches of the tabs before it.
+    /// The launch that brings `tab` back, or `None` when its agent or tab is gone. Build each
+    /// right before it is dispatched, so a tab sees the launches of the tabs before it.
     pub fn auto_reopen_launch_request(
         &self,
         tab: &AutoReopenTab,
@@ -105,10 +101,8 @@ impl Engine {
         ))
     }
 
-    /// Whether a launch that waited for dux to learn its provider's CLI, or
-    /// the folders beside it, still starts now that it knows: its tab is still
-    /// its agent's and the agent is not being deleted, and a startup reopen
-    /// still returns.
+    /// Whether a launch that waited for its CLI or folders still starts: its tab is still its
+    /// agent's, the agent is not being deleted, and a startup reopen still returns.
     pub(super) fn parked_launch_still_wanted(&self, request: &AgentLaunchRequest) -> bool {
         let Some(session) = self.session_by_id(&request.session.id) else {
             return false;
@@ -139,9 +133,8 @@ impl Engine {
             && std::path::Path::new(session.directory()).exists()
     }
 
-    /// Whether the provider `tab` runs lets it come back. A provider whose CLI
-    /// dux has not learned yet counts as tracked: its launch waits for the
-    /// answer and is asked again then.
+    /// Whether the provider `tab` runs lets it come back. One whose CLI dux has not learned
+    /// counts as tracked: its launch waits and is asked again.
     fn tab_returns_at_startup(&self, session: &AgentSession, tab: &TabIdRef) -> bool {
         let provider = self.tab_running_provider(session, tab);
         let resolved = crate::config::resolve_provider(&self.config, &provider);

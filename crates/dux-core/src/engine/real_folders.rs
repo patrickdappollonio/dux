@@ -58,14 +58,12 @@ impl FolderLead {
 enum GaveUp {
     /// The look did not answer within [`FOLDER_LOOK_WAIT`].
     TimeRanOut,
-    /// The look could not be started.
     CouldNotLook,
 }
 
-/// The real folders agents' written folders name, as the folder probe last
-/// resolved them, kept in the database so a start of dux knows them before any
-/// probe of its own answers; which spellings a probe of this run answered; and
-/// the waits of starts for the others.
+/// What dux knows of where agents' written folders lead: the probe's last answers, kept in the
+/// database so a start knows them early; which spellings this run's probe answered; and the
+/// starts' waits for the rest.
 #[derive(Debug, Default)]
 pub struct RealFolders {
     /// The real folder of each written spelling that names one.
@@ -170,7 +168,6 @@ impl RealFolders {
         self.answered(written);
     }
 
-    /// Note that a look of this run answered for `written`.
     fn answered(&mut self, written: String) {
         self.asked.remove(&written);
         self.unanswered.remove(&written);
@@ -194,9 +191,8 @@ impl RealFolders {
 }
 
 impl Engine {
-    /// Whether two agents' folders, as their records write them, are one
-    /// folder: compared by the real folder the folder probe resolved for each,
-    /// else as written. Reads nothing from disk.
+    /// Whether two agents' folders, as their records write them, are one folder: compared by the
+    /// real folder the probe resolved for each, else as written. Reads nothing from disk.
     pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
         self.real_folders.real(a) == self.real_folders.real(b)
     }
@@ -242,9 +238,8 @@ impl Engine {
         }
     }
 
-    /// Drop what is kept about the folder of `session`, an agent being
-    /// deleted, unless another agent that takes others beside it writes it
-    /// the same way.
+    /// Drop what is kept about the folder of `session`, an agent being deleted, unless another
+    /// agent that takes others beside it writes it the same way.
     pub(crate) fn forget_real_folder_of(&mut self, session: &AgentSession) {
         let written = session.directory();
         if self.sessions.iter().any(|other| {
@@ -257,12 +252,9 @@ impl Engine {
         self.real_folders.forget(&self.session_store, written);
     }
 
-    /// The agents whose folders the start of `tab_id` of `session` running
-    /// `provider`, asked to start as `requested`, waits for: of `session` and
-    /// the agents whose earlier runs its decision reads, those whose folder no
-    /// look of this run has answered and none has given up on. Empty for a
-    /// start whose decision reads no folder, and while dux has not learned
-    /// which CLI the provider runs, which is asked again once it has.
+    /// The agents whose folders the start of `tab_id` waits for: those among `session` and the
+    /// agents whose runs its decision reads whose folder no look of this run has answered or
+    /// given up on. Empty when the decision reads no folder or the CLI is not learned yet.
     pub(super) fn folders_a_start_waits_for(
         &self,
         session: &AgentSession,
@@ -382,9 +374,8 @@ impl Engine {
             .collect()
     }
 
-    /// Ask the folder probe about the folders of the agents `ids`, and start
-    /// the wait for each folder not asked about yet; a look that cannot start
-    /// is given up on at once.
+    /// Ask the folder probe about the folders of agents `ids` and start the wait for each not
+    /// asked about yet; a look that cannot start is given up on at once.
     pub(super) fn look_at_folders_of(&mut self, ids: &[String]) {
         let now = Instant::now();
         let mut not_started = Vec::new();
@@ -407,8 +398,8 @@ impl Engine {
         self.give_up_on_folders(not_started, GaveUp::CouldNotLook);
     }
 
-    /// Give up on the folders a waiting start has waited for past
-    /// [`FOLDER_LOOK_WAIT`], so it goes ahead; the tick supplies the clock.
+    /// Give up on the folders a waiting start has waited for past the look wait,
+    /// so it goes ahead; the tick supplies the clock.
     pub fn poll_folder_look_waits(&mut self) {
         if self.real_folders.asked.is_empty() {
             return;
@@ -436,9 +427,8 @@ impl Engine {
         self.give_up_on_folders(overdue, GaveUp::TimeRanOut);
     }
 
-    /// Stop waiting for the looks at `folders`: say once for each which folder
-    /// did not answer and why, and let the starts that waited for them go
-    /// ahead with what dux knows.
+    /// Stop waiting for the looks at `folders`: say once for each which folder did not answer and
+    /// why, and let the starts that waited go ahead with what dux knows.
     fn give_up_on_folders(&mut self, folders: Vec<String>, why: GaveUp) {
         if folders.is_empty() {
             return;

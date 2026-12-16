@@ -1,9 +1,6 @@
-//! Following a Codex tab's conversation by its window title, and answering the
-//! person's choice about dux's hook. The title is read from the terminal; what
-//! it means is learned from Codex's files on a worker, and applied here as a
-//! report read from output, which the hook's reports override. What a launch
-//! leaves unlearned when it ends is looked for once more, and the tab's next
-//! start waits for that look.
+//! Following a Codex tab's conversation by its window title, and answering the person's choice
+//! about dux's hook. The title is read from the terminal; what it means is learned from Codex's
+//! files on a worker and applied as a report read from output, which the hook's reports override.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,10 +23,8 @@ pub(super) struct CodexTabs {
     /// Tabs whose files a worker is reading, with the newest look's number;
     /// their next start waits for that look.
     settling: HashMap<TabId, u64>,
-    /// Each tab's and provider's last look whose answer was taken, or the last
-    /// look started before the tab's newest launch of the provider began: a
-    /// look up to it is older than the provider's record in the tab, so its
-    /// answer changes nothing there.
+    /// Per tab and provider, the newest look whose answer was taken or that began before the
+    /// tab's newest launch of the provider; older looks change nothing.
     taken_up_to: HashMap<(TabId, String), u64>,
     /// Tabs and providers whose files were read since their last start, so the
     /// next start need not read them again.
@@ -50,7 +45,6 @@ enum LookWhen {
 }
 
 impl Engine {
-    /// What dux keeps about the titles of a new Codex launch of `request`.
     pub(super) fn codex_follow_for(request: &AgentLaunchRequest) -> codex::TitleFollow {
         // A new agent's launch is begun after its worker ran, so its arguments
         // already say whether it passed the hook.
@@ -69,7 +63,6 @@ impl Engine {
         follow
     }
 
-    /// Where the Codex of `request` keeps its files.
     fn codex_home_for(request: &AgentLaunchRequest) -> Option<std::path::PathBuf> {
         let inherited = if request.agent_environment.allows("CODEX_HOME") {
             std::env::var_os("CODEX_HOME")
@@ -96,9 +89,8 @@ impl Engine {
         }
     }
 
-    /// A Codex title arrived in `tab_id`: read what it shows on a worker. A
-    /// repeat is read again while a cut id is pending, since Codex may have
-    /// written its file since.
+    /// A Codex title arrived in `tab_id`: read what it shows on a worker; a repeat is read again
+    /// while a cut id is pending, since Codex may have written its file since.
     pub(super) fn follow_codex_title(
         &mut self,
         tab_id: &TabIdRef,
@@ -255,12 +247,9 @@ impl Engine {
         self.conversations.codex.settling.contains_key(tab_id)
     }
 
-    /// A Codex launch in `tab_id` ended: look once more, now that Codex has
-    /// written its files, for a cut id still pending, for a history file that
-    /// shows the recorded conversation holds a message, and for the person's
-    /// answer about the hook. The tab's next start waits for the look, and
-    /// looks again for a cut id it could not complete or a history file it did
-    /// not find.
+    /// A Codex launch in `tab_id` ended: once its files are written, look for a pending cut id, a
+    /// history file showing the conversation holds a message, and the person's hook answer; the
+    /// next start waits.
     pub(super) fn settle_codex_launch(
         &mut self,
         tab_id: &TabIdRef,
@@ -303,13 +292,9 @@ impl Engine {
         }
     }
 
-    /// Hold back a start of `request` that reads the tab's Codex record while
-    /// Codex's files may still change it: while a look from the tab's last
-    /// launch runs, and, until they have been looked for once, for a cut id
-    /// that look could not complete and for the history file of a record not
-    /// known to hold a message. Answers whether the start waits; it is then
-    /// decided again once the look is done. A look that cannot start holds
-    /// nothing back.
+    /// Hold back a start of `request` that reads the tab's Codex record while Codex's files may
+    /// still change it. Answers whether the start waits; it is decided again once the look is
+    /// done. A look that cannot start holds nothing back.
     pub(super) fn codex_start_waits(&mut self, request: &mut AgentLaunchRequest) -> bool {
         let tab_id = request.tab_id.clone();
         let key = (tab_id.clone(), request.provider.as_str().to_string());
@@ -349,11 +334,8 @@ impl Engine {
         true
     }
 
-    /// Read Codex's files for `unsettled` on a worker, once the tab's runs
-    /// still stopping have gone, holding the tab's next start until the answer
-    /// of this look, the tab's newest, is applied. What
-    /// the look cannot learn is kept to look for again only when a launch
-    /// ended. Answers whether the look runs.
+    /// Read Codex's files for `unsettled` on a worker once the tab's stopping runs have gone,
+    /// holding its next start until the answer is applied. Answers whether the look runs.
     fn look_at_codex_files(
         &mut self,
         tab_id: &TabIdRef,
@@ -425,11 +407,9 @@ impl Engine {
         }
     }
 
-    /// What look `look` at Codex's files said about tab `tab_id`: the tab
-    /// keeps the conversation found to hold a message, a decline stops the
-    /// hook, and once the tab's newest look has answered, the starts that
-    /// waited go ahead. A look older than one already taken, or than the tab's
-    /// newest launch of the provider, says nothing about its record any more.
+    /// What look `look` at Codex's files said about `tab_id`: keep the conversation found to hold
+    /// a message, stop the hook on a decline, and release the waiting starts once the newest look
+    /// answered; an older look changes nothing.
     pub(crate) fn process_codex_settled(
         &mut self,
         tab_id: &TabIdRef,
@@ -485,8 +465,6 @@ impl Engine {
         }
     }
 
-    /// Record that tab `tab_id` keeps Codex conversation `id`, which holds a
-    /// message.
     fn keep_used_codex_conversation(&self, tab_id: &TabIdRef, provider: &str, id: &ConversationId) {
         let Ok(Some(row)) = self
             .session_store
@@ -512,9 +490,8 @@ impl Engine {
         }
     }
 
-    /// The person declined dux's hook in Codex: stop passing it for `provider`,
-    /// write that to its block, and say so once. Every surface learns that the
-    /// setting changed.
+    /// The person declined dux's hook in Codex: stop passing it for `provider`, write that to its
+    /// block, say so once, and tell every surface the setting changed.
     fn stop_offering_codex_hook(&mut self, provider: &str) -> EventReaction {
         let Some(entry) = self.config.providers.commands.get_mut(provider) else {
             return EventReaction::Nothing;
@@ -546,9 +523,8 @@ impl Engine {
         EventReaction::SettingsChanged
     }
 
-    /// A report from Codex's hook: the hook ran, so the person approved it, the
-    /// conversation it names is one this launch has seen, and no cut id is
-    /// pending any more.
+    /// A report from Codex's hook: it ran, so the person approved it; the conversation it names
+    /// was seen by this launch, and no cut id is pending any more.
     pub(super) fn codex_feature_report(&mut self, tab_id: &TabIdRef, id: &ConversationId) {
         if let Some(follow) = self
             .conversations

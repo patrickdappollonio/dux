@@ -2050,10 +2050,9 @@ impl Drop for LaunchReservations {
 }
 
 impl Engine {
-    /// Whether starting `starting` stops `other`: only two agents on one managed
-    /// working copy, which holds one running agent at a time. Several agents
-    /// share a standalone folder. Directories are compared canonically, so a
-    /// symlinked spelling of a worktree is the same worktree.
+    /// Whether starting `starting` stops `other`: only two agents on one managed working copy,
+    /// which holds one running agent at a time; a shared standalone folder never. Paths compare
+    /// canonically, so a symlinked spelling is the same worktree.
     pub fn start_would_stop(starting: &AgentSession, other: &AgentSession) -> bool {
         starting.id != other.id
             && !starting.workspace.takes_other_agents()
@@ -2061,9 +2060,9 @@ impl Engine {
             && crate::project_browser::same_directory(starting.directory(), other.directory())
     }
 
-    /// Find another session that [`Self::start_would_stop`] names and that has a
-    /// running provider, and detach it so `starting` can take over. Returns the
-    /// detached session's id and label for the caller's `pty_activity` clear and status.
+    /// Find another session that starting `starting` would stop and that has a running provider,
+    /// and detach it so `starting` can take over. Returns the detached session's id and label for
+    /// the caller's `pty_activity` clear and status.
     pub fn detach_conflicting_worktree_session(
         &mut self,
         starting: &AgentSession,
@@ -3576,10 +3575,8 @@ impl Engine {
         Self::begin_delete_outcome(&session, worktree, folder_on_delete, sharing, busy_message)
     }
 
-    /// Which agent SHARES `session`'s worktree, or works in its folder or a
-    /// folder inside it: identity, not occupancy. Whether anything else lives
-    /// in it is decided by the occupancy rule before removal, which keeps it and
-    /// names what.
+    /// Which agent shares `session`'s worktree, or works in its folder or one inside it:
+    /// identity, not occupancy, which the occupancy rule decides before removal.
     fn delete_sharing(&self, session: &AgentSession) -> WorktreeSharing {
         self.sessions
             .iter()
@@ -3634,10 +3631,9 @@ impl Engine {
         }
     }
 
-    /// The removal of the folder dux created for `session`, when this delete takes
-    /// it; the refusal when the request names a folder dux may not delete. The
-    /// record decides, never the request, so the request is refused whole. A
-    /// folder another agent uses stays.
+    /// The removal of the folder dux created for `session` when this delete takes it, or the
+    /// refusal if the request names a folder dux may not delete; the record decides, not the
+    /// request.
     fn folder_removal_for_delete(
         session: &crate::model::AgentSession,
         folder_on_delete: FolderOnDelete,
@@ -3861,9 +3857,8 @@ impl Engine {
         busy_message
     }
 
-    /// Launch `launch_id` of `tab_id` that never came up is the tab's last run ending
-    /// badly, for every kind of launch. The guard is existence, not kind: a
-    /// failed create and a deleted ghost tab leave nothing to record.
+    /// A launch that never came up is the tab's last run ending badly, for every kind of launch;
+    /// a tab no agent owns (a failed create, a deleted ghost) records nothing.
     fn mark_launch_never_came_up(
         &mut self,
         tab_id: &TabIdRef,
@@ -3874,8 +3869,8 @@ impl Engine {
         let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) else {
             return;
         };
-        // A conversation the CLI said does not exist gives its card; any other
-        // launch `launch_id` gets the card `failed_launch_card` gives.
+        // A conversation the CLI said does not exist gives its own card; any other launch gets
+        // the card for a failed launch.
         let (ending, excerpt) = match conversation_missing {
             Some(wording) => (
                 crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
@@ -4009,9 +4004,8 @@ impl Engine {
         outcome
     }
 
-    /// Mark agent `session_id` stopped once none of its tabs runs or launches:
-    /// a tab that started again at once after its run ended kept its agent
-    /// running, and a launch of it that failed leaves nothing.
+    /// Mark agent `session_id` stopped once none of its tabs runs or launches: a tab that started
+    /// again at once kept its agent running, and a failed launch of it leaves nothing.
     fn detach_when_nothing_runs(&mut self, session_id: &str) {
         if !self.any_tab_active(session_id)
             && self.mark_session_status(session_id, SessionStatus::Detached)
@@ -5148,9 +5142,8 @@ impl Engine {
             return applied;
         }
         applied.current = true;
-        // Only information is compared by when it was asked: an answer about a
-        // pull request is dropped when a later ask already answered for that
-        // one, and nothing else of the result is held back for being old.
+        // Only information is compared by when it was asked: an answer about a pull request is
+        // dropped when a later ask already answered it; nothing else is held back for being old.
         let answers: Vec<_> = answers
             .into_iter()
             .filter(|answer| match answer {

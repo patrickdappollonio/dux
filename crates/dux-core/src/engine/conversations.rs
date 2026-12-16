@@ -1,11 +1,9 @@
-//! Each tab's own conversation: deciding how a launch starts it, saving the
-//! record before the CLI starts, and accepting the CLI's reports of what it
-//! shows.
+//! Each tab's own conversation: deciding how a launch starts it, saving the record before the CLI
+//! starts, and accepting the CLI's reports of what it shows.
 //!
-//! A tab's conversation is read only from its `tab_conversations` row. An
-//! ending never changes it, dux never replaces it without the person's choice,
-//! and a resume command a program reports is never run: dux reads the id and
-//! builds its own command line.
+//! A tab's conversation is read only from its `tab_conversations` row. An ending never changes
+//! it, and only the person's choice replaces it. A reported resume command is never run: dux
+//! reads the id and builds its own command line.
 
 use std::collections::HashMap;
 
@@ -70,9 +68,8 @@ pub(crate) fn tracking_from(
     Tracking::Tracked(cli)
 }
 
-/// Whether a provider's `resume_args` are the shipped value or the CLI's plain
-/// "continue"; anything else is the person's own choice, which tracking would
-/// undo. Emptied ones are the person's own where the shipped ones are not empty.
+/// Whether `resume_args` are the shipped value or the CLI's plain "continue"; anything else, an
+/// emptied value included where the shipped one is not, is the person's own.
 pub(crate) fn resume_args_are_plain(config: &ProviderCommandConfig, cli: KnownCli) -> bool {
     let Some(resume_args) = config.resume_args.as_deref() else {
         return true;
@@ -116,7 +113,6 @@ pub fn create_plan(
     }
 }
 
-/// A plan for a tracked launch of `cli` that starts as `start`.
 fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
     let secret = crate::conversation::new_secret();
     let args = match &start {
@@ -152,7 +148,6 @@ fn shell_word(word: &str) -> String {
     }
 }
 
-/// What a person is told when an argument of theirs turns tracking off.
 fn untracking_argument_sentence(
     provider: &str,
     found: &crate::conversation::UntrackingArg,
@@ -221,7 +216,6 @@ fn own_resume_args_sentence(
     sentence
 }
 
-/// The status that shows `notice` under `key`.
 fn notice_status(key: &str, notice: &OnceNotice) -> super::StatusUpdate {
     super::StatusUpdate::info(notice.sentence.clone()).with_key(key)
 }
@@ -302,7 +296,6 @@ pub(super) enum SaidMark {
     Elsewhere,
 }
 
-/// A one-time message waiting to be shown.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct OnceNotice {
     /// The `app_state` key that records it as said, when the database keeps one.
@@ -314,7 +307,6 @@ struct OnceNotice {
 /// [`REFUSAL_WINDOW`]; the rest are only counted.
 const REFUSALS_LOGGED_PER_WINDOW: usize = 5;
 
-/// The span [`REFUSALS_LOGGED_PER_WINDOW`] counts over.
 const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Keeps a stream of refused reports from filling `dux.log`: a few lines per
@@ -364,20 +356,16 @@ enum Opening {
 /// or sent a message in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Chosen {
-    /// The report does not say.
     Unsaid,
-    /// The person chose it.
     ByThePerson,
 }
 
-/// One running tracked launch.
 #[derive(Clone, Debug)]
 struct TrackedLaunch {
     launch_id: u64,
     cli: KnownCli,
     provider: String,
     secret: String,
-    /// Whether it reopened a conversation rather than starting one.
     opening: Opening,
     /// The conversation it shows, as far as dux knows.
     showing: Option<ConversationId>,
@@ -385,7 +373,6 @@ struct TrackedLaunch {
     confirmed: bool,
     /// The last accepted report of each origin.
     last: HashMap<ReportOrigin, Report>,
-    /// What dux keeps about a Codex launch's titles.
     codex: Option<crate::conversation::codex::TitleFollow>,
     /// Whether a refusal of dux's own options starts it again without them:
     /// the person's arguments hold none that the same refusal would stop.
@@ -404,7 +391,6 @@ struct TrackedLaunch {
 }
 
 impl TrackedLaunch {
-    /// Whether it reopened a conversation rather than starting one.
     fn reopened(&self) -> bool {
         self.opening != Opening::Started
     }
@@ -475,11 +461,9 @@ impl std::fmt::Display for ReportRejection {
 
 /// What a dispatch does with a launch after its conversation is prepared.
 pub(super) enum Prepared {
-    /// Launch it.
     Go(Box<AgentLaunchRequest>),
-    /// It waits for dux to learn which CLI its provider runs, the real
-    /// folders of the agents that may share its folder, or a look at Codex's
-    /// files.
+    /// It waits for dux to learn which CLI its provider runs, where the folders of agents that
+    /// may share its folder lead, or what Codex's files show.
     Parked,
     /// Nothing starts, for this reason.
     Blocked(Blocked),
@@ -492,17 +476,14 @@ impl Engine {
         tracking_from(config, self.provider_recognition(config))
     }
 
-    /// What the background look learned about the CLI behind `config`.
     fn provider_recognition(&self, config: &ProviderCommandConfig) -> Option<&Recognition> {
         super::provider_commands::provider_cli_key(config)
             .and_then(|key| self.provider_commands.recognition(&key))
     }
 
-    /// Say once, where a person sees it, why a recognised provider that keeps
-    /// conversations by default does not: an argument of the person's that
-    /// chooses the conversation, or `resume_args` of their own. The second
-    /// writes `track_conversations = false` to the provider's block once, so the
-    /// file says what dux does; a person who sets it back is not overruled.
+    /// Say once why a recognised provider does not keep conversations: a person's argument that
+    /// chooses one, or their own `resume_args`, which also writes `track_conversations = false`.
+    /// Answers whether the config changed.
     pub(super) fn announce_untracked_providers(&mut self) -> bool {
         let mut config_changed = false;
         let names: Vec<String> = self.config.providers.commands.keys().cloned().collect();
@@ -578,9 +559,8 @@ impl Engine {
         }
     }
 
-    /// Say `sentence` once under `name`: raised as its own keyed status, so
-    /// several at once do not replace each other, and kept until a surface shows
-    /// it. `mark` says whether the database records it as said.
+    /// Say `sentence` once under `name` as its own keyed status, kept until a surface shows it;
+    /// `mark` says whether the database records it as said.
     pub(super) fn say_once(&mut self, name: &str, mark: SaidMark, sentence: crate::prose::Prose) {
         let remembered = mark == SaidMark::Database;
         let status_key = format!("{ONCE_NOTICE_KEY_PREFIX}{name}");
@@ -655,8 +635,6 @@ impl Engine {
         }
     }
 
-    /// Whether the one-time message under `status_key` tells of a tab that no
-    /// longer exists.
     fn notice_about_a_gone_tab(&self, status_key: &str) -> bool {
         status_key
             .strip_prefix(ONCE_NOTICE_KEY_PREFIX)
@@ -691,7 +669,7 @@ impl Engine {
             || config.supports_session_resume()
     }
 
-    /// [`Self::provider_config_continues`] for a configured provider.
+    /// Whether the configured `provider` can pick a conversation back up.
     pub fn provider_continues(&self, provider: &ProviderKind) -> bool {
         self.provider_config_continues(&crate::config::provider_config(&self.config, provider))
     }
@@ -866,10 +844,8 @@ impl Engine {
         LaunchPlan { asked, ..plan }
     }
 
-    /// Ready a launch at its dispatch: decide again one that waited for its CLI,
-    /// for the folders beside it or for a look at Codex's files, and word it
-    /// again when its sentence follows its start, refuse a blocked one, and
-    /// save the record and remember the launch before the CLI starts.
+    /// Ready a launch at its dispatch: decide, and word, again one that waited; refuse a blocked
+    /// one; save the record and remember the launch before the CLI starts.
     pub(super) fn prepare_conversation(
         &mut self,
         mut request: Box<AgentLaunchRequest>,
@@ -975,9 +951,9 @@ impl Engine {
         None
     }
 
-    /// The first tracked start of the first tab of an agent that ran `cli`
-    /// before dux kept conversations starts a new one; for a CLI dux never
-    /// resumed, say where the earlier ones are.
+    /// The first tracked start of an agent's first tab that ran `cli` before dux kept
+    /// conversations starts a new one; for a CLI dux never resumed, say where the earlier ones
+    /// are.
     fn tell_where_earlier_conversations_are(
         &mut self,
         request: &AgentLaunchRequest,
@@ -1054,12 +1030,10 @@ impl Engine {
         reactions
     }
 
-    /// The launches whose decision waits.
     pub(super) fn parked_launches(&self) -> &[AgentLaunchRequest] {
         &self.conversations.parked
     }
 
-    /// Whether the tracked launch of `tab_id` runs `cli`.
     pub(super) fn tab_launch_runs(&self, tab_id: &TabIdRef, cli: KnownCli) -> bool {
         self.conversations
             .launches
@@ -1067,9 +1041,8 @@ impl Engine {
             .is_some_and(|launch| launch.cli == cli)
     }
 
-    /// Drop the start of `tab_id` whose decision waits, as a stop does: it
-    /// never launches, and a client or browser following it learns it ended.
-    /// Answers whether there was one.
+    /// Drop the start of `tab_id` that waits for its decision, as a stop does: it never launches
+    /// and whoever follows it learns it ended. Answers whether there was one.
     pub(super) fn stop_waiting_start(&mut self, tab_id: &TabIdRef) -> bool {
         let Some(at) = self
             .conversations
@@ -1140,10 +1113,9 @@ impl Engine {
             .map(|launch| launch.cli)
     }
 
-    /// What the ending tracked launch of `tab_id` leaves to act on, once its
-    /// last reports are taken: the CLI of a reopen no report confirmed, and
-    /// the CLI whose new conversation's chosen id was taken. Read before the
-    /// launch is forgotten.
+    /// What the ending launch of `tab_id` leaves to act on: the CLI of a reopen no report
+    /// confirmed, or of a new conversation whose id was taken. Read before the launch is
+    /// forgotten.
     pub(super) fn tracked_launch_ending(
         &mut self,
         tab_id: &TabIdRef,
@@ -1161,9 +1133,8 @@ impl Engine {
         (self.tracked_reopen_unconfirmed(tab_id), again)
     }
 
-    /// The CLI of the tracked launch of `tab_id` when it failed before any
-    /// report, its last lines `excerpt` saying it refused dux's own options and
-    /// none of the person's.
+    /// The CLI of the tracked launch of `tab_id` when it failed before any report, `excerpt`
+    /// saying it refused dux's own options and none of the person's.
     fn duxs_options_refused(
         &self,
         tab_id: &TabIdRef,
@@ -1178,10 +1149,8 @@ impl Engine {
         .then_some(launch.cli)
     }
 
-    /// The card of tab `tab_id` when its launch `launch_id` could not start,
-    /// with `error`. The reopen of a taken id did not open the conversation,
-    /// in the words of the run before it; any other launch shows the error
-    /// and no excerpt, since nothing ran.
+    /// The card of tab `tab_id` when launch `launch_id` could not start with `error`: for a taken
+    /// id's reopen, the words of the run before it; else the error alone, since nothing ran.
     pub(super) fn failed_launch_card(
         &self,
         tab_id: &TabIdRef,
@@ -1208,11 +1177,8 @@ impl Engine {
         }
     }
 
-    /// The CLI of the tracked launch of `tab_id` when it started a new
-    /// conversation under the id dux chose and failed, its last lines `excerpt`
-    /// saying the CLI already has a conversation under that id. That
-    /// conversation exists, so its record is marked used and the next start
-    /// reopens it.
+    /// The CLI of `tab_id`'s launch whose new conversation failed since `excerpt` says the CLI
+    /// already has one under that id; marks the record used so the next start reopens it.
     fn chosen_id_was_taken(
         &self,
         tab_id: &TabIdRef,
@@ -1245,10 +1211,8 @@ impl Engine {
         Some(launch.cli)
     }
 
-    /// Start tab `tab_id` of agent `session_id` again, at `pty_size`, when
-    /// `again` says why the run that ended starts again: a taken id now reopens its conversation, and a refusal of
-    /// dux's options starts the same conversation without them and without a
-    /// message. Answers what became of it.
+    /// Start tab `tab_id` of `session_id` again at `pty_size` as `again` says (reopen a taken id,
+    /// or start without dux's options, silently). Answers what became of it.
     pub(super) fn reopen_taken_conversation(
         &mut self,
         again: Option<StartAgain>,
@@ -1340,9 +1304,8 @@ impl Engine {
         self.stop_reopens_that_did_not_open();
     }
 
-    /// Stop each run whose reopen showed something other than its conversation
-    /// before anybody typed, keep its record, and show the card. Each such run
-    /// is tried once.
+    /// Stop each run whose reopen showed something other than its conversation before anybody
+    /// typed, keep its record, and show the card; each is tried once.
     fn stop_reopens_that_did_not_open(&mut self) {
         let stopped: Vec<(TabId, KnownCli)> = self
             .conversations
@@ -1404,9 +1367,8 @@ impl Engine {
         }
     }
 
-    /// Take the newest list the launch of `tab_id` read, keep its rows whose
-    /// process is in the tab's process session, and accept the report they
-    /// make when the last of them changed.
+    /// Accept the report made by the rows of the newest list the launch of `tab_id` read that are
+    /// in the tab's process session, when the last of them changed.
     fn take_list_report_of(&mut self, tab_id: &TabIdRef) {
         let Some(tab_session) = self
             .providers
@@ -1434,9 +1396,8 @@ impl Engine {
         }
     }
 
-    /// Read a report the tab's terminal carried, check it against the tab's
-    /// launch, and accept it. `tab_session` is the tab's process session and
-    /// `session_of` answers the session of a process.
+    /// Read a report the tab's terminal carried, check it against the tab's launch, and accept
+    /// it; `tab_session` is the tab's process session, `session_of` answers a process's.
     pub(crate) fn accept_terminal_report(
         &mut self,
         tab_id: &TabIdRef,
@@ -1504,9 +1465,8 @@ impl Engine {
             return Err(ReportRejection::NoLaunch);
         };
         let (tab_id, launch_id) = (tab_id.clone(), launch.launch_id);
-        // Such a CLI's hooks run without a terminal of the tab, so its newest
-        // list says whether the hook's conversation is the tab's: a nested
-        // run's is not.
+        // Such a CLI's hooks run without a terminal of the tab, so its newest list says whether
+        // the hook's conversation is the tab's: a nested run's is not.
         self.take_list_report_of(&tab_id);
         let launch = self
             .conversations
@@ -1599,11 +1559,9 @@ impl Engine {
                     ReportEvent::Showing { id, .. } => Some(id.clone()),
                     ReportEvent::NothingOpen => None,
                 });
-        // A reopen of a CLI that opens a missing conversation without failing is
-        // confirmed by its first report. One that shows anything else before
-        // anybody typed did not open: the record stays and the run is stopped.
-        // Once somebody typed, a report that names a conversation is followed,
-        // as a pick or a first message.
+        // A reopen whose first report shows another conversation before anybody typed did not
+        // open: the record stays and the run stops. After typing, a named conversation is
+        // followed.
         if launch.reopened()
             && !launch.confirmed
             && launch.cli.first_report_confirms_reopen()
@@ -1614,9 +1572,8 @@ impl Engine {
                 launch.opening = Opening::DidNotOpen;
                 return Ok(());
             }
-            // The conversation the CLI opened by itself in place of the missing
-            // one is not the person's choice, however often a report names it,
-            // and its reports do not make a later one late.
+            // The conversation the CLI opened by itself in place of the missing one is not the
+            // person's choice, however often named, and its reports do not make a later one late.
             if launch.cli.missing_reopen_opens_another()
                 && chosen == Chosen::Unsaid
                 && let ReportEvent::Showing { id, .. } = &report.event
@@ -1713,7 +1670,6 @@ impl Engine {
         }
     }
 
-    /// Mark the record of `tab_id` used, when it names `id`.
     fn mark_used_if_showing(&mut self, tab_id: &TabIdRef, id: &ConversationId) {
         let Some(row) = self.launch_record(tab_id) else {
             return;
@@ -1962,7 +1918,6 @@ impl Engine {
 
 #[cfg(test)]
 impl Engine {
-    /// Give the tracked launch of `tab_id` the secret `secret`.
     pub(crate) fn set_launch_secret_for_tests(&mut self, tab_id: &str, secret: &str) {
         self.conversations
             .launches
@@ -1986,7 +1941,6 @@ impl Engine {
         watch
     }
 
-    /// Whether the tracked launch of `tab_id` has accepted a report.
     pub(crate) fn launch_took_report_for_tests(&self, tab_id: &str) -> bool {
         self.conversations
             .launches
@@ -2727,6 +2681,24 @@ mod tests {
         };
         assert!(!line.chars().any(char::is_control), "{line:?}");
         assert!(line.chars().count() < 200, "{line:?}");
+
+        // A refusal of a report that carries the launch's own secret names the tab
+        // and never the secret, which authorises every later report from that tab.
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            engine.accept_socket_report(&SocketReport {
+                token: SECRET.to_string(),
+                cli: "claude".to_string(),
+                event: SocketEvent::Used,
+                id: Some("abc".to_string()),
+                time_ms: 100,
+                transcript_path: None,
+            });
+        });
+        let [line] = lines.as_slice() else {
+            panic!("one line: {lines:?}")
+        };
+        assert!(line.contains("s1-slot"), "{line:?}");
+        assert!(!line.contains(SECRET), "{line:?}");
 
         let ((), lines) = crate::logger::capture_for_test(|| {
             for _ in 0..1000 {
