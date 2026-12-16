@@ -1,13 +1,10 @@
-//! Whether each configured provider's command can be found on this machine,
-//! and which known CLI it runs, looked up off the UI thread and kept for both
-//! surfaces to read.
+//! Whether each configured provider's command can be found on this machine, and which known CLI
+//! it runs, looked up off the UI thread and kept for every surface to read.
 //!
-//! A provider whose command was looked for and not found carries a warning
-//! wherever a person chooses or launches it. One whose CLI is older than the
-//! first version dux keeps each tab's conversation for carries only a quiet
-//! note, where its details are read. The warning is advice only: the provider
-//! stays selectable and a launch still fails at launch time exactly as it did
-//! before.
+//! A command that was looked for and not found is a warning wherever a provider is chosen or
+//! launched; a CLI older than the first version dux keeps conversations for is only a quiet note.
+//! Neither blocks anything: the provider stays selectable and a launch fails at launch time as it
+//! would without them.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -159,10 +156,9 @@ impl ProviderCommandProbe {
 }
 
 impl Engine {
-    /// The warning for the configured provider `provider`, or `None` when its
-    /// command was found, has not been looked for yet, or the provider is not
-    /// configured. Reads what the background look left; never touches the disk.
-    /// A CLI too old to track is no warning: see [`Engine::provider_tracking_note`].
+    /// The warning for the configured provider `provider`, or `None` when its command was found,
+    /// has not been looked for yet, or the provider is not configured. Reads what the background
+    /// look left; never touches the disk. A CLI too old to track is no warning.
     pub fn provider_command_warning(&self, provider: &str) -> Option<ProviderCommandWarning> {
         let config = self.config.providers.commands.get(provider)?;
         (self.provider_commands.found.get(&config.command) == Some(&false)).then(|| {
@@ -178,10 +174,9 @@ impl Engine {
         })
     }
 
-    /// The quiet note for the configured provider `provider` when its command
-    /// was found and is a known CLI older than the first version dux keeps each
-    /// tab's conversation for; `None` otherwise. Shown where a provider's
-    /// details are read and on a stopped tab's card, never as a warning.
+    /// The quiet note for the configured provider `provider` when its command was found and is a
+    /// known CLI older than the first version dux keeps conversations for, else `None`. Shown
+    /// where a provider's details are read and on a stopped tab's card, never as a warning.
     pub fn provider_tracking_note(&self, provider: &str) -> Option<Prose> {
         let config = self.config.providers.commands.get(provider)?;
         if self.provider_commands.found.get(&config.command) != Some(&true) {
@@ -237,9 +232,9 @@ impl Engine {
         }
     }
 
-    /// Write one line to `dux.log` when the running look has outlasted four
-    /// intervals, and at least a minute plus the longest each version check may
-    /// take for every provider asked; a later tick of the same look is silent.
+    /// Write one line to `dux.log` once the running look outlasts a multiple of the interval and
+    /// the floor of a minute plus the version-check limit per provider asked; a later tick is
+    /// silent.
     fn log_stuck_provider_command_check(&mut self, interval: Duration) {
         if self.provider_commands.stuck_logged
             || !self.is_in_flight(&InFlightKey::ProviderCommandCheck)
@@ -263,7 +258,6 @@ impl Engine {
         ));
     }
 
-    /// The tracked providers' keys as configured now.
     fn configured_cli_keys(&self) -> BTreeSet<ProviderCliKey> {
         self.config
             .providers
@@ -358,9 +352,8 @@ impl Engine {
         );
     }
 
-    /// Adopt a finished look. A browser holds the warnings in its bootstrap
-    /// document, so it refetches when they moved; a terminal UI reads them live
-    /// and needs nothing.
+    /// Adopt a finished look. A browser holds the warnings in its bootstrap document, so it
+    /// refetches when they moved; a terminal UI reads them live.
     pub(super) fn process_provider_commands_checked(
         &mut self,
         generation: u64,

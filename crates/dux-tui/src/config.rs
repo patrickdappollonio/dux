@@ -64,8 +64,8 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
     // concurrent `dux config set` is migrated rather than overwritten.
     let (_, unlocked) = migrate(std::fs::read_to_string(&paths.config_path))?;
     let migrated = if unlocked.changed {
-        // Whether the read under the lock found the new table the only change;
-        // `None` when the lock was never taken. A refusal is never covered below.
+        // Whether the read under the lock found the new table the only change, false for a
+        // refusal; `None` when the lock was never taken.
         let only_table_added = std::cell::Cell::new(None);
         let written = dux_core::config_write::migrate_config_file(&paths.config_path, |read| {
             let decided = migrate(read);
@@ -120,9 +120,8 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
     Ok(config)
 }
 
-/// Read config.toml as `read` gives it, run the migrations on it and judge what
-/// it became, all before anything is written: a start dux refuses leaves the
-/// file as it was.
+/// Read config.toml as `read` gives it, run the migrations and judge the result, all
+/// before anything is written: a start dux refuses leaves the file as it was.
 fn migrate_read(
     paths: &DuxPaths,
     purpose: ConfigRead,
@@ -178,19 +177,15 @@ fn migrate_read(
 struct Migrated {
     /// What the migrated text loads as, the start checks passed.
     config: Config,
-    /// The file's text as read.
     raw: String,
-    /// The text after the migrations.
     text: String,
-    /// Whether the migrations changed the text.
     changed: bool,
     /// Whether adding `[agent_environment]` was their only change.
     only_table_added: bool,
 }
 
-/// The config `text` loads as, read from `raw`, refused when a start check
-/// fails. A parse error names a position and kind, never the file text, which
-/// may hold a token; the position is in the person's own text where the problem is.
+/// The config `text` loads as, read from `raw`, refused when a start check fails. A parse
+/// error names a position and kind, never the file text, which may hold a token.
 fn started_config(paths: &DuxPaths, raw: &str, text: &str) -> Result<Config> {
     let mut config: Config = toml::from_str(text).map_err(|e| {
         let position = match toml::from_str::<Config>(raw) {

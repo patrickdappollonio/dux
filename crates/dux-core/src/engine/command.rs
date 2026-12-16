@@ -1294,9 +1294,8 @@ impl Engine {
         None
     }
 
-    /// Why a reopen at startup, which is otherwise silent, started a new
-    /// conversation when another agent in the folder is the reason, decided as
-    /// its launch was.
+    /// The sentence for a startup reopen decided to start a new conversation because another
+    /// agent in the folder is the reason; startup reopens are otherwise silent.
     fn startup_fresh_note(
         &self,
         request: &AgentLaunchRequest,
@@ -1324,8 +1323,7 @@ impl Engine {
         Some(sentence)
     }
 
-    /// The view of a launch on its way, which shows the note
-    /// [`Self::startup_fresh_note`] made for it.
+    /// The view of a launch on its way, carrying the note a startup reopen earned.
     fn launch_dispatched(
         &mut self,
         tab_id: &crate::ids::TabId,

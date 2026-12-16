@@ -43,9 +43,8 @@ pub(crate) fn served_on_control_socket(path: &str) -> bool {
 /// the secret of the launch it runs in.
 const ONLY_ON_SOCKET: &[&str] = &[dux_core::conversation::report::REPORT_ROUTE];
 
-/// Must be the outermost layer of every router: a request over the control
-/// socket for a route it does not serve, and a request over any other listener
-/// for a route only the socket serves, are answered 404 before anything else.
+/// Answers 404 over the control socket for a route it does not serve, and over any other
+/// listener for a route only the socket serves; layered outermost, before anything else reads it.
 pub(crate) async fn control_socket_routes(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if crate::auth::provenance::over_control_socket(&request) {

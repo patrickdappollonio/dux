@@ -1,19 +1,17 @@
 //! Which known CLI a provider's command runs, and its version.
 //!
-//! The file name of `command`, as written and without following links, says
-//! whether to ask at all: a command named after a known CLI, or after one of the
-//! names Grok installs itself under, is run once with `--version`, and its answer
-//! decides. A command with any other name is never run, because a program that
-//! ignores `--version` would start working. A `cli` setting names the CLI behind
-//! a wrapper with another name; the wrapper is then asked the same way.
+//! The file name of `command`, as written and without following links, says whether
+//! to ask at all: a command named after a known CLI, or a name Grok installs itself
+//! under, is run once with `--version` and its answer decides. A command with any
+//! other name is never run, because a program that ignores `--version` would start
+//! working. A `cli` setting names the CLI behind a wrapper, which is asked the same way.
 //!
-//! Answers are kept for the life of the process, by the resolved path and the
-//! file's size and modification time, so an update is asked about again. Two
-//! callers asking about one file while the check runs share its answer. A check
-//! that failed or timed out is kept only for [`RETRY_AFTER`], or for
-//! [`LOOK_RETRY_AFTER`] when the periodic look asks: callers within it get "no
-//! answer" at once, and the first one after it asks again. A check writes to
-//! `dux.log` only when its outcome differs from the one it last logged.
+//! Answers are kept for the life of the process by resolved path, size and modification
+//! time, so an update is asked about again; callers asking about one file while its
+//! check runs share the answer. A failed or timed-out check is kept only for
+//! [`RETRY_AFTER`], or [`LOOK_RETRY_AFTER`] for the periodic look: callers within it
+//! get "no answer" at once and the first after it asks again. A check writes to
+//! `dux.log` only when its outcome differs from the last one logged.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,9 +28,8 @@ pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(10);
 /// How long a failed or timed-out check stands before the next caller asks again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// How long a failed or timed-out check stands before the periodic look asks
-/// again, so a CLI that keeps failing is not run every few seconds in the
-/// background. A launch still asks once [`RETRY_AFTER`] has passed.
+/// How long a failed or timed-out check stands before the periodic look asks again,
+/// so a CLI that keeps failing is not run every few seconds; a launch asks after [`RETRY_AFTER`].
 const LOOK_RETRY_AFTER: Duration = Duration::from_secs(600);
 
 /// What dux knows about the CLI behind a provider's command.
@@ -77,10 +74,8 @@ pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
     }
 }
 
-/// Which CLI `command` runs. `cli` is the provider's `cli` setting: a value that
-/// names no known CLI means the command is not known and is never run. Blocks
-/// for up to the check's limit the first time a file is asked about, so call it
-/// from a worker.
+/// Which CLI `command` runs; a `cli` setting naming no known CLI means it is never run.
+/// Blocks up to the check's time limit on a file's first check: call it from a worker.
 pub fn recognise(command: &str, cli: Option<&str>) -> Recognition {
     recognise_at(command, cli, Instant::now(), RETRY_AFTER)
 }
@@ -333,9 +328,8 @@ fn log_outcome(path: &Path, log: fn(&str), message: String) {
     }
 }
 
-/// The CLI and version in a `--version` answer. Each CLI's answer names it,
-/// except agy's, which is a bare number: for a command named `agy` that number
-/// is agy's. With a `cli` setting, the answer only gives the version.
+/// The CLI and version in a `--version` answer: each CLI's names it, except agy's bare number,
+/// taken as agy's for a command named `agy`. With a `cli` setting it gives the version only.
 fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliIdentity> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let words: Vec<&str> = line.split_whitespace().collect();

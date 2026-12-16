@@ -1,20 +1,18 @@
 //! How dux starts and follows Codex conversations.
 //!
-//! Codex chooses a new conversation's id itself, so dux learns it from two
-//! places. The window title, which dux asks for with `tui.terminal_title`,
-//! changes at the moment of every switch: `<the id's first 29 characters>... |
-//! <the name>`, where an unnamed conversation's name is its whole id. A
-//! `SessionStart` hook, which runs dux's report launcher, reports the whole id
-//! over the control socket at the next message. The hook is Codex's own feature,
-//! so it wins; the title stands in until the hook next reports.
+//! Codex chooses a new conversation's id itself, so dux learns it from two places.
+//! The window title, which dux asks for with `tui.terminal_title`, changes at every
+//! switch: `<the id cut short>... | <the name>`, where an unnamed conversation's
+//! name is its whole id. A `SessionStart` hook that runs dux's report launcher
+//! reports the whole id over the control socket at the next message. The hook is
+//! Codex's own feature, so it wins; the title stands in until it reports.
 //!
-//! Codex asks the person once to approve the hook, and remembers the answer
-//! against a hash of the hook's definition. So the definition is the same text
-//! for every version and install, and dux never passes a trust value of its own.
-//! A person who declines has no `trusted_hash` for it in Codex's `config.toml`.
-//! dux reads that file only once the launch's conversation has a history file
-//! beside it, so the file is the one the launch used, and answers a decline by
-//! no longer passing the hook.
+//! Codex asks the person once to approve the hook and remembers the answer against
+//! a hash of the hook's definition, so the definition is the same text for every
+//! version and install and dux never passes a trust value of its own. A person who
+//! declines has no `trusted_hash` for it in Codex's `config.toml`; dux reads that
+//! file only once the launch's conversation has a history file beside it, so it is
+//! the file the launch used, and answers a decline by no longer passing the hook.
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _};
@@ -23,7 +21,6 @@ use std::path::{Path, PathBuf};
 use super::{ConversationId, MissingWording};
 use crate::config::ProviderCommandConfig;
 
-/// Whether dux keeps Codex's conversations.
 pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
@@ -79,9 +76,8 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
     short: &[],
 };
 
-/// Codex's subcommands and their aliases, hidden ones included, as of 0.177.4,
-/// the first version dux tracks. Any of them runs something other than a new
-/// interactive conversation dux can follow.
+/// Codex's subcommands and aliases, hidden ones included, as of the first version
+/// dux tracks. Each runs something other than a new conversation dux can follow.
 const SUBCOMMANDS: &[&str] = &[
     "agents",
     "exec",
@@ -171,9 +167,8 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
         .or_else(|| first_plain_word(args))
 }
 
-/// The person's first word that is not an option or an option's value: a
-/// subcommand, or an opening prompt. Codex takes a subcommand only before a
-/// prompt, so a prompt leaves no place for dux's `resume`.
+/// The person's first word that is not an option or an option's value: a subcommand
+/// or an opening prompt. Codex takes a subcommand only before a prompt.
 fn first_plain_word(args: &[String]) -> Option<super::UntrackingArg> {
     let mut words = args.iter().peekable();
     while let Some(word) = words.next() {
@@ -208,9 +203,8 @@ fn first_plain_word(args: &[String]) -> Option<super::UntrackingArg> {
     None
 }
 
-/// The hook's input names the conversation at the person's next message, so it
-/// is used. A subagent's hook reports nothing, and the helper prints nothing:
-/// a `SessionStart` hook's output becomes text for the model.
+/// Reports the conversation the hook's input names, except a subagent's. Prints
+/// nothing: a `SessionStart` hook's output becomes text for the model.
 pub(super) fn helper_answer(
     input: &serde_json::Value,
     _env: &super::helper::HelperEnv,
@@ -238,9 +232,8 @@ pub(super) fn helper_answer(
     }
 }
 
-/// The arguments the launch worker adds for the hook: none while the provider's
-/// `approval_hook` is off, while the person's own `args` set a `hooks.` key, or
-/// when dux does not use its report launcher.
+/// The arguments the launch worker adds for the hook: none while `approval_hook` is
+/// off, while the person's `args` set a `hooks.` key, or without the report launcher.
 pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
     if !config.approves_hook() || sets_hooks(&config.args) {
         return Vec::new();
@@ -250,9 +243,8 @@ pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
         .map_or_else(Vec::new, |definition| vec!["-c".to_string(), definition])
 }
 
-/// dux's arguments `args` with the hook's first, where a `resume` among them
-/// still finds it before the subcommand; it may write the launcher, so it runs
-/// on the launch worker.
+/// dux's `args` with the hook's first, so a `resume` among them still follows it;
+/// it may write the launcher, so it runs on the launch worker.
 pub(super) fn settle_args(config: &ProviderCommandConfig, args: Vec<String>) -> Vec<String> {
     let mut settled = hook_args(config);
     settled.extend(args);
@@ -265,8 +257,7 @@ pub(crate) fn passes_hook(args: &[String]) -> bool {
         .any(|arg| arg.starts_with("hooks.SessionStart="))
 }
 
-/// Whether Codex may ask the person to approve the hook in a launch with the
-/// person's `person` arguments and dux's `dux` ones: dux passed it, and the
+/// Whether Codex may ask the person to approve the hook: dux passed it, and the
 /// person's arguments neither turn Codex's hooks off nor run them untrusted.
 pub(crate) fn asks_about_hook(person: &[String], dux: &[String]) -> bool {
     passes_hook(dux)
@@ -393,9 +384,8 @@ fn config_values(args: &[String]) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// Where Codex keeps its files for a launch: `CODEX_HOME` as the launch gets it,
-/// from dux's `[env]` first and then from what the launch inherits, else
-/// `~/.codex`.
+/// Where Codex keeps its files for a launch: `CODEX_HOME` from dux's `[env]`, else
+/// the inherited one, else `~/.codex`.
 pub(crate) fn codex_home(
     env: &[(String, String)],
     inherited: Option<std::ffi::OsString>,
@@ -414,12 +404,12 @@ pub(crate) fn codex_home(
 pub enum TitleShows {
     /// A conversation with no name, whose whole id the title shows.
     Unnamed(ConversationId),
-    /// A named conversation, of which the title shows the id's first 29 characters.
+    /// A named conversation, of which the title shows the cut id.
     Named(String),
 }
 
 impl TitleShows {
-    /// The id's first 29 characters.
+    /// The id cut to the length a title shows.
     fn prefix(&self) -> &str {
         match self {
             Self::Unnamed(id) => id.as_str().get(..TITLE_ID_CHARS).unwrap_or(id.as_str()),
@@ -468,9 +458,8 @@ pub enum TitleOutcome {
     Pending(String),
 }
 
-/// Complete and check what `shows` says, with the ids already seen in this
-/// launch and the history files under `codex_home`. Reads files, so it runs on
-/// a worker.
+/// Complete and check what `shows` says against the `seen` ids and the history
+/// files under `codex_home`. Reads files: call it from a worker.
 pub(crate) fn look_up_title(
     shows: &TitleShows,
     seen: &[ConversationId],
@@ -583,15 +572,10 @@ pub(crate) fn history_file(codex_home: &Path, id: &ConversationId) -> Option<Pat
         .map(|(_, path)| path)
 }
 
-/// Whether the person approved dux's hook in the launch that showed
-/// conversation `id`, from Codex's `config.toml` under `codex_home`:
-/// `Some(false)` when it holds no `trusted_hash` for it. `None` when `id` has no
-/// history file there, since then the launch may keep its files, and its
-/// approvals, elsewhere, as under a wrapper that sets its own `CODEX_HOME`;
-/// `None` when the file, or the file of the launch's `profile`, is missing or
-/// is not TOML; and `None` when they turn Codex's hooks feature off, the
-/// profile's word winning, since then Codex asked nothing. Reads files, so it
-/// runs on a worker.
+/// Whether the person approved dux's hook in the launch that showed `id`: `Some(false)`
+/// when `config.toml` under `codex_home` has no `trusted_hash` for it. `None` when `id` has no
+/// history file there (a wrapper may keep the launch's files elsewhere), a config is missing
+/// or not TOML, or the hooks feature is off. Reads files: call it from a worker.
 pub(crate) fn approval_answer(
     codex_home: &Path,
     profile: Option<&str>,
@@ -686,16 +670,13 @@ pub struct Settled {
     pub used: Option<ConversationId>,
     /// Whether the person approved dux's hook, when that could be learned.
     pub approved: Option<bool>,
-    /// A cut id no file completed yet, with what completes it, and a recorded
-    /// conversation with no history file yet, to look for again: Codex may
-    /// still have been writing its files.
+    /// What no file answered yet, to look for again: Codex may still have been
+    /// writing its files.
     pub(crate) left: Unsettled,
 }
 
-/// Learn what `unsettled` asks: the conversation a pending cut id names, else
-/// whether the recorded one has a history file and so holds a message, and
-/// whether the person approved the hook. What no file answered yet is left to
-/// look for again. Reads files, so it runs on a worker.
+/// Learn what `unsettled` asks: the conversation a pending cut id names, whether the
+/// recorded one holds a message, and the hook's approval. Reads files: call it from a worker.
 pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
     let Some(home) = unsettled.codex_home.as_deref() else {
         return Settled::default();

@@ -8,18 +8,13 @@ use super::components::{self, ButtonPressedTarget, ButtonState, CardButton};
 use super::{App, CenterMode, FocusPane, LeftItem};
 use crate::keybindings::{Action, BindingScope};
 
-/// What a button on the stopped tab's card does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DormantCardAct {
     /// Start the tab, or try its conversation again.
     Start,
-    /// Start a new conversation in place of the tab's own.
     NewConversation,
-    /// Go to the tab that has the conversation.
     GoToTab {
-        /// The agent the tab belongs to.
         session_id: String,
-        /// The tab.
         tab_id: String,
     },
 }
@@ -28,9 +23,7 @@ pub(crate) enum DormantCardAct {
 /// card is not carried to another: every other card starts on its first button.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DormantCardFocus {
-    /// The tab whose card the focus was moved on.
     tab_id: Option<String>,
-    /// The focused button's place on that card.
     index: usize,
 }
 
@@ -44,7 +37,6 @@ impl DormantCardFocus {
         }
     }
 
-    /// Put the focus on button `index` of `tab_id`'s card.
     pub(crate) fn set(&mut self, tab_id: Option<&str>, index: usize) {
         self.tab_id = tab_id.map(str::to_string);
         self.index = index;
@@ -63,7 +55,6 @@ impl DormantCardAct {
         }
     }
 
-    /// The press target its button rides.
     fn target(&self) -> ButtonPressedTarget {
         match self {
             Self::Start => ButtonPressedTarget::DormantTabCard,
@@ -142,10 +133,9 @@ impl App {
         .then_some(tab_id)
     }
 
-    /// A key on the stopped tab's card while it shows more than one act: the
-    /// focus keys move between its buttons and the start key or Space presses
-    /// the one with focus. The card is the one selected now, not the one the
-    /// last frame drew. Answers whether the key was the card's.
+    /// A key on a stopped tab's card with several acts: focus keys move between its buttons,
+    /// the start key or Space presses the focused one, on the card selected now. Answers
+    /// whether the card took the key.
     pub(super) fn handle_dormant_card_key(&mut self, key: KeyEvent) -> bool {
         if self.focus != FocusPane::Center
             || self.resize_mode
@@ -237,7 +227,6 @@ impl App {
         }
     }
 
-    /// Do what one of the card's buttons says.
     fn act_on_dormant_card(&mut self, act: DormantCardAct) {
         match act {
             DormantCardAct::Start => self.start_focused_dormant_tab(),
@@ -252,7 +241,6 @@ impl App {
         }
     }
 
-    /// Select agent `session_id` in the agents list and show its tab `tab_id`.
     pub(crate) fn go_to_agent_tab(&mut self, session_id: &str, tab_id: &str) {
         let index = self.left_items().iter().position(|item| {
             matches!(item, LeftItem::Session(i)

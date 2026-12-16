@@ -25,9 +25,8 @@ pub struct PrSyncControl {
     applied_asks: Mutex<HashMap<String, AppliedAsks>>,
 }
 
-/// When the newest information applied for one agent was asked. Only answers
-/// that carry information are recorded, so a request that learned nothing never
-/// shadows a later-arriving answer that did.
+/// When the newest information applied for one agent was asked. Only answers that carry
+/// information are recorded, so one that learned nothing never shadows a later answer that did.
 #[derive(Debug, Default)]
 struct AppliedAsks {
     /// Per pull request, when the newest answer about it was asked.
@@ -98,9 +97,8 @@ impl PrSyncControl {
         self.lock().refresh_starts += 1;
     }
 
-    /// Whether an answer about `key` for `session_id`, asked at `asked_at`, may
-    /// apply: not when an answer about the same pull request, asked later,
-    /// already did. An admitted answer becomes the newest for that pull request.
+    /// Whether an answer about `key` for `session_id`, asked at `asked_at`, may apply: not when a
+    /// later ask about the same pull request already did. An admitted answer becomes the newest.
     pub(crate) fn admit_answer(
         &self,
         session_id: &str,
@@ -136,7 +134,6 @@ impl PrSyncControl {
         }
     }
 
-    /// Forget what was applied for a removed agent.
     pub(crate) fn forget_answers(&self, session_id: &str) {
         self.applied().remove(session_id);
     }

@@ -1120,9 +1120,8 @@ pub struct ChangedFileView {
     pub additions: usize,
     /// Lines removed.
     pub deletions: usize,
-    /// The file's modification time and size at the read, which move on an edit
-    /// that leaves the status and the line counts as they were. Omitted for a
-    /// folder row and for a file whose metadata could not be read.
+    /// The file's modification time and size at the read, which move on an edit that keeps the
+    /// status and line counts. Omitted for a folder row or a file whose metadata could not be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
     /// Whether git calls the file binary, so it has no line counts.

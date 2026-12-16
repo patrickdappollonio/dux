@@ -283,9 +283,8 @@ impl SessionStore {
         }
     }
 
-    /// How many rows of `tab_conversations` this store has inserted, updated or
-    /// deleted, by any of its methods: a record read when it was this number is
-    /// still the one stored while it stays the same.
+    /// How many `tab_conversations` rows this store has inserted, updated or deleted; a
+    /// record read at this number is still the stored one while it holds.
     pub(crate) fn tab_conversation_changes(&self) -> u64 {
         self.tab_conversation_changes
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -743,9 +742,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Which conversation each tab has with each provider it ran; rows go with
-    /// their tab. `cli` names the CLI the row was written for, so a provider that
-    /// now runs another CLI does not reopen it.
+    /// Which conversation each tab has with each provider it ran; rows go with their tab. `cli` is
+    /// the CLI the row was written for, so a provider now running another does not reopen it.
     fn migrate_tab_conversations_table(&self) -> Result<()> {
         self.conn.execute_batch(
             r"
@@ -1677,10 +1675,9 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Give each agent that ran `provider` before conversations were kept a row
-    /// for its first tab that continues once, the first time `provider` is
-    /// tracked in this database, and mark it done; a later call adds nothing.
-    /// Answers how many rows it added.
+    /// Gives each agent that ran `provider` before conversations were kept a continue-once row
+    /// for its first tab, the first time `provider` is tracked in this database; returns the
+    /// rows added.
     ///
     /// # Errors
     ///
@@ -4117,11 +4114,8 @@ fn serialize_started_providers(started_providers: &[String]) -> String {
     serde_json::to_string(started_providers).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Move the tabs' conversations to a renamed provider and drop a deleted
-/// provider's, inside a provider rewrite's transaction. Every row is mapped from
-/// its old name in one pass, as `started_providers` is, so a swap, a chain and a
-/// rename into a deleted name each keep a tab with its own conversation; a
-/// renamed row wins over a row that kept the name it lands on.
+/// Moves the tabs' conversations to a renamed provider and drops a deleted provider's, in one pass
+/// from the old names as `started_providers` is; a renamed row wins over one that kept the name.
 fn rewrite_tab_conversation_providers(
     tx: &rusqlite::Transaction<'_>,
     started_renames: &HashMap<String, String>,

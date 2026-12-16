@@ -1,8 +1,6 @@
-//! The agent CLIs whose command lines dux builds itself, and what a launch of
-//! any CLI must not inherit from the dux that starts it.
-//!
-//! A provider is any command. Six of them dux knows by their own answer to
-//! `--version` (see [`recognise`]); every other command runs as configured.
+//! The agent CLIs whose command lines dux builds, and the variables a launch
+//! must not inherit from the dux that starts it. A CLI is known by its own
+//! answer to `--version` (see [`recognise`]); any other command runs as configured.
 
 pub mod agy;
 pub mod claude;
@@ -123,9 +121,8 @@ pub(crate) const UPDATE_SWITCH_VARIABLES: &[(&str, &str)] = &[
 pub struct Version(Vec<u32>);
 
 impl Version {
-    /// Read a version from one word of a CLI's answer, such as `2.1.348`,
-    /// `v2.4.4` or `1.0.127.`. A suffix after `-` or `+` is ignored. `None` for
-    /// a word with fewer than two numeric parts.
+    /// A version from one word of a CLI's answer (`2.1.348`, `v2.4.4`, `1.0.127.`),
+    /// ignoring a suffix after `-` or `+`; `None` below two numeric parts.
     pub fn parse(word: &str) -> Option<Self> {
         let word = word.strip_prefix('v').unwrap_or(word);
         let word = word.strip_suffix('.').unwrap_or(word);
@@ -212,9 +209,8 @@ impl CliIdentity {
     }
 }
 
-/// Variables a CLI sets for the programs it starts, which mark them as running
-/// inside one of its conversations. A CLI dux starts inside an agent's tab would
-/// otherwise take the outer conversation for its own.
+/// Variables a CLI sets to mark the programs it starts as inside one of its
+/// conversations; a CLI started in a tab would take the outer one for its own.
 const INHERITED_MARKS: &[&str] = &[
     "OSC7577_TOKEN",
     "CLAUDECODE",
@@ -232,9 +228,8 @@ const INHERITED_MARKS: &[&str] = &[
 /// conversation with.
 const INHERITED_MARK_PREFIX: &str = "DUX_REPORT_";
 
-/// The variables a launch must not inherit: every listed mark, and each name in
-/// `inherited` that begins like an outer dux's report variables. Removed before
-/// the person's own `[env]` is applied, so a mark set there still reaches the CLI.
+/// The variables a launch must not inherit: each listed mark and each `inherited` outer-dux
+/// report variable. Removed before the person's `[env]` applies, so a mark set there stays.
 pub(crate) fn marks_to_remove<'a>(inherited: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     INHERITED_MARKS
         .iter()
@@ -261,10 +256,9 @@ pub mod test_scripts {
 
     /// Write `body` as the shell script at `path`, executable and ready to run.
     ///
-    /// A process another test thread forks while the file is open for writing
-    /// keeps that handle until it execs, and exec of the file fails with "text
-    /// file busy" until then. The script is run once, answering the warm-up
-    /// argument without reaching `body`, so it is free when this returns.
+    /// A child another test thread forks keeps the file's write handle until it
+    /// execs, so exec fails with "text file busy"; running the script once on the
+    /// warm-up argument waits that out.
     ///
     /// # Panics
     ///
@@ -340,9 +334,9 @@ pub mod test_scripts {
     }
 }
 
-/// The id of one conversation of a CLI: 1 to 128 characters from `A-Z a-z 0-9 _ -`,
-/// not starting with `-`, so it can never be read as an option. Anything else
-/// is refused before it is stored or put on a command line.
+/// The id of one conversation of a CLI: 1 to [`Self::MAX_CHARS`] characters from
+/// `A-Z a-z 0-9 _ -`, not starting with `-`, so it never reads as an option. Anything
+/// else is refused before it is stored or put on a command line.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConversationId(String);
 
@@ -521,9 +515,8 @@ pub struct Report {
     pub event: ReportEvent,
 }
 
-/// A conversation report as the tab's terminal carried it, with what was true of
-/// the process that made it when it arrived: a CLI that exits right after its
-/// last report is gone by the time dux judges it.
+/// A report as the tab's terminal carried it, with its sender's process session
+/// read on arrival: a CLI that exits after its last report is gone when dux judges it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ArrivedReport {
     /// The bytes after `7577;`, or the text of a signed line, not yet checked.
@@ -627,9 +620,8 @@ pub(crate) fn first_untracking_arg(
     })
 }
 
-/// The first of `args` named by the long names in `long` and the one-letter
-/// names in `short`: `--flag`, `--flag=value`, `-f` and `-f` joined with other
-/// one-letter flags.
+/// The first of `args` named by `long` (`--flag`, `--flag=value`) or `short`
+/// (`-f`, alone or joined with other one-letter flags).
 pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {
     args.iter().find_map(|arg| {
         if let Some(name) = arg.strip_prefix("--") {
@@ -649,8 +641,8 @@ pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -
 }
 
 impl KnownCli {
-    /// Whether dux keeps this CLI's conversations yet; a CLI whose piece has not
-    /// landed runs as an untracked command.
+    /// Whether dux tracks this CLI's conversations; one that does not runs as an
+    /// untracked command.
     pub const fn tracked_yet(self) -> bool {
         match self {
             Self::Claude => claude::TRACKED,
@@ -723,9 +715,8 @@ impl KnownCli {
         }
     }
 
-    /// Whether a reopen of this CLI counts as opened only once a report names
-    /// the conversation dux asked for, because a missing one opens without
-    /// failing.
+    /// Whether a reopen counts as opened only once a report names the conversation
+    /// asked for, because this CLI opens a missing one without failing.
     pub(crate) const fn first_report_confirms_reopen(self) -> bool {
         match self {
             Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
@@ -735,9 +726,8 @@ impl KnownCli {
         }
     }
 
-    /// Whether a reopen of this CLI that finds nothing opens another
-    /// conversation by itself, which its first report names even after the
-    /// person typed.
+    /// Whether a reopen that finds nothing makes this CLI open another conversation,
+    /// which its first report names even after the person typed.
     pub(crate) const fn missing_reopen_opens_another(self) -> bool {
         match self {
             Self::Grok => grok::MISSING_REOPEN_OPENS_ANOTHER,
@@ -778,10 +768,9 @@ impl KnownCli {
         }
     }
 
-    /// Whether a launch whose person's arguments are `args` starts again
-    /// without dux's own options when the CLI refuses them: none of the
-    /// person's would meet the same refusal, and this dux has not left them out
-    /// already.
+    /// Whether a launch with the person's `args` may start again without dux's own
+    /// options after the CLI refuses them: none of `args` would meet that refusal, and
+    /// this dux has not left them out already.
     pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
         match self {
             Self::Claude => claude::may_leave_out_plugin(args),
@@ -809,11 +798,8 @@ impl KnownCli {
         }
     }
 
-    /// The work a tracked launch of this CLI needs before it starts, on the
-    /// launch's worker, which may write dux's own files and run the CLI: dux's
-    /// own arguments in `request`'s plan settled with what this CLI needs from
-    /// those files joined where it needs them, then the whole list the CLI gets.
-    /// `launch_env` is the launch's own variables, set over what it inherits.
+    /// The per-CLI part of the free `prepare_launch`; may write dux's files and run
+    /// the CLI, so it runs on the launch's worker.
     pub(crate) fn prepare_launch(
         self,
         request: &mut crate::worker::AgentLaunchRequest,
@@ -840,10 +826,8 @@ impl KnownCli {
         }
     }
 
-    /// For a CLI that keeps a list of the conversations its processes have
-    /// open, a worker that reads the list of the launch `request` makes, which
-    /// then also decides whether a hook's report names a conversation of the
-    /// tab. Nothing here touches the disk.
+    /// For a CLI that keeps a list of its processes' open conversations, the
+    /// follower of the list for this launch; building it touches no disk.
     pub(crate) fn follow_list(
         self,
         request: &crate::worker::AgentLaunchRequest,
@@ -935,9 +919,8 @@ impl KnownCli {
         }
     }
 
-    /// Whether the CLI waits for its hook's program to exit and for its output
-    /// to close, so the report helper reports from a process of its own and
-    /// becomes [`Self::command_beside_report`], or exits at once without one.
+    /// Whether the CLI waits for its hook's program to exit and its output to close, so the
+    /// helper reports from its own process and becomes [`Self::command_beside_report`].
     pub(crate) fn report_runs_apart(self) -> bool {
         match self {
             Self::Agy => true,
@@ -1002,10 +985,8 @@ impl LaunchPreparation {
     }
 }
 
-/// The work `request` needs before its CLI starts, done on the launch's worker
-/// because it reads and writes files and may run the CLI: its arguments, the
-/// person's then dux's, and for a tracked launch what its CLI adds.
-/// `launch_env` is the launch's own variables, set over what it inherits.
+/// The work `request` needs before its CLI starts: the person's arguments, then dux's,
+/// then what a tracked CLI adds. Reads and writes files: call it from the launch's worker.
 pub(crate) fn prepare_launch(
     request: &mut crate::worker::AgentLaunchRequest,
     launch_env: &[(String, String)],

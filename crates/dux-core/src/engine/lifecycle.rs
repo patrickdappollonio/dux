@@ -701,9 +701,8 @@ pub fn detach_busy_message(label: &str) -> crate::status_text::StatusText {
     crate::status_text!["Asking ", q(label), " to shut down…"]
 }
 
-/// What a stop of an agent with no live process says. Loud rather than silent:
-/// the row looks the same either way, so silence is indistinguishable from a
-/// failure.
+/// What a stop of an agent with no live process says; loud, because the row looks the same either
+/// way and silence would read as a failure.
 pub fn detach_not_running_message(label: &str) -> crate::status_text::StatusText {
     crate::status_text![
         "Agent ",
@@ -958,10 +957,9 @@ impl Engine {
             .collect()
     }
 
-    /// Tear down one exited agent tab and answer what the surfaces are told:
-    /// whether its agent detached, whether its row closed, and why it ended.
-    /// Nothing for a tab that started again at once, which the surfaces keep
-    /// showing as it was.
+    /// Tear down one exited agent tab and answer what the surfaces are told: whether its agent
+    /// detached, whether its row closed, and why it ended; nothing for a tab that restarted at
+    /// once.
     fn prune_exited_agent(&mut self, exited: ExitedAgentPty) -> Option<PrunedPty> {
         let ExitedAgentPty {
             tab_id,
@@ -1184,10 +1182,9 @@ impl Engine {
         ))
     }
 
-    /// Record why a tab's run ended badly, in priority order: a reopen of the
-    /// tab's conversation that failed before it opened keeps the record and says
-    /// so, a non-zero status wins even over a blink, and an unknown status is its
-    /// own answer. A blocked reopen's card already says why, so nothing is recorded.
+    /// Record why a tab's run ended badly: a failed reopen keeps the record and says so, a
+    /// non-zero status beats a blink, an unknown status is its own answer; a blocked reopen
+    /// records nothing, its card says why.
     fn record_bad_run_ending(
         &mut self,
         tab_id: &TabId,
@@ -2621,10 +2618,9 @@ impl Engine {
         }
     }
 
-    /// Record the answer of a launch a recreate restart dispatched, which made
-    /// `start`: up, or failed with `error`; a launch that came up resuming waits
-    /// until the resume fallback speaks. `start` is what the launch did, which a
-    /// start that waited decided only once it went.
+    /// Record the answer of a launch a recreate restart dispatched: up as `start`, or failed with
+    /// `error`; one that came up resuming waits until the resume fallback speaks. `start` is what
+    /// the launch did, known only once a waiting start went.
     pub(crate) fn note_restart_launch_answer(
         &mut self,
         tab_id: &TabIdRef,
@@ -2774,11 +2770,8 @@ impl Engine {
         self.dormant_tab_launch_request_as(tab_id, provider, pty_size)
     }
 
-    /// What a launch of `session`'s tab `tab_id` with `provider`, asked to start
-    /// as `asked`, says when worded by its `start`, and the surfaces that keep
-    /// quiet about it: a start that picks the conversation back up paints it,
-    /// so it confirms nothing. A start that went new because of another agent
-    /// in the folder says so, before what the wording adds after.
+    /// The sentence for a launch's start and the surfaces quiet about it (a resume paints its
+    /// conversation, so it confirms nothing); a new start owed to a folder neighbour says so first.
     fn start_words(
         &self,
         session: &AgentSession,

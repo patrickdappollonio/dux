@@ -14,14 +14,12 @@ use sha2::{Digest as _, Sha256};
 
 use super::{ConversationId, MissingWording, Report, ReportEvent, ReportOrigin};
 
-/// Whether dux keeps Copilot's conversations.
 pub(super) const TRACKED: bool = true;
 
-/// Whether an agent that ran it before continues once: dux never resumed
-/// Copilot, so it has no earlier conversation to continue.
+/// Whether an agent that ran it before continues once: Copilot's shipped `resume_args`
+/// are empty, so there is no earlier conversation to continue.
 pub(super) const CONTINUES_FROM_BEFORE: bool = false;
 
-/// Whether dux chooses a new conversation's id.
 pub(super) const PICKS_ID: bool = true;
 
 /// `resume_args` that are the plain "continue". The shipped value is empty.

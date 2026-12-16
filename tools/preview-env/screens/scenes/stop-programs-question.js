@@ -1,6 +1,5 @@
-// The question Delete agent leads to when programs dux started elsewhere still
-// have the agent's worktree as their current folder: a project terminal's shell
-// and the program it runs, named, with Keep the worktree beside Stop and delete.
+// The question Delete agent leads to when programs dux started elsewhere run in the worktree: a
+// project terminal's shell and its program, with Keep the worktree beside Stop and delete.
 const {
   api,
   agents,
@@ -60,9 +59,8 @@ async function stopPrograms() {
   if (left.length) throw new Error(`process ids ${left.join(", ")} still run in ${WORKTREE}`)
 }
 
-// Everything the scene made, whichever step it stopped at: the terminals the project
-// gained, the program in them, the agent, its worktree and its branch. A step that
-// fails does not stop the ones after it, and every failure is reported at the end.
+// Everything the scene made, whichever step it stopped at: terminals, program, agent, worktree,
+// branch. No failure stops the steps after it; all are reported at the end.
 async function removeScratch() {
   const failures = []
   const step = async (what, run) => {

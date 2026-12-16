@@ -14152,9 +14152,8 @@ impl App {
             ]),
             Line::from(""),
         ];
-        // A folder dux created is said by its box; one the user chose, or one
-        // another agent uses, is said to stay, since the question reads as
-        // though disk changes too.
+        // A folder dux created is said by its box; one the user chose or another agent uses
+        // is said to stay, as the question reads as though disk changes too.
         let shared_with = created
             .as_ref()
             .and_then(|folder_box| folder_box.shared_with.clone());
