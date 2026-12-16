@@ -43,6 +43,9 @@ pub(super) fn should_forward_page(
 
 impl App {
     pub(super) fn route_minimized_center_key(&mut self, key: KeyEvent) -> bool {
+        if self.handle_dormant_card_key(key) {
+            return true;
+        }
         let typing_owns_key = crate::keybindings::center_typing_owns_key(
             &key,
             if self.engine.config.ui.tab_reaches_agent {
@@ -158,6 +161,7 @@ impl App {
             Action::DeleteSession => self.confirm_delete_selected_session(),
             Action::RenameSession => self.open_rename_session(),
             Action::OpenAgentInfo => self.open_agent_info(),
+            Action::ShowHeldBackVariables => self.show_held_back_variables(),
             Action::OpenCurrentPullRequest if self.current_pr_info().is_some() => {
                 self.open_current_pr_in_browser();
             }

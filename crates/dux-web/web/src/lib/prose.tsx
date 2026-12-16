@@ -213,3 +213,24 @@ export function attachBodyProse(
   const where = location === "remote" ? "on the remote (origin)" : "locally"
   return prose`A branch named ${chip(branch)} already exists ${where}. Creating this agent will attach to that branch and adopt its history, not start a fresh branch. Continue, or cancel and pick a different name.`
 }
+
+// The held-back variables dialog; mirrors `dux_core::agent_environment`
+// (pinned by `prose_cross_language.json`).
+
+export function heldBackNothingRunningProse(): Prose {
+  return prose`No tab of this agent is running, so nothing is held back right now. Start a tab to see what dux left out of its environment.`
+}
+
+export function heldBackFromTabProse(tab: string, held: readonly string[]): Prose {
+  if (held.length === 0) return prose`Nothing was held back from ${chip(tab)}.`
+  const count = held.length === 1 ? "1 variable" : `${held.length} variables`
+  const names = held.map((name, index) => {
+    const before = index === 0 ? "" : index === held.length - 1 ? " and " : ", "
+    return prose`${before}${chip(name)}`
+  })
+  return prose`dux held back ${count} from ${chip(tab)}: ${joinProse(names, "")}.`
+}
+
+export function heldBackPassOneOnProse(): Prose {
+  return prose`To pass one on, list its name in ${chip("passthrough")} under ${chip("[agent_environment]")} in ${chip("config.toml")}, then reopen the tab.`
+}

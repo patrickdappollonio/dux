@@ -43,7 +43,7 @@ pub(crate) fn tracking_from(
     }
     let Some(recognition) = recognition else {
         let may_be_tracked =
-            crate::conversation::recognise::expected_cli(&config.command, config.cli_setting())
+            crate::conversation::recognise::named_cli(&config.command, config.cli_setting())
                 .is_some_and(KnownCli::tracked_yet);
         return if may_be_tracked {
             Tracking::Pending
@@ -143,15 +143,28 @@ fn shell_word(word: &str) -> String {
 }
 
 /// What a person is told when an argument of theirs turns tracking off.
-fn untracking_argument_sentence(provider: &str, arg: &str) -> crate::prose::Prose {
+fn untracking_argument_sentence(
+    provider: &str,
+    found: &crate::conversation::UntrackingArg,
+) -> crate::prose::Prose {
+    let does = match found.effect {
+        crate::conversation::UntrackingEffect::ChoosesConversation => {
+            " chooses the conversation. Remove it from "
+        }
+        crate::conversation::UntrackingEffect::RunsWithoutScreen => {
+            " runs it without a screen. Remove it from "
+        }
+    };
     crate::prose::Prose::new()
         .text("Tabs of ")
         .name(provider)
         .text(" start the way any other command's do, because its argument ")
-        .name(arg)
-        .text(" chooses the conversation. Remove it from ")
+        .name(&found.arg)
+        .text(does)
         .name("args")
-        .text(" in its block in config.toml to have each tab reopen its own conversation.")
+        .text(" in its block in ")
+        .name("config.toml")
+        .text(" to have each tab reopen its own conversation.")
 }
 
 /// What a person is told when dux turns tracking off for `resume_args` of
@@ -172,7 +185,9 @@ fn own_resume_args_sentence(
         .name(format!("resume_args = {}", toml_list(resume_args)))
         .text(" are your own; dux wrote ")
         .name("track_conversations = false")
-        .text(" to its block in config.toml. To turn it back on, remove ")
+        .text(" to its block in ")
+        .name("config.toml")
+        .text(". To turn it back on, remove ")
         .name("resume_args")
         .text(" from that block");
     if !shipped.is_empty() {
@@ -183,6 +198,11 @@ fn own_resume_args_sentence(
     sentence.push_name("track_conversations = true");
     sentence.push_text(".");
     sentence
+}
+
+/// The status that shows `notice` under `key`.
+fn notice_status(key: &str, notice: &OnceNotice) -> super::StatusUpdate {
+    super::StatusUpdate::info(notice.sentence.clone()).with_key(key)
 }
 
 /// A launch id no other launch of this process has.
@@ -199,6 +219,68 @@ pub struct ConversationRuntime {
     launches: HashMap<TabId, TrackedLaunch>,
     /// Launches waiting for dux to learn which CLI their provider runs.
     parked: Vec<AgentLaunchRequest>,
+    /// One-time messages no surface has shown yet, by status key.
+    unsaid: indexmap::IndexMap<String, OnceNotice>,
+    /// How many refused socket reports `dux.log` has had lately.
+    refused_socket_reports: RefusalLog,
+}
+
+/// The prefix of every one-time message's status key.
+pub const ONCE_NOTICE_KEY_PREFIX: &str = "conversation-notice:";
+
+/// Whether a one-time message is remembered as said beyond this run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaidMark {
+    /// The database records it once shown, and it is never raised again.
+    Database,
+    /// What dux keeps elsewhere already stops it from being raised again.
+    Elsewhere,
+}
+
+/// A one-time message waiting to be shown.
+#[derive(Clone, Debug)]
+struct OnceNotice {
+    /// The `app_state` key that records it as said, when the database keeps one.
+    said_key: Option<String>,
+    sentence: crate::prose::Prose,
+}
+
+/// How many refused socket reports dux writes to `dux.log` in one
+/// [`REFUSAL_WINDOW`]; the rest are only counted.
+const REFUSALS_LOGGED_PER_WINDOW: usize = 5;
+
+/// The span [`REFUSALS_LOGGED_PER_WINDOW`] counts over.
+const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps a stream of refused reports from filling `dux.log`: a few lines per
+/// window, and a count of the rest with the first line of the next window.
+#[derive(Debug, Default)]
+struct RefusalLog {
+    window_start: Option<std::time::Instant>,
+    logged: usize,
+    held: usize,
+}
+
+impl RefusalLog {
+    /// Whether a refusal at `now` is written, answering how many were held back
+    /// before it; `None` holds this one back too.
+    fn admit(&mut self, now: std::time::Instant) -> Option<usize> {
+        let window_over = self
+            .window_start
+            .is_none_or(|start| now.duration_since(start) >= REFUSAL_WINDOW);
+        if window_over {
+            let held = std::mem::take(&mut self.held);
+            self.window_start = Some(now);
+            self.logged = 1;
+            return Some(held);
+        }
+        if self.logged < REFUSALS_LOGGED_PER_WINDOW {
+            self.logged += 1;
+            return Some(0);
+        }
+        self.held += 1;
+        None
+    }
 }
 
 /// One running tracked launch.
@@ -225,8 +307,10 @@ pub(crate) enum ReportRejection {
     NoLaunch,
     /// The report does not read or its signature is wrong.
     Unreadable(String),
-    /// The process that made it is not in the tab's process session.
+    /// The process that made it was not in the tab's process session.
     ForeignProcess,
+    /// The process that made it was gone before dux could learn its session.
+    ProcessGone,
     /// It is older than the last accepted report of the same launch and origin.
     Late,
     /// It repeats the last accepted report exactly.
@@ -240,6 +324,9 @@ impl std::fmt::Display for ReportRejection {
             Self::Unreadable(why) => write!(f, "{why}"),
             Self::ForeignProcess => {
                 f.write_str("the process that made it is not in the tab's process session")
+            }
+            Self::ProcessGone => {
+                f.write_str("the process that made it was gone before its session was known")
             }
             Self::Late => f.write_str("it is older than the last report accepted"),
             Self::Repeat => f.write_str("it repeats the last report"),
@@ -296,18 +383,17 @@ impl Engine {
             {
                 continue;
             }
-            if let Some(arg) = cli.untracking_arg(&config.args) {
-                if self.say_once(&format!("tracking_off_by_argument:{name}:{arg}")) {
-                    crate::logger::info(&format!(
-                        "provider {name} runs {} as configured: its argument {arg} chooses the \
-                         conversation",
-                        cli.display_name()
-                    ));
-                    self.raise_status(untracking_argument_sentence(&name, &arg));
-                }
+            if let Some(found) = cli.untracking_arg(&config.args) {
+                self.say_once(
+                    &format!("tracking_off_by_argument:{name}:{}", found.arg),
+                    SaidMark::Database,
+                    untracking_argument_sentence(&name, &found),
+                );
             } else if !resume_args_are_plain(&config, cli)
-                && self.say_once(&format!("tracking_off_by_resume_args:{name}"))
+                && self.first_time(&format!("tracking_off_by_resume_args:{name}"))
             {
+                // Written at once, and never again, so a person who sets it back
+                // is not overruled; the sentence waits for a surface to show it.
                 if let Some(entry) = self.config.providers.commands.get_mut(&name) {
                     entry.track_conversations = Some(false);
                 }
@@ -316,11 +402,15 @@ impl Engine {
                     "provider {name} has resume_args of its own, so dux wrote \
                      track_conversations = false to its block"
                 ));
-                self.raise_status(own_resume_args_sentence(
-                    &name,
-                    config.resume_args.as_deref().unwrap_or_default(),
-                    &shipped_resume_args(cli),
-                ));
+                self.say_once(
+                    &format!("tracking_off_by_resume_args:{name}"),
+                    SaidMark::Elsewhere,
+                    own_resume_args_sentence(
+                        &name,
+                        config.resume_args.as_deref().unwrap_or_default(),
+                        &shipped_resume_args(cli),
+                    ),
+                );
             }
         }
         if config_changed {
@@ -329,8 +419,8 @@ impl Engine {
         config_changed
     }
 
-    /// Mark `key` as said in this database, answering whether it was not yet.
-    fn say_once(&self, key: &str) -> bool {
+    /// Mark `key` as done in this database, answering whether it was not yet.
+    fn first_time(&self, key: &str) -> bool {
         match self.session_store.app_state(key) {
             Ok(Some(_)) => false,
             Ok(None) => match self.session_store.set_app_state(key, "1") {
@@ -347,13 +437,59 @@ impl Engine {
         }
     }
 
-    /// Raise `sentence` as a status both surfaces show.
-    fn raise_status(&self, sentence: crate::prose::Prose) {
+    /// Say `sentence` once under `name`: raised as its own keyed status, so
+    /// several at once do not replace each other, and kept until a surface shows
+    /// it. `mark` says whether the database records it as said.
+    fn say_once(&mut self, name: &str, mark: SaidMark, sentence: crate::prose::Prose) {
+        let remembered = mark == SaidMark::Database;
+        let status_key = format!("{ONCE_NOTICE_KEY_PREFIX}{name}");
+        if self.conversations.unsaid.contains_key(&status_key) {
+            return;
+        }
+        if remembered {
+            match self.session_store.app_state(name) {
+                Ok(None) => {}
+                Ok(Some(_)) => return,
+                Err(err) => {
+                    crate::logger::error(&format!("could not read {name}: {err:#}"));
+                    return;
+                }
+            }
+        }
+        let notice = OnceNotice {
+            said_key: remembered.then(|| name.to_string()),
+            sentence,
+        };
         let _ = self
             .worker_tx
-            .send(crate::worker::WorkerEvent::PollerStatus(
-                super::StatusUpdate::info(sentence),
-            ));
+            .send(crate::worker::WorkerEvent::PollerStatus(notice_status(
+                &status_key,
+                &notice,
+            )));
+        self.conversations.unsaid.insert(status_key, notice);
+    }
+
+    /// The one-time messages no surface has shown yet, as the statuses that
+    /// show them.
+    pub fn unsaid_notices(&self) -> Vec<super::StatusUpdate> {
+        self.conversations
+            .unsaid
+            .iter()
+            .map(|(key, notice)| notice_status(key, notice))
+            .collect()
+    }
+
+    /// A surface showed the status under `status_key`: when it is a one-time
+    /// message, it is said, and the database records it when it keeps one.
+    pub fn notice_shown(&mut self, status_key: &str) {
+        let Some(notice) = self.conversations.unsaid.shift_remove(status_key) else {
+            return;
+        };
+        if let Some(said_key) = notice.said_key
+            && let Err(err) = self.session_store.set_app_state(&said_key, "1")
+        {
+            crate::logger::error(&format!("could not note {said_key}: {err:#}"));
+        }
     }
 
     /// Whether a provider run with `config` can pick a conversation back up:
@@ -616,7 +752,11 @@ impl Engine {
     /// The first tracked start of the first tab of an agent that ran `cli`
     /// before dux kept conversations starts a new one; for a CLI dux never
     /// resumed, say where the earlier ones are.
-    fn tell_where_earlier_conversations_are(&self, request: &AgentLaunchRequest, cli: KnownCli) {
+    fn tell_where_earlier_conversations_are(
+        &mut self,
+        request: &AgentLaunchRequest,
+        cli: KnownCli,
+    ) {
         let session = &request.session;
         if cli.continues_from_before()
             || session.slot_tab_id() != request.tab_id.as_ref_id()
@@ -627,19 +767,25 @@ impl Engine {
         let Some(list) = cli.earlier_conversations_command() else {
             return;
         };
-        self.raise_status(
-            crate::prose::Prose::new()
-                .text("Agent ")
-                .name(session.display_label())
-                .text(format!(
-                    " starts a new {} conversation: dux now keeps each tab's own, and its \
-                     earlier ones are in {}'s own list. Type ",
-                    cli.display_name(),
-                    cli.display_name()
-                ))
-                .name(list)
-                .text(" in the tab to open one, and the tab keeps it from then on."),
+        let name = format!(
+            "earlier_conversations:{}:{}",
+            session.id,
+            request.provider.as_str()
         );
+        // The tab's new record, written with this start, is what keeps this from
+        // being said again.
+        let sentence = crate::prose::Prose::new()
+            .text("Agent ")
+            .name(session.display_label())
+            .text(format!(
+                " starts a new {} conversation: dux now keeps each tab's own, and its \
+                     earlier ones are in {}'s own list. Type ",
+                cli.display_name(),
+                cli.display_name()
+            ))
+            .name(list)
+            .text(" in the tab to open one, and the tab keeps it from then on.");
+        self.say_once(&name, SaidMark::Elsewhere, sentence);
     }
 
     /// The parked launches whose CLI is now known, dispatched again.
@@ -732,7 +878,13 @@ impl Engine {
             .launches
             .get(tab_id)
             .ok_or(ReportRejection::NoLaunch)?;
+        let signed_line =
+            payload.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes());
         let report = match launch.cli {
+            _ if signed_line => {
+                crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
+                    .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
+            }
             KnownCli::Copilot => crate::conversation::copilot::read_report(payload, &launch.secret)
                 .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?,
             KnownCli::Claude
@@ -746,13 +898,72 @@ impl Engine {
                 )));
             }
         };
-        if let Some(pid) = report.pid
-            && (tab_session.is_none() || session_of(pid) != tab_session)
-        {
-            return Err(ReportRejection::ForeignProcess);
+        if let Some(pid) = report.pid {
+            match session_of(pid) {
+                None => return Err(ReportRejection::ProcessGone),
+                Some(session) if Some(session) != tab_session => {
+                    return Err(ReportRejection::ForeignProcess);
+                }
+                Some(_) => {}
+            }
         }
         let launch_id = launch.launch_id;
         self.accept_conversation_report(tab_id, launch_id, report)
+    }
+
+    /// Accept a report a hook posted over the control socket: its secret names
+    /// the running launch, which must run the CLI it names. A rejection is
+    /// written to `dux.log` with the tab, never with the secret.
+    pub fn accept_socket_report(&mut self, body: &crate::conversation::report::SocketReport) {
+        let _ = self.judge_socket_report(body);
+    }
+
+    /// [`Self::accept_socket_report`], answering why a report changed nothing.
+    pub(crate) fn judge_socket_report(
+        &mut self,
+        body: &crate::conversation::report::SocketReport,
+    ) -> Result<(), ReportRejection> {
+        let found = self.conversations.launches.iter().find(|(_, launch)| {
+            crate::conversation::report::same_text(&launch.secret, &body.token)
+        });
+        let Some((tab_id, launch)) = found else {
+            self.log_refused_socket_report(&format!(
+                "a {} conversation report over the control socket changed nothing: {}",
+                crate::conversation::report::loggable(&body.cli),
+                ReportRejection::NoLaunch
+            ));
+            return Err(ReportRejection::NoLaunch);
+        };
+        let (tab_id, launch_id) = (tab_id.clone(), launch.launch_id);
+        let accepted = body
+            .read(launch.cli)
+            .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))
+            .and_then(|report| self.accept_conversation_report(&tab_id, launch_id, report));
+        if let Err(rejection) = &accepted {
+            self.log_refused_socket_report(&format!(
+                "a conversation report for tab {tab_id} over the control socket changed nothing: {rejection}"
+            ));
+        }
+        accepted
+    }
+
+    /// Write `line` about a refused socket report to `dux.log`, unless this
+    /// window has had its share; the next written line says how many were not.
+    fn log_refused_socket_report(&mut self, line: &str) {
+        let Some(held) = self
+            .conversations
+            .refused_socket_reports
+            .admit(std::time::Instant::now())
+        else {
+            return;
+        };
+        if held == 0 {
+            crate::logger::info(line);
+        } else {
+            crate::logger::info(&format!(
+                "{line} ({held} more refused before it were not written)"
+            ));
+        }
     }
 
     /// Accept one checked report of launch `launch_id` in `tab_id`: reject a late
@@ -809,6 +1020,23 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// The conversation tab `tab_id` of agent `session_id` leaves behind when it
+    /// closes, and where to open it.
+    pub(super) fn conversation_left_by(
+        &self,
+        session_id: Option<&str>,
+        tab_id: &TabIdRef,
+    ) -> Option<super::ConversationLeft> {
+        let session = self.session_by_id(session_id?)?;
+        let provider = self.tab_running_provider(session, tab_id);
+        let (cli, _id, command) = self.conversation_left_behind(tab_id, &provider)?;
+        Some(super::ConversationLeft {
+            cli,
+            command,
+            folder: session.directory().to_string(),
+        })
     }
 
     /// The conversation a tab leaves behind when it closes: its CLI, its id and
@@ -941,6 +1169,95 @@ impl Engine {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Engine {
+    /// Treat `provider`'s command as `cli` at `version`, as a finished look
+    /// that recognised it would, without running anything.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a provider that is not configured, does not track
+    /// conversations, or a version that does not read.
+    pub fn know_provider_cli_for_tests(&mut self, provider: &str, cli: KnownCli, version: &str) {
+        let config = &self.config.providers.commands[provider];
+        let key = super::provider_commands::provider_cli_key(config).expect("tracked");
+        self.provider_commands.learn(
+            key,
+            Recognition::Known(crate::conversation::CliIdentity {
+                cli,
+                version: crate::conversation::Version::parse(version).expect("a version"),
+            }),
+        );
+    }
+
+    /// Say `sentence` once under `name`, as dux says what it learned about a
+    /// provider, remembered in the database once shown.
+    pub fn say_once_for_tests(&mut self, name: &str, sentence: crate::prose::Prose) {
+        self.say_once(name, SaidMark::Database, sentence);
+    }
+
+    /// Whether the database records `name` as said.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the database cannot be read.
+    pub fn said_for_tests(&self, name: &str) -> bool {
+        self.session_store
+            .app_state(name)
+            .expect("read the database")
+            .is_some()
+    }
+
+    /// Begin the launch of agent `session_id`'s first tab as its dispatch does,
+    /// without starting the CLI, and answer the launch's secret.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an unknown agent, or a launch that is blocked or untracked.
+    pub fn begin_first_tab_launch_for_tests(&mut self, session_id: &str) -> String {
+        let session = self.session_by_id(session_id).cloned().expect("the agent");
+        let request = self.build_tab_launch_request(
+            TabId::new(session.slot_tab_id.clone()),
+            None,
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(self.begin_tracked_launch(&request).is_none(), "not blocked");
+        assert!(!request.plan.secret.is_empty(), "a tracked launch");
+        request.plan.secret
+    }
+
+    /// Record that tab `tab_id` shows the used conversation `id` of `provider`.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a provider dux does not track, and when the record cannot be
+    /// written.
+    pub fn record_tab_conversation_for_tests(&self, tab_id: &str, provider: &str, id: &str) {
+        let cli = match self.provider_tracking(&crate::config::provider_config(
+            &self.config,
+            &ProviderKind::new(provider),
+        )) {
+            Tracking::Tracked(cli) => cli.as_str(),
+            tracking @ (Tracking::Untracked | Tracking::Pending) => {
+                panic!("provider {provider} is not tracked: {tracking:?}")
+            }
+        };
+        self.session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: tab_id.to_string(),
+                provider: provider.to_string(),
+                cli: cli.to_string(),
+                conversation_id: Some(id.to_string()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("record the conversation");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1035,8 +1352,14 @@ mod tests {
     }
 
     /// Every process is in the tab's session 7, except pid 666.
+    /// Process 666 runs in another session and process 667 is gone; every
+    /// other one runs in the tab's session, 7.
     fn session_seven(pid: u32) -> Option<u32> {
-        (pid != 666).then_some(7)
+        match pid {
+            666 => Some(9),
+            667 => None,
+            _ => Some(7),
+        }
     }
 
     #[test]
@@ -1114,6 +1437,7 @@ mod tests {
                 argv_report(666, 400, "eeee"),
                 ReportRejection::ForeignProcess,
             ),
+            (argv_report(667, 500, "ffff"), ReportRejection::ProcessGone),
         ];
         for (payload, expected) in attempts {
             let got = engine
@@ -1187,7 +1511,7 @@ mod tests {
             // reports were lost cannot pass on an earlier cut's record.
             let mut cut = 0;
             loop {
-                let time = 1000 + u64::from(wrapped) * 100_000 + cut as u64;
+                let time = 1000 + u64::from(wrapped) * 100_000 + u64::try_from(cut).expect("small");
                 let id = format!("x{}{cut}", u8::from(wrapped));
                 let clear = crate::conversation::copilot::signed_report(
                     &format!("pid=10:time={time}:clear=1"),
@@ -1448,6 +1772,7 @@ mod tests {
             80,
             100,
             crate::pty::PtySpawnOptions {
+                agent_environment: None,
                 env,
                 track_agent_signals: true,
                 reads_conversation_reports: true,
@@ -1491,6 +1816,183 @@ mod tests {
         if let Some(client) = engine.providers.remove(&tab) {
             client.terminate();
         }
+    }
+
+    #[test]
+    fn a_signed_line_the_tabs_own_process_prints_moves_the_record() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        // The script signs its line as the helper does, with its own pid, and
+        // the CLI's own title follows it in the same write.
+        let script = "body=\"DUX1 copilot $$ 100 fromtheline 1\"; \
+             mac=$(printf '%s:%s' \"$body\" \"$DUX_REPORT_TOKEN\" | sha256sum | cut -c1-32); \
+             printf '\\033]1;%s %s\\007\\033]0;Copilot\\007' \"$body\" \"$mac\"; sleep 5";
+        let env = vec![("DUX_REPORT_TOKEN".to_string(), SECRET.to_string())];
+        engine
+            .providers
+            .insert(tab.clone(), spawn_script(folder.path(), script, &env));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while row(&engine, tab.as_str())
+            .and_then(|r| r.conversation_id)
+            .as_deref()
+            != Some("fromtheline")
+        {
+            engine.poll_conversation_reports();
+            assert!(
+                Instant::now() < deadline,
+                "the signed line never moved the record"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(row(&engine, tab.as_str()).expect("row").used);
+        if let Some(client) = engine.providers.remove(&tab) {
+            client.terminate();
+        }
+    }
+
+    #[test]
+    fn a_signed_line_changed_signed_by_an_earlier_launch_or_for_another_cli_changes_nothing() {
+        use crate::conversation::report::signed_line;
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabIdRef::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        let before = row(&engine, tab.as_str());
+        let showing = |id: &str| ReportEvent::Showing {
+            id: ConversationId::parse(id).expect("id"),
+            used: true,
+        };
+        let good = signed_line(KnownCli::Copilot, 10, 100, &showing("aaaa"), SECRET);
+        let attempts = [
+            good.replace(" aaaa ", " bbbb "),
+            signed_line(
+                KnownCli::Copilot,
+                10,
+                100,
+                &showing("cccc"),
+                "anEarlierLaunchSecret0123456789ab",
+            ),
+            signed_line(KnownCli::Claude, 10, 100, &showing("dddd"), SECRET),
+            signed_line(KnownCli::Copilot, 666, 100, &showing("eeee"), SECRET),
+        ];
+        for line in attempts {
+            let got = engine.accept_terminal_report(tab, line.as_bytes(), Some(7), &session_seven);
+            assert!(got.is_err(), "{line} was accepted");
+            assert_eq!(
+                row(&engine, tab.as_str()),
+                before,
+                "{line} changed the record"
+            );
+        }
+        engine
+            .accept_terminal_report(tab, good.as_bytes(), Some(7), &session_seven)
+            .expect("the good line is accepted");
+        assert_eq!(
+            row(&engine, tab.as_str()).and_then(|r| r.conversation_id),
+            Some("aaaa".to_string())
+        );
+    }
+
+    #[test]
+    fn a_socket_report_with_the_launchs_secret_moves_the_record_and_no_other_does() {
+        use crate::conversation::report::{SocketEvent, SocketReport};
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabIdRef::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        let report = |token: &str, cli: &str, id: Option<&str>, time_ms: u64| SocketReport {
+            token: token.to_string(),
+            cli: cli.to_string(),
+            event: SocketEvent::Used,
+            id: id.map(str::to_string),
+            time_ms,
+            transcript_path: None,
+        };
+        engine
+            .judge_socket_report(&report(SECRET, "copilot", Some("first"), 100))
+            .expect("accepted");
+        let before = row(&engine, tab.as_str());
+        assert_eq!(
+            before.as_ref().and_then(|r| r.conversation_id.as_deref()),
+            Some("first")
+        );
+        for refused in [
+            report(
+                "anUnknownSecret0123456789abcdefgh",
+                "copilot",
+                Some("x1"),
+                200,
+            ),
+            report(SECRET, "claude", Some("x2"), 200),
+            report(SECRET, "copilot", Some("--x3"), 200),
+            report(SECRET, "copilot", None, 200),
+            report(SECRET, "copilot", Some("x4"), 50),
+        ] {
+            assert!(
+                engine.judge_socket_report(&refused).is_err(),
+                "{refused:?} was accepted"
+            );
+            assert_eq!(row(&engine, tab.as_str()), before, "{refused:?}");
+        }
+        engine.forget_tracked_launch(tab);
+        assert!(
+            engine
+                .judge_socket_report(&report(SECRET, "copilot", Some("x5"), 300))
+                .is_err(),
+            "a report after its launch ended changes nothing"
+        );
+        assert_eq!(row(&engine, tab.as_str()), before);
+    }
+
+    #[test]
+    fn a_refused_socket_report_is_logged_short_and_clean_and_a_stream_does_not_fill_the_log() {
+        use crate::conversation::report::{SocketEvent, SocketReport};
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        ready_launch(&mut engine, "s1-slot", ConversationStart::Resume);
+        let unknown = |cli: String| SocketReport {
+            token: "anUnknownSecret0123456789abcdefgh".to_string(),
+            cli,
+            event: SocketEvent::Used,
+            id: Some("abc".to_string()),
+            time_ms: 100,
+            transcript_path: None,
+        };
+        let wild = format!(
+            "copilot\u{1b}]0;title\u{7}\nforged line{}",
+            "x".repeat(10_000)
+        );
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            engine.accept_socket_report(&unknown(wild));
+        });
+        let [line] = lines.as_slice() else {
+            panic!("one line: {lines:?}")
+        };
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.chars().count() < 200, "{line:?}");
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            for _ in 0..1000 {
+                engine.accept_socket_report(&unknown("copilot".to_string()));
+            }
+        });
+        assert!(
+            lines.len() <= REFUSALS_LOGGED_PER_WINDOW,
+            "{} lines",
+            lines.len()
+        );
+    }
+
+    #[test]
+    fn a_window_of_refusals_writes_a_few_and_the_next_says_how_many_it_held() {
+        let mut log = RefusalLog::default();
+        let start = Instant::now();
+        let written: Vec<_> = (0..20).map(|_| log.admit(start)).collect();
+        assert_eq!(written.iter().flatten().count(), REFUSALS_LOGGED_PER_WINDOW);
+        assert_eq!(log.admit(start + REFUSAL_WINDOW), Some(15));
+        assert_eq!(log.admit(start + REFUSAL_WINDOW), Some(0));
     }
 
     /// A script that prints a report signed as Copilot signs it, naming
@@ -1544,25 +2046,48 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_line_printed_just_before_the_cli_exits_is_kept() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        let script = "body=\"DUX1 copilot $$ 100 lastline 1\"; \
+             mac=$(printf '%s:%s' \"$body\" \"$OSC7577_TOKEN\" | sha256sum | cut -c1-32); \
+             printf '\\033]1;%s %s\\007' \"$body\" \"$mac\"; exit 0";
+        run_to_the_end_and_take_reports(&mut engine, &tab, script);
+        assert_eq!(
+            row(&engine, tab.as_str()).and_then(|row| row.conversation_id),
+            Some("lastline".to_string()),
+            "judged by the process as it was when the line arrived"
+        );
+    }
+
+    #[test]
     fn a_report_from_another_session_is_rejected_even_once_it_has_exited() {
         let folder = tempfile::tempdir().expect("folder");
         let (mut engine, _tmp) = copilot_engine(folder.path());
         let tab = TabId::new("s1-slot");
         ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
         let before = row(&engine, tab.as_str());
+        // The report's maker outlives its arrival in another session, and both
+        // are gone by the time the reports are judged.
         let script = format!(
             "setsid sh -c '{}'; exit 0",
-            reporting_script("foreign", "exit 0").replace('\'', "'\\''")
+            reporting_script("foreign", "sleep 1").replace('\'', "'\\''")
         );
         let ((), lines) = crate::logger::capture_for_test(|| {
             run_to_the_end_and_take_reports(&mut engine, &tab, &script);
         });
         assert_eq!(row(&engine, tab.as_str()), before);
+        let rejections: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("changed nothing"))
+            .collect();
         assert!(
-            lines
-                .iter()
-                .any(|line| line.contains(&ReportRejection::ForeignProcess.to_string())),
-            "rejected for its process, not for anything else: {lines:?}"
+            rejections.len() == 1
+                && rejections[0].ends_with(&ReportRejection::ForeignProcess.to_string()),
+            "rejected for the session its process ran in when the report arrived, not \
+             because the process is gone: {lines:?}"
         );
     }
 
@@ -1653,6 +2178,61 @@ mod tests {
             // recognised as Copilot; only the one under test counts.
             .filter(|message| message.starts_with("Tabs of copilot "))
             .collect()
+    }
+
+    /// An argument of the person's that turns tracking off is named with what
+    /// it does, and `config.toml` is a name; once shown it is not said again.
+    #[test]
+    fn an_untracking_argument_is_said_with_what_it_does_until_it_is_shown() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let said_for = |engine: &mut Engine, args: &[&str]| {
+            engine
+                .config
+                .providers
+                .commands
+                .get_mut("copilot")
+                .expect("copilot")
+                .args = args.iter().map(|arg| (*arg).to_string()).collect();
+            let _ = adopt_copilot_look(engine);
+            engine.unsaid_notices().into_iter().find(|status| {
+                status.message.starts_with("Tabs of copilot ") && status.message.contains(args[0])
+            })
+        };
+
+        let no_screen = said_for(&mut engine, &["-p", "hello"]).expect("said");
+        assert!(
+            no_screen
+                .message
+                .contains("its argument -p runs it without a screen."),
+            "{}",
+            no_screen.message
+        );
+        let names: Vec<String> = no_screen
+            .segments
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                crate::prose::ProseSegment::Name { name, .. } => Some(name),
+                crate::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(names.contains(&"config.toml".to_string()), "{names:?}");
+
+        let chooses = said_for(&mut engine, &["--resume=abc"]).expect("said");
+        assert!(
+            chooses
+                .message
+                .contains("its argument --resume=abc chooses the conversation."),
+            "{}",
+            chooses.message
+        );
+        let key = chooses.key.expect("keyed");
+        engine.notice_shown(&key);
+        assert!(
+            said_for(&mut engine, &["--resume=abc"]).is_none(),
+            "said once it was shown"
+        );
     }
 
     #[test]
@@ -1776,7 +2356,8 @@ mod tests {
     }
 
     /// An engine over `root`, its agents loaded, with `copilot` and
-    /// `copilot-work` known as Copilot 1.0.127 and `copilot-old` as 1.0.100.
+    /// `copilot-work` known as Copilot 1.0.127, `copilot-old` as 1.0.100, and
+    /// `gemini` a command dux does not know, as a finished look leaves it.
     fn engine_after_upgrade(root: &Path) -> Engine {
         let mut engine = crate::engine::test_support::test_engine_at(root);
         let copilot = engine.config.providers.commands["copilot"].clone();
@@ -1785,11 +2366,21 @@ mod tests {
             resume_args: Some(vec!["--continue".into()]),
             ..copilot.clone()
         };
+        let gemini = ProviderCommandConfig {
+            command: "gemini".into(),
+            resume_args: Some(vec!["--resume".into()]),
+            ..copilot.clone()
+        };
         let commands = &mut engine.config.providers.commands;
         commands.insert("copilot-work".into(), copilot.clone());
         commands.insert("copilot-old".into(), old.clone());
+        commands.insert("gemini".into(), gemini);
+        engine.sessions = engine.session_store.load_sessions().expect("agents");
+        let mut found = HashMap::new();
+        let mut recognised = HashMap::new();
         for (config, version) in [(&copilot, "1.0.127"), (&old, "1.0.100")] {
-            engine.provider_commands.learn(
+            found.insert(config.command.clone(), true);
+            recognised.insert(
                 super::super::provider_commands::provider_cli_key(config).expect("tracked"),
                 Recognition::Known(CliIdentity {
                     cli: KnownCli::Copilot,
@@ -1797,19 +2388,27 @@ mod tests {
                 }),
             );
         }
-        engine.sessions = engine.session_store.load_sessions().expect("agents");
+        let generation = engine.provider_commands.generation();
+        let _ = engine.process_provider_commands_checked(generation, found, recognised);
         engine
     }
 
-    fn first_start(engine: &Engine, agent: &str, provider: &str) -> TabStart {
+    /// The decision for the first start of `agent`'s tab `tab`, its first tab
+    /// when `None`.
+    fn start_of(engine: &Engine, agent: &str, tab: Option<&str>, provider: &str) -> TabStart {
         let session = engine.session_by_id(agent).cloned().expect("agent");
+        let tab = tab.map_or_else(|| session.slot_tab_id().to_owned(), TabId::new);
         engine.tab_resume_decision(
             &session,
-            session.slot_tab_id(),
+            &tab,
             &ProviderKind::new(provider),
             ConversationStart::Resume,
             ResumeStart::Eligible,
         )
+    }
+
+    fn first_start(engine: &Engine, agent: &str, provider: &str) -> TabStart {
+        start_of(engine, agent, None, provider)
     }
 
     const UPGRADED_AGENTS: &[(&str, &str, &str)] = &[
@@ -1817,6 +2416,7 @@ mod tests {
         ("ran-two", "copilot", r#"["copilot","copilot-work"]"#),
         ("never-started", "copilot", "[]"),
         ("ran-old", "copilot-old", r#"["copilot-old"]"#),
+        ("ran-gemini", "gemini", r#"["gemini"]"#),
     ];
 
     #[test]
@@ -1865,11 +2465,33 @@ mod tests {
             first_start(&engine, "never-started", "copilot"),
             TabStart::New(Some(_))
         ));
-        // A CLI too old to track continues as today, every time.
+        // An extra tab of an agent that ran Copilot starts new.
+        assert!(matches!(
+            start_of(&engine, "ran-copilot", Some("extra-tab"), "copilot"),
+            TabStart::New(Some(_))
+        ));
+        // A CLI too old to track continues as today, every time, and its
+        // provider carries a note naming the version it needs.
+        for _ in 0..2 {
+            assert_eq!(
+                first_start(&engine, "ran-old", "copilot-old"),
+                TabStart::AsToday(ConversationStart::Resume)
+            );
+        }
+        let note = engine
+            .provider_tracking_note("copilot-old")
+            .expect("a note")
+            .plain();
+        assert!(
+            note.contains("Copilot 1.0.100, older than 1.0.127"),
+            "{note}"
+        );
+        // Any other command runs as today.
         assert_eq!(
-            first_start(&engine, "ran-old", "copilot-old"),
+            first_start(&engine, "ran-gemini", "gemini"),
             TabStart::AsToday(ConversationStart::Resume)
         );
+        assert_eq!(engine.provider_tracking_note("gemini"), None);
     }
 
     #[test]
@@ -1899,6 +2521,11 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(seeded, expected, "one record per provider an agent ran");
+        // An extra tab gets no record, and starts new.
+        assert!(matches!(
+            start_of(&engine, "ran-copilot", Some("extra-tab"), "copilot"),
+            TabStart::New(_)
+        ));
         assert_eq!(
             first_start(&engine, "ran-copilot", "copilot"),
             TabStart::ContinueOnce
@@ -2054,6 +2681,64 @@ mod tests {
         let saved = row(&engine, "s1-slot").expect("decided once the answer arrived");
         assert!(saved.conversation_id.is_some() && !saved.used);
         engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
+    #[test]
+    fn a_used_tab_whose_cli_exits_cleanly_says_how_to_reopen_its_conversation() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("t2");
+        engine
+            .agent_tabs
+            .insert(tab.clone(), sample_tab("t2", "s1", "copilot", 1));
+        engine
+            .session_store
+            .insert_agent_tab(&sample_tab("t2", "s1", "copilot", 1))
+            .expect("persist the tab");
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "t2".into(),
+                provider: "copilot".into(),
+                cli: "copilot".into(),
+                conversation_id: Some("7890abcd".into()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("seed");
+        engine.providers.insert(
+            tab.clone(),
+            spawn_script(folder.path(), "sleep 0.2; exit 0", &[]),
+        );
+        // Somebody typed, so the quick exit is the person quitting.
+        engine.note_pty_input("t2");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pruned = loop {
+            let pruned = engine.prune_exited_ptys();
+            if let Some(found) = pruned.into_iter().find(|p| p.id == "t2") {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "the run never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let closed = pruned.closed_tab.expect("a clean exit closes an extra tab");
+        let notice = super::super::closed_tab_exit_notice(&closed);
+        assert!(
+            notice
+                .to_string()
+                .contains("Its conversation is still in Copilot; run "),
+            "{notice}"
+        );
+        assert!(
+            notice.to_string().contains(" --resume=7890abcd in "),
+            "{notice}"
+        );
+        assert!(matches!(
+            notice.ask(),
+            Some(crate::status_text::StatusAsk::CopyCommand { command })
+                if command.ends_with(" --resume=7890abcd")
+        ));
+        assert_eq!(row(&engine, "t2"), None, "its rows went with it");
     }
 
     #[test]

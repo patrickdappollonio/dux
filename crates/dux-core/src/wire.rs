@@ -3775,10 +3775,10 @@ impl Engine {
             (_, Some(closed), _) => crate::status_text!["Closed the ", n(closed), " tab."],
             (_, None, _) => "Closed the tab.".into(),
         };
-        let mut message = message;
-        if let Some(left) = &outcome.conversation_left {
-            message.push(crate::prose::Prose::new().text(" ").then(left.sentence()));
-        }
+        let message = match &outcome.conversation_left {
+            Some(left) => left.after(message),
+            None => message,
+        };
         let status = WireStatus::new("info", message);
         // Loud: closing a tab deletes it, and a pill leaving a strip is too small to stand in
         // for a destructive act's confirmation. The slot handover is invisible either way.

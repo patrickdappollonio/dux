@@ -32,6 +32,8 @@ export interface ChangedRowView {
   status: string
   additions: number
   deletions: number
+  /** The file's modification time and size as the server read them. */
+  stamp?: string
   renamed_from?: string
   kind?: "directory" | "nested_repository" | "linked_worktree" | "symlink"
   file_count?: number
@@ -333,8 +335,9 @@ export function pruneSetByIds(
 // Disk freshness: with no file watcher, changed-files broadcasts trigger a
 // metadata check (never a direct reload) so saves and slice refetches are no-ops.
 
-// Best-effort change signal (status + +/- counts); edits with identical line
-// deltas do not move it, so it triggers metadata checks rather than proving state.
+// Change signal: status, +/- counts and the server's stamp of the file, so an
+// edit with identical line deltas moves it too. It triggers metadata checks
+// rather than proving state.
 export function changeSignalFor(
   slice: ChangesSliceView | null,
   path: string | null,
@@ -343,7 +346,7 @@ export function changeSignalFor(
   const f =
     slice.unstaged.find((x) => x.path === path) ??
     slice.staged.find((x) => x.path === path)
-  if (f) return `${f.status}:${f.additions}:${f.deletions}`
+  if (f) return `${f.status}:${f.additions}:${f.deletions}:${f.stamp ?? ""}`
   // A file inside a folded folder has no row of its own: the folder answers
   // for it, and its file count is what moves when something inside changes.
   const folder = [...slice.unstaged, ...slice.staged].find(

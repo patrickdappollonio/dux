@@ -4022,14 +4022,14 @@ fn rewrite_tab_conversation_providers(
         {
             continue;
         }
-        let renamed = renames.get(row.provider.as_str()).copied();
-        let provider = renamed.unwrap_or(row.provider.as_str()).to_string();
+        let new_name = renames.get(row.provider.as_str()).copied();
+        let provider = new_name.unwrap_or(row.provider.as_str()).to_string();
         let key = (row.tab_id.clone(), provider.clone());
         let row = TabConversation { provider, ..row };
         match kept.get(&key) {
             Some((true, _, _)) => {}
             Some((false, _, _)) | None => {
-                kept.insert(key, (renamed.is_some(), row, updated_at));
+                kept.insert(key, (new_name.is_some(), row, updated_at));
             }
         }
     }

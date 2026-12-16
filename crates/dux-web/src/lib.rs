@@ -34,6 +34,7 @@ pub mod compressible_exts;
 pub mod config_routes;
 pub mod console;
 pub mod control_socket;
+mod conversation_routes;
 pub mod engine_actor;
 pub mod event_bus;
 pub mod exposure;

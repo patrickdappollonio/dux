@@ -5,6 +5,7 @@ import { CloneProjectDialog } from "@/components/CloneProjectDialog"
 import { StandaloneAgentDialog } from "@/components/StandaloneAgentDialog"
 import { AgentEnvDialog } from "@/components/AgentEnvDialog"
 import { AgentInfoDialog } from "@/components/AgentInfoDialog"
+import { HeldBackVariablesDialog } from "@/components/HeldBackVariablesDialog"
 import { AgentStartupCommandDialog } from "@/components/AgentStartupCommandDialog"
 import { AttachPullRequestDialog } from "@/components/AttachPullRequestDialog"
 import { PullRequestsDialog } from "@/components/PullRequestsDialog"
@@ -133,6 +134,7 @@ function GlobalOverlays() {
       <ProvidersDialog />
       <ProjectInfoDialog />
       <AgentInfoDialog />
+      <HeldBackVariablesDialog />
       <ProjectSettingsDialog />
       <AgentStartupCommandDialog />
       <AgentEnvDialog />

@@ -1312,6 +1312,16 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         }),
         hint_contexts: &[],
     },
+    BindingDef {
+        action: Action::ShowHeldBackVariables,
+        default_keys: &[],
+        scopes: &[BindingScope::Left, BindingScope::Center],
+        help: Some(HelpEntry {
+            section: "Projects pane",
+            description: "Show the variables held back from the agent's tabs",
+        }),
+        hint_contexts: &[],
+    },
     // The two first-load screens, on demand: read-once screens, so neither takes a
     // default keybinding and the palette is how you reach them.
     BindingDef {
@@ -4118,7 +4128,7 @@ mod tests {
     }
 
     /// The TUI palette's command set, sorted, kept by hand.
-    const EXPECTED_PALETTE_COMMANDS: [&str; 93] = [
+    const EXPECTED_PALETTE_COMMANDS: [&str; 94] = [
         "add-project",
         "add-terminal-tab",
         "agent-info",
@@ -4188,6 +4198,7 @@ mod tests {
         "resource-monitor",
         "set-tailscale-mode",
         "show-agent",
+        "show-held-back-variables",
         "show-release-notes",
         "show-terminal",
         "show-welcome-screen",

@@ -460,6 +460,8 @@ pub struct AgentLaunchRequest {
     /// The terminal identity (env add/remove) applied at spawn; empty for
     /// `terminal_identity = "none"`.
     pub identity: crate::term_identity::TerminalIdentity,
+    /// Which of dux's own variables the provider inherits.
+    pub agent_environment: crate::agent_environment::AgentEnvironment,
     /// Whether the provider continues its previous conversation.
     pub resume: bool,
     /// How the launch starts its conversation, with dux's own arguments and

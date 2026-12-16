@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { copyCommandAction, readCopyCommand } from "./copyCommand"
 import { isNarrowComputerLayout } from "./shellLayout"
 import { wsUrl } from "./apiBase"
 import { isAuthInterruption } from "./apiFetch"
@@ -522,6 +523,7 @@ export interface DuxState {
   startupLogsFailedName: string | null
   projectInfoTarget: string | null
   agentInfoTarget: string | null
+  heldBackTarget: string | null
   forceReconnectTarget: string | null
   // Retry payload after the server refused an unconfirmed create on an existing branch.
   existingBranchTarget: {
@@ -912,6 +914,7 @@ let state: DuxState = {
   startupLogsFailedName: null,
   projectInfoTarget: null,
   agentInfoTarget: null,
+  heldBackTarget: null,
   forceReconnectTarget: null,
   existingBranchTarget: null,
   addProjectOpen: false,
@@ -1183,6 +1186,7 @@ function handleStatusEvent(event: EventsServerMessage): void {
     event.tone ?? "info",
     wireProse(event.message ?? "", event.segments),
     event.sticky ?? false,
+    readCopyCommand(event.ask),
   )
 }
 
@@ -2715,9 +2719,11 @@ function showStatusToast(
   tone: string,
   message: Notice,
   sticky: boolean,
+  copy: string | null = null,
 ): void {
   const id = key ?? ANON_TOAST_ID
-  notifyStatus(tone, message, { id, sticky })
+  const action = copy === null ? undefined : copyCommandAction(copy, id)
+  notifyStatus(tone, message, { id, sticky, action })
 }
 
 function boot(): void {
@@ -6428,6 +6434,14 @@ export function openAgentInfo(sessionId: string): void {
 
 export function closeAgentInfo(): void {
   setState({ agentInfoTarget: null })
+}
+
+export function openHeldBackVariables(sessionId: string): void {
+  setState({ heldBackTarget: sessionId })
+}
+
+export function closeHeldBackVariables(): void {
+  setState({ heldBackTarget: null })
 }
 
 export function openForceReconnect(sessionId: string): void {

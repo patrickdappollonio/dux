@@ -770,12 +770,24 @@ const ROUTE_BODIES: &[RouteBody] = &[
     ),
     (
         "POST",
+        "/api/v1/conversation-reports",
+        BodySpec::json(
+            r#"{"token":"unknown","cli":"codex","event":"used","id":"abc","time_ms":1}"#,
+        ),
+    ),
+    (
+        "POST",
         "/api/v1/sessions/{id}/tabs/{tab}/start",
         BodySpec::Empty,
     ),
     (
         "POST",
         "/api/v1/sessions/{id}/tabs/{tab}/stop",
+        BodySpec::Empty,
+    ),
+    (
+        "POST",
+        "/api/v1/sessions/{id}/tabs/{tab}/new-conversation",
         BodySpec::Empty,
     ),
     // Terminals & terminal rows

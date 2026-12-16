@@ -12,6 +12,8 @@ anyhow.workspace = true
 clap = { version = "4.6.7", features = ["derive"] }
 
 [dev-dependencies]
+# The agent the report helper's journey starts from carries its times.
+chrono.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 # The `test-support` feature counts the control socket's requests, so a test

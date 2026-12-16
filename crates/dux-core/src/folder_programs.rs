@@ -358,7 +358,7 @@ impl SettledLedger {
 pub fn asked(text: &StatusText) -> Option<&StopProgramsAsk> {
     match text.ask() {
         Some(StatusAsk::StopPrograms(ask)) => Some(ask),
-        Some(StatusAsk::ReviewCopy(_)) | None => None,
+        Some(StatusAsk::ReviewCopy(_) | StatusAsk::CopyCommand { .. }) | None => None,
     }
 }
 

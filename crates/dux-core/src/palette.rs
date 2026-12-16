@@ -450,6 +450,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         // Per-session: the web exposes "Agent info…" from the session ⋯ menu.
     },
     PaletteCommand {
+        action: Action::ShowHeldBackVariables,
+        name: "show-held-back-variables",
+        description: "Show the variable names dux held back from the selected agent",
+        // Per-session: the web exposes "Held-back variables…" from the agent menu,
+        // and `dux agents show` prints the same names.
+    },
+    PaletteCommand {
         action: Action::ShowWelcomeScreen,
         name: "show-welcome-screen",
         description: "Show the dux welcome screen and getting-started steps",

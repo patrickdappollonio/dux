@@ -858,6 +858,7 @@ fn registered_routes(state: &AppState, extra_gated: Router<AppState>) -> Router<
         .merge(crate::terminal_actions::routes())
         .merge(crate::file_drop_routes::routes(state))
         .merge(crate::tab_actions::routes())
+        .merge(crate::conversation_routes::routes())
         .merge(crate::operation_routes::routes())
         .merge(crate::server_inspect_routes::routes())
         .merge(crate::browse_routes::routes())
@@ -8002,6 +8003,7 @@ mod tests {
         for field in [
             "available_providers",
             "provider_warnings",
+            "provider_notes",
             "macros",
             "welcome_tips",
             "dux_version",

@@ -2457,6 +2457,28 @@ fn patch_terminals_keys_and_lists(doc: &mut DocumentMut, config: &Config) {
         &config.startup_command_terminal.args,
     );
 
+    // --- [agent_environment] ---
+    let environment = &config.agent_environment;
+    patch_table_value(
+        doc,
+        "agent_environment",
+        "cli_variables",
+        environment.cli_variables,
+    );
+    patch_table_value(
+        doc,
+        "agent_environment",
+        "connection",
+        environment.connection,
+    );
+    patch_table_value(doc, "agent_environment", "desktop", environment.desktop);
+    patch_table_string_array(
+        doc,
+        "agent_environment",
+        "passthrough",
+        &environment.passthrough,
+    );
+
     // --- [keys] ---
     patch_table_value(
         doc,
@@ -4294,6 +4316,52 @@ surface = \"both\"
             !myagent_section.contains("web_dragdrop_paste"),
             "None must omit the key; got: {myagent_section}"
         );
+    }
+
+    #[test]
+    fn patch_writes_and_removes_cli_and_track_conversations() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        fs::write(
+            &config_path,
+            "[providers.mine]\ncommand = \"work-claude\"\ncli = \"claude\"\n\
+             track_conversations = false\n",
+        )
+        .expect("write initial");
+
+        let mut config = Config::default();
+        config.providers.commands.insert(
+            "mine".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "work-claude".to_string(),
+                cli: Some(" codex ".to_string()),
+                track_conversations: Some(true),
+                ..Default::default()
+            },
+        );
+        patch_config_file(&config_path, &config).expect("patch");
+        let saved: Config =
+            toml::from_str(&fs::read_to_string(&config_path).expect("read")).expect("reparse");
+        let mine = &saved.providers.commands["mine"];
+        assert_eq!(mine.cli.as_deref(), Some("codex"), "written trimmed");
+        assert_eq!(mine.track_conversations, Some(true));
+
+        let mine = config.providers.commands.get_mut("mine").unwrap();
+        mine.cli = Some("  ".to_string());
+        mine.track_conversations = None;
+        patch_config_file(&config_path, &config).expect("patch");
+        let raw: toml::Table =
+            toml::from_str(&fs::read_to_string(&config_path).expect("read")).expect("reparse");
+        let mine = raw["providers"]["mine"].as_table().expect("the section");
+        assert!(
+            !mine.contains_key("cli"),
+            "a blank cli is removed: {mine:?}"
+        );
+        assert!(
+            !mine.contains_key("track_conversations"),
+            "an unset value is removed: {mine:?}"
+        );
+        assert_eq!(mine["command"].as_str(), Some("work-claude"));
     }
 
     #[test]

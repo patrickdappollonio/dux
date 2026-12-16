@@ -1,0 +1,285 @@
+//! `dux report-conversation <cli>`: the command a CLI's hook runs to tell the
+//! dux that started it which conversation its tab shows.
+//!
+//! It reads the hook's JSON from standard input, lets that CLI's own code
+//! decide what to report and what to print, prints only what that CLI's code
+//! gives it, whether or not dux takes the report, and posts the report to the
+//! control socket when there is one: a session-start hook's output becomes
+//! text for the model. It never breaks or
+//! delays the CLI: whatever happens, it exits 0 within [`TIME_LIMIT`], and it
+//! loads no config, writes no log and resolves no remote.
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::KnownCli;
+use super::report::{REPORT_ROUTE, SOCKET_VARIABLE, SocketEvent, SocketReport, TOKEN_VARIABLE};
+
+/// The hidden subcommand that runs the helper.
+pub const SUBCOMMAND: &str = "report-conversation";
+
+/// The most input the helper reads; a longer one is not read at all.
+const INPUT_LIMIT: u64 = 1024 * 1024;
+
+/// How long the helper may run, from start to exit.
+const TIME_LIMIT: Duration = Duration::from_secs(2);
+
+/// What the helper knows besides the hook's input.
+#[derive(Clone, Debug)]
+pub(crate) struct HelperEnv {
+    /// The launch's secret, from [`TOKEN_VARIABLE`].
+    pub token: Option<String>,
+    /// Now, in milliseconds since the Unix epoch.
+    pub time_ms: u64,
+}
+
+/// What one CLI's code makes of its hook's input.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HelperAnswer {
+    /// The report to post to the control socket.
+    pub report: Option<HookReport>,
+    /// The text to print for the CLI.
+    pub output: Option<String>,
+}
+
+/// A report to post: what the hook says is on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HookReport {
+    /// What is on screen.
+    pub event: SocketEvent,
+    /// The conversation.
+    pub id: Option<String>,
+    /// The file the CLI keeps it in, when the hook names one.
+    pub transcript_path: Option<String>,
+}
+
+/// Run the helper with the words after the subcommand, and exit 0.
+pub fn run(args: &[OsString]) -> ! {
+    // A panic must not print to the CLI's terminal or end with another code.
+    std::panic::set_hook(Box::new(|_| {}));
+    let deadline = Instant::now() + TIME_LIMIT;
+    let cli = args
+        .first()
+        .and_then(|word| word.to_str())
+        .and_then(KnownCli::parse);
+    let env = HelperEnv {
+        token: std::env::var(TOKEN_VARIABLE).ok(),
+        time_ms: now_ms(),
+    };
+    let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // The work runs beside the clock, so a stdin that never closes or a socket
+    // that never answers is left behind at the deadline. The text goes back
+    // before the report is posted, so it is printed whether or not dux takes
+    // the report; the thread ends, and drops `sender`, once the post is done.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(cli) = cli else { return };
+            let Some(input) = read_input(std::io::stdin().lock()) else {
+                return;
+            };
+            let (output, report) = answer(cli, &input, &env);
+            let _ = sender.send(output);
+            if let (Some(report), Some(socket)) = (report, socket) {
+                let _ = post_report(&socket, &report, deadline);
+            }
+        }));
+    });
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    if let Ok(Some(output)) = receiver.recv_timeout(remaining()) {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(output.as_bytes());
+        let _ = stdout.flush();
+    }
+    // Answers at once when the thread has ended, else at the deadline.
+    let _ = receiver.recv_timeout(remaining());
+    std::process::exit(0)
+}
+
+/// What `cli`'s code makes of the hook's `input`: the text to print, and the
+/// report to post when the launch gave the helper a secret.
+fn answer(
+    cli: KnownCli,
+    input: &serde_json::Value,
+    env: &HelperEnv,
+) -> (Option<String>, Option<SocketReport>) {
+    let answer = cli.helper_answer(input, env);
+    let report = answer
+        .report
+        .zip(env.token.as_ref())
+        .map(|(report, token)| SocketReport {
+            token: token.clone(),
+            cli: cli.as_str().to_string(),
+            event: report.event,
+            id: report.id,
+            time_ms: env.time_ms,
+            transcript_path: report.transcript_path,
+        });
+    (answer.output, report)
+}
+
+/// The variable that makes the helper answer for one CLI the way a test needs,
+/// naming that CLI. Only a build with `test-support` reads it, so no CLI's hook
+/// reports through it in a normal build.
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_ANSWER_VARIABLE: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
+
+/// The answer of the CLI [`TEST_ANSWER_VARIABLE`] names: the input's
+/// `session_id` reported as used, and a line of text that names it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<HelperAnswer> {
+    let asked = std::env::var(TEST_ANSWER_VARIABLE).ok()?;
+    if KnownCli::parse(&asked) != Some(cli) {
+        return None;
+    }
+    let id = input.get("session_id")?.as_str()?.to_string();
+    Some(HelperAnswer {
+        output: Some(format!("dux knows this conversation as {id}\n")),
+        report: Some(HookReport {
+            event: SocketEvent::Used,
+            id: Some(id),
+            transcript_path: None,
+        }),
+    })
+}
+
+/// The hook's input as JSON, `None` when it is longer than [`INPUT_LIMIT`] or
+/// is not JSON.
+fn read_input(input: impl Read) -> Option<serde_json::Value> {
+    let mut bytes = Vec::new();
+    input.take(INPUT_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if u64::try_from(bytes.len()).ok()? > INPUT_LIMIT {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Post `body` to the control socket at `socket` and answer the response's
+/// status, giving up at `deadline`.
+fn post_report(socket: &Path, body: &SocketReport, deadline: Instant) -> std::io::Result<u16> {
+    let timed_out = || std::io::Error::from(std::io::ErrorKind::TimedOut);
+    let remaining =
+        || Some(deadline.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero());
+    let json = serde_json::to_vec(body)?;
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(remaining().ok_or_else(timed_out)?))?;
+    let head = format!(
+        "POST {REPORT_ROUTE} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        json.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&json)?;
+    stream.set_read_timeout(Some(remaining().ok_or_else(timed_out)?))?;
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 256];
+    while !response.windows(2).any(|pair| pair == b"\r\n") {
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..read]);
+    }
+    std::str::from_utf8(&response)
+        .ok()
+        .and_then(|text| text.split(' ').nth(1))
+        .and_then(|status| status.parse().ok())
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn body() -> SocketReport {
+        SocketReport {
+            token: "t".repeat(32),
+            cli: "codex".to_string(),
+            event: SocketEvent::Used,
+            id: Some("abc".to_string()),
+            time_ms: 1,
+            transcript_path: None,
+        }
+    }
+
+    #[test]
+    fn input_that_is_not_json_or_is_over_the_limit_is_not_read() {
+        assert_eq!(read_input(&b"{\"session_id\":"[..]), None);
+        assert_eq!(
+            read_input(&br#"{"session_id":"abc"}"#[..]),
+            Some(serde_json::json!({"session_id": "abc"}))
+        );
+        let mut long = b"\"".to_vec();
+        long.extend(std::iter::repeat_n(b'a', 1024 * 1024));
+        long.push(b'"');
+        assert_eq!(read_input(&long[..]), None);
+    }
+
+    #[test]
+    fn a_missing_or_closed_socket_fails_at_once_and_a_silent_one_at_the_deadline() {
+        let folder = tempfile::tempdir().expect("folder");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(post_report(&folder.path().join("none.sock"), &body(), deadline).is_err());
+
+        let closed = folder.path().join("closed.sock");
+        let listener = UnixListener::bind(&closed).expect("bind");
+        let hang_up = std::thread::spawn(move || drop(listener.accept()));
+        assert!(post_report(&closed, &body(), deadline).is_err());
+        hang_up.join().expect("hang up");
+
+        let silent = folder.path().join("silent.sock");
+        let listener = UnixListener::bind(&silent).expect("bind");
+        let holder = std::thread::spawn(move || {
+            let held = listener.accept();
+            std::thread::sleep(Duration::from_millis(800));
+            drop(held);
+        });
+        let started = Instant::now();
+        let short = started + Duration::from_millis(300);
+        assert!(post_report(&silent, &body(), short).is_err());
+        assert!(
+            started.elapsed() < Duration::from_millis(700),
+            "gave up at its deadline"
+        );
+        holder.join().expect("holder");
+    }
+
+    #[test]
+    fn a_report_is_posted_as_one_http_request_with_its_json_body() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("dux.sock");
+        let listener = UnixListener::bind(&path).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !String::from_utf8_lossy(&request).contains("\"time_ms\"") {
+                let read = stream.read(&mut chunk).expect("read");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .expect("answer");
+            String::from_utf8(request).expect("text")
+        });
+        let status = post_report(&path, &body(), Instant::now() + Duration::from_secs(2));
+        assert_eq!(status.expect("posted"), 204);
+        let request = server.join().expect("server");
+        assert!(request.starts_with("POST /api/v1/conversation-reports HTTP/1.1\r\n"));
+        let (_, json) = request.split_once("\r\n\r\n").expect("a body");
+        let sent: SocketReport = serde_json::from_str(json).expect("json");
+        assert_eq!(sent, body());
+    }
+}

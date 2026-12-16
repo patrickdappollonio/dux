@@ -147,6 +147,7 @@ once the workspace is seeded.
 | `new-agent-diverged-pill` | computer | In a project whose leading branch and origin's copy have each moved on and whose checkout has uncommitted changes, New agent shows a warning pill saying the agent starts from the local branch behind origin while Copy uncommitted changes is ticked, and none once it is unticked. |
 | `stop-programs-dialog` | computer, phone | Deleting a worktree no agent holds while a program dux started stands in it asks to stop the program and delete the worktree, on a computer and on a phone, names the program, opens with Keep the worktree focused, and keeping leaves the worktree where it was. |
 | `dialog-editor-buttons` | computer, computer width under a finger | The code editor opened as a dialog draws its status bar's Copy path, encoding, language and Open local editor buttons and the changed-on-disk banner's two actions, in both its changed and its deleted state, as outlined buttons (a drawn border) with no underline, each at the dialog buttons' height: 32px on a computer and 40px under a finger. |
+| `editor-same-count-edit` | computer | A file open in the editor shows an edit on disk that keeps its status and its counts of added and removed lines, without the window gaining focus or a tab switch: a buffer with no unsaved edits shows the new content, and one with unsaved edits shows the changed-on-disk banner. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses

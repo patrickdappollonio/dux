@@ -9,8 +9,11 @@ pub mod claude;
 pub mod codex;
 pub mod copilot;
 pub mod grok;
+pub mod helper;
+pub mod launcher;
 pub mod opencode;
 pub mod recognise;
+pub mod report;
 
 use std::fmt;
 
@@ -243,6 +246,95 @@ pub(crate) fn marks_to_remove<'a>(inherited: impl IntoIterator<Item = &'a str>) 
         .collect()
 }
 
+/// Stand-in programs for tests that write a script and run it at once.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_scripts {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// The first argument a stand-in answers with a quiet exit, before its body.
+    const WARMUP_ARG: &str = "--dux-test-warmup";
+
+    /// Write `body` as the shell script at `path`, executable and ready to run.
+    ///
+    /// A process another test thread forks while the file is open for writing
+    /// keeps that handle until it execs, and exec of the file fails with "text
+    /// file busy" until then. The script is run once, answering the warm-up
+    /// argument without reaching `body`, so it is free when this returns.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the script cannot be written or made executable, or stays busy for ten seconds.
+    pub fn write(path: &Path, body: &str) {
+        let script = format!("#!/bin/sh\ncase \"$1\" in {WARMUP_ARG}) exit 0 ;; esac\n{body}");
+        let mut file = std::fs::File::create(path).expect("create the stand-in");
+        file.write_all(script.as_bytes())
+            .expect("write the stand-in");
+        drop(file);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in executable");
+        wait_until_runnable(path);
+    }
+
+    /// Run `path` with the warm-up argument until it is not busy.
+    fn wait_until_runnable(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::process::Command::new(path).arg(WARMUP_ARG).status() {
+                Ok(_) => return,
+                Err(error) if error.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("the stand-in {} is not runnable: {error}", path.display()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn a_script_still_open_for_writing_is_waited_for() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("stand-in");
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let open = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open for writing");
+            let busy = std::process::Command::new(&path).status();
+            assert_eq!(
+                busy.expect_err("busy while open").raw_os_error(),
+                Some(26),
+                "the precondition: a file open for writing cannot be run"
+            );
+            let closer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(open);
+            });
+            wait_until_runnable(&path);
+            closer.join().expect("closer");
+        }
+
+        #[test]
+        fn a_written_script_runs_and_answers_the_warm_up_without_its_body() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("stand-in");
+            write(&path, "echo body\n");
+            let output = std::process::Command::new(&path).output().expect("run");
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "body\n");
+            let warm = std::process::Command::new(&path)
+                .arg(WARMUP_ARG)
+                .output()
+                .expect("run");
+            assert_eq!(warm.stdout, b"");
+        }
+    }
+}
+
 /// The id of one conversation of a CLI: 1 to 128 characters from `A-Z a-z 0-9 _ -`,
 /// not starting with `-`, so it can never be read as an option. Anything else
 /// is refused before it is stored or put on a command line.
@@ -429,7 +521,7 @@ pub struct Report {
 /// last report is gone by the time dux judges it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ArrivedReport {
-    /// The bytes after `7577;`, not yet checked.
+    /// The bytes after `7577;`, or the text of a signed line, not yet checked.
     pub payload: Vec<u8>,
     /// The process the report names and its process session as it was then;
     /// `None` when the report names none.
@@ -444,8 +536,12 @@ impl ArrivedReport {
     }
 }
 
-/// The `pid=` field of a report's body, which names the process that made it.
+/// The process a report names: the `pid=` field of an `OSC 7577` body, or the
+/// pid of a signed line.
 fn reporting_pid(payload: &[u8]) -> Option<u32> {
+    if payload.starts_with(report::SIGNED_LINE_PREFIX.as_bytes()) {
+        return report::signed_line_pid(payload);
+    }
     let text = std::str::from_utf8(payload).ok()?;
     text.split(':')
         .find_map(|field| field.strip_prefix("pid="))
@@ -475,9 +571,52 @@ pub(crate) fn new_secret() -> String {
         .collect()
 }
 
-/// The first of `args` that picks a conversation or a mode without a screen,
-/// by the long names in `long` and the one-letter names in `short`: `--flag`,
-/// `--flag=value`, `-f` and `-f` joined with other one-letter flags.
+/// What one of the person's arguments does that turns tracking off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UntrackingEffect {
+    /// It chooses the conversation the CLI opens.
+    ChoosesConversation,
+    /// It runs the CLI without a screen.
+    RunsWithoutScreen,
+}
+
+/// One of the person's arguments that turns tracking off, and what it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UntrackingArg {
+    /// The argument as written.
+    pub(crate) arg: String,
+    /// What it does.
+    pub(crate) effect: UntrackingEffect,
+}
+
+/// Names of arguments, long ones with their `--` and one-letter ones.
+pub(crate) struct ArgNames {
+    pub(crate) long: &'static [&'static str],
+    pub(crate) short: &'static [char],
+}
+
+/// The first of `args` named in `chooses` or in `no_screen`, with what it does.
+pub(crate) fn first_untracking_arg(
+    args: &[String],
+    chooses: &ArgNames,
+    no_screen: &ArgNames,
+) -> Option<UntrackingArg> {
+    args.iter().find_map(|arg| {
+        let one = std::slice::from_ref(arg);
+        [
+            (chooses, UntrackingEffect::ChoosesConversation),
+            (no_screen, UntrackingEffect::RunsWithoutScreen),
+        ]
+        .into_iter()
+        .find_map(|(names, effect)| {
+            first_listed_arg(one, names.long, names.short).map(|arg| UntrackingArg { arg, effect })
+        })
+    })
+}
+
+/// The first of `args` named by the long names in `long` and the one-letter
+/// names in `short`: `--flag`, `--flag=value`, `-f` and `-f` joined with other
+/// one-letter flags.
 pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {
     args.iter().find_map(|arg| {
         if let Some(name) = arg.strip_prefix("--") {
@@ -598,7 +737,7 @@ impl KnownCli {
 
     /// The first of the person's `args` that chooses a conversation or a mode
     /// without a screen, which turns tracking off for the provider.
-    pub(crate) fn untracking_arg(self, args: &[String]) -> Option<String> {
+    pub(crate) fn untracking_arg(self, args: &[String]) -> Option<UntrackingArg> {
         match self {
             Self::Claude => claude::untracking_arg(args),
             Self::Codex => codex::untracking_arg(args),
@@ -619,6 +758,27 @@ impl KnownCli {
             Self::Copilot => copilot::PLAIN_CONTINUE,
             Self::Grok => grok::PLAIN_CONTINUE,
             Self::Agy => agy::PLAIN_CONTINUE,
+        }
+    }
+
+    /// What the report helper does with this CLI's hook input: the report it
+    /// posts and the text it prints.
+    pub(crate) fn helper_answer(
+        self,
+        input: &serde_json::Value,
+        env: &helper::HelperEnv,
+    ) -> helper::HelperAnswer {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(answer) = helper::test_answer(self, input) {
+            return answer;
+        }
+        match self {
+            Self::Claude => claude::helper_answer(input, env),
+            Self::Codex => codex::helper_answer(input, env),
+            Self::OpenCode => opencode::helper_answer(input, env),
+            Self::Copilot => copilot::helper_answer(input, env),
+            Self::Grok => grok::helper_answer(input, env),
+            Self::Agy => agy::helper_answer(input, env),
         }
     }
 

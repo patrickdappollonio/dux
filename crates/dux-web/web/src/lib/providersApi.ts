@@ -22,14 +22,22 @@ export interface ProviderSettings {
   install_hint: string | null
   forward_scroll: boolean | null
   web_dragdrop_paste: WebDragDropPaste
-  /** The known CLI a wrapper runs; null lets the command's file name decide. */
-  cli: KnownCli | null
+  /** The CLI a wrapper runs; null lets the command's file name decide. A value the file
+   * holds that dux does not know arrives as written, so it is a string, not a `KnownCli`. */
+  cli: string | null
   /** Whether each tab of a known CLI keeps its own conversation. */
   track_conversations: boolean
 }
 
 /** The CLIs dux builds command lines for, as a `cli` setting names them. */
 export type KnownCli = "claude" | "codex" | "opencode" | "copilot" | "grok" | "agy"
+
+const KNOWN_CLIS: readonly string[] = ["claude", "codex", "opencode", "copilot", "grok", "agy"]
+
+/** Whether dux knows the CLI a `cli` setting names. */
+export function isKnownCli(value: string): value is KnownCli {
+  return KNOWN_CLIS.includes(value)
+}
 
 export interface ProviderProjectUse {
   id: string

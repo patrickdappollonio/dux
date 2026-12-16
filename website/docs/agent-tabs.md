@@ -333,14 +333,24 @@ conversation that is already open somewhere else says so on its way out.
 ### When a tab's own conversation does not open
 
 For a tab that keeps its own conversation (Copilot today), a reopen that finds nothing
-never replaces the conversation and never starts anything by itself. The tab's card says
-the conversation could not be reopened, shows the CLI's own last lines, and offers two
-buttons: **Try again**, and **Start a new conversation**, which forgets the old one for
-this tab and starts a new one in it. In the browser it is also in the stopped tab's menu;
-in the terminal UI it is the `start-new-conversation` palette command.
+never replaces the conversation and never starts anything by itself. The tab's card shows
+the CLI's own last lines and says what dux knows: that the conversation could not be
+reopened, when the CLI said it does not exist or is open somewhere else, and otherwise only
+that the run ended before the conversation opened. Both cards offer two buttons: **Try
+again**, and **Start a new conversation**, which starts a new conversation in the tab and
+replaces the old one only once that start goes ahead. In the browser it is also in the
+stopped tab's menu; in the terminal UI it is also the `start-new-conversation` palette
+command, and the card's buttons take focus with the same keys a dialog's buttons do.
+
+When the conversation is open in another tab, nothing starts: the card names the agent
+whose tab has it and adds a third button, **Go to that tab**, on both surfaces. In the
+browser, a stopped agent's band says the same sentence, and the short card shown beside
+its running terminals offers the same buttons as the full card.
 
 Closing such a tab tells you where its conversation went: the message names the command
-and the folder that open it in the CLI itself.
+and the folder that open it in the CLI itself, in the terminal UI's status line and in the
+browser's notice, which has a **Copy command** button. A tab that closes because its CLI
+exited cleanly says the same.
 
 ### When a resume is refused
 

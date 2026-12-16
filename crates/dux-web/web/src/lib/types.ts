@@ -140,6 +140,9 @@ export interface AgentTabView {
   needs_attention: boolean
   has_output: boolean
   has_live_process: boolean
+  /** Names of the inherited variables dux held back from this tab's live process; never values.
+   * Missing from an older server, which reads as none. */
+  held_back_variables?: string[]
   /** True when the last run failed to launch or exited non-zero (memory-only;
    * meaningful while `!has_live_process` to hold the dormant card for explicit start). */
   last_run_failed?: boolean
@@ -387,6 +390,8 @@ export interface ChangedFileView {
   path: string
   additions: number
   deletions: number
+  /** The file's modification time and size as the server read them; absent on a folder row or a file it could not stat. */
+  stamp?: string
   binary: boolean
   /** True for `.gitattributes` `-diff` text files (no line counts, but opens in
    * the diff viewer as text); mutually exclusive with `binary`. */

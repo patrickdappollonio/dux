@@ -2359,6 +2359,7 @@ mod tests {
                     provider_config: crate::config::ProviderCommandConfig::default(),
                     env: Vec::new(),
                     identity: crate::term_identity::TerminalIdentity::default(),
+                    agent_environment: crate::agent_environment::AgentEnvironment::default(),
                     resume: false,
                     plan: crate::worker::LaunchPlan::as_today(
                         crate::model::ConversationStart::Fresh,
@@ -2449,6 +2450,7 @@ mod tests {
                     provider_config: crate::config::ProviderCommandConfig::default(),
                     env: Vec::new(),
                     identity: crate::term_identity::TerminalIdentity::default(),
+                    agent_environment: crate::agent_environment::AgentEnvironment::default(),
                     resume: false,
                     plan: crate::worker::LaunchPlan::as_today(
                         crate::model::ConversationStart::Fresh,

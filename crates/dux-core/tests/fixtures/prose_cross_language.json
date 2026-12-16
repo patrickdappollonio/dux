@@ -2230,6 +2230,111 @@
         },
         " already exists locally. Creating this agent will attach to that branch and adopt its history, not start a fresh branch. Continue, or cancel and pick a different name."
       ]
+    },
+    {
+      "what": "the held-back list of an agent with no running tab",
+      "sentence": "held_back_nothing_running",
+      "args": {},
+      "segments": [
+        "No tab of this agent is running, so nothing is held back right now. Start a tab to see what dux left out of its environment."
+      ]
+    },
+    {
+      "what": "a running tab dux held nothing back from",
+      "sentence": "held_back_from_tab",
+      "args": {
+        "tab": "Claude",
+        "held": []
+      },
+      "segments": [
+        "Nothing was held back from ",
+        {
+          "name": "Claude",
+          "quoted": false
+        },
+        "."
+      ]
+    },
+    {
+      "what": "a running tab dux held one variable back from",
+      "sentence": "held_back_from_tab",
+      "args": {
+        "tab": "Codex 2",
+        "held": [
+          "AWS_SECRET_ACCESS_KEY"
+        ]
+      },
+      "segments": [
+        "dux held back 1 variable from ",
+        {
+          "name": "Codex 2",
+          "quoted": false
+        },
+        ": ",
+        {
+          "name": "AWS_SECRET_ACCESS_KEY",
+          "quoted": false
+        },
+        "."
+      ]
+    },
+    {
+      "what": "a running tab dux held three variables back from",
+      "sentence": "held_back_from_tab",
+      "args": {
+        "tab": "Claude",
+        "held": [
+          "AWS_SECRET_ACCESS_KEY",
+          "OPENAI_API_KEY",
+          "SHELL_HISTORY"
+        ]
+      },
+      "segments": [
+        "dux held back 3 variables from ",
+        {
+          "name": "Claude",
+          "quoted": false
+        },
+        ": ",
+        {
+          "name": "AWS_SECRET_ACCESS_KEY",
+          "quoted": false
+        },
+        ", ",
+        {
+          "name": "OPENAI_API_KEY",
+          "quoted": false
+        },
+        " and ",
+        {
+          "name": "SHELL_HISTORY",
+          "quoted": false
+        },
+        "."
+      ]
+    },
+    {
+      "what": "how to pass a held-back variable on",
+      "sentence": "held_back_pass_one_on",
+      "args": {},
+      "segments": [
+        "To pass one on, list its name in ",
+        {
+          "name": "passthrough",
+          "quoted": false
+        },
+        " under ",
+        {
+          "name": "[agent_environment]",
+          "quoted": false
+        },
+        " in ",
+        {
+          "name": "config.toml",
+          "quoted": false
+        },
+        ", then reopen the tab."
+      ]
     }
   ]
 }

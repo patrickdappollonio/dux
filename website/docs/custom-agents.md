@@ -83,13 +83,17 @@ install_hint = "curl -fsSL https://claude.ai/install.sh | bash"
 # terminal emulator's job. One of "bare", "single_quoted", "double_quoted" or
 # "backslash_escaped"; absent means "bare".
 web_dragdrop_paste = "bare"
-# Which CLI the command runs, for a wrapper script whose name is not the CLI's:
-# one of "claude", "codex", "opencode", "copilot", "grok" or "agy". Absent lets
-# the command's file name decide. A value dux does not know means the command
-# runs as configured.
+# Which CLI this command runs, for a wrapper script whose name is not the CLI's.
+# dux knows claude, codex, opencode, copilot, grok and agy: for a command with
+# one of those names it asks the command for its version, and builds the command
+# line itself so each tab keeps its own conversation. It never runs a command with
+# any other name to find out, so set this for a wrapper. A value dux does not know
+# means the command runs as configured. Leave it absent to go by the name.
 # cli = "claude"
 # Whether each tab of a CLI dux knows keeps its own conversation and reopens it.
-# false runs the CLI like any other command. Absent means true.
+# false runs the CLI like any other command: a start that resumes adds
+# resume_args, which continue the folder's last conversation. A CLI older than the
+# first version dux tracks also runs that way. Absent means true.
 track_conversations = true
 ```
 
@@ -97,8 +101,17 @@ track_conversations = true
 those by the file name of `command` and asks the command for its version; it never runs a
 command with any other name to find out, so a wrapper such as `work-claude` needs
 `cli = "claude"`. A CLI older than the first version dux tracks runs as configured, and
-its provider carries a note naming the version it needs.
+its provider carries a note naming the version it needs. A `cli` value dux does not know that
+is already in the file stays as it is until you change it. The web UI's providers dialog,
+`dux providers show` and `dux config get` say dux does not know it, and `dux.log` records
+that when dux starts; typing a new one, with `dux config set` included, is refused.
 [Supported agents](/docs/supported-agents) lists those versions.
+
+A known CLI whose `args` choose a conversation themselves, or whose `resume_args` are not
+the shipped ones, is your choice and runs as configured; dux says which once, in the
+terminal UI's status line and in a browser notice. For `resume_args` of your own it also
+writes `track_conversations = false` to the provider's block once; to turn tracking back
+on, remove `resume_args` from the block and set `track_conversations = true`.
 
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.
 An unrecognized value falls back to `bare` silently.
@@ -108,6 +121,15 @@ An unrecognized value falls back to `bare` silently.
 > [Dropping and pasting files onto an agent](/docs/dropping-files). In short: if a dropped
 > path arrives as plain text instead of attaching, try `single_quoted`; if it arrives
 > mangled with stray quotes or backslashes, the CLI wants it `bare`.
+
+## What a custom command inherits
+
+A command dux does not recognise gets the basics, the connection and desktop groups and
+the names in `passthrough` from `[agent_environment]`, and none of the variables that
+belong to one CLI. On an install that predates the table, `passthrough` is `["*"]` and
+the command inherits everything until you shorten it. A variable you set in `[env]`
+always reaches it. See
+[Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
 
 ## A worked example
 

@@ -45,6 +45,9 @@ pub struct BootstrapView {
     /// detected, by provider name; a provider whose command was found, or has
     /// not been looked for yet, is absent.
     pub provider_warnings: BTreeMap<String, crate::prose::Prose>,
+    /// The quiet note for a provider whose CLI is older than the first version
+    /// dux keeps each tab's conversation for, by provider name; no warning.
+    pub provider_notes: BTreeMap<String, crate::prose::Prose>,
     /// How a dropped file's path is formed for each configured provider, keyed by
     /// block name: the browser's fallback for a pane with no live process. A name
     /// absent here means `bare`; a live tab's own form rides [`AgentTabView::drop_paste`].
@@ -930,6 +933,9 @@ pub struct AgentTabView {
     /// Whether a live PTY exists for this tab right now; a dormant tab has none, and
     /// the web renders its dormant card from this flag without subscribing.
     pub has_live_process: bool,
+    /// The names of the variables dux held back from this tab's live process, sorted;
+    /// never their values. Empty when none is live.
+    pub held_back_variables: Vec<String>,
     /// Whether this tab's last run ended badly, meaningful only while
     /// `has_live_process` is false: the web starts a not-yet-running tab on
     /// selection and shows a failed one its diagnosis card instead.
@@ -1106,6 +1112,11 @@ pub struct ChangedFileView {
     pub additions: usize,
     /// Lines removed.
     pub deletions: usize,
+    /// The file's modification time and size at the read, which move on an edit
+    /// that leaves the status and the line counts as they were. Omitted for a
+    /// folder row and for a file whose metadata could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
     /// Whether git calls the file binary, so it has no line counts.
     pub binary: bool,
     /// True when a `.gitattributes` `-diff` rule excludes the path from diffs: like
@@ -1653,6 +1664,10 @@ impl Engine {
                 .get(id)
                 .is_some_and(super::pty::PtyClient::has_output),
             has_live_process: self.providers.contains_key(id),
+            held_back_variables: self
+                .providers
+                .get(id)
+                .map_or_default(|client| client.held_back_variables().to_vec()),
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
             conversation_tracked: self.provider_is_tracked(provider),
@@ -1758,6 +1773,7 @@ impl Engine {
         BootstrapView {
             available_providers: self.available_providers(),
             provider_warnings: self.provider_command_warnings(),
+            provider_notes: self.provider_tracking_notes(),
             provider_drop_paste: self.provider_drop_paste(),
             macros: self.macro_views(),
             macros_version: crate::wire::macros_version(&self.config.macros),
@@ -2762,6 +2778,40 @@ mod tests {
     }
 
     #[test]
+    fn a_live_tab_names_the_variables_it_was_launched_without() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        engine.sessions.push(sample_session("s1", "p1", "feature"));
+        let dir = tempfile::tempdir().expect("dir");
+        let allowed = crate::agent_environment::AgentEnvironment::default();
+        // Cargo gives every test process this variable, and no group passes it.
+        let value = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+        let client = crate::pty::PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &["-c".to_string(), "sleep 5".to_string()],
+            dir.path(),
+            5,
+            40,
+            100,
+            crate::pty::PtySpawnOptions {
+                reads_conversation_reports: false,
+                env: &[],
+                track_agent_signals: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: Some(&allowed),
+            },
+        )
+        .expect("spawn");
+        engine
+            .providers
+            .insert(crate::ids::TabId::new("s1-slot"), client);
+
+        let json = serde_json::to_string(&engine.spine().sessions[0].tabs[0]).expect("json");
+        assert!(json.contains("CARGO_MANIFEST_DIR"), "{json}");
+        assert!(!json.contains(&value), "names only: {json}");
+    }
+
+    #[test]
     fn single_tab_session_projects_just_the_session_slot_tab() {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
@@ -3161,7 +3211,9 @@ mod tests {
             &[],
         )
         .expect("spawn cat provider");
-        engine.providers.insert(TabId::new("s1-slot"), client);
+        engine
+            .providers
+            .insert(crate::ids::TabId::new("s1-slot"), client);
 
         assert!(!engine.spine().sessions[0].has_output);
 
@@ -3999,6 +4051,7 @@ mod tests {
         for field in [
             "available_providers",
             "provider_warnings",
+            "provider_notes",
             "provider_drop_paste",
             "macros",
             "welcome_tips",

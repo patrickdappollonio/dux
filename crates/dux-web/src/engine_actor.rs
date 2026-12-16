@@ -442,6 +442,10 @@ pub(crate) enum EngineRequest {
     /// Bump and return the next monotonic changed-files revision for a session; the
     /// counter is persisted, so it never resets across restarts.
     NextChangesRev(String, oneshot::Sender<u64>),
+    /// A CLI hook's report of the conversation its tab shows, posted over the
+    /// control socket. Nothing answers it: the hook goes on without waiting for
+    /// the engine to judge it.
+    ConversationReport(Box<dux_core::conversation::report::SocketReport>),
     /// The configured preferred editor name for the "open in editor" action; the
     /// detect and launch I/O runs off-thread in the server handler.
     EditorDefault(oneshot::Sender<String>),
@@ -1932,6 +1936,23 @@ impl EngineHandle {
         .await
     }
 
+    /// Hand a hook's conversation report to the engine without waiting for it
+    /// to be judged, so a busy engine never holds the CLI's hook. A full channel
+    /// drops the report, and says so in `dux.log`; a closed one is a shutdown.
+    pub(crate) fn hand_conversation_report(
+        &self,
+        report: dux_core::conversation::report::SocketReport,
+    ) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self
+            .req_tx
+            .try_send(EngineRequest::ConversationReport(Box::new(report)))
+        {
+            dux_core::logger::warn(
+                "engine request channel full: dropped a conversation report from a CLI's hook",
+            );
+        }
+    }
+
     /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
     /// or is a session-slot tab.
     pub(crate) async fn tab_session(&self, tab_id: String) -> Result<Option<String>, Unanswered> {
@@ -2789,6 +2810,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         // Writes that land where the spine does not project: SQLite rows no `SpineView`
         // field reads, a persist-only raw save, and a worker spawn.
         | EngineRequest::NextChangesRev(..)
+        | EngineRequest::ConversationReport(..)
         | EngineRequest::MarkVersionSeen(..)
         | EngineRequest::ReadRawConfig(..)
         | EngineRequest::WriteRawConfig(..)
@@ -3050,6 +3072,7 @@ impl EngineService {
             engine,
             dux_core::wire::wire_statuses_from_reaction(reaction),
         );
+        self.status.note_notices_seen(engine);
         for settle in dux_core::wire::settled_stop_programs(reaction) {
             self.status.announce_stop_programs_settled(settle);
         }
@@ -4110,6 +4133,56 @@ impl StatusEmitter {
         taken
     }
 
+    /// The keys of the statuses a page that opens now is handed in its snapshot.
+    fn open_keys(&self) -> std::collections::HashSet<Option<String>> {
+        self.controller
+            .snapshot()
+            .into_iter()
+            .map(|status| status.key)
+            .collect()
+    }
+
+    /// Mark the engine's one-time messages a connected page has been handed
+    /// as said; with nobody connected they wait for the next page to open.
+    fn note_notices_seen(&self, engine: &mut Engine) {
+        if self.watchers.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return;
+        }
+        let open = self.open_keys();
+        for notice in engine.unsaid_notices() {
+            if open.contains(&notice.key)
+                && let Some(key) = notice.key
+            {
+                engine.notice_shown(&key);
+            }
+        }
+    }
+
+    /// The late finals for a page that opens now, followed by every one-time
+    /// message of the engine its snapshot did not carry; each one-time message
+    /// is said once this page has it.
+    fn take_late_finals_with_notices(&mut self, engine: &mut Engine) -> Vec<KeyedWireStatus> {
+        let mut late = self.take_late_finals();
+        let open = self.open_keys();
+        for notice in engine.unsaid_notices() {
+            let Some(key) = notice.key.clone() else {
+                continue;
+            };
+            if !open.contains(&notice.key) {
+                late.push(KeyedWireStatus {
+                    key: notice.key,
+                    tone: notice.tone.as_wire().to_string(),
+                    message: notice.message,
+                    segments: notice.segments,
+                    scope: notice.scope,
+                    sticky: notice.sticky,
+                });
+            }
+            engine.notice_shown(&key);
+        }
+        late
+    }
+
     fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
         self.controller.drain_held_unwatched()
     }
@@ -4656,6 +4729,8 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::Session(..)
         | EngineRequest::PullRequestBranches(..)
         | EngineRequest::NextChangesRev(..)
+        // The CLI itself reports what its tab shows, which is no device's change.
+        | EngineRequest::ConversationReport(..)
         | EngineRequest::EditorDefault(..)
         | EngineRequest::BrowseStartDir(..)
         | EngineRequest::PullBeforeCreate(..)
@@ -5215,7 +5290,9 @@ fn handle_request(
         EngineRequest::ClearStatus(key) => {
             status_tx.clear(key);
         }
-        EngineRequest::TakeLateStatusFinals(reply) => answer(reply, status_tx.take_late_finals()),
+        EngineRequest::TakeLateStatusFinals(reply) => {
+            answer(reply, status_tx.take_late_finals_with_notices(engine));
+        }
         EngineRequest::LateStatusFinalsWaiting(reply) => {
             answer(reply, status_tx.late_finals_waiting());
         }
@@ -5403,6 +5480,7 @@ fn handle_request(
         EngineRequest::NextChangesRev(session_id, reply) => {
             answer(reply, next_changes_rev(engine, &session_id));
         }
+        EngineRequest::ConversationReport(report) => engine.accept_socket_report(&report),
         EngineRequest::EditorDefault(reply) => answer(reply, engine.config.editor.default.clone()),
         EngineRequest::BrowseStartDir(reply) => answer(reply, browse_start_dir(engine)),
         EngineRequest::PullBeforeCreate(reply) => answer(
@@ -6361,6 +6439,59 @@ mod tests {
             Some(dux_core::engine::MISSING_PROVIDERS_STATUS_KEY)
         );
         assert!(late[0].message.contains("ghost"), "{late:?}");
+    }
+
+    /// One-time messages said while no browser was connected, two at once,
+    /// reach the first page that opens after their replay window, and only then
+    /// are they said; one said while a page is open is said at once.
+    #[test]
+    fn one_time_messages_wait_for_a_page_and_are_said_once_one_has_them() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        while engine.worker_rx.try_recv().is_ok() {}
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let drain = |engine: &mut Engine, svc: &mut EngineService| {
+            while let Ok(event) = engine.worker_rx.try_recv() {
+                let reaction = engine.process_worker_event(event);
+                svc.fanout_reaction(engine, &reaction, FollowupRouting::RunEverything);
+            }
+        };
+        engine.say_once_for_tests("first", "The first thing to know.".into());
+        engine.say_once_for_tests("second", "The second thing to know.".into());
+        drain(&mut engine, &mut svc);
+        assert!(
+            !engine.said_for_tests("first") && !engine.said_for_tests("second"),
+            "nobody was connected"
+        );
+
+        svc.status
+            .tick(Instant::now() + dux_core::statusline::FINAL_REPLAY_WINDOW);
+        let late: Vec<String> = svc
+            .status
+            .take_late_finals_with_notices(&mut engine)
+            .into_iter()
+            .map(|status| status.message)
+            .collect();
+        assert_eq!(
+            late,
+            vec![
+                "The first thing to know.".to_string(),
+                "The second thing to know.".to_string()
+            ]
+        );
+        assert!(engine.said_for_tests("first") && engine.said_for_tests("second"));
+        assert_eq!(
+            svc.status.take_late_finals_with_notices(&mut engine),
+            Vec::<KeyedWireStatus>::new()
+        );
+
+        handle
+            .events_watchers()
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        engine.say_once_for_tests("third", "The third thing to know.".into());
+        drain(&mut engine, &mut svc);
+        assert!(engine.said_for_tests("third"));
     }
 
     /// While the terminal UI drains, a project save it asked for is its own to
@@ -7947,6 +8078,7 @@ mod tests {
                 agent_label: "feat/x".to_string(),
                 slot_provider: "codex".to_string(),
                 tabs_remaining: 2,
+                conversation_left: None,
             }),
         }
     }
@@ -7993,6 +8125,7 @@ mod tests {
             agent_label: "feat/x".to_string(),
             slot_provider: "codex".to_string(),
             tabs_remaining: 1,
+            conversation_left: None,
         });
 
         let status = prune_wire_status(&closed).expect("nothing else is left to say it");
@@ -11917,6 +12050,20 @@ mod tests {
             (
                 "NextChangesRev",
                 EngineRequest::NextChangesRev("s1".into(), dead_reply()),
+                false,
+            ),
+            (
+                "ConversationReport",
+                EngineRequest::ConversationReport(Box::new(
+                    dux_core::conversation::report::SocketReport {
+                        token: String::new(),
+                        cli: "codex".into(),
+                        event: dux_core::conversation::report::SocketEvent::Nothing,
+                        id: None,
+                        time_ms: 0,
+                        transcript_path: None,
+                    },
+                )),
                 false,
             ),
             (

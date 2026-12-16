@@ -303,7 +303,10 @@ fn execute_startup_command(
     crate::test_provider::refuse_unlisted_launch("startup-command shell", &shell)?;
     let started = Utc::now();
     let started_instant = Instant::now();
-    let mut command = startup_command(run, &shell, &shell_args, log_path);
+    let inherited: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    let mut command = startup_command(run, &shell, &shell_args, log_path, &inherited);
     // Announced before the spawn and kept until the session is registered, so a
     // worktree removal either sees the session or came after the delete that
     // refuses the spawn here.
@@ -371,20 +374,21 @@ fn execute_startup_command(
 /// The startup command `run` names, through `shell` and `shell_args`, set up to
 /// run in the agent's worktree with its environment, its output piped, and a
 /// process session of its own.
+///
+/// `inherited` names the variables dux's own environment holds, so a conversation
+/// mark among them is dropped before the project's own `env` is applied.
 fn startup_command(
     run: &StartupCommandRun,
     shell: &str,
     shell_args: &[String],
     log_path: &Path,
+    inherited: &[String],
 ) -> Command {
     let mut command = Command::new(shell);
     command
         .args(shell_args)
         .arg(&run.command)
         .current_dir(&run.managed.worktree_path);
-    let inherited: Vec<String> = std::env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .collect();
     for name in crate::conversation::marks_to_remove(inherited.iter().map(String::as_str)) {
         command.env_remove(name);
     }
@@ -1421,9 +1425,18 @@ mod tests {
                 command: "/bin/sh".to_string(),
                 args: vec!["-c".to_string()],
             },
-            env: vec![("CODEX_THREAD_ID".to_string(), "chosen".to_string())],
+            env: vec![
+                ("CODEX_THREAD_ID".to_string(), "chosen".to_string()),
+                ("DUX_REPORT_CHOSEN".to_string(), "mine".to_string()),
+            ],
         };
-        let command = startup_command(&run, "/bin/sh", &["-c".to_string()], tmp.path());
+        let inherited = [
+            "DUX_REPORT_TOKEN".to_string(),
+            "DUX_REPORT_SOCKET".to_string(),
+            "DUX_REPORT_CHOSEN".to_string(),
+            "UNRELATED_INHERITED".to_string(),
+        ];
+        let command = startup_command(&run, "/bin/sh", &["-c".to_string()], tmp.path(), &inherited);
         let set = |name: &str| {
             command
                 .get_envs()
@@ -1432,6 +1445,15 @@ mod tests {
         };
         assert_eq!(set("OSC7577_TOKEN"), Some(None), "removed");
         assert_eq!(set("CLAUDE_CODE_SESSION_ID"), Some(None), "removed");
+        for name in ["DUX_REPORT_TOKEN", "DUX_REPORT_SOCKET"] {
+            assert_eq!(set(name), Some(None), "{name} is removed");
+        }
+        assert_eq!(set("UNRELATED_INHERITED"), None, "left as it was inherited");
+        assert_eq!(
+            set("DUX_REPORT_CHOSEN"),
+            Some(Some("mine")),
+            "a mark the project's env sets reaches the command"
+        );
         assert_eq!(set("CODEX_THREAD_ID"), Some(Some("chosen")));
     }
 

@@ -59,6 +59,7 @@ const ALLOWED: { file: string; mark: Mark; contains: string; reason: string }[] 
   { file: "components/NotRunningCard.tsx", mark: "resume-link", contains: "href={DOCS_AGENT_TABS_RESUME}", reason: "the card's own link" },
   { file: "components/NotRunningCard.tsx", mark: "resume-link", contains: "How resume works", reason: "the card's own link text" },
   { file: "components/NotRunningCard.tsx", mark: "start-button", contains: "<StartAgentButton", reason: "the card's Start button" },
+  { file: "components/NotRunningCard.tsx", mark: "start-button", contains: "<StartAgentButton", reason: "the card's second action, which starts the tab too" },
   { file: "components/ui/actionButtonTypeContract.tsx", mark: "start-button", contains: 'place="band">Start', reason: "a type contract, never rendered: Start takes a place" },
   { file: "components/ui/actionButtonTypeContract.tsx", mark: "start-button", contains: 'className="h-7"', reason: "a type contract, never rendered: Start takes no class" },
   { file: "lib/docs.ts", mark: "resume-link", contains: "DOCS_AGENT_TABS_RESUME =", reason: "the address's definition, on the line with its #how-resume-works anchor" },

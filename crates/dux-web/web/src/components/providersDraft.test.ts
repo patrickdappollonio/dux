@@ -4,6 +4,9 @@ import type { ProviderEntry, ProviderSettings, ProvidersSnapshot } from "@/lib/p
 import { proseText } from "@/lib/prose"
 
 import {
+  cliLabel,
+  cliOptionsFor,
+  unknownCliNote,
   addProvider,
   buildSaveRequest,
   changeCount,
@@ -343,6 +346,33 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     const reqToA = buildSaveRequest(renamedDefault)
     expect(reqToA.providers.find((p) => p.name === "provider-b")?.renamed_from).toBe("provider-a")
     expect(reqToA.default_provider).toBe("provider-b")
+  })
+})
+
+describe("a cli value dux does not know", () => {
+  const unknown = () => {
+    const snapshot = makeSnapshot()
+    snapshot.providers[2].settings.cli = "gemini"
+    return savedProvidersEdit(snapshot)
+  }
+
+  it("stays in the draft, is offered beside the known ones, and is not a change", () => {
+    const edit = unknown()
+    const aider = edit.items[2]
+    expect(aider.cli).toBe("gemini")
+    expect(cliOptionsFor(aider).map((option) => option.value)).toContain("gemini")
+    expect(cliOptionsFor(edit.items[0]).map((option) => option.value)).not.toContain("gemini")
+    expect(cliLabel("gemini")).toBe("gemini (dux does not know it)")
+    expect(proseText(unknownCliNote(aider)!)).toContain("dux does not know the CLI gemini")
+    expect(unknownCliNote(edit.items[0])).toBeNull()
+    expect(changeCount(edit)).toBe(0)
+  })
+
+  it("is not carried into a duplicate, which is a new provider", () => {
+    const edit = unknown()
+    const copy = duplicateProvider(edit.items, edit.items[2].key)!
+    expect(copy.items[3].cli).toBeNull()
+    expect(copy.items[3].savedUnknownCli).toBeNull()
   })
 })
 

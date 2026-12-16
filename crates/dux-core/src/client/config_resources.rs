@@ -256,6 +256,21 @@ fn provider_json(item: &ProviderItem) -> serde_json::Value {
     if let Some(serde_json::Value::Object(settings)) = item.settings.as_ref().map(to_json) {
         object.extend(settings);
     }
+    if let Some(cli) = item
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.cli_setting())
+        .filter(|cli| crate::conversation::KnownCli::parse(cli).is_none())
+    {
+        object.insert(
+            "note".into(),
+            format!(
+                "dux does not know the CLI {cli}, so it runs this provider's command as \
+                 configured and never asks it for its version."
+            )
+            .into(),
+        );
+    }
     serde_json::Value::Object(object)
 }
 
@@ -613,6 +628,35 @@ mod tests {
             "{:?}",
             fake.seen()
         );
+    }
+
+    #[test]
+    fn providers_show_says_when_the_cli_value_is_one_dux_does_not_know() {
+        let dir = crate::client::test_server::private_dir();
+        let paths = DuxPaths {
+            root: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.toml"),
+            sessions_db_path: dir.path().join("sessions.sqlite3"),
+            worktrees_root: dir.path().join("worktrees"),
+            lock_path: dir.path().join("dux.lock"),
+            socket_path: dir.path().join("dux.sock"),
+        };
+        std::fs::write(
+            &paths.config_path,
+            "[providers.odd]\ncommand = \"odd\"\ncli = \"gemini\"\n\n\
+             [providers.wrapped]\ncommand = \"wrapped\"\ncli = \"claude\"\n",
+        )
+        .unwrap();
+        let odd = providers_show(&Source::File(&paths), "odd").expect("found");
+        assert!(
+            odd.contains(
+                "note: dux does not know the CLI gemini, so it runs this provider's command as \
+                 configured and never asks it for its version.\n"
+            ),
+            "{odd}"
+        );
+        let wrapped = providers_show(&Source::File(&paths), "wrapped").expect("found");
+        assert!(!wrapped.contains("note:"), "{wrapped}");
     }
 
     #[test]

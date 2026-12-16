@@ -166,9 +166,13 @@ pub(crate) enum ButtonPressedTarget {
     /// The take-over card's single button; the card is not a modal, so its press
     /// is tracked in its own field rather than in `App::pressed_button`.
     TakeOverCard,
-    /// The dormant-tab card's single button. Not a modal either, for the same
+    /// The dormant-tab card's Start button. Not a modal either, for the same
     /// reason as the take-over card above, and tracked in its own field.
     DormantTabCard,
+    /// The stopped tab's card's Start a new conversation, tracked like its Start.
+    DormantCardNewConversation,
+    /// The stopped tab's card's Go to that tab, tracked like its Start.
+    DormantCardGoToTab,
 }
 
 /// In-flight state for a button the user is pressing: `target` took the

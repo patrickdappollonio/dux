@@ -150,13 +150,18 @@ fn build_provider_config(
         install_hint,
         forward_scroll: settings.forward_scroll,
         web_dragdrop_paste,
-        cli: saved_cli(name, settings)?,
+        cli: saved_cli(name, settings, existing)?,
         track_conversations: saved_tracking(settings, existing, shipped.as_ref()),
     })
 }
 
-/// The `cli` a save writes: a CLI dux knows, or none for a blank value.
-fn saved_cli(name: &str, settings: &WireProviderSettings) -> anyhow::Result<Option<String>> {
+/// The `cli` a save writes: a CLI dux knows, none for a blank value, or the value
+/// the file already holds, which stays as it is even when dux does not know it.
+fn saved_cli(
+    name: &str,
+    settings: &WireProviderSettings,
+    existing: Option<&ProviderCommandConfig>,
+) -> anyhow::Result<Option<String>> {
     let Some(raw) = settings
         .cli
         .as_deref()
@@ -165,6 +170,9 @@ fn saved_cli(name: &str, settings: &WireProviderSettings) -> anyhow::Result<Opti
     else {
         return Ok(None);
     };
+    if existing.and_then(ProviderCommandConfig::cli_setting) == Some(raw) {
+        return Ok(Some(raw.to_string()));
+    }
     let known = crate::conversation::KnownCli::parse(raw).ok_or_else(|| {
         Refused::status(crate::status_text![
             "Provider ",
@@ -2071,6 +2079,40 @@ mod tests {
         let off =
             build_provider_config("mine", &settings(None, false), Some(&existing)).expect("save");
         assert_eq!(off.track_conversations, Some(false));
+    }
+
+    #[test]
+    fn a_cli_value_dux_does_not_know_stays_while_it_is_unchanged_and_is_refused_when_typed() {
+        let existing = ProviderCommandConfig {
+            command: "work-gemini".to_string(),
+            cli: Some(" gemini ".to_string()),
+            ..Default::default()
+        };
+        let settings = |cli: Option<&str>| WireProviderSettings {
+            command: "work-gemini".to_string(),
+            cli: cli.map(str::to_string),
+            ..Default::default()
+        };
+        let kept = build_provider_config("mine", &settings(Some("gemini")), Some(&existing))
+            .expect("an unrelated save keeps the value");
+        assert_eq!(kept.cli.as_deref(), Some("gemini"));
+
+        for typed in ["mistral", "Gemini"] {
+            let error = build_provider_config("mine", &settings(Some(typed)), Some(&existing))
+                .expect_err("a new unknown value is refused");
+            let said = format!("{error:#}");
+            assert!(
+                said.contains("claude, codex, opencode, copilot, grok or agy"),
+                "{said}"
+            );
+        }
+        let cleared = build_provider_config("mine", &settings(None), Some(&existing)).expect("ok");
+        assert_eq!(cleared.cli, None);
+        let chosen = build_provider_config("mine", &settings(Some("grok")), Some(&existing))
+            .expect("a known value replaces it");
+        assert_eq!(chosen.cli.as_deref(), Some("grok"));
+        build_provider_config("mine", &settings(Some("gemini")), None)
+            .expect_err("a new provider cannot start with it");
     }
 
     fn cat_provider(

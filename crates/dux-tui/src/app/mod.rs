@@ -748,6 +748,8 @@ pub(crate) struct App {
     /// The dormant-tab card's own press, kept apart from `pressed_button` for the
     /// same reason as `takeover_press`.
     pub(crate) dormant_tab_press: Option<components::PressedButton>,
+    /// Which of the stopped tab's card's buttons has focus, by its place.
+    pub(crate) dormant_card_focus: dormant_card::DormantCardFocus,
     pub(crate) interactive_patterns: InteractiveBytePatterns,
     pub(crate) raw_input_parser: crate::raw_input::RawInputParser,
     /// What dux has read from its terminal and no reader has taken yet.
@@ -1757,8 +1759,12 @@ pub(crate) enum AgentInfoTone {
 /// tagged with its [`AgentInfoTone`].
 #[derive(Clone, Debug)]
 pub(crate) struct AgentInfoPrompt {
+    /// The modal's title.
+    pub(crate) title: &'static str,
     pub(crate) session_label: String,
     pub(crate) lines: Vec<(String, AgentInfoTone)>,
+    /// Sentences after the lines, a blank line before each, names drawn as chips.
+    pub(crate) paragraphs: Vec<dux_core::prose::Prose>,
 }
 
 // The branch-drift predicate is core's `agent_tabs::branch_drifted`, the web's
@@ -1803,6 +1809,21 @@ pub(crate) fn agent_search_location(
 /// A branch the record holds, or the browser's word for one it never held.
 fn recorded_branch(branch: &str) -> &str {
     if branch.is_empty() { "Unknown" } else { branch }
+}
+
+/// The body of the held-back variables modal: a paragraph per running tab,
+/// named by its prose label, then how to pass a variable on. Never a value.
+pub(crate) fn held_back_paragraphs(running: &[(String, &[String])]) -> Vec<dux_core::prose::Prose> {
+    if running.is_empty() {
+        return vec![dux_core::agent_environment::nothing_running_prose()];
+    }
+    running
+        .iter()
+        .map(|(tab, held)| dux_core::agent_environment::held_back_from_tab_prose(tab, held))
+        .chain(std::iter::once(
+            dux_core::agent_environment::pass_one_on_prose(),
+        ))
+        .collect()
 }
 
 /// Build the body lines of the Agent Info modal from a session, each with its
@@ -4155,6 +4176,9 @@ pub(crate) struct MouseLayoutState {
     /// The dormant-tab card's "Start session" button, published and cleared per
     /// frame so a click can only land on a button being drawn.
     pub(crate) dormant_tab_button: Option<Rect>,
+    /// The stopped tab's card's buttons with what each does, in order,
+    /// published and cleared per frame like `dormant_tab_button`.
+    pub(crate) dormant_card_acts: Vec<(Rect, dormant_card::DormantCardAct)>,
     /// The pull-request banner's painted band, published and cleared every frame;
     /// the banner fills its lane, so a press anywhere inside opens it.
     pub(crate) pr_banner: Option<Rect>,
@@ -4184,6 +4208,7 @@ impl MouseLayoutState {
         self.dock_pills.clear();
         self.takeover_button = None;
         self.dormant_tab_button = None;
+        self.dormant_card_acts.clear();
         self.pr_banner = None;
         self.unstaged_list = None;
         self.staged_list = None;
@@ -4993,6 +5018,7 @@ pub(crate) mod components;
 mod confirm_dialog;
 mod debug_input;
 mod dock;
+mod dormant_card;
 mod first_load;
 mod keys;
 mod kill_running;
@@ -5025,6 +5051,7 @@ mod hint_lines;
 #[cfg(test)]
 mod name_chip_dialogs;
 mod no_branch_notice;
+mod once_notices;
 #[cfg(test)]
 mod picker_lists;
 #[cfg(test)]
@@ -5447,6 +5474,7 @@ impl App {
             pressed_button: None,
             takeover_press: None,
             dormant_tab_press: None,
+            dormant_card_focus: dormant_card::DormantCardFocus::default(),
             interactive_patterns,
             raw_input_parser: crate::raw_input::RawInputParser::default(),
             terminal_input: crate::terminal_input::TerminalInput::default(),
@@ -5855,6 +5883,7 @@ impl App {
         }
         self.reopen_refused_standalone_name();
         self.status.tick(Instant::now(), BUSY_TIMEOUT);
+        self.tell_unsaid_notices();
         // The sidebar reflects these per-row flags, and nothing else reports them.
         if self.refresh_row_activity() {
             self.mark_frame_dirty();
@@ -7108,6 +7137,10 @@ impl App {
             }
             "agent-info" => {
                 self.open_agent_info();
+                Ok(())
+            }
+            "show-held-back-variables" => {
+                self.show_held_back_variables();
                 Ok(())
             }
             "kill-running" => {
@@ -8671,12 +8704,47 @@ impl App {
             };
             let lines = agent_info_lines(&session, project_default, &prs, directory_missing);
             self.prompt = PromptState::AgentInfo(AgentInfoPrompt {
+                title: "Agent Info",
                 session_label: label,
                 lines,
+                paragraphs: Vec::new(),
             });
         } else {
             self.set_error("No agent session selected. Select an agent to see its info.");
         }
+    }
+
+    /// Open the read-only list of the variables dux held back from the focused
+    /// agent's running tabs.
+    pub(crate) fn show_held_back_variables(&mut self) {
+        let Some(session) = self.selected_session().cloned() else {
+            self.set_error("No agent session selected. Select an agent to see what dux held back.");
+            return;
+        };
+        let tabs = self
+            .engine
+            .session_view(&session.id)
+            .map_or_else(Vec::new, |view| view.tabs);
+        let session_id = SessionIdRef::new(&session.id);
+        let running: Vec<(String, &[String])> = tabs
+            .iter()
+            .filter(|tab| tab.has_live_process)
+            .map(|tab| {
+                let label = self
+                    .engine
+                    .tab_prose_label(session_id, TabIdRef::new(&tab.id))
+                    .unwrap_or_else(|| tab.provider.clone());
+                (label, tab.held_back_variables.as_slice())
+            })
+            .collect();
+        self.input_target = InputTarget::None;
+        self.fullscreen_overlay = FullscreenOverlay::None;
+        self.prompt = PromptState::AgentInfo(AgentInfoPrompt {
+            title: "Held-back variables",
+            session_label: session.display_label(),
+            lines: Vec::new(),
+            paragraphs: held_back_paragraphs(&running),
+        });
     }
 
     pub(crate) fn open_rename_session(&mut self) {
@@ -13176,6 +13244,76 @@ leading_branch = "main"
         // Opening the read-only modal drops any interactive/fullscreen surface.
         assert_eq!(app.input_target, InputTarget::None);
         assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
+    }
+
+    #[test]
+    fn show_held_back_variables_tells_two_tabs_of_one_provider_apart() {
+        let mut app = test_app(default_bindings());
+        let session = app
+            .selected_session()
+            .cloned()
+            .expect("an agent is selected");
+        let tab = dux_core::model::AgentTab {
+            id: "tab-2".to_string(),
+            session_id: session.id.clone(),
+            provider: session.provider.clone(),
+            sort_order: 1,
+            created_at: chrono::Utc::now(),
+        };
+        app.engine.agent_tabs.insert(TabId::new("tab-2"), tab);
+        for id in [session.slot_tab_id().as_str(), "tab-2"] {
+            let client = dux_core::pty::PtyClient::spawn(
+                "sh",
+                &["-c".to_string(), "sleep 5".to_string()],
+                std::path::Path::new("."),
+                10,
+                10,
+                100,
+            )
+            .expect("spawn pty");
+            app.engine.providers.insert(TabId::new(id), client);
+        }
+        app.show_held_back_variables();
+        let PromptState::AgentInfo(info) = &app.prompt else {
+            panic!("{:?}", app.prompt);
+        };
+        let first_names: Vec<&str> = info.paragraphs[..2]
+            .iter()
+            .filter_map(|paragraph| {
+                paragraph
+                    .segments()
+                    .iter()
+                    .find_map(|segment| match segment {
+                        dux_core::prose::ProseSegment::Name { name, .. } => Some(name.as_str()),
+                        dux_core::prose::ProseSegment::Text(_) => None,
+                    })
+            })
+            .collect();
+        assert_eq!(first_names.len(), 2, "{:?}", info.paragraphs);
+        assert_eq!(first_names[1], format!("{} 2", first_names[0]));
+    }
+
+    #[test]
+    fn show_held_back_variables_without_selection_sets_error() {
+        let mut app = test_app(default_bindings());
+        app.selected_left = 0;
+        app.show_held_back_variables();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
+    }
+
+    #[test]
+    fn show_held_back_variables_for_an_agent_with_nothing_running_says_so() {
+        let mut app = test_app(default_bindings());
+        app.show_held_back_variables();
+        let PromptState::AgentInfo(info) = &app.prompt else {
+            panic!("{:?}", app.prompt);
+        };
+        assert_eq!(info.title, "Held-back variables");
+        assert_eq!(
+            info.paragraphs,
+            [dux_core::agent_environment::nothing_running_prose()]
+        );
     }
 
     #[test]

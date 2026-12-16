@@ -268,6 +268,7 @@ impl Engine {
                 // A companion shell still gets the terminal identity so it sees the
                 // same terminal an agent would.
                 identity: &self.resolved_identity(),
+                agent_environment: None,
             },
         )
         .map_err(crate::answer::Failed)?;
@@ -559,6 +560,54 @@ mod tests {
             engine.file_drop_destination("nobody").is_none(),
             "an unknown pty id must not resolve to a directory"
         );
+    }
+
+    /// A companion terminal is the person's own shell: a variable an agent's CLI
+    /// would be denied still reaches it.
+    #[test]
+    fn a_companion_terminal_sees_a_variable_held_back_from_agents() {
+        let (mut engine, _tmp) = test_engine();
+        let worktree = tempfile::tempdir().expect("worktree dir");
+        let path = worktree.path().to_string_lossy().to_string();
+        engine.projects.push(sample_project("p1", &path));
+        let mut session = sample_session("s1", "p1", "feature");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = path;
+        engine.sessions.push(session);
+        engine.config.agent_environment = crate::config::AgentEnvironmentConfig::default();
+        // Cargo gives every test process this variable, and no group passes it.
+        let name = "CARGO_MANIFEST_DIR";
+        let allowed = crate::agent_environment::AgentEnvironment::default();
+        assert!(!allowed.allows(name), "an agent would not get {name}");
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec![
+            "-c".to_string(),
+            format!("printf 'SEEN:%s:END' \"${{{name}:+yes}}\"; exec cat"),
+        ];
+        let (terminal_id, _) = engine
+            .create_companion_terminal("s1", 24, 80)
+            .expect("companion terminal");
+        let client = &engine.companion_terminals[&terminal_id].client;
+        let grid = || {
+            client
+                .snapshot()
+                .cells
+                .iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !grid().contains(":END") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell never printed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(grid().contains("SEEN:yes:END"), "{}", grid());
     }
 
     #[test]

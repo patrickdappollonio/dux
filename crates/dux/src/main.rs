@@ -10,8 +10,25 @@ mod companion;
 use anyhow::Result;
 use clap::Parser;
 
+/// A CLI's hook runs the report helper, which must answer at once and never
+/// touch the config, the log or the signals of the dux that serves it; any
+/// other start records this dux's own path for the hooks of its launches.
+fn run_report_helper_if_asked() {
+    let mut words = std::env::args_os().skip(1);
+    if words
+        .next()
+        .is_some_and(|word| word == dux_core::conversation::helper::SUBCOMMAND)
+    {
+        dux_core::conversation::helper::run(&words.collect::<Vec<_>>());
+    }
+    if let Ok(binary) = std::env::current_exe() {
+        dux_core::conversation::report::set_report_binary(binary);
+    }
+}
+
 fn main() -> Result<()> {
-    // First of all: until the handler is installed, a hand reload's SIGUSR1 would end this
+    run_report_helper_if_asked();
+    // Then: until the handler is installed, a hand reload's SIGUSR1 would end this
     // dux. A failure is reported where each serving mode starts, which installs it again.
     let _ = dux_core::reload_signal::install();
     // `dux config` owns every word after it, `--` and flag-looking words
@@ -300,9 +317,6 @@ fn init_server_logger(
     paths: &dux_core::config::DuxPaths,
 ) {
     let _ = dux_core::logger::init(logging, paths);
-    // The folder was tightened before the log existed, dropping its warnings; tightening is
-    // idempotent, so running it again puts them in the log.
-    dux_core::file_modes::restrict_to_owner_best_effort(&paths.root, "directory");
 }
 
 fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {
