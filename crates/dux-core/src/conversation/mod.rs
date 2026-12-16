@@ -917,8 +917,8 @@ impl KnownCli {
         }
     }
 
-    /// Whether the CLI waits for its hook's program to exit and its output to
-    /// close, so the helper reports from its own process and becomes [`Self::command_beside_report`].
+    /// Whether the CLI waits for its hook's program to exit and its output to close, so the
+    /// helper reports from its own process and becomes [`Self::command_beside_report`].
     pub(crate) fn report_runs_apart(self) -> bool {
         match self {
             Self::Agy => true,

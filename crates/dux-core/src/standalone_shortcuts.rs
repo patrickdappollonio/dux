@@ -179,8 +179,9 @@ impl ShortcutInputs {
     }
 }
 
-/// Where `folder` is in `directories`: one answer for the create-time refusal and the shortcut rows, so a row
-/// greys out exactly when a create there is refused. Compares canonical paths, else as written; reads the filesystem.
+/// Where `folder` is in `directories`: one answer for the create-time refusal and the shortcut
+/// rows, so a row greys out exactly when a create there is refused. Compares canonical paths,
+/// else as written; reads the filesystem.
 pub fn directory_occupant<'a>(
     folder: &Path,
     directories: impl IntoIterator<Item = &'a str>,

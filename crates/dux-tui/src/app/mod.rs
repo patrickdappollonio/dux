@@ -2809,7 +2809,8 @@ impl DeleteAgentTarget {
     }
 
     /// The folder answer the delete sends: the box's for a folder dux created, keep where the
-    /// dialog says another agent uses it, `None` for a folder the user chose, which dux never removes.
+    /// dialog says another agent uses it, `None` for a folder the user chose, which dux never
+    /// removes.
     pub(crate) fn folder_answer(&self) -> Option<bool> {
         match self {
             Self::Managed { .. } | Self::Folder { created: None, .. } => None,

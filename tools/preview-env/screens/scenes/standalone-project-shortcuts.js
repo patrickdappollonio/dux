@@ -1,5 +1,6 @@
-// The New standalone agent dialog's existing-folder step with project shortcuts over the explorer:
-// one picked, so the explorer stands in its folder, one greyed out as a managed agent's working copy.
+// The New standalone agent dialog's existing-folder step with project shortcuts over the
+// explorer: one picked, so the explorer stands in its folder, one greyed out as a managed
+// agent's working copy.
 const {
   agents,
   api,

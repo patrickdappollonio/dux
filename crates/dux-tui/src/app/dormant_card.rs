@@ -133,8 +133,9 @@ impl App {
         .then_some(tab_id)
     }
 
-    /// A key on a stopped tab's card with several acts: focus keys move between its buttons, the start key
-    /// or Space presses the focused one, on the card selected now. Answers whether the card took the key.
+    /// A key on a stopped tab's card with several acts: focus keys move between its buttons,
+    /// the start key or Space presses the focused one, on the card selected now. Answers
+    /// whether the card took the key.
     pub(super) fn handle_dormant_card_key(&mut self, key: KeyEvent) -> bool {
         if self.focus != FocusPane::Center
             || self.resize_mode

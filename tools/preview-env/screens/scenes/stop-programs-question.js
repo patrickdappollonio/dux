@@ -59,8 +59,8 @@ async function stopPrograms() {
   if (left.length) throw new Error(`process ids ${left.join(", ")} still run in ${WORKTREE}`)
 }
 
-// Everything the scene made, whichever step it stopped at: terminals, program, agent, worktree, branch.
-// No failure stops the steps after it; all are reported at the end.
+// Everything the scene made, whichever step it stopped at: terminals, program, agent, worktree,
+// branch. No failure stops the steps after it; all are reported at the end.
 async function removeScratch() {
   const failures = []
   const step = async (what, run) => {

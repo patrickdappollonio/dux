@@ -1,5 +1,6 @@
-// A stopped tab whose conversation is gone: the card with the CLI's last lines, Try again and Start
-// a new conversation. A stand-in ends as Claude does on a missing transcript; removed after the shutter.
+// A stopped tab whose conversation is gone: the card with the CLI's last lines, Try again and
+// Start a new conversation. A stand-in ends as Claude does on a missing transcript; removed
+// after the shutter.
 const {
   agents,
   api,

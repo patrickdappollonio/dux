@@ -2300,7 +2300,8 @@ impl ProvidersConfig {
                 indexmap::map::Entry::Vacant(entry) => {
                     entry.insert(config);
                 }
-                // An existing `agy` block is left as written; none of its unset settings is filled in.
+                // An existing `agy` block is left as written; none of its unset settings is
+                // filled in.
                 indexmap::map::Entry::Occupied(_) if name == "agy" => {}
                 indexmap::map::Entry::Occupied(mut entry) => {
                     if entry.get().track_conversations.is_none() {

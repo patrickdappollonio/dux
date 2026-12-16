@@ -321,8 +321,9 @@ fn scan_buf(
     (buf.len(), None)
 }
 
-/// The conversation report an OSC payload carries: the bytes after `7577;`, or the text of
-/// a title or icon name that is a signed line or a Codex title, read now as the CLI may overwrite it.
+/// The conversation report an OSC payload carries: the bytes after `7577;`, or the text of a
+/// title or icon name that is a signed line or a Codex title, read now as the CLI may overwrite
+/// it.
 fn report_in_osc(payload: &[u8]) -> Option<&[u8]> {
     if let Some(report) = payload.strip_prefix(REPORT_OSC) {
         return Some(report);

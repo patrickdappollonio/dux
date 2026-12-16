@@ -328,8 +328,8 @@ fn log_outcome(path: &Path, log: fn(&str), message: String) {
     }
 }
 
-/// The CLI and version in a `--version` answer: each CLI's names it, except agy's bare
-/// number, taken as agy's for a command named `agy`. With a `cli` setting it gives the version only.
+/// The CLI and version in a `--version` answer: each CLI's names it, except agy's bare number,
+/// taken as agy's for a command named `agy`. With a `cli` setting it gives the version only.
 fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliIdentity> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let words: Vec<&str> = line.split_whitespace().collect();
