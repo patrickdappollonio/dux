@@ -289,6 +289,9 @@ impl Engine {
         } = removal;
         let (unstarted, unstarted_path) = (session_id.clone(), path.clone());
         let unstarted_label = label.clone();
+        // A removal that joined another leaves the mark to that one.
+        let unstarted_mark = (!matches!(inputs.claim, crate::worktree_ops::RemovalClaim::Join(_)))
+            .then_some(identity.mark);
         let spawned = super::spawn_worker::spawn_engine_thread("dux-folder-remove", move || {
             let late_key = op.status_key().to_string();
             let result = folder_removal_unless_silent(&path, tx.clone(), late_key, &label, {
@@ -323,6 +326,9 @@ impl Engine {
         if let Err(err) = self.track_removal_worker(spawned) {
             crate::logger::error(&format!("could not start the folder removal: {err}"));
             self.forget_pending_folder_removal(&unstarted);
+            if let Some(mark) = unstarted_mark {
+                self.let_go_of_created_folder(unstarted_path.clone(), mark);
+            }
             let _ = self.worker_tx.send(WorkerEvent::StatusOpCompleted {
                 resolved: crate::engine::ResolvedFinal::new(
                     key,

@@ -1035,8 +1035,9 @@ impl GitHangs {
     /// until what is written has been read, so that every git waiting on it
     /// goes on and reads to the end. Whether a git that wakes after the writer
     /// has gone goes on or waits again depends on the system, so this is
-    /// repeated for a git that is late. Answers whether the text was taken, or
-    /// `None` when the pipe could not be opened.
+    /// repeated for a git that is late. Answers whether a git began to take the
+    /// text, as one that reads slowly may still be reading, or `None` when the
+    /// pipe could not be opened.
     fn let_git_go(pipe: &Path, text: &[u8], longest: Duration) -> Option<bool> {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -1046,16 +1047,16 @@ impl GitHangs {
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(pipe)
             .ok()?;
-        let unread = || rustix::io::ioctl_fionread(&held).is_ok_and(|n| n > 0);
+        let unread = || rustix::io::ioctl_fionread(&held).unwrap_or(0);
         if (&held).write_all(text).is_err() {
             return Some(false);
         }
         let until = Instant::now() + longest;
-        while Instant::now() < until && unread() {
+        while Instant::now() < until && unread() > 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
         // Closing it ends the read of whoever has taken the text.
-        Some(!unread())
+        Some(usize::try_from(unread()).is_ok_and(|left| left < text.len()))
     }
 
     /// Whether a reader has the pipe open or waits to open it, asked by
@@ -1097,16 +1098,17 @@ impl Drop for GitHangs {
         let held = self.held.take();
         let opened = Self::let_git_go(&self.pipe, &self.text, Duration::from_millis(200));
         drop(held);
-        if opened.is_none() {
+        let Some(taken) = opened else {
             return;
-        }
+        };
         let (pipe, text) = (self.pipe.clone(), std::mem::take(&mut self.text));
         // Detached: a git that never turns up must not hold the test back.
         std::thread::spawn(move || {
             let until = Instant::now() + Self::LATE_GIT;
             // A git that has the text reads to the end only while nothing
-            // writes, so it gets nothing more until it has closed the pipe.
-            let mut served = true;
+            // writes, so it gets nothing more until it has closed the pipe. When
+            // nobody took the text above, the next reader is the first one.
+            let mut served = taken;
             while Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(50));
                 match Self::reader_at(&pipe) {
@@ -1362,5 +1364,28 @@ mod tests {
             .expect("the late reader is still waiting on the pipe")
             .expect("the pipe read");
         assert_eq!(read, b"text\n");
+    }
+
+    /// A git that opens the pipe right after the drop, before anything has
+    /// served it, reads the config rather than an empty file.
+    #[test]
+    fn git_hangs_gives_a_reader_that_opens_right_after_the_drop_the_config() {
+        let root = ScratchDir::new();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("a repository");
+        std::fs::write(repo.join(".git").join("config"), "text\n").expect("a config");
+        let hangs = GitHangs::at(&repo);
+        let looked_up = repo.join("looked-up");
+        std::fs::hard_link(repo.join(".git").join("config"), &looked_up).expect("a link");
+        drop(hangs);
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(std::fs::read(&looked_up));
+        });
+        let read = got
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the reader is still waiting on the pipe")
+            .expect("the pipe read");
+        assert_eq!(String::from_utf8_lossy(&read), "text\n");
     }
 }

@@ -272,6 +272,26 @@ fn a_folder_kept_because_another_agent_uses_it_is_let_go_of() {
     assert!(folder.is_dir());
 }
 
+/// A deletion whose work cannot start keeps the folder as the person's, as
+/// any other ending that keeps it does: no record and no mark is left for a
+/// later start to delete it by.
+#[test]
+fn a_deletion_whose_work_cannot_start_lets_go_of_the_folder() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    crate::engine::fail_next_worker_spawn();
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let text = folder_final(&engine);
+    assert!(
+        text.contains("could not start the background work that deletes it"),
+        "{text}"
+    );
+    assert_eq!(pending_rows(&engine), Vec::<String>::new());
+    wait_for_marker_to_go(&folder);
+    assert!(folder.is_dir());
+    assert!(!engine.worktree_ops().is_being_removed(&folder));
+}
+
 /// A deletion that cannot go on names where it stopped, keeps the rest, and
 /// is not tried again.
 #[test]

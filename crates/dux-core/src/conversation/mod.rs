@@ -284,7 +284,7 @@ pub mod test_scripts {
     pub fn wait_until_runnable(path: &Path) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match std::process::Command::new(path).arg(WARMUP_ARG).status() {
+            match warm_up(path).status() {
                 Ok(_) => return,
                 Err(error) if error.raw_os_error() == Some(26) && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5));
@@ -292,6 +292,22 @@ pub mod test_scripts {
                 Err(error) => panic!("the stand-in {} is not runnable: {error}", path.display()),
             }
         }
+    }
+
+    /// The warm-up run of `path`, without the report variables of a dux the
+    /// tests may run inside: dux's launcher would hand the warm-up to that dux.
+    fn warm_up(path: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new(path);
+        command.arg(WARMUP_ARG).env_remove("DUX_REPORT_BIN");
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_str()
+                .is_some_and(|name| name.starts_with(super::INHERITED_MARK_PREFIX))
+            {
+                command.env_remove(name);
+            }
+        }
+        command
     }
 
     #[cfg(test)]
@@ -322,6 +338,21 @@ pub mod test_scripts {
             });
             wait_until_runnable(&path);
             closer.join().expect("closer");
+        }
+
+        /// A test run inside a dux tab inherits that dux's launch variables;
+        /// the warm-up of dux's launcher must not reach that dux.
+        #[test]
+        fn the_warm_up_runs_without_the_report_variables_of_a_dux_around_it() {
+            let removed: Vec<_> = warm_up(Path::new("stand-in"))
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_owned())
+                .collect();
+            assert!(
+                removed.iter().any(|name| name == "DUX_REPORT_BIN"),
+                "{removed:?}"
+            );
         }
 
         #[test]
