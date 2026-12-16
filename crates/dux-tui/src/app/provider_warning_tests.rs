@@ -213,7 +213,7 @@ fn the_card_of_a_stopped_agent_beside_its_terminals_warns_of_a_missing_command()
         })
         .expect("render");
     let text = screen(terminal.backend().buffer());
-    assert!(text.contains("gone isn't running"), "{text}");
+    assert!(text.contains(" gone  isn't running"), "{text}");
     assert!(text.contains("dux-no-such-provider-cli"), "{text}");
     assert!(text.contains("not installed or was not detected"), "{text}");
 }

@@ -1,5 +1,5 @@
 {
-  "note": "Dialog sentences BOTH surfaces print, as prose segments: a string is constant words, an object is a name each surface draws as a chip (`quoted` says the plain-text spelling wraps it in straight double quotes). Read by `the_two_surfaces_build_every_shared_sentence_from_the_same_segments` in crates/dux-core/src/prose.rs and by prose.test.tsx in crates/dux-web/web. Adjacent strings are merged before comparing, so either side may split its constant words however it likes; the words and the names must be the same. Paths are outside any home directory because the terminal side home-collapses them. A single line break inside a sentence is where the terminal UI breaks the row; the web renders it as the space HTML makes of it.",
+  "note": "Dialog sentences BOTH surfaces print, as prose segments: a string is constant words, an object is a name each surface draws as a chip (`quoted` says the plain-text spelling wraps it in straight double quotes). Read by `the_two_surfaces_build_every_shared_sentence_from_the_same_segments` in crates/dux-core/src/prose.rs and by prose.test.tsx in crates/dux-web/web. Adjacent strings are merged before comparing, so either side may split its constant words however it likes; the words and the names must be the same. Paths are outside any home directory because the terminal side home-collapses them. A single line break inside a sentence is where the terminal UI breaks the row; the web renders it as the space HTML makes of it. The stopped-tab card's sentences (`tab_blocked`, `tab_ending`) are spelled with a straight apostrophe here, as the terminal UI prints them; the browser spells it typographically, so its test folds the apostrophe before comparing and nothing else.",
   "cases": [
     {
       "what": "detaching an agent with one running tab",
@@ -2334,6 +2334,120 @@
           "quoted": false
         },
         ", then reopen the tab."
+      ]
+    },
+    {
+      "what": "a start blocked because another tab of the agent is in the way of the folder's conversation",
+      "sentence": "tab_blocked",
+      "args": {
+        "reason": "folder_has_another",
+        "agent_label": "feat/login"
+      },
+      "segments": [
+        "Continuing here would pick the conversation a tab of ",
+        {
+          "name": "feat/login",
+          "quoted": false
+        },
+        " has in this folder. Start a new conversation here instead."
+      ]
+    },
+    {
+      "what": "a start blocked because the conversation is open in another agent's tab",
+      "sentence": "tab_blocked",
+      "args": {
+        "reason": "open_in_another_tab",
+        "agent_label": "feat/login"
+      },
+      "segments": [
+        "This conversation is open in a tab of ",
+        {
+          "name": "feat/login",
+          "quoted": false
+        },
+        ". Close it there first, or start a new conversation here."
+      ]
+    },
+    {
+      "what": "a stopped tab whose conversation the CLI says does not exist",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "conversation_missing",
+        "wording": "gone",
+        "seconds_ago": 120
+      },
+      "segments": [
+        "This tab's conversation could not be reopened about 2 minutes ago: the CLI says it does not exist. dux kept it and started nothing; try again, or start a new conversation."
+      ]
+    },
+    {
+      "what": "a stopped tab whose conversation the CLI says is open somewhere else",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "conversation_missing",
+        "wording": "open_elsewhere",
+        "seconds_ago": 0
+      },
+      "segments": [
+        "This tab's conversation could not be reopened moments ago: the CLI says it is open somewhere else. dux kept it and started nothing; try again, or start a new conversation."
+      ]
+    },
+    {
+      "what": "a stopped tab whose run ended before its conversation opened",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "conversation_missing",
+        "wording": "did_not_open",
+        "seconds_ago": 0
+      },
+      "segments": [
+        "Its last run ended moments ago before this tab's conversation opened, so dux kept the conversation and started nothing. Its last output says what happened; try again, or start a new conversation."
+      ]
+    },
+    {
+      "what": "a stopped tab whose last run exited with a status",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "exited",
+        "status": 1,
+        "seconds_ago": 120
+      },
+      "segments": [
+        "Its last run exited with status 1 about 2 minutes ago, so dux didn't start it again on its own."
+      ]
+    },
+    {
+      "what": "a stopped tab whose last run exited with an unknown status",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "exited_unknown",
+        "seconds_ago": 0
+      },
+      "segments": [
+        "Its last run exited with an unknown status moments ago, so dux didn't start it again on its own."
+      ]
+    },
+    {
+      "what": "a stopped tab whose last run could not be launched",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "launch_failed",
+        "error": "no such file",
+        "seconds_ago": 0
+      },
+      "segments": [
+        "Its last run could not be launched moments ago: no such file"
+      ]
+    },
+    {
+      "what": "a stopped tab whose last run ended at once with status 0",
+      "sentence": "tab_ending",
+      "args": {
+        "ending": "rapid_clean_exit",
+        "seconds_ago": 120
+      },
+      "segments": [
+        "Its last run ended about 2 minutes ago in under five seconds with status 0, which dux treats as a run that never came up."
       ]
     }
   ]

@@ -77,6 +77,7 @@ import {
   recreateRestartCheckboxProse,
 } from "./recreateWorkingCopy"
 import { renameBranchNoteProse } from "./renameAgent"
+import { blockedProse, endingSentence } from "./tabVerdict"
 import type { UndeletableBranchView } from "./types"
 
 describe("a name's bidi controls", () => {
@@ -152,6 +153,14 @@ describe("the sentences both surfaces print", () => {
       segments: Prose
       loses_commits?: boolean
     }[]
+  }
+
+  // The browser spells an apostrophe typographically where the fixture holds the
+  // terminal UI's straight one; nothing else may differ.
+  function foldApostrophes(prose: Prose): Prose {
+    return prose.map((segment) =>
+      typeof segment === "string" ? segment.replaceAll("\u2019", "'") : segment,
+    )
   }
 
   function merged(prose: Prose): Prose {
@@ -378,6 +387,29 @@ describe("the sentences both surfaces print", () => {
           args.branch as string,
           args.location as "remote" | "local",
         )
+      case "tab_blocked":
+        return foldApostrophes(
+          blockedProse({
+            reason: args.reason as "folder_has_another" | "open_in_another_tab",
+            session_id: "session",
+            tab_id: "tab",
+            agent_label: args.agent_label as string,
+          }),
+        )
+      case "tab_ending":
+        return foldApostrophes([
+          endingSentence(
+            {
+              ending: args.ending as string,
+              status: args.status as number | undefined,
+              error: args.error as string | undefined,
+              wording: args.wording as "gone" | "open_elsewhere" | "did_not_open" | undefined,
+              ended_at: 0,
+              excerpt: [],
+            },
+            args.seconds_ago as number,
+          ),
+        ])
       default:
         throw new Error(`the fixture names a sentence this test cannot build: ${sentence}`)
     }

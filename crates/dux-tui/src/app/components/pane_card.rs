@@ -35,6 +35,8 @@ impl PaneCardBlock {
 pub(crate) enum CardContent {
     /// The card's body sentence, wrapped and centred in the desc tone.
     Prose(String),
+    /// The card's body sentence in the desc tone, with its names as chips.
+    Sentence(Prose),
     /// Secondary detail in the dim tone: an output excerpt (left aligned, it is
     /// terminal output) or a folder path (centred, it is part of the sentence).
     Detail {

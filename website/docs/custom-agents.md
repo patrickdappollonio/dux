@@ -54,7 +54,8 @@ hand. Open the cog menu and choose **Configuration → Edit agent providers…**
 
 ## Anatomy of a provider
 
-Providers live under `[providers.<name>]` in `config.toml`. The full set of fields:
+Providers live under `[providers.<name>]` in `config.toml`. Every field but the one
+only Codex has:
 
 ```toml
 [providers.claude]
@@ -95,11 +96,6 @@ web_dragdrop_paste = "bare"
 # resume_args, which continue the folder's last conversation. A CLI older than the
 # first version dux tracks also runs that way. Absent means true.
 track_conversations = true
-# Codex only: whether dux passes Codex its hook, which reports the conversation
-# at each message. Codex asks once to approve it. If you decline, dux writes
-# false here and follows the conversation by the window title alone; set it to
-# true to be asked again. Absent means true.
-# approval_hook = true
 ```
 
 `cli` and `track_conversations` matter only for the six CLIs dux knows. dux recognises
@@ -122,6 +118,15 @@ on, remove `resume_args` from the block and set `track_conversations = true`.
 conversation at each message, and Codex asks you once to approve it. When you decline,
 dux writes `approval_hook = false` to the provider's block, says so once, and follows the
 conversation by Codex's window title alone. Set it back to `true` and Codex asks again.
+Only a provider that runs Codex has it in its block:
+
+```toml
+# Codex only: whether dux passes Codex its hook, which reports the conversation
+# at each message. Codex asks once to approve it. If you decline, dux writes
+# false here and follows the conversation by the window title alone; set it to
+# true to be asked again. Absent means true.
+# approval_hook = true
+```
 
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.
 An unrecognized value falls back to `bare` silently.

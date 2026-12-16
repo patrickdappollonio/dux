@@ -636,6 +636,59 @@ mod tests {
         )
     }
 
+    /// The stopped-tab card's sentences, and the end of the sentences this
+    /// test can build.
+    fn build_tab_sentence(sentence: &str, args: &Value) -> Prose {
+        match sentence {
+            "tab_blocked" => build_tab_blocked(args),
+            "tab_ending" => build_tab_ending(args),
+            other => panic!("the fixture names a sentence this test cannot build: {other}"),
+        }
+    }
+
+    fn build_tab_blocked(args: &Value) -> Prose {
+        let reason = match args["reason"].as_str().expect("reason") {
+            "folder_has_another" => crate::conversation::BlockReason::FolderHasAnother,
+            "open_in_another_tab" => crate::conversation::BlockReason::OpenInAnotherTab,
+            other => panic!("no such block reason: {other}"),
+        };
+        crate::conversation::Blocked {
+            reason,
+            session_id: "session".to_string(),
+            tab_id: "tab".to_string(),
+            agent_label: args["agent_label"]
+                .as_str()
+                .expect("agent_label")
+                .to_string(),
+        }
+        .sentence()
+    }
+
+    fn build_tab_ending(args: &Value) -> Prose {
+        use crate::conversation::MissingWording;
+        use crate::tab_verdict::TabRunEnding;
+        let ending = match args["ending"].as_str().expect("ending") {
+            "conversation_missing" => TabRunEnding::ConversationMissing {
+                wording: match args["wording"].as_str().expect("wording") {
+                    "gone" => MissingWording::Gone,
+                    "open_elsewhere" => MissingWording::OpenElsewhere,
+                    "did_not_open" => MissingWording::DidNotOpen,
+                    other => panic!("no such wording: {other}"),
+                },
+            },
+            "exited" => TabRunEnding::ExitedWithStatus {
+                status: u32::try_from(args["status"].as_u64().expect("status")).expect("status"),
+            },
+            "exited_unknown" => TabRunEnding::ExitedUnknownStatus,
+            "launch_failed" => TabRunEnding::LaunchFailed {
+                error: args["error"].as_str().expect("error").to_string(),
+            },
+            "rapid_clean_exit" => TabRunEnding::RapidCleanExit,
+            other => panic!("no such ending: {other}"),
+        };
+        crate::tab_verdict::ending_prose(&ending, args["seconds_ago"].as_u64().expect("seconds"))
+    }
+
     fn build(sentence: &str, args: &Value) -> Prose {
         let s = |key: &str| args[key].as_str().expect(key).to_string();
         match sentence {
@@ -735,7 +788,7 @@ mod tests {
             "terminal_running_confirm" => build_terminal_running(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => build_attached_entry(args),
-            other => panic!("the fixture names a sentence this test cannot build: {other}"),
+            other => build_tab_sentence(other, args),
         }
     }
 

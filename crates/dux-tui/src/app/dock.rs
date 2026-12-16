@@ -787,15 +787,12 @@ impl App {
         let start_note = self.tab_start_note(&self.focused_tab_id(&session.id));
         let warning = self.stopped_tab_warning();
         let note = self.stopped_tab_note();
+        let mut isnt_running = Prose::new().name(provider).text(" isn't running.");
+        if start_note.is_none() {
+            isnt_running = isnt_running.text(" Start picks up its last conversation.");
+        }
         let mut blocks = vec![
-            PaneCardBlock::new(
-                0,
-                CardContent::Prose(if start_note.is_some() {
-                    format!("{provider} isn't running.")
-                } else {
-                    format!("{provider} isn't running. Start picks up its last conversation.")
-                }),
-            ),
+            PaneCardBlock::new(0, CardContent::Sentence(isnt_running)),
             PaneCardBlock::new(
                 1,
                 CardContent::KeyHint {
@@ -2241,6 +2238,27 @@ mod tests {
         assert!(text.contains("isn't running. Start picks up"), "{text}");
         assert!(text.contains("Start"), "{text}");
         assert!(app.mouse_layout.dormant_tab_button.is_some());
+    }
+
+    #[test]
+    fn the_short_card_draws_the_provider_as_a_chip() {
+        let mut app = app_with_a_dock(1, Agent::Stopped);
+        let session_id = app.engine.sessions[0].id.clone();
+        let provider = app.engine.sessions[0].provider.as_str().to_string();
+        app.set_dock_layout(&session_id, DockLayout::Split);
+        let terminal = draw(&mut app);
+        let buffer = terminal.backend().buffer();
+        let chip_style = app.theme.name_style();
+        let chipped: String = buffer
+            .content()
+            .iter()
+            .filter(|cell| cell.fg == chip_style.fg.unwrap() && cell.bg == chip_style.bg.unwrap())
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            chipped.contains(&provider),
+            "the provider {provider} is a chip, got {chipped:?}"
+        );
     }
 
     #[test]

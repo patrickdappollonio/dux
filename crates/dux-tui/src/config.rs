@@ -2906,6 +2906,8 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
 /// The `cli`, `track_conversations` and `approval_hook` keys of a provider
 /// block, each with the comment that explains it.
 fn render_provider_conversation_settings(out: &mut String, config: &ProviderCommandConfig) {
+    let known =
+        dux_core::conversation::recognise::named_cli(&config.command, config.cli.as_deref());
     out.push_str(
         "# Which CLI this command runs, for a wrapper script whose name is not the CLI's.\n\
          # dux knows claude, codex, opencode, copilot, grok and agy: for a command with\n\
@@ -2914,11 +2916,11 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
          # any other name to find out, so set this for a wrapper. A value dux does not know\n\
          # means the command runs as configured. Leave it absent to go by the name.\n",
     );
-    match config.cli_setting() {
-        Some(cli) => {
-            let _ = writeln!(out, "cli = \"{}\"", escape_toml_string(cli));
-        }
-        None => out.push_str("# cli = \"claude\"\n"),
+    if let Some(cli) = config.cli_setting() {
+        let _ = writeln!(out, "cli = \"{}\"", escape_toml_string(cli));
+    } else {
+        let example = known.map_or("claude", dux_core::conversation::KnownCli::as_str);
+        let _ = writeln!(out, "# cli = \"{example}\"");
     }
     out.push_str(
         "# Whether each tab of a CLI dux knows keeps its own conversation and reopens it.\n\
@@ -2931,6 +2933,10 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
             let _ = writeln!(out, "track_conversations = {value}");
         }
         None => out.push_str("# track_conversations = true\n"),
+    }
+    // A value already written stays, with the comment that explains it, wherever it sits.
+    if known != Some(dux_core::conversation::KnownCli::Codex) && config.approval_hook.is_none() {
+        return;
     }
     out.push_str(
         "# Codex only: whether dux passes Codex its hook, which reports the conversation\n\
@@ -6158,7 +6164,13 @@ mod conversation_settings_render_tests {
     #[test]
     fn the_docs_quote_the_comments_dux_writes() {
         let mut written = String::new();
-        render_provider_conversation_settings(&mut written, &ProviderCommandConfig::default());
+        render_provider_conversation_settings(
+            &mut written,
+            &ProviderCommandConfig {
+                command: "codex".to_string(),
+                ..ProviderCommandConfig::default()
+            },
+        );
         let docs = include_str!("../../../website/docs/custom-agents.md");
         let explanations: Vec<&str> = written
             .lines()
@@ -6173,6 +6185,46 @@ mod conversation_settings_render_tests {
         for line in explanations {
             assert!(docs.contains(&format!("{line}\n")), "the docs lack: {line}");
         }
+    }
+
+    /// The comments under a provider fit its CLI: the `cli` example names that
+    /// CLI where dux knows it, and the Codex-only hook stands only under Codex.
+    #[test]
+    fn the_comments_under_a_provider_fit_its_cli() {
+        let mut config = Config::default();
+        config.providers.ensure_defaults();
+        config.providers.commands.insert(
+            "custom".to_string(),
+            ProviderCommandConfig {
+                command: "my-agent".to_string(),
+                ..ProviderCommandConfig::default()
+            },
+        );
+        let rendered = render_config_documented(&config);
+        let block_of = |name: &str| {
+            let start = rendered
+                .find(&format!("[providers.{name}]\n"))
+                .unwrap_or_else(|| panic!("no block for {name}"));
+            let rest = &rendered[start + 1..];
+            let end = rest.find("\n[").unwrap_or(rest.len());
+            rest[..end].to_string()
+        };
+
+        for cli in ["claude", "codex", "opencode", "copilot", "grok", "agy"] {
+            let block = block_of(cli);
+            assert!(
+                block.contains(&format!("# cli = \"{cli}\"\n")),
+                "{cli} names its own CLI:\n{block}"
+            );
+            assert_eq!(
+                block.contains("approval_hook"),
+                cli == "codex",
+                "the hook stands only under codex, not {cli}:\n{block}"
+            );
+        }
+        let custom = block_of("custom");
+        assert!(custom.contains("# cli = \"claude\"\n"), "{custom}");
+        assert!(!custom.contains("approval_hook"), "{custom}");
     }
 
     /// A fresh config writes `track_conversations` as a value and `cli` as an
@@ -6196,8 +6248,8 @@ mod conversation_settings_render_tests {
             .track_conversations = Some(false);
         let rendered = render_config_documented(&config);
         assert!(
-            rendered.contains("# cli = \"claude\"\n"),
-            "the example for the others"
+            rendered.contains("# cli = \"opencode\"\n"),
+            "the example for the others names their own CLI"
         );
         assert!(rendered.contains("[providers.agy]\n"));
 

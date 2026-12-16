@@ -3767,6 +3767,9 @@ impl App {
         let dim_style = Style::default().fg(self.theme.hint_dim_desc_fg);
         match &block.content {
             CardContent::Prose(text) => vec![Line::from(Span::styled(text.clone(), desc_style))],
+            CardContent::Sentence(sentence) => {
+                vec![Line::from(prose_spans(sentence, desc_style, &self.theme))]
+            }
             CardContent::Detail { lines, .. } => lines
                 .iter()
                 .map(|line| Line::from(Span::styled(line.clone(), dim_style)))
@@ -3881,6 +3884,7 @@ impl App {
                     ..
                 }
                 | CardContent::Prose(_)
+                | CardContent::Sentence(_)
                 | CardContent::Warning(_)
                 | CardContent::Note(_)
                 | CardContent::KeyHint { .. } => {
@@ -16584,18 +16588,10 @@ fn bare_repositories_kept_line(
     Some(Line::from(spans))
 }
 
-/// How a dormant card draws the sentence on how the last run ended: one that
-/// names an agent draws the name as a chip.
+/// How a dormant card draws the sentence on how the last run ended: in the body
+/// tone, with any name as a chip.
 fn ending_content(sentence: &dux_core::prose::Prose) -> CardContent {
-    if sentence
-        .segments()
-        .iter()
-        .any(|segment| !matches!(segment, dux_core::prose::ProseSegment::Text(_)))
-    {
-        CardContent::Warning(sentence.clone())
-    } else {
-        CardContent::Prose(sentence.plain())
-    }
+    CardContent::Sentence(sentence.clone())
 }
 
 #[cfg(test)]
@@ -20322,6 +20318,24 @@ mod tests {
             !found.contains("not installed"),
             "a found command warns of nothing; got:\n{found}"
         );
+    }
+
+    /// The sentence on how a stopped tab ended is drawn in one colour, whether
+    /// or not it holds a name.
+    #[test]
+    fn the_ending_sentence_has_one_colour_with_or_without_a_name() {
+        use dux_core::prose::Prose;
+
+        let app = test_app(default_bindings());
+        let words_colour = |sentence: &Prose| {
+            let lines = app.card_source(&PaneCardBlock::new(0, ending_content(sentence)));
+            let spans = &lines[0].spans;
+            spans[0].style.fg
+        };
+        let plain = Prose::new().text("It stopped on its own.");
+        let named = Prose::new().text("The ").name("claude").text(" stopped.");
+
+        assert_eq!(words_colour(&plain), words_colour(&named));
     }
 
     /// It is a CARD, not loose lines in the middle of a pane: a titled border
