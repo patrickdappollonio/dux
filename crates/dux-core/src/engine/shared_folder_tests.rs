@@ -166,3 +166,160 @@ fn a_second_agent_on_an_untracked_command_starts_new_and_says_why() {
         TabStart::AsToday(ConversationStart::Resume)
     );
 }
+
+/// An engine with an untracked provider `name` running `command`, continued
+/// by `resume_args`.
+fn untracked(engine: &mut Engine, name: &str, command: &str, resume_args: Option<&[&str]>) {
+    engine.config.providers.commands.insert(
+        name.to_string(),
+        crate::config::ProviderCommandConfig {
+            command: command.to_string(),
+            resume_args: resume_args.map(|args| args.iter().map(|a| (*a).to_string()).collect()),
+            track_conversations: Some(false),
+            ..Default::default()
+        },
+    );
+}
+
+/// Two agents in one folder that have each run their provider: `first` on
+/// `first_provider`, `second` on `second_provider`.
+fn two_in_one_folder(
+    engine: &mut Engine,
+    folder: &Path,
+    first_provider: &str,
+    second_provider: &str,
+) -> (AgentSession, AgentSession) {
+    let mut first = agent_in(engine, "first", folder, first_provider);
+    let mut second = agent_in(engine, "second", folder, second_provider);
+    first.started_providers = vec![first_provider.to_string()];
+    second.started_providers = vec![second_provider.to_string()];
+    engine.sessions = vec![first.clone(), second.clone()];
+    (first, second)
+}
+
+/// A provider that cannot continue at all starts new for its own reason, so
+/// the start does not blame the other agent in the folder.
+#[test]
+fn a_provider_that_cannot_continue_does_not_blame_the_folder() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", None);
+    let folder = tempfile::tempdir().expect("folder");
+    two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+
+    let request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
+    let status = status_of(&request);
+    assert!(!status.contains("same folder"), "{status}");
+}
+
+/// A stopped extra tab started again says why it started new.
+#[test]
+fn a_stopped_tab_started_beside_a_folder_neighbour_says_why() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    let folder = tempfile::tempdir().expect("folder");
+    two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+    engine.agent_tabs.insert(
+        crate::ids::TabId::new("tab-2"),
+        crate::engine::test_support::sample_tab("tab-2", "second", "mycli", 1),
+    );
+
+    let request = engine
+        .dormant_tab_launch_request("tab-2", (24, 80))
+        .expect("a launch");
+    assert!(!request.resume);
+    let crate::worker::AgentLaunchKind::Tab { status_message, .. } = &request.kind else {
+        panic!("a tab launch, got {:?}", request.kind);
+    };
+    let status = status_message.message().to_string();
+    assert!(status.contains("first-title"), "{status}");
+    assert!(status.contains("same folder"), "{status}");
+}
+
+/// The browser's start of a stopped first tab says why it started new.
+#[test]
+fn the_reconnect_message_names_the_folder_neighbour() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    let folder = tempfile::tempdir().expect("folder");
+    let (_, second) = two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+
+    let status = engine
+        .agent_reconnect_status_message(&second, ConversationStart::Fresh)
+        .message()
+        .to_string();
+    assert!(status.contains("first-title"), "{status}");
+    assert!(status.contains("same folder"), "{status}");
+}
+
+/// The reopen at startup, silent when it continues, says why it started new.
+#[test]
+fn the_reopen_at_startup_says_why_it_started_new() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    let folder = tempfile::tempdir().expect("folder");
+    let (_, second) = two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+
+    let request = engine.build_agent_launch_request(
+        second,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    assert!(!request.resume);
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Ok(crate::worker::WorkerEvent::PollerStatus(status)) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+        {
+            let said = status.message;
+            if said.contains("same folder") {
+                assert!(said.contains("first-title"), "{said}");
+                assert!(said.contains("second-title"), "{said}");
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reopen never said why it started new"
+        );
+    }
+}
+
+/// Two provider names that run one command share its "continue".
+#[test]
+fn two_providers_on_one_command_share_its_continue() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    untracked(&mut engine, "mycli-work", "mycli", Some(&["--continue"]));
+    let folder = tempfile::tempdir().expect("folder");
+    two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli-work");
+
+    let request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
+    assert!(!request.resume, "no resume_args for the second agent");
+    let status = status_of(&request);
+    assert!(status.contains("first-title"), "{status}");
+}
+
+/// Two provider names whose commands run one known CLI share its "continue".
+#[test]
+fn two_providers_on_one_cli_share_its_continue() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "claude-home", "claude", Some(&["--continue"]));
+    untracked(
+        &mut engine,
+        "claude-work",
+        "/opt/work/bin/claude",
+        Some(&["--continue"]),
+    );
+    let folder = tempfile::tempdir().expect("folder");
+    two_in_one_folder(&mut engine, folder.path(), "claude-home", "claude-work");
+
+    let request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
+    assert!(!request.resume, "no resume_args for the second agent");
+}

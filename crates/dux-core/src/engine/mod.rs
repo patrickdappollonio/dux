@@ -173,6 +173,32 @@ pub enum ResumeStart {
     Required,
 }
 
+/// How a launch of an untracked provider starts, and why it starts new when
+/// another agent in the folder is the reason.
+enum UntrackedStart<'a> {
+    /// With the provider's `resume_args`.
+    Resume,
+    /// New, for a reason of this agent's own.
+    Fresh,
+    /// New, because `agent` in the same folder has run `ran`, whose
+    /// "continue" would pick up its conversation.
+    FreshBesideNeighbour {
+        agent: &'a AgentSession,
+        ran: ProviderKind,
+    },
+}
+
+impl UntrackedStart<'_> {
+    fn conversation_start(&self) -> crate::model::ConversationStart {
+        match self {
+            Self::Resume => crate::model::ConversationStart::Resume,
+            Self::Fresh | Self::FreshBesideNeighbour { .. } => {
+                crate::model::ConversationStart::Fresh
+            }
+        }
+    }
+}
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6621,14 +6647,29 @@ impl Engine {
     }
 
     /// The status message shown when an existing agent's provider becomes ready after a
-    /// reconnect, shared so both surfaces report the same completion message.
+    /// reconnect, shared so both surfaces report the same completion message. `start` is
+    /// what the decision on a request to continue gave, and a new start says when another
+    /// agent in the folder is why.
     pub fn agent_reconnect_status_message(
         &self,
         session: &AgentSession,
         start: crate::model::ConversationStart,
     ) -> StatusText {
         let resolved = crate::config::resolve_provider(&self.config, &session.provider);
-        self.agent_reconnect_status_message_for(session, &resolved.provider, start)
+        let mut message =
+            self.agent_reconnect_status_message_for(session, &resolved.provider, start);
+        if !start.is_resume()
+            && let Some(note) = self.shared_folder_fresh_note(
+                session,
+                session.slot_tab_id(),
+                &resolved.provider,
+                crate::model::ConversationStart::Resume,
+                ResumeStart::Eligible,
+            )
+        {
+            message.push(note);
+        }
+        message
     }
 
     pub(crate) fn agent_reconnect_status_message_for(
@@ -6729,9 +6770,13 @@ impl Engine {
             )
             .conversation_start();
         let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
-        if !force
-            && let Some(note) = self.shared_folder_fresh_note(&session, &resolved.provider, resume)
-        {
+        if let Some(note) = self.shared_folder_fresh_note(
+            &session,
+            session.slot_tab_id(),
+            &resolved.provider,
+            requested,
+            crate::engine::ResumeStart::Eligible,
+        ) {
             msg.push(note);
         }
         if let Some(detached) = &detached_label {
@@ -7007,43 +7052,37 @@ impl Engine {
                 resume_start,
             );
         }
-        crate::conversation::TabStart::AsToday(self.untracked_resume_decision(
-            session,
-            tab_id,
-            provider,
-            requested,
-            resume_start,
-        ))
+        crate::conversation::TabStart::AsToday(
+            self.untracked_start(session, tab_id, provider, requested, resume_start)
+                .conversation_start(),
+        )
     }
 
     /// [`Self::tab_resume_decision`] for a provider whose conversations dux does
-    /// not track.
-    fn untracked_resume_decision(
+    /// not track, with why it starts new when another agent in the folder is
+    /// the reason.
+    fn untracked_start(
         &self,
         session: &AgentSession,
         tab_id: &TabIdRef,
         provider: &ProviderKind,
         requested: crate::model::ConversationStart,
         resume_start: ResumeStart,
-    ) -> crate::model::ConversationStart {
-        use crate::model::ConversationStart;
+    ) -> UntrackedStart<'_> {
         if !requested.is_resume() && resume_start == ResumeStart::Eligible {
-            return ConversationStart::Fresh;
+            return UntrackedStart::Fresh;
         }
         let resolved = crate::config::resolve_provider(&self.config, provider);
         if !resolved.config.supports_session_resume() {
-            return ConversationStart::Fresh;
+            return UntrackedStart::Fresh;
         }
         if resume_start == ResumeStart::Eligible
             && !session.has_started_provider(&resolved.provider)
         {
-            return ConversationStart::Fresh;
+            return UntrackedStart::Fresh;
         }
-        if self
-            .folder_neighbour_that_ran(session, &resolved.provider)
-            .is_some()
-        {
-            return ConversationStart::Fresh;
+        if let Some((agent, ran)) = self.folder_neighbour_that_ran(session, &resolved.provider) {
+            return UntrackedStart::FreshBesideNeighbour { agent, ran };
         }
         let others_same_provider = self.tab_ids_for_session(&session.id).into_iter().any(|id| {
             id != tab_id
@@ -7056,59 +7095,113 @@ impl Engine {
         if !others_same_provider
             && !self.restart_will_resume(&session.id, tab_id, &resolved.provider)
         {
-            ConversationStart::Resume
+            UntrackedStart::Resume
         } else {
-            ConversationStart::Fresh
+            UntrackedStart::Fresh
         }
     }
 
-    /// Another agent in `session`'s standalone folder that has run `provider`,
-    /// whose conversation a "continue" there may pick up instead of this
-    /// agent's own.
-    fn folder_neighbour_that_ran(
-        &self,
+    /// Another agent in `session`'s standalone folder that has run a provider
+    /// sharing `provider`'s "continue", with that provider: a "continue" there
+    /// may pick up its conversation instead of this agent's own.
+    fn folder_neighbour_that_ran<'a>(
+        &'a self,
         session: &AgentSession,
         provider: &ProviderKind,
-    ) -> Option<&AgentSession> {
+    ) -> Option<(&'a AgentSession, ProviderKind)> {
         if !session.workspace.takes_other_agents() {
             return None;
         }
-        self.sessions.iter().find(|other| {
-            other.id != session.id
-                && other.has_started_provider(provider)
-                && crate::project_browser::same_directory(other.directory(), session.directory())
+        self.sessions.iter().find_map(|other| {
+            if other.id == session.id
+                || !crate::project_browser::same_directory(other.directory(), session.directory())
+            {
+                return None;
+            }
+            other
+                .started_providers
+                .iter()
+                .map(|ran| ProviderKind::new(ran.clone()))
+                .find(|ran| self.providers_share_continue(ran, provider))
+                .map(|ran| (other, ran))
         })
     }
 
-    /// Why an untracked provider that was asked to continue starts a new
-    /// conversation instead: another agent in the folder has run it.
-    fn shared_folder_fresh_note(
+    /// Whether two providers continue the same conversation in a folder: they
+    /// are one provider, run one command, or run one CLI dux knows.
+    fn providers_share_continue(&self, a: &ProviderKind, b: &ProviderKind) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Some(a), Some(b)) = (
+            self.config.providers.commands.get(a.as_str()),
+            self.config.providers.commands.get(b.as_str()),
+        ) else {
+            return false;
+        };
+        a.command.trim() == b.command.trim()
+            || self
+                .provider_known_cli(a)
+                .is_some_and(|cli| self.provider_known_cli(b) == Some(cli))
+    }
+
+    /// The CLI dux knows that `config` runs: as the background look found it,
+    /// else as its `cli` setting or file name says.
+    fn provider_known_cli(
+        &self,
+        config: &crate::config::ProviderCommandConfig,
+    ) -> Option<crate::conversation::KnownCli> {
+        provider_commands::provider_cli_key(config)
+            .and_then(|key| self.provider_commands.recognition(&key))
+            .and_then(crate::conversation::recognise::Recognition::identity)
+            .map(|identity| identity.cli)
+            .or_else(|| {
+                crate::conversation::recognise::expected_cli(&config.command, config.cli_setting())
+            })
+    }
+
+    /// Why an untracked provider asked to start as `requested` starts a new
+    /// conversation, when another agent in the folder is the reason: the
+    /// sentence a start appends to its own.
+    pub(crate) fn shared_folder_fresh_note(
         &self,
         session: &AgentSession,
+        tab_id: &TabIdRef,
         provider: &ProviderKind,
-        start: crate::model::ConversationStart,
+        requested: crate::model::ConversationStart,
+        resume_start: ResumeStart,
     ) -> Option<StatusText> {
-        if start.is_resume()
-            || !session.has_started_provider(provider)
-            || matches!(
-                self.provider_tracking(
-                    &crate::config::resolve_provider(&self.config, provider).config
-                ),
-                conversations::Tracking::Tracked(_)
-            )
-        {
+        let resolved = crate::config::resolve_provider(&self.config, provider);
+        if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
             return None;
         }
-        let other = self.folder_neighbour_that_ran(session, provider)?;
-        Some(crate::status_text![
-            " Agent ",
-            q(other.display_label()),
-            " in the same folder has run ",
-            n(provider.as_str()),
-            " too, and ",
-            n(provider.as_str()),
-            " continues one conversation per folder, so this agent started a new one."
-        ])
+        let UntrackedStart::FreshBesideNeighbour { agent, ran } =
+            self.untracked_start(session, tab_id, provider, requested, resume_start)
+        else {
+            return None;
+        };
+        let provider = &resolved.provider;
+        Some(if ran == *provider {
+            crate::status_text![
+                " Agent ",
+                q(agent.display_label()),
+                " in the same folder has run ",
+                n(provider.as_str()),
+                " too, and ",
+                n(provider.as_str()),
+                " continues one conversation per folder, so this agent started a new one."
+            ]
+        } else {
+            crate::status_text![
+                " Agent ",
+                q(agent.display_label()),
+                " in the same folder has run ",
+                n(ran.as_str()),
+                ", which continues the same conversation per folder as ",
+                n(provider.as_str()),
+                ", so this agent started a new one."
+            ]
+        })
     }
 
     /// The agent record for `session_id`, or `None`. A plain identity lookup by
@@ -9234,22 +9327,24 @@ mod tests {
         );
     }
 
-    /// The agent and folder an occupied standalone folder is refused for are
-    /// names dux did not write, so both are chips on both surfaces.
+    /// A managed agent's working copy is refused to a standalone agent, and
+    /// the agent and folder it names are names dux did not write, so both are
+    /// chips on both surfaces.
     #[test]
     fn an_occupied_standalone_folder_names_the_agent_and_folder_as_chips() {
         let (mut engine, tmp) = test_engine();
         let folder = tmp.path().join("plain");
         std::fs::create_dir_all(&folder).expect("folder");
-        engine
-            .sessions
-            .push(crate::engine::test_support::sample_standalone_session(
-                "sa1",
-                folder.to_str().expect("utf-8 folder"),
-            ));
+        let mut managed = crate::engine::test_support::sample_session("sa1", "p1", "feat");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = folder.to_string_lossy().into_owned();
+        engine.sessions.push(managed);
         let err = engine
             .plan_standalone_agent(folder.to_str().expect("utf-8 folder"), "", None)
-            .expect_err("a folder another agent works in is refused");
+            .expect_err("a managed agent's working copy is refused");
         let reasoned = crate::answer::reason_of(&err);
         let chips: Vec<&str> = reasoned
             .segments

@@ -446,7 +446,7 @@ impl Engine {
         let tabs_here: Vec<(TabId, &AgentSession)> = self
             .sessions
             .iter()
-            .filter(|other| other.directory() == folder)
+            .filter(|other| crate::project_browser::same_directory(other.directory(), folder))
             .flat_map(|other| {
                 self.tab_ids_for_session(&other.id)
                     .into_iter()
@@ -1263,6 +1263,51 @@ mod tests {
         assert_eq!(blocked.reason, BlockReason::FolderHasAnother);
         assert_eq!(blocked.tab_id, "t2");
         assert_eq!(blocked.agent_label, session.display_label());
+    }
+
+    /// Another agent that reaches the folder through a link is in the same
+    /// folder, so its conversation blocks continuing once too.
+    #[test]
+    fn a_conversation_in_the_folder_through_a_link_blocks_continuing_once() {
+        crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
+        let folder = tempfile::tempdir().expect("folder");
+        let links = tempfile::tempdir().expect("links");
+        let link = links.path().join("shortcut");
+        std::os::unix::fs::symlink(folder.path(), &link).expect("link");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let mut other =
+            crate::engine::test_support::sample_standalone_session("s2", &link.to_string_lossy());
+        other.provider = ProviderKind::new("copilot");
+        engine.sessions.push(other);
+        for (tab, id, continue_once) in
+            [("s1-slot", None, true), ("s2-slot", Some("theirs"), false)]
+        {
+            engine
+                .session_store
+                .put_tab_conversation(&TabConversation {
+                    tab_id: tab.into(),
+                    provider: "copilot".into(),
+                    cli: "copilot".into(),
+                    conversation_id: id.map(str::to_string),
+                    used: id.is_some(),
+                    continue_once,
+                })
+                .expect("seed");
+        }
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let start = engine.tab_resume_decision(
+            &session,
+            session.slot_tab_id(),
+            &ProviderKind::new("copilot"),
+            ConversationStart::Resume,
+            ResumeStart::Eligible,
+        );
+        crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
+        let TabStart::Blocked(blocked) = start else {
+            panic!("continuing would pick the other agent's conversation: {start:?}");
+        };
+        assert_eq!(blocked.reason, BlockReason::FolderHasAnother);
+        assert_eq!(blocked.session_id, "s2");
     }
 
     #[test]

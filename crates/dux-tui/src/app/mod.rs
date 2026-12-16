@@ -2788,11 +2788,18 @@ impl DeleteAgentTarget {
         }
     }
 
-    /// The folder box's answer as the delete sends it: `None` where no box is
-    /// offered, which leaves a folder the user chose, or one another agent
-    /// uses, as it is.
+    /// The folder answer as the delete sends it: the box's for a folder dux
+    /// created, and keep where the dialog says another agent uses it, so the
+    /// folder stays even if that agent is gone by the confirm. `None` for a
+    /// folder the user chose, which dux never removes.
     pub(crate) fn folder_answer(&self) -> Option<bool> {
-        self.folder_box().map(|folder_box| folder_box.delete)
+        match self {
+            Self::Managed { .. } | Self::Folder { created: None, .. } => None,
+            Self::Folder {
+                created: Some(folder_box),
+                ..
+            } => Some(folder_box.shared_with.is_none() && folder_box.delete),
+        }
     }
 
     /// The branch boxes' answers. `None` means nobody was asked, not unticked;

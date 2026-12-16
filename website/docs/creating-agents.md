@@ -1110,7 +1110,9 @@ deleting the agent may do with the folder.
 > **A folder dux created** goes with the agent unless you keep it. The delete dialog
 > offers **Also delete its folder**, ticked, naming the folder and, when it holds
 > files, saying how many: they are deleted with it. Untick it to keep the folder. While
-> another agent uses the folder, it stays: the dialog has no box and names that agent,
+> another agent uses the folder, or a folder inside it, it stays: the dialog has no box,
+> names that agent, and keeps the folder even if that agent is gone by the time you
+> confirm,
 > and the agent left there counts the folder as one you chose, so dux never deletes it
 > later. Outside the dialogs it
 > goes too: `dux agents rm` deletes it unless you add `--keep-folder`, and a factory reset
@@ -1207,8 +1209,9 @@ A folder can hold several standalone agents, and a symbolic link to it is the sa
 folder. Starting, stopping or deleting one leaves the others running, and each tab of a
 provider whose conversations dux tracks keeps its own conversation. A provider dux does
 not track continues "the last conversation" per folder, so a tab of one in a shared
-folder continues only while no other agent there has run that provider; otherwise it
-starts a new conversation, and dux says why when you start the agent again.
+folder continues only while no other agent there has run that provider, or another
+provider that runs the same command or CLI; otherwise it starts a new conversation, and
+dux says why when you start the agent or the tab again, and when it reopens at startup.
 
 The agents share the folder's files: their Changes panes show the same changes, and git
 run from one changes what the others see. Each agent's row is still driven from one

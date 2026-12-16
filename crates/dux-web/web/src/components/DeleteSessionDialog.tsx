@@ -416,7 +416,9 @@ export function DeleteSessionDialog() {
         ? branchAnswers(offer, deleteCurrent, deleteOthers)
         : null
     const target = deleteTarget
-    const folderAnswer = createdFolder !== null ? deleteFolder : null
+    // Where the dialog says another agent uses the folder, it asks to keep it,
+    // so the folder stays even if that agent is gone by the confirm.
+    const folderAnswer = madeFolder === null ? null : createdFolder !== null && deleteFolder
     const done = await confirm((accepted) =>
       deleteSession(target, removeWorktree, branchesToSend, accepted, folderAnswer),
     )

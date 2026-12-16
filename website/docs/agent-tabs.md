@@ -80,6 +80,11 @@ coming up**, meaning no other tab running that provider is already live or launc
 - **Tab position** has nothing to do with it.
 - **Reopening a fully stopped agent:** each provider picks up where it left off.
 - **A second Claude tab** launched on top of a running one starts clean.
+- **A folder shared by several standalone agents:** a provider continues there only
+  when no other agent in the folder has run it, or another provider that runs the same
+  command or the same CLI, because that flag would reach for the other agent's
+  conversation. Otherwise it starts fresh, and the status line or toast names the other
+  agent.
 
 > [!NOTE]
 > A tab you **create** always starts fresh, whatever else is running. The resume slot is

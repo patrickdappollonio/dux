@@ -1420,12 +1420,15 @@ pub struct OtherAgent {
     pub directory: String,
 }
 
-/// The first of `others` that works in `folder`, by its label. Compares
-/// canonical paths, so it reads the filesystem: call it on a worker.
+/// The first of `others` that works in `folder` or a folder inside it, by its
+/// label: the agents that keep the folder from being removed. Compares every
+/// spelling of both paths, so it reads the filesystem: call it on a worker.
 pub fn agent_sharing(folder: &str, others: &[OtherAgent]) -> Option<String> {
     others
         .iter()
-        .find(|other| crate::project_browser::same_directory(&other.directory, folder))
+        .find(|other| {
+            crate::worktree_ops::folder_contains(Path::new(folder), Path::new(&other.directory))
+        })
         .map(|other| other.label.clone())
 }
 
@@ -1459,6 +1462,28 @@ mod tests {
 
     fn root() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")
+    }
+
+    /// An agent working in a folder inside the one asked about uses it, as
+    /// the removal counts it; one in a sibling folder does not.
+    #[test]
+    fn an_agent_in_a_subfolder_uses_the_folder() {
+        let tmp = root();
+        let folder = tmp.path().join("agent");
+        let inside = folder.join("sub");
+        let sibling = tmp.path().join("agent-two");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let other = |directory: &Path| OtherAgent {
+            label: "second-look".to_string(),
+            directory: directory.to_string_lossy().into_owned(),
+        };
+        let folder = folder.to_string_lossy();
+        assert_eq!(
+            agent_sharing(&folder, &[other(&inside)]),
+            Some("second-look".to_string())
+        );
+        assert_eq!(agent_sharing(&folder, &[other(&sibling)]), None);
     }
 
     /// The temp directory's own path with every link on the way resolved, the
