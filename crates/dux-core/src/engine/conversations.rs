@@ -356,6 +356,16 @@ enum Opening {
     DidNotOpen,
 }
 
+/// Whether a report says that the person chose its conversation: loaded it,
+/// or sent a message in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chosen {
+    /// The report does not say.
+    Unsaid,
+    /// The person chose it.
+    ByThePerson,
+}
+
 /// One running tracked launch.
 #[derive(Clone, Debug)]
 struct TrackedLaunch {
@@ -382,6 +392,11 @@ struct TrackedLaunch {
     /// The tab's record as this launch last read or wrote it, and the store's
     /// count of changes to records then.
     record: Option<(u64, Option<TabConversation>)>,
+    /// The CLI's own list of open conversations, for a CLI that keeps one.
+    list: Option<crate::conversation::grok::ListFollow>,
+    /// The conversation the CLI opened by itself in place of a reopened one it
+    /// did not find, once a report named it after somebody typed.
+    opened_by_itself: Option<ConversationId>,
 }
 
 impl TrackedLaunch {
@@ -429,6 +444,9 @@ pub(crate) enum ReportRejection {
     Late,
     /// It repeats the last accepted report exactly.
     Repeat,
+    /// The CLI's list of open conversations does not name it in the tab's
+    /// process session.
+    NotListed,
 }
 
 impl std::fmt::Display for ReportRejection {
@@ -444,6 +462,9 @@ impl std::fmt::Display for ReportRejection {
             }
             Self::Late => f.write_str("it is older than the last report accepted"),
             Self::Repeat => f.write_str("it repeats the last report"),
+            Self::NotListed => f.write_str(
+                "the CLI's list of open conversations does not name it in the tab's process session",
+            ),
         }
     }
 }
@@ -904,6 +925,8 @@ impl Engine {
                     .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
                 record: None,
+                list: cli.follow_list(request),
+                opened_by_itself: None,
             },
         );
         None
@@ -1207,27 +1230,21 @@ impl Engine {
     /// before anybody typed, keep its record, and show the card. Each such run
     /// is tried once.
     fn stop_reopens_that_did_not_open(&mut self) {
-        let stopped: Vec<TabId> = self
+        let stopped: Vec<(TabId, KnownCli)> = self
             .conversations
             .launches
             .iter_mut()
             .filter(|(_, launch)| launch.opening == Opening::DidNotOpen)
             .map(|(tab_id, launch)| {
                 launch.opening = Opening::Reopened;
-                tab_id.clone()
+                (tab_id.clone(), launch.cli)
             })
             .collect();
-        for tab_id in stopped {
+        for (tab_id, cli) in stopped {
             let excerpt = self.providers.get(&tab_id).map_or_else(Vec::new, |client| {
                 crate::tab_verdict::verdict_excerpt(&client.visible_text_excerpt(usize::MAX))
             });
-            let wording = self
-                .conversations
-                .launches
-                .get(&tab_id)
-                .map_or(crate::conversation::MissingWording::DidNotOpen, |launch| {
-                    launch.cli.missing_wording(&excerpt)
-                });
+            let wording = cli.missing_wording(&excerpt);
             if !self.kill_tab_runtime(tab_id.as_str()).killed {
                 crate::logger::warn(&format!(
                     "tab {tab_id} reopened a conversation that did not open, but dux found no process running in the tab to stop"
@@ -1245,8 +1262,9 @@ impl Engine {
         }
     }
 
-    /// Take and judge the reports `tab_id`'s terminal has read.
+    /// Take and judge the reports `tab_id`'s list and terminal have read.
     pub(super) fn take_conversation_reports_of(&mut self, tab_id: &TabIdRef) {
+        self.take_list_report_of(tab_id);
         let Some(client) = self.providers.get(tab_id) else {
             return;
         };
@@ -1269,6 +1287,36 @@ impl Engine {
                     "a conversation report in tab {tab_id} changed nothing: {rejection}"
                 ));
             }
+        }
+    }
+
+    /// Take the newest list the launch of `tab_id` read, keep its rows whose
+    /// process is in the tab's process session, and accept the report they
+    /// make when the last of them changed.
+    fn take_list_report_of(&mut self, tab_id: &TabIdRef) {
+        let Some(tab_session) = self
+            .providers
+            .get(tab_id)
+            .and_then(crate::pty::PtyClient::process_session)
+            .map(|session| session.sid)
+        else {
+            return;
+        };
+        let Some(launch) = self.conversations.launches.get_mut(tab_id) else {
+            return;
+        };
+        let launch_id = launch.launch_id;
+        let Some(report) = launch.list.as_mut().and_then(|list| {
+            list.take_report(&|pid| {
+                crate::conversation::process_session_of(pid) == Some(tab_session)
+            })
+        }) else {
+            return;
+        };
+        if let Err(rejection) = self.accept_conversation_report(tab_id, launch_id, report) {
+            self.log_refused_report(&format!(
+                "the list of open conversations of tab {tab_id} changed nothing: {rejection}"
+            ));
         }
     }
 
@@ -1342,10 +1390,31 @@ impl Engine {
             return Err(ReportRejection::NoLaunch);
         };
         let (tab_id, launch_id) = (tab_id.clone(), launch.launch_id);
+        // Such a CLI's hooks run without a terminal of the tab, so its newest
+        // list says whether the hook's conversation is the tab's: a nested
+        // run's is not.
+        self.take_list_report_of(&tab_id);
+        let launch = self
+            .conversations
+            .launches
+            .get(&tab_id)
+            .filter(|launch| launch.launch_id == launch_id)
+            .ok_or(ReportRejection::NoLaunch)?;
+        let chosen = if body.event == crate::conversation::report::SocketEvent::Chosen {
+            Chosen::ByThePerson
+        } else {
+            Chosen::Unsaid
+        };
         let accepted = body
             .read(launch.cli)
             .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))
-            .and_then(|report| self.accept_conversation_report(&tab_id, launch_id, report));
+            .and_then(|report| match (&launch.list, &report.event) {
+                (Some(list), ReportEvent::Showing { id, .. }) if !list.names(id) => {
+                    Err(ReportRejection::NotListed)
+                }
+                _ => Ok(report),
+            })
+            .and_then(|report| self.accept_report_of(&tab_id, launch_id, report, chosen));
         if let Err(rejection) = &accepted {
             self.log_refused_report(&format!(
                 "a conversation report for tab {tab_id} over the control socket changed nothing: {rejection}"
@@ -1381,6 +1450,18 @@ impl Engine {
         launch_id: u64,
         report: Report,
     ) -> Result<(), ReportRejection> {
+        self.accept_report_of(tab_id, launch_id, report, Chosen::Unsaid)
+    }
+
+    /// [`Self::accept_conversation_report`], with what the report says of
+    /// whether the person chose its conversation.
+    fn accept_report_of(
+        &mut self,
+        tab_id: &TabIdRef,
+        launch_id: u64,
+        report: Report,
+        chosen: Chosen,
+    ) -> Result<(), ReportRejection> {
         let typed = self.pty_input.contains_key(tab_id.as_str());
         let launch = self
             .conversations
@@ -1404,22 +1485,33 @@ impl Engine {
                     ReportEvent::Showing { id, .. } => Some(id.clone()),
                     ReportEvent::NothingOpen => None,
                 });
-        launch.last.insert(report.origin, report.clone());
         // A reopen of a CLI that opens a missing conversation without failing is
         // confirmed by its first report. One that shows anything else before
         // anybody typed did not open: the record stays and the run is stopped.
-        // Once somebody typed, the next report that names a conversation is
-        // followed, as a pick or a first message.
+        // Once somebody typed, a report that names a conversation is followed,
+        // as a pick or a first message.
         if launch.reopened()
             && !launch.confirmed
-            && !typed
             && launch.cli.first_report_confirms_reopen()
             && let Some(asked) = &launch.showing
             && !matches!(&report.event, ReportEvent::Showing { id, .. } if id == asked)
         {
-            launch.opening = Opening::DidNotOpen;
-            return Ok(());
+            if !typed {
+                launch.opening = Opening::DidNotOpen;
+                return Ok(());
+            }
+            // The conversation the CLI opened by itself in place of the missing
+            // one is not the person's choice, however often a report names it,
+            // and its reports do not make a later one late.
+            if launch.cli.missing_reopen_opens_another()
+                && chosen == Chosen::Unsaid
+                && let ReportEvent::Showing { id, .. } = &report.event
+                && launch.opened_by_itself.get_or_insert_with(|| id.clone()) == id
+            {
+                return Ok(());
+            }
         }
+        launch.last.insert(report.origin, report.clone());
         let ReportEvent::Showing { id, used } = report.event else {
             // An ending, or nothing on screen, never changes the record.
             return Ok(());
@@ -1763,6 +1855,21 @@ impl Engine {
             .get_mut(TabIdRef::new(tab_id))
             .expect("the launch is known")
             .secret = secret.to_string();
+    }
+
+    /// Make the tracked launch of `tab_id` follow a list the test offers
+    /// through the answer, in place of the one its worker reads.
+    pub(crate) fn follow_list_for_tests(
+        &mut self,
+        tab_id: &str,
+    ) -> crate::conversation::grok::ListWatch {
+        let watch = crate::conversation::grok::ListWatch::for_tests();
+        self.conversations
+            .launches
+            .get_mut(TabIdRef::new(tab_id))
+            .expect("the launch is known")
+            .list = Some(crate::conversation::grok::ListFollow::new(watch.clone()));
+        watch
     }
 
     /// Whether the tracked launch of `tab_id` has accepted a report.
