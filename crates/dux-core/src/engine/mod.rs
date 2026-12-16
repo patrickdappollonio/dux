@@ -7172,12 +7172,22 @@ impl Engine {
     /// folder: compared by the real folder the folder probe resolved for each,
     /// else as written. Reads nothing from disk.
     pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
-        fn real<'a>(folders: &'a HashMap<String, PathBuf>, written: &'a str) -> &'a Path {
-            folders
-                .get(written)
-                .map_or_else(|| Path::new(written), PathBuf::as_path)
-        }
-        real(&self.real_folders, a) == real(&self.real_folders, b)
+        self.real_agent_folder(a) == self.real_agent_folder(b)
+    }
+
+    /// Whether the agent folder written `inner` is the folder written `outer`
+    /// or inside it, compared as [`Self::same_agent_folder`] compares.
+    pub(crate) fn agent_folder_holds(&self, outer: &str, inner: &str) -> bool {
+        self.real_agent_folder(inner)
+            .starts_with(self.real_agent_folder(outer))
+    }
+
+    /// The real folder the agent folder written `written` names, as the folder
+    /// probe resolved it, else the folder as written.
+    fn real_agent_folder<'a>(&'a self, written: &'a str) -> &'a Path {
+        self.real_folders
+            .get(written)
+            .map_or_else(|| Path::new(written), PathBuf::as_path)
     }
 
     /// Whether two providers continue the same conversation in a folder: they

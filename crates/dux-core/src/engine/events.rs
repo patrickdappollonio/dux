@@ -3465,15 +3465,26 @@ impl Engine {
                 ),
             };
         }
-        // Which agents SHARE this worktree or folder: identity, not occupancy.
-        // Whether anything lives in it is decided by the occupancy rule before
-        // removal, which keeps it and names what.
+        // Which agents SHARE this worktree, or work in this folder or a folder
+        // inside it: identity, not occupancy. Whether anything else lives in it
+        // is decided by the occupancy rule before removal, which keeps it and
+        // names what.
         let sharing = self
             .sessions
             .iter()
             .find(|s| {
                 s.id != session.id
-                    && crate::project_browser::same_directory(s.directory(), session.directory())
+                    && match session.workspace {
+                        crate::model::AgentWorkspace::Managed(_) => {
+                            crate::project_browser::same_directory(
+                                s.directory(),
+                                session.directory(),
+                            )
+                        }
+                        crate::model::AgentWorkspace::Folder(_) => {
+                            self.agent_folder_holds(session.directory(), s.directory())
+                        }
+                    }
             })
             .map_or(WorktreeSharing::Alone, |other| {
                 WorktreeSharing::SharedWithAnotherAgent {
