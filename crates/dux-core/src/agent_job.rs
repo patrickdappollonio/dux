@@ -3202,6 +3202,23 @@ fn prepare_standalone_launch(
     }
 }
 
+/// How a new agent's first launch starts its conversation: what its provider
+/// runs decides, once dux has asked it.
+fn new_agent_plan(
+    provider_config: &crate::config::ProviderCommandConfig,
+    start: crate::model::ConversationStart,
+) -> crate::worker::LaunchPlan {
+    let recognition = if provider_config.tracks_conversations() {
+        crate::conversation::recognise::recognise(
+            &provider_config.command,
+            provider_config.cli_setting(),
+        )
+    } else {
+        crate::conversation::recognise::Recognition::NotKnown
+    };
+    crate::engine::create_plan(provider_config, &recognition, start)
+}
+
 /// Launch a new standalone agent's first tab.
 #[expect(
     clippy::too_many_arguments,
@@ -3257,6 +3274,10 @@ fn launch_standalone_session(
         // A brand-new standalone agent starts a fresh conversation; the dynamic
         // per-provider resume rule applies to later launches like any agent's.
         resume: false,
+        plan: new_agent_plan(
+            &prepared.provider_config,
+            crate::model::ConversationStart::Fresh,
+        ),
         session,
         provider_config: prepared.provider_config,
         env: prepared.env,
@@ -3559,19 +3580,16 @@ impl ProvisionedCreate {
                     paths, run, &registry, worker_tx, create_key,
                 ))
             });
-        send_create_launch_progress(
-            worker_tx,
-            create_key,
-            session.provider.as_str(),
-            if launch_with_resume {
-                crate::model::ConversationStart::Resume
-            } else {
-                crate::model::ConversationStart::Fresh
-            },
-        );
+        let start = if launch_with_resume {
+            crate::model::ConversationStart::Resume
+        } else {
+            crate::model::ConversationStart::Fresh
+        };
+        send_create_launch_progress(worker_tx, create_key, session.provider.as_str(), start);
         // crossterm::terminal::size() returns (cols, rows).
         let (cols, rows) = term_size;
         let birth_identity = birth_identity_of(&session, &repo_path).map(Box::new);
+        let plan = new_agent_plan(&provider_cfg, start);
         let request = AgentLaunchRequest {
             // Create is always the session-slot tab, effective provider ==
             // session.provider. (Evaluated before `session` is moved.)
@@ -3582,7 +3600,8 @@ impl ProvisionedCreate {
             provider_config: provider_cfg,
             env,
             identity,
-            resume: launch_with_resume,
+            resume: plan.start.is_resume(),
+            plan,
             pty_size: (rows, cols),
             scrollback_lines: config.ui.agent_scrollback_lines,
             kind: AgentLaunchKind::Create {
@@ -4051,11 +4070,11 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let launch_args = request.provider_config.interactive_args(if request.resume {
-        crate::model::ConversationStart::Resume
-    } else {
-        crate::model::ConversationStart::Fresh
-    });
+    let launch_args = request.plan.launch_args(&request.provider_config);
+    // dux's own variables come after every other, so the person's `[env]`
+    // cannot take a launch's report secret.
+    let mut launch_env = request.env.clone();
+    launch_env.extend(request.plan.env.iter().cloned());
     let (rows, cols) = request.pty_size;
     logger::debug(&format!(
         "spawning PTY {:?} {:?} in {} ({}x{}, resume_supported={})",
@@ -4116,8 +4135,9 @@ fn run_agent_launch_job_with(
         cols,
         request.scrollback_lines,
         crate::pty::PtySpawnOptions {
-            env: &request.env,
+            env: &launch_env,
             track_agent_signals: true,
+            reads_conversation_reports: request.plan.reads_reports(),
             identity: &request.identity,
         },
     ) {
@@ -4936,6 +4956,7 @@ mod tests {
                 provider: session.provider.clone(),
                 replaced_missing_provider: None,
                 resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),

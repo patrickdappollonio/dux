@@ -4759,6 +4759,7 @@ mod tests {
                 ..Default::default()
             },
             resume: false,
+            plan: dux_core::worker::LaunchPlan::as_today(dux_core::model::ConversationStart::Fresh),
             pty_size: (24, 80),
             scrollback_lines: 1_000,
             env: Vec::new(),

@@ -2360,6 +2360,9 @@ mod tests {
                     env: Vec::new(),
                     identity: crate::term_identity::TerminalIdentity::default(),
                     resume: false,
+                    plan: crate::worker::LaunchPlan::as_today(
+                        crate::model::ConversationStart::Fresh,
+                    ),
                     pty_size: (24, 80),
                     scrollback_lines: 100,
                     kind: crate::worker::AgentLaunchKind::Create {
@@ -2447,6 +2450,9 @@ mod tests {
                     env: Vec::new(),
                     identity: crate::term_identity::TerminalIdentity::default(),
                     resume: false,
+                    plan: crate::worker::LaunchPlan::as_today(
+                        crate::model::ConversationStart::Fresh,
+                    ),
                     pty_size: (24, 80),
                     scrollback_lines: 100,
                     kind: crate::worker::AgentLaunchKind::Create {

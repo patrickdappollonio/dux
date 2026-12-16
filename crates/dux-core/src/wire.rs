@@ -588,6 +588,13 @@ pub enum WireCommand {
         /// The tab to stop.
         tab_id: String,
     },
+    /// Clear a stopped tab's conversation and start a new one in it.
+    StartNewConversation {
+        /// The agent the tab belongs to.
+        session_id: String,
+        /// The tab.
+        tab_id: String,
+    },
     /// Retarget one tab's provider, effective on its next launch, validated server-side. The
     /// session-slot tab delegates to the session-level change; an extra tab updates alone.
     ChangeAgentTabProvider {
@@ -1405,6 +1412,27 @@ enum WireDispatch {
 impl WireDispatch {
     fn handled(outcome: WireCommandOutcome) -> Self {
         Self::Handled(Box::new(outcome))
+    }
+}
+
+/// The command that begins the delete a `DeleteSession` asks for.
+fn begin_delete_session(command: WireCommand) -> Command {
+    let WireCommand::DeleteSession {
+        session_id,
+        delete_worktree,
+        delete_branch,
+        branches,
+        delete_folder,
+    } = command
+    else {
+        unreachable!("only a DeleteSession is handed here");
+    };
+    Command::BeginDeleteSession {
+        session_id,
+        delete_worktree,
+        delete_branch,
+        branches,
+        delete_folder,
     }
 }
 
@@ -2764,6 +2792,24 @@ impl Engine {
                     status, &outcome,
                 )))
             }
+            WireCommand::StartNewConversation { session_id, tab_id } => {
+                let reaction = self.start_new_conversation(&session_id, &tab_id, (24, 80))?;
+                if let crate::engine::EventReaction::DispatchAgentLaunchView(view) = &reaction
+                    && !view.launched
+                {
+                    let message = view.status.as_ref().map_or_else(
+                        || "The new conversation could not be started.".to_string(),
+                        |status| status.message.clone(),
+                    );
+                    if view.failed {
+                        return Err(crate::answer::Failed(anyhow::anyhow!(message)).into());
+                    }
+                    anyhow::bail!(crate::answer::Refused::prose(
+                        crate::prose::Prose::new().text(message)
+                    ));
+                }
+                Ok(WireDispatch::handled(WireCommandOutcome::quiet()))
+            }
             WireCommand::StopAgentTab { session_id, tab_id } => {
                 let (status, detached) = self.stop_agent_tab_wire(&session_id, &tab_id)?;
                 Ok(WireDispatch::handled(WireCommandOutcome {
@@ -3721,9 +3767,14 @@ impl Engine {
             (_, Some(closed), _) => crate::status_text!["Closed the ", n(closed), " tab."],
             (_, None, _) => "Closed the tab.".into(),
         };
+        let mut message = message;
+        if let Some(left) = &outcome.conversation_left {
+            message.push(crate::prose::Prose::new().text(" ").then(left.sentence()));
+        }
+        let status = WireStatus::new("info", message);
         // Loud: closing a tab deletes it, and a pill leaving a strip is too small to stand in
         // for a destructive act's confirmation. The slot handover is invisible either way.
-        Ok((WireStatus::new("info", message), outcome))
+        Ok((status, outcome))
     }
 
     /// Stop one tab's process and keep the tab, through the teardown every
@@ -6079,19 +6130,7 @@ impl Engine {
         Ok(match command {
             WireCommand::DeleteTerminal { terminal_id } => Command::DeleteTerminal { terminal_id },
             WireCommand::DeleteTerminalRow { row_id } => Command::DeleteTerminalRow { row_id },
-            WireCommand::DeleteSession {
-                session_id,
-                delete_worktree,
-                delete_branch,
-                branches,
-                delete_folder,
-            } => Command::BeginDeleteSession {
-                session_id,
-                delete_worktree,
-                delete_branch,
-                branches,
-                delete_folder,
-            },
+            delete @ WireCommand::DeleteSession { .. } => begin_delete_session(delete),
             // Rename, Reconnect, CheckoutProjectDefaultBranch and
             // ChangeAgentProvider are NOT reconstructible into a single
             // `Command`: each needs `&mut self`. `apply_wire` intercepts them
@@ -6156,6 +6195,7 @@ impl Engine {
             | WireCommand::RecreateWorkingCopy { .. }
             | WireCommand::CloseAgentTab { .. }
             | WireCommand::StopAgentTab { .. }
+            | WireCommand::StartNewConversation { .. }
             | WireCommand::ChangeAgentTabProvider { .. }
             | WireCommand::MakeAgentTabFirst { .. }
             | WireCommand::SetLastFocusedTab { .. }

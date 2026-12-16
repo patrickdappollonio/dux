@@ -1100,6 +1100,7 @@ impl Engine {
             ConversationStart::Resume,
             crate::engine::ResumeStart::Required,
         )
+        .conversation_start()
     }
 
     /// [`Command::DispatchCreateAgentRequest`]: mint the create op and start the
@@ -1312,6 +1313,33 @@ impl Engine {
                 status: Some(status),
             }));
         }
+        let request = match self.prepare_conversation(request) {
+            super::conversations::Prepared::Go(request) => request,
+            super::conversations::Prepared::Parked => {
+                return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
+                    session_id,
+                    tab_id: tab_id_view,
+                    launched: true,
+                    failed: false,
+                    status: None,
+                }));
+            }
+            super::conversations::Prepared::Blocked(blocked) => {
+                let sentence = blocked.sentence();
+                self.mark_tab_run_failed(
+                    &tab_id,
+                    crate::tab_verdict::TabRunEnding::ConversationBlocked { blocked },
+                    Vec::new(),
+                );
+                return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
+                    session_id,
+                    tab_id: tab_id_view,
+                    launched: false,
+                    failed: false,
+                    status: Some(super::StatusUpdate::warning(sentence)),
+                }));
+            }
+        };
         // The same provider of the same agent still shutting down: the new CLI
         // waits rather than sharing the worktree and conversation with it.
         let predecessors = self.terminating_predecessors(&session_id, &request.provider);

@@ -1,0 +1,265 @@
+//! How dux starts and follows GitHub Copilot CLI conversations.
+//!
+//! dux chooses a new conversation's id and passes it with `--session-id`, and
+//! reopens one with `--resume`. Copilot itself reports the conversation on screen
+//! in an `OSC 7577` sequence signed with the secret dux gives it in
+//! `OSC7577_TOKEN`, at every switch and at its first message: `<body>:mac=<hex>`,
+//! where `<body>` is `pid=<n>:time=<unix seconds>:` and then `clear=1` or
+//! `argv=<base64>,…:cwd=<base64>`, and the signature is the hex SHA-256 of
+//! `<body>:<secret>`. dux reads only the id of the `--resume=` entry of `argv`
+//! and never runs the command it describes.
+
+use base64::Engine as _;
+use sha2::{Digest as _, Sha256};
+
+use super::{ConversationId, MissingWording, Report, ReportEvent, ReportOrigin};
+
+/// Whether dux keeps Copilot's conversations.
+pub(super) const TRACKED: bool = true;
+
+/// Whether an agent that ran it before continues once: dux never resumed
+/// Copilot, so it has no earlier conversation to continue.
+pub(super) const CONTINUES_FROM_BEFORE: bool = false;
+
+/// Whether dux chooses a new conversation's id.
+pub(super) const PICKS_ID: bool = true;
+
+/// `resume_args` that are the plain "continue". The shipped value is empty.
+pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["--continue"]];
+
+/// What Copilot says when a conversation does not open, and how dux words it.
+pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
+    ("No session, task, or name matched", MissingWording::Gone),
+    ("SessionInUseError", MissingWording::OpenElsewhere),
+    ("Session in use", MissingWording::OpenElsewhere),
+];
+
+/// The variable Copilot reads its report secret from, and removes from its own
+/// environment at start.
+const SECRET_VARIABLE: &str = "OSC7577_TOKEN";
+
+/// The update switch: Copilot does not update itself inside dux.
+const NO_UPDATE: &str = "--no-auto-update";
+
+/// The person's arguments that choose a conversation or a mode without a screen.
+const UNTRACKING_LONG: &[&str] = &[
+    "--continue",
+    "--resume",
+    "--session-id",
+    "--connect",
+    "--name",
+    "--prompt",
+    "--acp",
+    "--worktree",
+];
+const UNTRACKING_SHORT: &[char] = &['n', 'p'];
+
+pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(id) = id {
+        args.push(format!("--session-id={id}"));
+    }
+    args.push(NO_UPDATE.to_string());
+    args
+}
+
+pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
+    vec![format!("--resume={id}"), NO_UPDATE.to_string()]
+}
+
+pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
+    vec![format!("--resume={id}")]
+}
+
+pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
+    vec![(SECRET_VARIABLE.to_string(), secret.to_string())]
+}
+
+pub(super) fn untracking_arg(args: &[String]) -> Option<String> {
+    super::first_listed_arg(args, UNTRACKING_LONG, UNTRACKING_SHORT)
+}
+
+/// Why a Copilot report was not accepted. Never carries the secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReportFault {
+    /// The signature does not match this launch's secret.
+    Signature,
+    /// A field is missing or does not read.
+    Malformed(&'static str),
+    /// `argv` has no `--resume=` entry with a valid id.
+    NoConversation,
+}
+
+impl std::fmt::Display for ReportFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Signature => f.write_str("its signature does not match this launch"),
+            Self::Malformed(field) => write!(f, "its {field} field does not read"),
+            Self::NoConversation => f.write_str("it names no valid conversation id"),
+        }
+    }
+}
+
+/// Read and check one `OSC 7577` payload, the bytes after `7577;`, against the
+/// launch's `secret`.
+pub(crate) fn read_report(payload: &[u8], secret: &str) -> Result<Report, ReportFault> {
+    let text = std::str::from_utf8(payload).map_err(|_| ReportFault::Malformed("text"))?;
+    let (body, mac) = text
+        .rsplit_once(":mac=")
+        .ok_or(ReportFault::Malformed("mac"))?;
+    if !same_text(&signature(body, secret), &mac.to_ascii_lowercase()) {
+        return Err(ReportFault::Signature);
+    }
+    let mut pid = None;
+    let mut time = None;
+    let mut clear = false;
+    let mut argv = None;
+    for field in body.split(':') {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        match key {
+            "pid" => {
+                pid = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| ReportFault::Malformed("pid"))?,
+                );
+            }
+            "time" => {
+                time = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| ReportFault::Malformed("time"))?,
+                );
+            }
+            "clear" => clear = value == "1",
+            "argv" => argv = Some(value),
+            _ => {}
+        }
+    }
+    let time = time.ok_or(ReportFault::Malformed("time"))?;
+    let event = if let Some(argv) = argv {
+        ReportEvent::Showing {
+            id: resumed_id(argv).ok_or(ReportFault::NoConversation)?,
+            used: true,
+        }
+    } else if clear {
+        ReportEvent::NothingOpen
+    } else {
+        return Err(ReportFault::Malformed("argv"));
+    };
+    Ok(Report {
+        origin: ReportOrigin::Feature,
+        time_ms: time.saturating_mul(1000),
+        pid,
+        event,
+    })
+}
+
+/// The id of the `--resume=` entry of a report's `argv`, a comma-separated list
+/// of base64 entries.
+fn resumed_id(argv: &str) -> Option<ConversationId> {
+    argv.split(',').find_map(|entry| {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(entry)
+            .ok()?;
+        let decoded = String::from_utf8(decoded).ok()?;
+        ConversationId::parse(decoded.strip_prefix("--resume=")?)
+    })
+}
+
+/// The hex SHA-256 of `<body>:<secret>`.
+fn signature(body: &str, secret: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(body.as_bytes());
+    hasher.update(b":");
+    hasher.update(secret.as_bytes());
+    crate::text::hex_lower(&hasher.finalize())
+}
+
+/// Compare two strings without stopping at the first difference.
+fn same_text(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+/// A report signed with `secret`, as Copilot writes it, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn signed_report(body: &str, secret: &str) -> String {
+    format!("{body}:mac={}", signature(body, secret))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
+    const BODY: &str = "pid=2985685:time=1797355405:clear=1";
+    const MAC: &str = "e68b9f254727b9f14f4fb3a3435012bb08c10c468213e153047c0e78b3f1df80";
+
+    fn b64(text: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    #[test]
+    fn the_recorded_test_vector_is_accepted_and_one_changed_byte_is_not() {
+        let payload = format!("{BODY}:mac={MAC}");
+        let report = read_report(payload.as_bytes(), SECRET).expect("the vector reads");
+        assert_eq!(report.event, ReportEvent::NothingOpen);
+        assert_eq!(report.pid, Some(2_985_685));
+        assert_eq!(report.time_ms, 1_797_355_405_000);
+
+        let forged = payload.replace("2985685", "2985686");
+        assert_eq!(
+            read_report(forged.as_bytes(), SECRET),
+            Err(ReportFault::Signature)
+        );
+        assert_eq!(
+            read_report(payload.as_bytes(), "duxtrialtoken0123456789abcdefABCE"),
+            Err(ReportFault::Signature)
+        );
+    }
+
+    #[test]
+    fn only_the_resume_entry_of_argv_names_the_conversation() {
+        let body = format!(
+            "pid=7:time=10:argv={},{},{},{}:cwd={}",
+            b64("/usr/bin/other-program"),
+            b64("--allow-all-tools"),
+            b64("--resume=2e2f60fe-79df-4267-b7f4-6a4c0694a784"),
+            b64("--plugin-dir=/somewhere"),
+            b64("/work"),
+        );
+        let report = read_report(signed_report(&body, SECRET).as_bytes(), SECRET).expect("reads");
+        assert_eq!(
+            report.event,
+            ReportEvent::Showing {
+                id: ConversationId::parse("2e2f60fe-79df-4267-b7f4-6a4c0694a784").unwrap(),
+                used: true,
+            }
+        );
+    }
+
+    #[test]
+    fn an_argv_whose_resume_value_is_not_a_valid_id_is_refused() {
+        let body = format!("pid=7:time=10:argv={}", b64("--resume=$(rm -rf ~)"));
+        assert_eq!(
+            read_report(signed_report(&body, SECRET).as_bytes(), SECRET),
+            Err(ReportFault::NoConversation)
+        );
+    }
+
+    #[test]
+    fn the_persons_conversation_choosing_arguments_are_found_in_every_form() {
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            untracking_arg(&args(&["--model", "x", "--resume=abc"])),
+            Some("--resume=abc".to_string())
+        );
+        assert_eq!(untracking_arg(&args(&["-yp"])), Some("-yp".to_string()));
+        assert_eq!(untracking_arg(&args(&["--model", "gpt"])), None);
+        assert_eq!(untracking_arg(&args(&["--prompts-dir"])), None);
+    }
+}

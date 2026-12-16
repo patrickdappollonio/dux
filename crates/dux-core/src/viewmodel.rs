@@ -846,11 +846,48 @@ pub(crate) struct TabRunVerdictView {
     /// The last visible non-blank lines of the run, already capped and
     /// character-truncated by the engine.
     pub excerpt: Vec<String>,
+    /// For `conversation_missing`: `gone`, `open_elsewhere` or `did_not_open`.
+    pub wording: Option<&'static str>,
+    /// For `conversation_blocked`: why, the agent and tab in the way, and that
+    /// agent's name.
+    pub blocked: Option<BlockedView>,
+}
+
+/// The wire shape of [`crate::conversation::Blocked`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct BlockedView {
+    /// `open_in_another_tab` or `folder_has_another`.
+    pub reason: &'static str,
+    /// The agent in the way.
+    pub session_id: String,
+    /// The tab in the way.
+    pub tab_id: String,
+    /// That agent's name.
+    pub agent_label: String,
 }
 
 impl TabRunVerdictView {
     fn of(verdict: &crate::tab_verdict::TabRunVerdict) -> Self {
+        use crate::tab_verdict::TabRunEnding;
+        let wording = match &verdict.ending {
+            TabRunEnding::ConversationMissing { wording } => Some(wording.wire()),
+            _ => None,
+        };
+        let blocked = match &verdict.ending {
+            TabRunEnding::ConversationBlocked { blocked } => Some(BlockedView {
+                reason: match blocked.reason {
+                    crate::conversation::BlockReason::OpenInAnotherTab => "open_in_another_tab",
+                    crate::conversation::BlockReason::FolderHasAnother => "folder_has_another",
+                },
+                session_id: blocked.session_id.clone(),
+                tab_id: blocked.tab_id.clone(),
+                agent_label: blocked.agent_label.clone(),
+            }),
+            _ => None,
+        };
         Self {
+            wording,
+            blocked,
             ending: verdict.ending.wire_kind().to_string(),
             status: verdict.ending.status(),
             error: verdict.ending.error().map(str::to_string),
@@ -1482,9 +1519,7 @@ impl Engine {
             .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
             .any(|id| self.tab_needs_attention(id.as_str()));
         let tabs = self.strip_tab_views(s, extra_tabs);
-        let conversation = if crate::config::provider_config(&self.config, &s.provider)
-            .supports_session_resume()
-        {
+        let conversation = if self.provider_continues(&s.provider) {
             ConversationResume::Resumes
         } else {
             ConversationResume::StartsFresh

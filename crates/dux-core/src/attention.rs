@@ -42,6 +42,13 @@ const BEL: u8 = 0x07;
 /// sequences are far shorter.
 const MAX_CARRY: usize = 4096;
 
+/// Most bytes retained for a conversation report (`OSC 7577`), which carries
+/// every one of the CLI's own flags.
+const MAX_REPORT_CARRY: usize = 64 * 1024;
+
+/// The command number of a CLI's signed conversation report.
+const REPORT_OSC: &[u8] = b"7577;";
+
 /// A signal extracted from an agent's raw output stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttentionEvent {
@@ -130,11 +137,31 @@ pub(crate) struct AttentionScanner {
     /// How many runaway (over-[`MAX_CARRY`]) partial sequences have been dropped;
     /// the reader loop reads this to log a drop.
     overflow_drops: u64,
+    /// Whether this run's conversation reports are read: only for a launch whose
+    /// conversation dux tracks.
+    reads_reports: bool,
+    /// The payloads of the reports found and not yet taken, after `7577;`.
+    reports: Vec<Vec<u8>>,
 }
 
 impl AttentionScanner {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// A scanner that also reads conversation reports (`OSC 7577`), plain or
+    /// inside a tmux envelope.
+    pub(crate) fn reading_reports() -> Self {
+        Self {
+            reads_reports: true,
+            ..Self::default()
+        }
+    }
+
+    /// The payloads of the conversation reports found since the last call, in
+    /// the order they arrived.
+    pub(crate) fn take_reports(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.reports)
     }
 
     /// Scan the next chunk of raw output and return every complete signal found.
@@ -158,12 +185,18 @@ impl AttentionScanner {
         let resume = self.resume.take();
         buf.extend_from_slice(data);
 
-        let (consumed, carry_state) = scan_buf(&buf, &mut events, resume, capture);
+        let reports = self.reads_reports.then_some(&mut self.reports);
+        let (consumed, carry_state) = scan_buf(&buf, &mut events, resume, capture, reports);
         let tail = &buf[consumed..];
 
         // Retain the unconsumed tail as the new carry unless it passed the cap (a
         // runaway unterminated sequence): drop it; the next real `ESC` resyncs.
-        if tail.len() <= MAX_CARRY {
+        let limit = if self.reads_reports && starts_a_report(tail) {
+            MAX_REPORT_CARRY
+        } else {
+            MAX_CARRY
+        };
+        if tail.len() <= limit {
             self.carry.clear();
             self.carry.extend_from_slice(tail);
             self.resume = carry_state;
@@ -192,6 +225,7 @@ fn scan_buf(
     events: &mut Vec<AttentionEvent>,
     resume: Option<CarryResume>,
     mut capture: Option<&mut Vec<CapturedSeq>>,
+    mut reports: Option<&mut Vec<Vec<u8>>>,
 ) -> (usize, Option<CarryResume>) {
     let mut i = 0;
     while i < buf.len() {
@@ -218,6 +252,11 @@ fn scan_buf(
                         term_len,
                     } => {
                         let payload = &buf[i + 2..i + 2 + payload_len];
+                        if let Some(found) = reports.as_deref_mut()
+                            && let Some(report) = payload.strip_prefix(REPORT_OSC)
+                        {
+                            found.push(report.to_vec());
+                        }
                         if let Some(ev) = classify_osc(payload) {
                             events.push(ev);
                         }
@@ -252,7 +291,13 @@ fn scan_buf(
                             // terminator), so scan it fully and ignore its carry. Capture
                             // from the unwrapped bytes: what is recorded is canonical, and
                             // dux re-wraps on forward.
-                            scan_buf(&unwrapped, events, None, capture.as_deref_mut());
+                            scan_buf(
+                                &unwrapped,
+                                events,
+                                None,
+                                capture.as_deref_mut(),
+                                reports.as_deref_mut(),
+                            );
                         }
                         i += 2 + inner_len + term_len;
                     }
@@ -273,6 +318,16 @@ fn scan_buf(
         }
     }
     (buf.len(), None)
+}
+
+/// Whether a carried tail is the start of a conversation report, plain or in a
+/// tmux envelope, so it may grow past [`MAX_CARRY`].
+fn starts_a_report(tail: &[u8]) -> bool {
+    tail.strip_prefix(b"\x1b]")
+        .is_some_and(|rest| rest.starts_with(REPORT_OSC))
+        || tail
+            .strip_prefix(b"\x1bPtmux;\x1b\x1b]")
+            .is_some_and(|rest| rest.starts_with(REPORT_OSC))
 }
 
 /// Where to resume the terminator search for the sequence at `esc_index`: the
@@ -547,6 +602,56 @@ fn split_once(s: &[u8], sep: u8) -> (&[u8], Option<&[u8]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Feed `chunks` to a report-reading scanner and answer every report found.
+    fn reports_from(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
+        let mut scanner = AttentionScanner::reading_reports();
+        let mut found = Vec::new();
+        for chunk in chunks {
+            scanner.scan(chunk);
+            found.extend(scanner.take_reports());
+        }
+        found
+    }
+
+    #[test]
+    fn two_reports_in_one_read_split_at_every_byte_come_out_in_order() {
+        let stream = b"text\x1b]7577;clear=1\x1b\\more\x1b]7577;argv=x\x07tail";
+        let expected = vec![b"clear=1".to_vec(), b"argv=x".to_vec()];
+        assert_eq!(reports_from(&[stream]), expected);
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(reports_from(&[head, tail]), expected, "split at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_report_inside_a_tmux_envelope_is_read() {
+        let stream = b"\x1bPtmux;\x1b\x1b]7577;argv=x\x1b\x1b\\\x1b\\";
+        assert_eq!(reports_from(&[stream]), vec![b"argv=x".to_vec()]);
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(reports_from(&[head, tail]), vec![b"argv=x".to_vec()]);
+        }
+    }
+
+    #[test]
+    fn a_ten_kib_report_split_in_two_is_read() {
+        let mut stream = b"\x1b]7577;".to_vec();
+        stream.extend(std::iter::repeat_n(b'a', 10 * 1024));
+        stream.extend_from_slice(b"\x1b\\");
+        let (head, tail) = stream.split_at(stream.len() / 2);
+        let found = reports_from(&[head, tail]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].len(), 10 * 1024);
+    }
+
+    #[test]
+    fn a_scanner_not_reading_reports_finds_none() {
+        let mut scanner = AttentionScanner::new();
+        scanner.scan(b"\x1b]7577;argv=x\x07");
+        assert_eq!(scanner.take_reports(), Vec::<Vec<u8>>::new());
+    }
 
     fn scan_once(bytes: &[u8]) -> Vec<AttentionEvent> {
         AttentionScanner::new().scan(bytes)

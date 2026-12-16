@@ -120,15 +120,14 @@ impl Engine {
         let requested_provider = tab_provider.unwrap_or_else(|| session.provider.clone());
         let resolved = crate::config::resolve_provider(&self.config, &requested_provider);
         let provider = resolved.provider;
-        let resume = self
-            .tab_resume_decision(
-                &session,
-                &tab_id,
-                &provider,
-                start,
-                crate::engine::ResumeStart::Eligible,
-            )
-            .is_resume();
+        let plan = self.launch_plan(
+            &session,
+            &tab_id,
+            &provider,
+            start,
+            crate::engine::ResumeStart::Eligible,
+        );
+        let resume = plan.start.is_resume();
         let provider_config = resolved.config;
         // A standalone agent has no project to overlay, so it gets the global environment.
         let env = self.session_env(&session);
@@ -141,6 +140,7 @@ impl Engine {
             env,
             identity: self.resolved_identity(),
             resume,
+            plan,
             pty_size,
             scrollback_lines: self.config.ui.agent_scrollback_lines,
             kind,
@@ -186,7 +186,17 @@ impl Engine {
             crate::model::ConversationStart::Resume,
             crate::engine::ResumeStart::Eligible,
         );
-        let status_message = if resume.is_resume() {
+        let status_message = if resume.is_tracked() && resume.is_resume() {
+            format!(
+                "Reopened this tab's {} conversation.",
+                resolved.provider.as_str()
+            )
+        } else if resume.is_tracked() {
+            format!(
+                "Started a new {} conversation in this tab.",
+                resolved.provider.as_str()
+            )
+        } else if resume.is_resume() {
             format!(
                 "Resumed the {} conversation in this tab.",
                 resolved.provider.as_str()
@@ -203,7 +213,7 @@ impl Engine {
                 tab_id.to_owned(),
                 Some(provider.clone()),
                 session,
-                resume,
+                crate::model::ConversationStart::Resume,
                 pty_size,
                 AgentLaunchKind::Tab {
                     is_fresh: false,

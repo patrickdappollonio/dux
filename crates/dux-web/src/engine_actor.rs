@@ -6147,13 +6147,15 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireErro
     // Session-slot tab: the id names an agent's first tab. Derive the message from the
     // actual resume decision: a live same-provider extra tab downgrades to fresh.
     if let Some(session) = engine.session_for_slot_tab(subscribed_tab).cloned() {
-        let resume = engine.tab_resume_decision(
-            &session,
-            session.slot_tab_id(),
-            &session.provider,
-            dux_core::model::ConversationStart::Resume,
-            dux_core::engine::ResumeStart::Eligible,
-        );
+        let resume = engine
+            .tab_resume_decision(
+                &session,
+                session.slot_tab_id(),
+                &session.provider,
+                dux_core::model::ConversationStart::Resume,
+                dux_core::engine::ResumeStart::Eligible,
+            )
+            .conversation_start();
         // The same completion message the TUI shows on reconnect-ready.
         let status_message = engine.agent_reconnect_status_message(&session, resume);
         // A resumed pane streams the CLI's own banner, so nothing is owed; a fresh one
@@ -6161,7 +6163,7 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireErro
         let request = engine
             .build_agent_launch_request(
                 session,
-                resume,
+                dux_core::model::ConversationStart::Resume,
                 (24, 80),
                 AgentLaunchKind::Reconnect { status_message },
             )

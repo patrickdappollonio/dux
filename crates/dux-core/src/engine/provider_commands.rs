@@ -114,7 +114,9 @@ pub type ProviderCliKey = (String, Option<String>);
 
 /// The key a tracked provider is recognised under; `None` for one that does not
 /// track conversations, which is never asked.
-fn provider_cli_key(provider: &crate::config::ProviderCommandConfig) -> Option<ProviderCliKey> {
+pub(super) fn provider_cli_key(
+    provider: &crate::config::ProviderCommandConfig,
+) -> Option<ProviderCliKey> {
     provider.tracks_conversations().then(|| {
         (
             provider.command.clone(),
@@ -146,6 +148,20 @@ pub struct ProviderCommandProbe {
 
 /// A look that runs this long without the interval being longer is stuck.
 const STUCK_LOOK_FLOOR: Duration = Duration::from_secs(60);
+
+impl ProviderCommandProbe {
+    /// What the latest look learned about the CLI behind `key`, or `None`
+    /// before a look has covered it.
+    pub(super) fn recognition(&self, key: &ProviderCliKey) -> Option<&Recognition> {
+        self.recognised.get(key)
+    }
+
+    /// Record what a look would have learned about `key`, without running it.
+    #[cfg(test)]
+    pub(super) fn learn(&mut self, key: ProviderCliKey, recognition: Recognition) {
+        self.recognised.insert(key, recognition);
+    }
+}
 
 impl Engine {
     /// The warning for the configured provider `provider`, or `None` when its
@@ -341,10 +357,17 @@ impl Engine {
         let before = self.provider_command_warnings();
         self.provider_commands.found = found;
         self.provider_commands.recognised = recognised;
-        if self.provider_command_warnings() == before {
-            EventReaction::Nothing
-        } else {
-            EventReaction::SettingsChanged
+        // Earlier conversations get their rows before any launch of a newly
+        // tracked provider is decided.
+        self.seed_earlier_conversations();
+        let mut reactions = self.dispatch_parked_launches();
+        if self.provider_command_warnings() != before {
+            reactions.push(EventReaction::SettingsChanged);
+        }
+        match reactions.len() {
+            0 => EventReaction::Nothing,
+            1 => reactions.remove(0),
+            _ => EventReaction::Multi(reactions),
         }
     }
 }

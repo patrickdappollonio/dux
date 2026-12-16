@@ -600,6 +600,7 @@ impl SessionStore {
             create index if not exists idx_agent_tabs_session on agent_tabs(session_id);
             ",
         )?;
+        self.migrate_tab_conversations_table()?;
         // A small key/value bag for whole-app derived state shared by both surfaces, so
         // dismissing the what's-new screen in one dismisses it in the other. Per-entity
         // state belongs in its own table.
@@ -695,6 +696,27 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Which conversation each tab has with each provider it ran; rows go with
+    /// their tab. `cli` names the CLI the row was written for, so a provider that
+    /// now runs another CLI does not reopen it.
+    fn migrate_tab_conversations_table(&self) -> Result<()> {
+        self.conn.execute_batch(
+            r"
+            create table if not exists tab_conversations (
+                tab_id text not null,
+                provider text not null,
+                cli text not null,
+                conversation_id text,
+                used integer not null default 0,
+                continue_once integer not null default 0,
+                updated_at text not null,
+                primary key (tab_id, provider)
+            );
+            ",
+        )?;
+        Ok(())
+    }
+
     /// Drops `agent_tabs` rows whose session is gone, left by an older binary that
     /// deleted sessions without the table; it runs once per open, before the repairs.
     fn sweep_orphan_agent_tabs(&self) -> Result<()> {
@@ -704,6 +726,14 @@ impl SessionStore {
                 [],
             )
             .context("failed to sweep tab rows whose agent no longer exists")?;
+        self.conn
+            .execute(
+                "delete from tab_conversations where tab_id not in (select id from agent_tabs) \
+                 and tab_id not in (select slot_tab_id from agent_sessions \
+                 where slot_tab_id is not null)",
+                [],
+            )
+            .context("failed to sweep conversation rows whose tab no longer exists")?;
         Ok(())
     }
 
@@ -1484,6 +1514,139 @@ impl SessionStore {
         Ok(())
     }
 
+    /// The conversation `tab_id` has with `provider`, or `None` when it has no row.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database read fails.
+    pub fn tab_conversation(
+        &self,
+        tab_id: &str,
+        provider: &str,
+    ) -> Result<Option<TabConversation>> {
+        self.conn
+            .query_row(
+                "select tab_id, provider, cli, conversation_id, used, continue_once \
+                 from tab_conversations where tab_id = ?1 and provider = ?2",
+                params![tab_id, provider],
+                read_tab_conversation,
+            )
+            .optional()
+            .context("failed to read the tab's conversation")
+    }
+
+    /// Every tab's conversation rows.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database read fails.
+    pub fn tab_conversations(&self) -> Result<Vec<TabConversation>> {
+        let mut stmt = self.conn.prepare(
+            "select tab_id, provider, cli, conversation_id, used, continue_once \
+             from tab_conversations order by tab_id, provider",
+        )?;
+        let rows = stmt.query_map([], read_tab_conversation)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("failed to read the tabs' conversations")
+    }
+
+    /// Write a tab's conversation row, replacing the one it had for that provider.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn put_tab_conversation(&self, row: &TabConversation) -> Result<()> {
+        self.conn
+            .execute(
+                "insert into tab_conversations \
+                 (tab_id, provider, cli, conversation_id, used, continue_once, updated_at) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 on conflict(tab_id, provider) do update set cli = excluded.cli, \
+                 conversation_id = excluded.conversation_id, used = excluded.used, \
+                 continue_once = excluded.continue_once, updated_at = excluded.updated_at",
+                params![
+                    row.tab_id,
+                    row.provider,
+                    row.cli,
+                    row.conversation_id,
+                    row.used,
+                    row.continue_once,
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .context("failed to save the tab's conversation")?;
+        Ok(())
+    }
+
+    /// Give each agent that ran `provider` before conversations were kept a row
+    /// for its first tab that continues once, the first time `provider` is
+    /// tracked in this database, and mark it done; a later call adds nothing.
+    /// Answers how many rows it added.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the transaction fails; nothing is written then.
+    pub fn seed_continue_once_rows(&self, provider: &str, cli: &str) -> Result<usize> {
+        let marker = format!("tab_conversations_seeded:{provider}");
+        let tx =
+            immediate_tx(&self.conn).context("failed to start keeping earlier conversations")?;
+        let done: Option<String> = tx
+            .query_row(
+                "select value from app_state where key = ?1",
+                params![marker],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if done.is_some() {
+            return Ok(0);
+        }
+        let firsts: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "select slot_tab_id, started_providers from agent_sessions \
+                 where slot_tab_id is not null",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let now = Utc::now().to_rfc3339();
+        let mut added = 0;
+        for (tab_id, started) in firsts {
+            if parse_started_providers(&started)
+                .iter()
+                .any(|p| p == provider)
+            {
+                added += tx.execute(
+                    "insert into tab_conversations \
+                     (tab_id, provider, cli, conversation_id, used, continue_once, updated_at) \
+                     values (?1, ?2, ?3, null, 0, 1, ?4) on conflict(tab_id, provider) do nothing",
+                    params![tab_id, provider, cli, now],
+                )?;
+            }
+        }
+        tx.execute(
+            "insert into app_state(key, value) values(?1, '1')",
+            params![marker],
+        )?;
+        tx.commit()
+            .context("failed to commit keeping earlier conversations")?;
+        Ok(added)
+    }
+
+    /// Remove a tab's conversation row for `provider`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn delete_tab_conversation(&self, tab_id: &str, provider: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "delete from tab_conversations where tab_id = ?1 and provider = ?2",
+                params![tab_id, provider],
+            )
+            .context("failed to clear the tab's conversation")?;
+        Ok(())
+    }
+
     /// The dux version whose first-load screen the user last saw, or `None` when dux
     /// has never shown one. Shared by both surfaces; see [`crate::first_load`].
     ///
@@ -2087,9 +2250,13 @@ impl SessionStore {
 
     /// Remove a single extra tab row (closing an extra tab).
     pub(crate) fn delete_agent_tab(&self, tab_id: &str) -> Result<()> {
-        let affected = self
-            .conn
-            .execute("delete from agent_tabs where id = ?1", params![tab_id])?;
+        let tx = immediate_tx(&self.conn).context("failed to start closing the tab")?;
+        tx.execute(
+            "delete from tab_conversations where tab_id = ?1",
+            params![tab_id],
+        )?;
+        let affected = tx.execute("delete from agent_tabs where id = ?1", params![tab_id])?;
+        tx.commit().context("failed to commit closing the tab")?;
         if affected == 0 {
             crate::logger::warn(&format!(
                 "delete_agent_tab affected no rows for {tab_id}: the in-memory tab map and \
@@ -2238,6 +2405,8 @@ impl SessionStore {
             )?;
         }
 
+        rewrite_tab_conversation_providers(&tx, started_renames, deleted_providers)?;
+
         if !provider_replacements.is_empty() {
             let tab_updates: Vec<(String, String)> = {
                 let mut stmt = tx.prepare("select id, provider from agent_tabs")?;
@@ -2332,6 +2501,11 @@ impl SessionStore {
             )
             .into());
         }
+        tx.execute(
+            "delete from tab_conversations where tab_id = ?1",
+            params![old_slot_tab_id],
+        )
+        .context("failed to delete the conversations of the tab that was in the agent's slot")?;
         let removed = tx
             .execute(
                 "delete from agent_tabs where id = ?1 and session_id = ?2",
@@ -2791,6 +2965,15 @@ impl SessionStore {
         tx.execute(
             "delete from changes_rev where session_id in \
              (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+            params![project_id],
+        )?;
+        // The tabs' conversations go before the tabs, whose ids the subquery reads.
+        tx.execute(
+            "delete from tab_conversations where tab_id in \
+             (select t.id from agent_tabs t join agent_sessions s on s.id = t.session_id \
+              where s.project_id = ?1 and s.workspace_kind = 'managed') \
+             or tab_id in (select slot_tab_id from agent_sessions \
+              where project_id = ?1 and workspace_kind = 'managed' and slot_tab_id is not null)",
             params![project_id],
         )?;
         // Drop the sessions' tab rows before the sessions: the subquery resolves their
@@ -3548,7 +3731,15 @@ impl SessionStore {
         // Drop the per-session changed-files revision counter too, so a deleted
         // session leaves no housekeeping rows behind.
         tx.execute("delete from changes_rev where session_id = ?1", params![id])?;
-        // Drop every tab the session owns, its slot tab included.
+        // Drop every tab the session owns, its slot tab included, with their
+        // conversations.
+        tx.execute(
+            "delete from tab_conversations where tab_id in \
+             (select id from agent_tabs where session_id = ?1) \
+             or tab_id in (select slot_tab_id from agent_sessions \
+              where id = ?1 and slot_tab_id is not null)",
+            params![id],
+        )?;
         tx.execute("delete from agent_tabs where session_id = ?1", params![id])?;
         tx.execute("delete from agent_sessions where id = ?1", params![id])?;
         tx.commit()?;
@@ -3805,6 +3996,63 @@ fn deserialize_project_env(value: &str) -> BTreeMap<String, String> {
 
 fn serialize_started_providers(started_providers: &[String]) -> String {
     serde_json::to_string(started_providers).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Move the tabs' conversations to a renamed provider and drop a deleted
+/// provider's, inside a provider rewrite's transaction.
+fn rewrite_tab_conversation_providers(
+    tx: &rusqlite::Transaction<'_>,
+    started_renames: &HashMap<String, String>,
+    deleted_providers: &HashSet<&str>,
+) -> Result<()> {
+    for (from, to) in started_renames {
+        if from != to {
+            tx.execute(
+                "delete from tab_conversations where provider = ?2 and tab_id in \
+                 (select tab_id from tab_conversations where provider = ?1)",
+                params![from, to],
+            )?;
+            tx.execute(
+                "update tab_conversations set provider = ?2 where provider = ?1",
+                params![from, to],
+            )?;
+        }
+    }
+    for deleted in deleted_providers {
+        tx.execute(
+            "delete from tab_conversations where provider = ?1",
+            params![deleted],
+        )?;
+    }
+    Ok(())
+}
+
+/// One tab's conversation with one provider, as `tab_conversations` keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabConversation {
+    /// The tab.
+    pub tab_id: String,
+    /// The configured provider's name.
+    pub provider: String,
+    /// The CLI the row was written for.
+    pub cli: String,
+    /// The conversation, `None` until known.
+    pub conversation_id: Option<String>,
+    /// Whether it holds a message, as far as dux knows.
+    pub used: bool,
+    /// Whether the next start uses the CLI's own "continue" once.
+    pub continue_once: bool,
+}
+
+fn read_tab_conversation(row: &rusqlite::Row<'_>) -> rusqlite::Result<TabConversation> {
+    Ok(TabConversation {
+        tab_id: row.get(0)?,
+        provider: row.get(1)?,
+        cli: row.get(2)?,
+        conversation_id: row.get(3)?,
+        used: row.get(4)?,
+        continue_once: row.get(5)?,
+    })
 }
 
 fn parse_started_providers(value: &str) -> Vec<String> {
