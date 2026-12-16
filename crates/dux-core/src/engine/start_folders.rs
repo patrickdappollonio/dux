@@ -54,6 +54,9 @@ pub struct StartFolders {
     /// When the start stops waiting for folders; `None` until it first asks.
     deadline: Option<Instant>,
     projects: Vec<(LateProject, Said)>,
+    /// The projects no longer waited for at the folder their message names,
+    /// whose message is still to be taken back.
+    projects_moved: Vec<String>,
     agents: Vec<Awaited>,
     /// The folders of deletions the last run left unfinished, by folder.
     removals: Vec<Awaited>,
@@ -76,15 +79,31 @@ impl StartFolders {
     /// earlier read of the same project.
     pub(crate) fn await_projects(&mut self, late: Vec<LateProject>) {
         for late in late {
-            let said = self
-                .projects
-                .iter()
-                .position(|(waiting, _)| waiting.project_id == late.project_id)
-                .map(|at| self.projects.remove(at))
-                .filter(|(waiting, _)| waiting.path == late.path)
-                .map_or(Said::NotYet, |(_, said)| said);
+            let said = match self.stop_awaiting_project(&late.project_id) {
+                Some((path, said)) if path == late.path => said,
+                Some(_) | None => Said::NotYet,
+            };
             self.projects.push((late, said));
         }
+    }
+
+    /// Stop waiting for project `project_id`, which a reload read at once.
+    pub(crate) fn project_answered(&mut self, project_id: &str) {
+        self.stop_awaiting_project(project_id);
+    }
+
+    /// Stop waiting for the folder of `project_id`, answering where it was and
+    /// whether its silence was said; a message said goes at the next poll.
+    fn stop_awaiting_project(&mut self, project_id: &str) -> Option<(PathBuf, Said)> {
+        let at = self
+            .projects
+            .iter()
+            .position(|(waiting, _)| waiting.project_id == project_id)?;
+        let (waiting, said) = self.projects.remove(at);
+        if said == Said::Yes {
+            self.projects_moved.push(waiting.project_id);
+        }
+        Some((waiting.path, said))
     }
 }
 
@@ -277,19 +296,28 @@ impl Engine {
 
     /// The folders of the deletions the last run left unfinished, each once.
     fn pending_removal_folders(&self) -> Vec<String> {
-        let mut folders: Vec<String> = self
+        let worktrees = self
             .session_store
             .load_pending_worktree_removals()
-            .unwrap_or_default()
+            .unwrap_or_else(|err| {
+                crate::logger::error(&format!(
+                    "could not read the unfinished worktree deletions, so the start waits for none of their folders: {err:#}"
+                ));
+                Vec::new()
+            });
+        let others = self
+            .session_store
+            .load_pending_folder_removals()
+            .unwrap_or_else(|err| {
+                crate::logger::error(&format!(
+                    "could not read the unfinished folder deletions, so the start waits for none of their folders: {err:#}"
+                ));
+                Vec::new()
+            });
+        let mut folders: Vec<String> = worktrees
             .into_iter()
             .map(|row| row.managed.worktree_path)
-            .chain(
-                self.session_store
-                    .load_pending_folder_removals()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|row| row.path),
-            )
+            .chain(others.into_iter().map(|row| row.path))
             .collect();
         folders.sort();
         folders.dedup();
@@ -497,7 +525,7 @@ impl Engine {
         let mut answered = Vec::new();
         let mut never = Vec::new();
         let mut silent = Vec::new();
-        let mut answers_again = Vec::new();
+        let mut answers_again = std::mem::take(&mut start_folders.projects_moved);
         start_folders.projects.retain_mut(|(late, said)| {
             if !projects.iter().any(|project| project.id == late.project_id) {
                 if *said == Said::Yes {
@@ -1045,6 +1073,78 @@ mod tests {
         poll_until(&mut engine, "the project was never read", |engine| {
             engine.projects[0].current_branch == "trunk"
         });
+    }
+
+    /// Reload the config with project `id` at `path`, as a surface adopts a
+    /// reload.
+    fn reload_with(engine: &mut Engine, id: &str, path: &Path) {
+        for project in configs(&[(id, path)]) {
+            engine.session_store.upsert_project(&project).unwrap();
+        }
+        let store =
+            crate::storage::SessionStore::open_live(&engine.paths.sessions_db_path).unwrap();
+        let built =
+            crate::project_browser::reload_project_list(&store, &engine.config).expect("a list");
+        engine.reloaded_projects = Some(crate::engine::ReloadProjects {
+            at_start: engine.projects.clone(),
+            built: Some(built.projects),
+            silent: built.silent,
+        });
+        engine.projects = engine.take_reloaded_projects().expect("adopted");
+    }
+
+    /// The status keys taken back by what the engine has sent so far.
+    fn withdrawn_keys(engine: &mut Engine) -> Vec<String> {
+        let mut withdrawn = Vec::new();
+        while let Ok(event) = engine.worker_rx.try_recv() {
+            if let WorkerEvent::PollerStatusWithdrawn(key) = event {
+                withdrawn.push(key);
+            }
+        }
+        withdrawn
+    }
+
+    /// A reload that moves a project whose folder was said not to answer takes
+    /// the message back, whether its new folder answers or not.
+    #[test]
+    fn a_project_a_reload_moves_off_a_silent_folder_is_no_longer_said_silent() {
+        let (mut engine, tmp) = test_engine();
+        let drive = tmp.path().join("drive");
+        let (dead, other_dead, alive) = (drive.join("dead"), drive.join("other"), drive.join("ok"));
+        for path in [&dead, &other_dead, &alive] {
+            repo(path, "a");
+        }
+        let silenced = crate::folder_wait::silence(&dead);
+        start_with(&mut engine, &[("p-dead", &dead)]);
+        silenced.pass_the_wait();
+        engine.poll_start_folders();
+        let key = notice_about(&engine, "p-dead-name")
+            .expect("said")
+            .key
+            .expect("a key");
+        let _ = withdrawn_keys(&mut engine);
+
+        let other_silenced = crate::folder_wait::silence(&other_dead);
+        reload_with(&mut engine, "p-dead", &other_dead);
+        engine.poll_start_folders();
+        assert!(
+            withdrawn_keys(&mut engine).contains(&key),
+            "the message names a folder the project no longer has"
+        );
+        assert!(notice_about(&engine, "p-dead-name").is_none());
+
+        other_silenced.pass_the_wait();
+        engine.poll_start_folders();
+        assert!(
+            notice_about(&engine, "p-dead-name").is_some(),
+            "its new folder is said"
+        );
+        reload_with(&mut engine, "p-dead", &alive);
+        engine.poll_start_folders();
+        assert!(withdrawn_keys(&mut engine).contains(&key));
+        assert!(notice_about(&engine, "p-dead-name").is_none());
+        assert_eq!(engine.projects[0].current_branch, "trunk");
+        drop((silenced, other_silenced));
     }
 
     /// The first start after an upgrade reads where every recorded branch

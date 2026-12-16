@@ -787,6 +787,40 @@ fn a_start_waits_only_for_the_folders_its_decision_reads() {
     );
 }
 
+/// A continue whose database cannot be read waits for every folder that may
+/// hold another agent's conversation.
+#[test]
+fn continuing_once_with_a_database_that_cannot_be_read_waits_for_every_folder() {
+    crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
+    let (mut engine, _tmp) = test_engine();
+    let config = engine.config.providers.commands["copilot"].clone();
+    engine.provider_commands.learn(
+        super::provider_commands::provider_cli_key(&config).expect("tracked"),
+        Recognition::Known(CliIdentity {
+            cli: KnownCli::Copilot,
+            version: Version::parse("1.0.127").expect("version"),
+        }),
+    );
+    let root = tempfile::tempdir().expect("root");
+    let (folder, link) = folder_and_link(root.path());
+    let first = agent_in(&mut engine, "first", &folder, "copilot");
+    agent_in(&mut engine, "second", &link, "copilot");
+    rusqlite::Connection::open(&engine.paths.sessions_db_path)
+        .expect("open")
+        .execute("drop table tab_conversations", [])
+        .expect("drop");
+    let mut waits = engine.folders_a_start_waits_for(
+        &first,
+        first.slot_tab_id(),
+        &ProviderKind::new("copilot"),
+        ConversationStart::Resume,
+        ResumeStart::Required,
+    );
+    crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
+    waits.sort();
+    assert_eq!(waits, ["first", "second"]);
+}
+
 /// A managed agent that ran the same command neither holds back a standalone
 /// agent's start nor is named as a folder that did not answer.
 #[test]

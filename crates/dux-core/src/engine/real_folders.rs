@@ -337,12 +337,25 @@ impl Engine {
         session: &AgentSession,
         cli: KnownCli,
     ) -> Vec<&AgentSession> {
-        let recorded = self.session_store.tab_conversations().unwrap_or_default();
+        let recorded = match self.session_store.tab_conversations() {
+            Ok(recorded) => Some(recorded),
+            Err(err) => {
+                // Any other agent may have one, so the start waits for every
+                // folder; its decision then reads the database again.
+                crate::logger::error(&format!(
+                    "could not read the tabs' conversations, so a start waits for every agent's folder: {err:#}"
+                ));
+                None
+            }
+        };
         self.sessions
             .iter()
             .filter(|other| {
                 other.id != session.id
                     && self.tab_ids_for_session(&other.id).iter().any(|id| {
+                        let Some(recorded) = &recorded else {
+                            return true;
+                        };
                         self.tab_launch_runs(id, cli)
                             || recorded.iter().any(|row| {
                                 row.tab_id == id.as_str()

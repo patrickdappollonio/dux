@@ -1433,6 +1433,20 @@ impl Engine {
                     ..launched
                 }));
             }
+            super::conversations::Prepared::RecordNotSaved(sentence) => {
+                self.mark_tab_run_failed(
+                    &tab_id,
+                    crate::tab_verdict::TabRunEnding::LaunchFailed {
+                        error: sentence.plain(),
+                    },
+                    Vec::new(),
+                );
+                return EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
+                    launched: false,
+                    status: Some(super::StatusUpdate::error(sentence)),
+                    ..launched
+                }));
+            }
         };
         // Worded from the start as decided, after any wait for it.
         let startup_note = self.startup_fresh_note(&request);

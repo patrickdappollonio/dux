@@ -3221,6 +3221,9 @@ impl Engine {
             .collect();
         self.start_folders.await_projects(late);
         for project in &mut built {
+            if !reload.silent.contains(&project.id) {
+                self.start_folders.project_answered(&project.id);
+            }
             let Some(live) = self.projects.iter().find(|live| live.id == project.id) else {
                 continue;
             };
