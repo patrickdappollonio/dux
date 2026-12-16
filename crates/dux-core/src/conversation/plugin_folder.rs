@@ -204,9 +204,85 @@ impl PluginFolder {
                         .then(refused.prose())
                         .text("."),
                 )
-                .text(" Remove ")
-                .name(refused.path().display().to_string())
-                .text(" and restart dux to use the folder again."),
+                .then(what_to_do(refused)),
+        }
+    }
+}
+
+/// What the person can do so that a restarted dux uses the folder `refused` names.
+fn what_to_do(refused: &LauncherRefused) -> Prose {
+    let path = refused.path().display().to_string();
+    match refused {
+        LauncherRefused::Link(_)
+        | LauncherRefused::OtherOwner(_)
+        | LauncherRefused::WritableByOthers(_)
+        | LauncherRefused::WrongKind(_) => Prose::new()
+            .text(" Remove ")
+            .name(path)
+            .text(" and restart dux to use the folder again."),
+        LauncherRefused::Io(..) => Prose::new().text(" Check that ").name(path).text(
+            " can be created and written, and that its disk has room, then restart dux to \
+                 use the folder again.",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder() -> PluginFolder {
+        PluginFolder::new(
+            "cli",
+            ReporterFile {
+                path: "plugin.json",
+                text: b"{}\n",
+                mode: crate::file_modes::PRIVATE_FILE_MODE,
+            },
+            |_| String::new(),
+            &[],
+            "Claude",
+            Prose::new,
+            || Prose::new().text("."),
+        )
+    }
+
+    /// The last sentence of what the person is told when the folder at `path`
+    /// cannot be used for `why`.
+    fn last_sentence(why: LauncherRefused) -> String {
+        let told = folder().unusable_notice(&Unusable::Refused(why)).plain();
+        let (_, last) = told
+            .trim_end_matches('.')
+            .rsplit_once(". ")
+            .expect("more than one sentence");
+        format!("{last}.")
+    }
+
+    #[test]
+    fn the_last_sentence_says_what_to_do_about_the_folder_dux_could_not_use() {
+        let path = std::path::PathBuf::from("/home/me/.config/dux/reporters");
+        for refused in [
+            LauncherRefused::Link(path.clone()),
+            LauncherRefused::OtherOwner(path.clone()),
+            LauncherRefused::WritableByOthers(path.clone()),
+            LauncherRefused::WrongKind(path.clone()),
+        ] {
+            assert_eq!(
+                last_sentence(refused),
+                "Remove /home/me/.config/dux/reporters and restart dux to use the folder again."
+            );
+        }
+        for err in [
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::ReadOnlyFilesystem,
+            std::io::ErrorKind::NotFound,
+        ] {
+            assert_eq!(
+                last_sentence(LauncherRefused::Io(path.clone(), err.into())),
+                "Check that /home/me/.config/dux/reporters can be created and written, and that \
+                 its disk has room, then restart dux to use the folder again.",
+                "{err}"
+            );
         }
     }
 }
