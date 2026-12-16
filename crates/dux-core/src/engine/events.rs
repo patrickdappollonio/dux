@@ -5793,9 +5793,10 @@ impl Engine {
             } => self.process_create_agent_failed(status_op_id, message, attempted_name),
             WorkerEvent::AgentLaunchReady(boxed) => {
                 let tab_id = boxed.request.tab_id.clone();
+                let start = boxed.request.plan.start.clone();
                 let missing_notice = Self::missing_provider_launch_notice(&boxed.request);
                 let (outcome, create_final) = self.process_agent_launch_ready(*boxed);
-                self.note_restart_launch_answer(&tab_id, None);
+                self.note_restart_launch_answer(&tab_id, &start, None);
                 let missing_active = !matches!(outcome.view, AgentLaunchReadyView::SessionMissing);
                 let mut reaction = Self::launch_view_with_final(
                     EventReaction::AgentLaunchReadyView(Box::new(outcome)),
@@ -5812,10 +5813,11 @@ impl Engine {
             }
             WorkerEvent::AgentLaunchFailed(boxed) => {
                 let tab_id = boxed.request.tab_id.clone();
+                let start = boxed.request.plan.start.clone();
                 let error = boxed.message.clone();
                 let missing_notice = Self::missing_provider_launch_notice(&boxed.request);
                 let (outcome, create_final) = self.process_agent_launch_failed(*boxed);
-                self.note_restart_launch_answer(&tab_id, Some(&error));
+                self.note_restart_launch_answer(&tab_id, &start, Some(&error));
                 let missing_active = !matches!(outcome, AgentLaunchFailedOutcome::Silent);
                 let mut reaction = Self::launch_view_with_final(
                     EventReaction::AgentLaunchFailedView(Box::new(outcome)),
@@ -5899,8 +5901,9 @@ impl Engine {
             WorkerEvent::CodexSettled {
                 tab_id,
                 provider,
+                look,
                 settled,
-            } => self.process_codex_settled(&tab_id, &provider, settled),
+            } => self.process_codex_settled(&tab_id, &provider, look, settled),
             WorkerEvent::PrStatusReady(results) => self.process_pr_status_ready(results),
             WorkerEvent::PrCheckOwedDue(session_id) => {
                 self.retry_owed_branch_check(&session_id);

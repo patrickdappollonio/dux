@@ -142,7 +142,9 @@ depends on its CLI:
   working copy is back, dux shuts them down politely and starts each again so it continues
   its conversation there.
 - **A second tab of the same CLI** starts fresh, because only one tab per CLI gets its
-  conversation back. The message afterwards says so.
+  conversation back, unless dux keeps each tab's own conversation for that CLI: then
+  every tab gets its own back, and a tab whose conversation held no message starts a
+  new one. The message afterwards says what each tab did.
 - **A CLI with no way to pick a conversation back up**, such as Copilot, is left running,
   because restarting it would lose the conversation. Stop and start it yourself if it cannot
   follow the folder.

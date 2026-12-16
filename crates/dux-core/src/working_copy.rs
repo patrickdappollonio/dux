@@ -434,8 +434,13 @@ pub struct TabRestartReport {
     /// Started again, picking its conversation back up.
     pub continued: Vec<String>,
     /// Started again with a fresh conversation, because another tab of the same
-    /// CLI got the conversation back: only one can.
+    /// CLI got the conversation back: only one can, for a CLI whose
+    /// conversations dux does not keep per tab.
     pub fresh: Vec<String>,
+    /// Started again with a new conversation, because the tab had no
+    /// conversation of its own holding a message, for a CLI whose conversations
+    /// dux keeps per tab.
+    pub started_new: Vec<String>,
     /// Not started again: closed, already running again, or refused by the
     /// time its old process had gone.
     pub(crate) not_restarted: Vec<String>,
@@ -550,7 +555,7 @@ fn restart_report_prose(live: &RunningTabs, report: &TabRestartReport) -> Prose 
 
 /// The sentences about the tabs that follow the folder or were restarted, in the
 /// order the final reads them.
-fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 5] {
+fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 6] {
     let one = |tabs: &[String]| tabs.len() == 1;
     let follows = (!live.follows.is_empty()).then(|| {
         recreate_running_tab_prose(&RunningTabs {
@@ -574,6 +579,15 @@ fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option
                  its conversation back up."
         })
     });
+    let started_new = (!report.started_new.is_empty()).then(|| {
+        the_tabs("The ", &report.started_new).text(if one(&report.started_new) {
+            " started a new conversation, because it had no conversation with a message in it \
+             to pick back up."
+        } else {
+            " started new conversations, because none of them had a conversation with a \
+             message in it to pick back up."
+        })
+    });
     let fell_back = (!report.fell_back.is_empty()).then(|| {
         the_tabs("The ", &report.fell_back).text(if one(&report.fell_back) {
             " could not pick its conversation back up, so dux started it with a fresh \
@@ -590,7 +604,7 @@ fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option
             " started again but exited right away; their tabs show what they said."
         })
     });
-    [follows, continued, fresh, fell_back, ended]
+    [follows, continued, fresh, started_new, fell_back, ended]
 }
 
 /// The sentences about the tabs dux did not restart, and how the restart went, in

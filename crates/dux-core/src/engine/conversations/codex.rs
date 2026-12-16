@@ -5,7 +5,7 @@
 //! leaves unlearned when it ends is looked for once more, and the tab's next
 //! start waits for that look.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::conversation::codex::{self, Settled, TitleOutcome};
 use crate::conversation::{ConversationId, KnownCli, Report, ReportEvent, ReportOrigin, TabStart};
@@ -16,17 +16,33 @@ use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchRequest, WorkerEvent};
 
 use super::super::Engine;
-use super::super::spawn_worker::BackgroundWorkerSpec;
+use super::super::spawn_worker::{BackgroundSpawn, BackgroundWorkerSpec};
 use super::{ReportRejection, SaidMark};
 
 /// What dux is still learning from Codex's files about tabs whose launch ended.
 #[derive(Debug, Default)]
 pub(super) struct CodexTabs {
-    /// Tabs whose files a worker is reading; their next start waits.
-    settling: HashSet<TabId>,
+    /// The number the next look at Codex's files gets.
+    next_look: u64,
+    /// Tabs whose files a worker is reading, with the newest look's number;
+    /// their next start waits for that look.
+    settling: HashMap<TabId, u64>,
     /// Tabs whose files were read since their last start, so the next start
     /// need not read them again.
     settled: HashSet<TabId>,
+    /// What the look at the end of a tab's launch could not learn, looked for
+    /// again before its next start.
+    left: HashMap<TabId, codex::Unsettled>,
+}
+
+/// When a look at Codex's files runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookWhen {
+    /// When a launch ended: a cut id it cannot complete is looked for again
+    /// before the tab's next start.
+    LaunchEnded,
+    /// Before a start: what it cannot learn is let go, and the start goes.
+    BeforeStart,
 }
 
 impl Engine {
@@ -36,7 +52,10 @@ impl Engine {
         // already say whether it passed the hook.
         let mut follow = codex::TitleFollow {
             codex_home: Self::codex_home_for(request),
-            approval_unchecked: codex::passes_hook(&request.plan.args),
+            approval_unchecked: codex::asks_about_hook(
+                &request.provider_config.args,
+                &request.plan.args,
+            ),
             ..codex::TitleFollow::default()
         };
         if let TabStart::Reopen(id) = &request.plan.start {
@@ -67,7 +86,8 @@ impl Engine {
             return;
         };
         if let Some(follow) = launch.codex.as_mut() {
-            follow.approval_unchecked = codex::passes_hook(&request.plan.args);
+            follow.approval_unchecked =
+                codex::asks_about_hook(&request.provider_config.args, &request.plan.args);
         }
     }
 
@@ -205,13 +225,14 @@ impl Engine {
 
     /// Whether the next start of `tab_id` waits for a look at Codex's files.
     pub(super) fn codex_settling(&self, tab_id: &TabIdRef) -> bool {
-        self.conversations.codex.settling.contains(tab_id)
+        self.conversations.codex.settling.contains_key(tab_id)
     }
 
     /// A Codex launch in `tab_id` ended: look once more, now that Codex has
     /// written its files, for a cut id still pending, for a history file that
     /// shows the recorded conversation holds a message, and for the person's
-    /// answer about the hook. The tab's next start waits for the look.
+    /// answer about the hook. The tab's next start waits for the look, and
+    /// looks again for a cut id it could not complete.
     pub(super) fn settle_codex_launch(
         &mut self,
         tab_id: &TabIdRef,
@@ -237,14 +258,31 @@ impl Engine {
             unused,
             approval_of: showing.filter(|_| follow.approval_unchecked),
         };
-        self.look_at_codex_files(tab_id, provider, unsettled);
+        let left = codex::Unsettled {
+            codex_home: unsettled.codex_home.clone(),
+            seen: unsettled.seen.clone(),
+            pending: unsettled.pending.clone(),
+            ..codex::Unsettled::default()
+        };
+        self.conversations.codex.settled.remove(tab_id);
+        self.conversations.codex.left.remove(tab_id);
+        if !self.look_at_codex_files(tab_id, provider, unsettled, LookWhen::LaunchEnded)
+            && left.pending.is_some()
+        {
+            self.conversations
+                .codex
+                .left
+                .insert(tab_id.to_owned(), left);
+        }
     }
 
     /// Hold back a start of `request` that reads the tab's Codex record while
     /// Codex's files may still change it: while a look from the tab's last
-    /// launch runs, and, for a record not known to hold a message, until its
-    /// history file has been looked for once. Answers whether the start waits;
-    /// it is then decided again once the look is done.
+    /// launch runs, and, until they have been looked for once, for a cut id
+    /// that look could not complete and for the history file of a record not
+    /// known to hold a message. Answers whether the start waits; it is then
+    /// decided again once the look is done. A look that cannot start holds
+    /// nothing back.
     pub(super) fn codex_start_waits(&mut self, request: &mut AgentLaunchRequest) -> bool {
         let tab_id = request.tab_id.clone();
         let settled = self.conversations.codex.settled.remove(&tab_id);
@@ -253,22 +291,30 @@ impl Engine {
         }
         let unused = match &request.plan.start {
             TabStart::New(Some(id)) => Some(id.clone()),
-            TabStart::Reopen(_) => None,
-            TabStart::New(None)
-            | TabStart::ContinueOnce
-            | TabStart::AsToday(_)
-            | TabStart::Blocked(_) => return false,
+            TabStart::New(None) | TabStart::Reopen(_) | TabStart::ContinueOnce => None,
+            TabStart::AsToday(_) | TabStart::Blocked(_) => return false,
         };
         if !self.codex_settling(&tab_id) {
-            let Some(unused) = unused.filter(|_| !settled) else {
+            let left = self.conversations.codex.left.remove(&tab_id);
+            if settled {
                 return false;
-            };
+            }
+            let left = left.unwrap_or_default();
             let unsettled = codex::Unsettled {
                 codex_home: Self::codex_home_for(request),
-                unused: Some(unused),
-                ..codex::Unsettled::default()
+                seen: left.seen,
+                pending: left.pending,
+                unused,
+                approval_of: None,
             };
-            self.look_at_codex_files(&tab_id, request.provider.as_str(), unsettled);
+            if !self.look_at_codex_files(
+                &tab_id,
+                request.provider.as_str(),
+                unsettled,
+                LookWhen::BeforeStart,
+            ) {
+                return false;
+            }
         }
         // A record is reopened, or started new, only from a resume the agent
         // was eligible for.
@@ -277,61 +323,104 @@ impl Engine {
     }
 
     /// Read Codex's files for `unsettled` on a worker, holding the tab's next
-    /// start until the answer is applied.
+    /// start until the answer of this look, the tab's newest, is applied. What
+    /// the look cannot learn is kept to look for again only when a launch
+    /// ended. Answers whether the look runs.
     fn look_at_codex_files(
         &mut self,
         tab_id: &TabIdRef,
         provider: &str,
         unsettled: codex::Unsettled,
-    ) {
+        when: LookWhen,
+    ) -> bool {
         if unsettled.is_empty() {
-            return;
+            return false;
         }
-        self.conversations.codex.settling.insert(tab_id.to_owned());
+        self.conversations.codex.next_look += 1;
+        let look = self.conversations.codex.next_look;
         let panic_tab = tab_id.to_owned();
         let panic_provider = provider.to_string();
-        let tab_id = tab_id.to_owned();
+        let tab = tab_id.to_owned();
         let provider = provider.to_string();
-        let _spawned = self.spawn_background_worker(
+        let spawned = self.spawn_background_worker(
             BackgroundWorkerSpec {
                 label: "codex-settle".into(),
                 in_flight_key: None,
                 panic_event: Some(Box::new(move |_| WorkerEvent::CodexSettled {
                     tab_id: panic_tab,
                     provider: panic_provider,
+                    look,
                     settled: Settled::default(),
                 })),
             },
             move |tx| {
-                let settled = codex::settle(&unsettled);
+                let mut settled = codex::settle(&unsettled);
+                if when == LookWhen::BeforeStart {
+                    settled.left = codex::Unsettled::default();
+                }
                 let _ = tx.send(WorkerEvent::CodexSettled {
-                    tab_id,
+                    tab_id: tab,
                     provider,
+                    look,
                     settled,
                 });
             },
         );
+        match spawned {
+            BackgroundSpawn::Spawned => {
+                self.conversations
+                    .codex
+                    .settling
+                    .insert(tab_id.to_owned(), look);
+                true
+            }
+            BackgroundSpawn::AlreadyInFlight | BackgroundSpawn::SpawnFailed => {
+                crate::logger::warn(&format!(
+                    "dux could not start reading Codex's files for tab {tab_id}, so its next \
+                     start goes ahead with what dux knows"
+                ));
+                false
+            }
+        }
     }
 
-    /// What Codex's files said about tab `tab_id` after its launch ended: the
-    /// tab keeps the conversation found to hold a message, a decline stops
-    /// the hook, and the starts that waited go ahead.
+    /// What look `look` at Codex's files said about tab `tab_id`: the tab
+    /// keeps the conversation found to hold a message, a decline stops the
+    /// hook, and once the tab's newest look has answered, the starts that
+    /// waited go ahead. An older look's answer arriving after the newest one
+    /// says nothing about the tab's record any more.
     pub(crate) fn process_codex_settled(
         &mut self,
         tab_id: &TabIdRef,
         provider: &str,
+        look: u64,
         settled: Settled,
     ) -> EventReaction {
-        self.conversations.codex.settling.remove(tab_id);
-        self.conversations.codex.settled.insert(tab_id.to_owned());
+        let newest = self.conversations.codex.settling.get(tab_id).copied();
         let mut reactions = Vec::new();
         if settled.approved == Some(false) {
             reactions.push(self.stop_offering_codex_hook(provider));
+        }
+        if newest.is_none_or(|newest| look > newest) {
+            return reactions.pop().unwrap_or(EventReaction::Nothing);
         }
         if let Some(id) = settled.used
             && !self.conversations.launches.contains_key(tab_id)
         {
             self.keep_used_codex_conversation(tab_id, provider, &id);
+        }
+        if !settled.left.is_empty() {
+            self.conversations
+                .codex
+                .left
+                .insert(tab_id.to_owned(), settled.left);
+        }
+        if newest != Some(look) {
+            return reactions.pop().unwrap_or(EventReaction::Nothing);
+        }
+        self.conversations.codex.settling.remove(tab_id);
+        if !self.conversations.codex.left.contains_key(tab_id) {
+            self.conversations.codex.settled.insert(tab_id.to_owned());
         }
         reactions.extend(self.dispatch_parked_launches());
         reactions.retain(|reaction| !matches!(reaction, EventReaction::Nothing));
@@ -826,6 +915,158 @@ mod tests {
         engine.clear_tab_runtime(TabIdRef::new(TAB));
     }
 
+    #[test]
+    fn a_cut_id_the_end_of_a_launch_could_not_complete_is_looked_for_before_the_next_start() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        stand_in(&mut engine, folder.path());
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(A));
+        show_title(&mut engine, &named(B));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        settle(&mut engine, settled);
+        assert_eq!(recorded(&engine), (Some(A.to_string()), false));
+        // Codex writes B's file as it shuts down, after dux looked.
+        write_history(home.path(), B);
+        let args = restart(&mut engine, folder.path(), home.path());
+        assert_eq!(
+            args[args.len() - 2..],
+            ["resume".to_string(), B.to_string()]
+        );
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+    }
+
+    #[test]
+    fn a_start_with_no_id_to_check_waits_for_the_look_at_the_end_of_a_launch() {
+        for continue_once in [false, true] {
+            let folder = tempfile::tempdir().expect("folder");
+            let (mut engine, _tmp) = codex_engine(folder.path());
+            stand_in(&mut engine, folder.path());
+            let home = codex_home(&[]);
+            launch(&mut engine, ConversationStart::Fresh, home.path());
+            show_title(&mut engine, &named(B));
+            write_history(home.path(), B);
+            engine.forget_tracked_launch(TabIdRef::new(TAB));
+            assert!(engine.codex_settling(TabIdRef::new(TAB)));
+            if continue_once {
+                engine
+                    .session_store
+                    .put_tab_conversation(&TabConversation {
+                        tab_id: TAB.into(),
+                        provider: "codex".into(),
+                        cli: "codex".into(),
+                        conversation_id: None,
+                        used: false,
+                        continue_once: true,
+                    })
+                    .expect("a record that continues once");
+            }
+            let args = restart(&mut engine, folder.path(), home.path());
+            assert_eq!(
+                args[args.len() - 2..],
+                ["resume".to_string(), B.to_string()],
+                "continue once: {continue_once}"
+            );
+            engine.clear_tab_runtime(TabIdRef::new(TAB));
+        }
+    }
+
+    #[test]
+    fn a_tab_never_waits_for_a_look_that_could_not_start() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        let home = codex_home(&[(A, "session-meta-cli.jsonl")]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &named(B));
+        engine.force_worker_spawn_failure = true;
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        assert!(!engine.codex_settling(TabIdRef::new(TAB)));
+
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: TAB.into(),
+                provider: "codex".into(),
+                cli: "codex".into(),
+                conversation_id: Some(A.into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("a record no title showed used");
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.build_tab_launch_request(
+            TabId::new(TAB),
+            Some(ProviderKind::new("codex")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        request.env.push((
+            "CODEX_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        ));
+        engine.force_worker_spawn_failure = true;
+        let super::super::Prepared::Go(request) = engine.prepare_conversation(Box::new(request))
+        else {
+            panic!("the start goes ahead with what dux knows")
+        };
+        assert_eq!(
+            request.plan.start,
+            TabStart::New(Some(ConversationId::parse(A).expect("an id")))
+        );
+        assert!(!engine.codex_settling(TabIdRef::new(TAB)));
+    }
+
+    #[test]
+    fn an_older_look_answering_first_neither_frees_the_start_nor_loses_the_newer_answer() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(A));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        // A second launch, which a title showed on B, ends while the first
+        // launch's look still runs.
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: TAB.into(),
+                provider: "codex".into(),
+                cli: "codex".into(),
+                conversation_id: Some(B.into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("the record the title left");
+        write_history(home.path(), B);
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut looks = Vec::new();
+        while looks.len() < 2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = engine.worker_rx.recv_timeout(left).expect("a worker event");
+            if let WorkerEvent::CodexSettled { look, .. } = &event {
+                looks.push((*look, event));
+            } else {
+                engine.process_worker_event(event);
+            }
+        }
+        looks.sort_by_key(|(look, _)| *look);
+        let mut looks = looks.into_iter().map(|(_, event)| event);
+        engine.process_worker_event(looks.next().expect("the older look"));
+        assert!(
+            engine.codex_settling(TabIdRef::new(TAB)),
+            "the start waits for the newer look"
+        );
+        engine.process_worker_event(looks.next().expect("the newer look"));
+        assert!(!engine.codex_settling(TabIdRef::new(TAB)));
+        assert_eq!(recorded(&engine), (Some(B.to_string()), true));
+    }
+
     /// A launch that passed the hook, with Codex's `config.toml` from `fixture`.
     fn launch_with_hook(engine: &mut Engine, home: &Path, fixture: Option<&str>) {
         if let Some(fixture) = fixture {
@@ -898,16 +1139,35 @@ mod tests {
         );
         write_history(home.path(), A);
         engine.forget_tracked_launch(TabIdRef::new(TAB));
-        settle(&mut engine, settled);
+        let reaction = settle(&mut engine, settled);
         assert!(!engine.config.providers.commands["codex"].approves_hook());
         assert!(told_declined(&engine));
+        let mut reactions = vec![reaction];
+        let mut changed = false;
+        while let Some(reaction) = reactions.pop() {
+            match reaction {
+                EventReaction::Multi(more) => reactions.extend(more),
+                EventReaction::SettingsChanged => changed = true,
+                _ => {}
+            }
+        }
+        assert!(changed, "an open browser learns of the change");
     }
 
     #[test]
     fn nothing_is_taken_for_a_decline_that_dux_cannot_see() {
         // No config file; a config file but a conversation kept elsewhere, as
-        // under a wrapper with its own CODEX_HOME; and a hook that reported.
-        for case in ["no file", "elsewhere", "reported"] {
+        // under a wrapper with its own CODEX_HOME; a hook that reported; and
+        // Codex's hooks feature off, or its trust bypassed, so it never asked.
+        for case in [
+            "no file",
+            "elsewhere",
+            "reported",
+            "disabled by argument",
+            "disabled by -c",
+            "disabled in config",
+            "trust bypassed",
+        ] {
             let folder = tempfile::tempdir().expect("folder");
             let (mut engine, _tmp) = codex_engine(folder.path());
             let files: &[(&str, &str)] = if case == "elsewhere" {
@@ -917,11 +1177,30 @@ mod tests {
             };
             let home = codex_home(files);
             let fixture = (case != "no file").then_some("config-declined.toml");
+            let person: &[&str] = match case {
+                "disabled by argument" => &["--disable", "hooks"],
+                "disabled by -c" => &["-c", "features.hooks=false"],
+                "trust bypassed" => &["--dangerously-bypass-hook-trust"],
+                _ => &[],
+            };
+            engine
+                .config
+                .providers
+                .commands
+                .get_mut("codex")
+                .expect("codex")
+                .args = person.iter().map(|arg| (*arg).to_string()).collect();
             launch_with_hook(&mut engine, home.path(), fixture);
+            if case == "disabled in config" {
+                let config = home.path().join("config.toml");
+                let mut text = std::fs::read_to_string(&config).expect("read");
+                text.push_str("\n[features]\nhooks = false\n");
+                std::fs::write(&config, text).expect("write");
+            }
             if case == "reported" {
                 hook(&mut engine, A, 100);
             }
-            show_title(&mut engine, &named(A));
+            show_title(&mut engine, &unnamed(A));
             engine.forget_tracked_launch(TabIdRef::new(TAB));
             if engine.codex_settling(TabIdRef::new(TAB)) {
                 settle(&mut engine, settled);

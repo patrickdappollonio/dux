@@ -597,8 +597,6 @@ pub struct PendingTabRestart {
 #[derive(Debug)]
 pub struct RestartLaunch {
     pub provider: String,
-    /// Whether it resumes the conversation.
-    pub resume: bool,
     /// Whether it is the fresh launch the resume fallback started after the
     /// resume did not take.
     pub(crate) fell_back: bool,
@@ -2373,7 +2371,7 @@ impl Engine {
             let started = (!self.tab_is_live(id.as_ref_id()))
                 .then(|| self.restart_tab_launch_request(id, provider, pty_size))
                 .flatten();
-            let Some((request, resume)) = started else {
+            let Some(request) = started else {
                 restart.report.not_restarted.push(name);
                 continue;
             };
@@ -2401,7 +2399,6 @@ impl Engine {
                     id.clone(),
                     RestartLaunch {
                         provider: name,
-                        resume,
                         fell_back: false,
                     },
                 );
@@ -2465,7 +2462,6 @@ impl Engine {
                 tab_id.to_owned(),
                 RestartLaunch {
                     provider,
-                    resume: false,
                     fell_back: true,
                 },
             );
@@ -2503,9 +2499,16 @@ impl Engine {
         }
     }
 
-    /// Record the answer of a launch a recreate restart dispatched: up, or failed with
-    /// `error`; a launch that came up resuming waits until the resume fallback speaks.
-    pub(crate) fn note_restart_launch_answer(&mut self, tab_id: &TabIdRef, error: Option<&str>) {
+    /// Record the answer of a launch a recreate restart dispatched, which made
+    /// `start`: up, or failed with `error`; a launch that came up resuming waits
+    /// until the resume fallback speaks. `start` is what the launch did, which a
+    /// start that waited decided only once it went.
+    pub(crate) fn note_restart_launch_answer(
+        &mut self,
+        tab_id: &TabIdRef,
+        start: &crate::conversation::TabStart,
+        error: Option<&str>,
+    ) {
         let resuming = self.resume_fallback_candidates.contains_key(tab_id);
         let Some(restart) = self
             .pending_tab_restarts
@@ -2530,10 +2533,11 @@ impl Engine {
                 restart.report.not_restarted.push(launch.provider);
             }
             None if launch.fell_back => restart.report.fell_back.push(launch.provider),
-            None if launch.resume && resuming => {
+            None if start.is_resume() && resuming => {
                 restart.resuming.insert(tab_id.to_owned(), launch.provider);
             }
-            None if launch.resume => restart.report.continued.push(launch.provider),
+            None if start.is_resume() => restart.report.continued.push(launch.provider),
+            None if start.is_tracked() => restart.report.started_new.push(launch.provider),
             None => restart.report.fresh.push(launch.provider),
         }
     }
@@ -2623,14 +2627,14 @@ impl Engine {
         waiting
     }
 
-    /// The launch that starts one of an agent's tabs again with `provider`, with whether
-    /// it resumes; `None` when the tab or its agent is gone.
+    /// The launch that starts one of an agent's tabs again with `provider`; `None`
+    /// when the tab or its agent is gone.
     fn restart_tab_launch_request(
         &self,
         tab_id: &TabIdRef,
         provider: &crate::model::ProviderKind,
         pty_size: (u16, u16),
-    ) -> Option<(crate::worker::AgentLaunchRequest, bool)> {
+    ) -> Option<crate::worker::AgentLaunchRequest> {
         if let Some(session) = self.session_for_slot_tab(tab_id).cloned() {
             let resolved = crate::config::resolve_provider(&self.config, provider);
             let resume = self
@@ -2658,11 +2662,9 @@ impl Engine {
                 } else {
                     crate::statusline::QuietSurfaces::LOUD
                 });
-            return Some((request, resume.is_resume()));
+            return Some(request);
         }
-        let request = self.dormant_tab_launch_request_as(tab_id, provider, pty_size)?;
-        let resume = request.resume;
-        Some((request, resume))
+        self.dormant_tab_launch_request_as(tab_id, provider, pty_size)
     }
 }
 
@@ -3351,6 +3353,79 @@ mod recreate_tests {
         assert!(message.contains("Copilot tab is left running"), "{message}");
         assert!(message.contains("Claude tab keeps working"), "{message}");
         assert!(engine.pending_tab_restarts.is_empty());
+    }
+
+    /// Two tabs of a Codex dux tracks: the first one's record holds no message
+    /// that dux knows of, so its start waits for Codex's files, which show it
+    /// does and reopen it; the second has no record and starts new. The final
+    /// says what each start did, decided when it went, and why.
+    #[test]
+    fn a_restarted_tracked_tab_is_reported_by_the_start_it_made() {
+        let (mut engine, _tmp, _cwd) = agent_running("codex", &[("tab-b", "codex")]);
+        let codex_home = tempfile::tempdir().expect("a Codex home");
+        let day = codex_home.path().join("sessions/2026/12/15");
+        std::fs::create_dir_all(&day).expect("day");
+        let id = "01a27d29-197b-7ae1-a1cf-7b80a4684873";
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/codex/session-meta-cli.jsonl"
+            ),
+            day.join(format!("rollout-2026-12-15T23-42-55-{id}.jsonl")),
+        )
+        .expect("Codex saved the conversation");
+        engine.config.env.insert(
+            "CODEX_HOME".to_string(),
+            codex_home.path().to_string_lossy().into_owned(),
+        );
+        let codex = engine
+            .config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex is configured");
+        codex.cli = Some("codex".to_string());
+        codex.approval_hook = Some(false);
+        engine.know_provider_cli_for_tests(
+            "codex",
+            crate::conversation::KnownCli::Codex,
+            "0.177.4",
+        );
+        engine
+            .session_store
+            .put_tab_conversation(&crate::storage::TabConversation {
+                tab_id: "s1-slot".into(),
+                provider: "codex".into(),
+                cli: "codex".into(),
+                conversation_id: Some(id.into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("a record no title showed used");
+
+        engine
+            .begin_recreate_working_copy("s1", crate::engine::TabsAfterRecreate::Restart)
+            .expect("the dispatch runs");
+        checkout_lands(&mut engine);
+        let sweep = restart_completes(&mut engine);
+        let message = final_message(&sweep.finals[0]);
+        assert!(
+            message.contains(
+                "Restarted the Codex tab, which continues its conversation in the recreated copy."
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains(
+                "The Codex tab started a new conversation, because it had no conversation with \
+                 a message in it to pick back up."
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("only one tab per CLI"), "{message}");
+        for tab in ["s1-slot", "tab-b"] {
+            engine.clear_tab_runtime(TabIdRef::new(tab));
+        }
     }
 
     /// The restart stops exactly the tabs it reserved when it was asked. A tab

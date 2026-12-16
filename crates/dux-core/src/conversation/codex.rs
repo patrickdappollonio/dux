@@ -61,6 +61,9 @@ const TITLE_SEPARATOR: &str = "... | ";
 /// `SessionStart` hook passed on the command line.
 const APPROVAL_KEY: &str = "/<session-flags>/config.toml:session_start:0:0";
 
+/// The argument that runs Codex's hooks without asking the person to trust them.
+const BYPASS_HOOK_TRUST: &str = "--dangerously-bypass-hook-trust";
+
 /// The most of a history file's first line dux reads.
 const FIRST_LINE_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -76,9 +79,9 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
     short: &[],
 };
 
-/// Codex's subcommands and their aliases, those of 0.177.4 and of the earlier
-/// versions dux tracks. Any of them runs something other than a new interactive
-/// conversation dux can follow.
+/// Codex's subcommands and their aliases, hidden ones included, as of 0.177.4,
+/// the first version dux tracks. Any of them runs something other than a new
+/// interactive conversation dux can follow.
 const SUBCOMMANDS: &[&str] = &[
     "agents",
     "exec",
@@ -87,7 +90,6 @@ const SUBCOMMANDS: &[&str] = &[
     "login",
     "logout",
     "mcp",
-    "mcp-server",
     "plugin",
     "app-server",
     "app",
@@ -97,8 +99,6 @@ const SUBCOMMANDS: &[&str] = &[
     "doctor",
     "sandbox",
     "debug",
-    "apply",
-    "a",
     "resume",
     "queue",
     "archive",
@@ -107,12 +107,10 @@ const SUBCOMMANDS: &[&str] = &[
     "migrate-nfs-db",
     "unarchive",
     "fork",
-    "cloud",
     "exec-server",
     "features",
     "help",
     "responses-api-proxy",
-    "stdio-to-uds",
 ];
 
 /// The subcommands that pick an existing conversation.
@@ -258,6 +256,31 @@ pub(crate) fn passes_hook(args: &[String]) -> bool {
         .any(|arg| arg.starts_with("hooks.SessionStart="))
 }
 
+/// Whether Codex may ask the person to approve the hook in a launch with the
+/// person's `person` arguments and dux's `dux` ones: dux passed it, and the
+/// person's arguments neither turn Codex's hooks off nor run them untrusted.
+pub(crate) fn asks_about_hook(person: &[String], dux: &[String]) -> bool {
+    passes_hook(dux)
+        && !person.iter().any(|arg| arg == BYPASS_HOOK_TRUST)
+        && !disables_hooks(person)
+}
+
+/// Whether the person's `args` turn Codex's hooks feature off, with
+/// `--disable hooks` or a `features.hooks` value of false.
+fn disables_hooks(args: &[String]) -> bool {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let disabled = match word.as_str() {
+            "--disable" => words.next().map(String::as_str),
+            other => other.strip_prefix("--disable="),
+        };
+        if disabled == Some("hooks") {
+            return true;
+        }
+    }
+    config_values(args).any(|(key, value)| key == "features.hooks" && value == "false")
+}
+
 /// The hook's definition, for the launcher at `script`. Its text depends on
 /// nothing else, because Codex asks again whenever it changes.
 pub(crate) fn hook_definition(script: &Path) -> Option<String> {
@@ -296,22 +319,29 @@ fn toml_basic_string(text: &str) -> String {
 
 /// Whether the person's `args` set a `hooks` key with `-c` or `--config`.
 fn sets_hooks(args: &[String]) -> bool {
+    config_values(args).any(|(key, _)| key == "hooks" || key.starts_with("hooks."))
+}
+
+/// The `key=value` pairs the person's `args` set with `-c` or `--config`,
+/// each trimmed.
+fn config_values(args: &[String]) -> impl Iterator<Item = (&str, &str)> {
     let mut words = args.iter();
-    while let Some(word) = words.next() {
-        let value = match word.as_str() {
-            "-c" | "--config" => words.next().map(String::as_str),
-            other => other
-                .strip_prefix("--config=")
-                .or_else(|| other.strip_prefix("-c="))
-                .or_else(|| other.strip_prefix("-c")),
-        };
-        let Some(value) = value else { continue };
-        let key = value.split('=').next().unwrap_or_default().trim();
-        if key == "hooks" || key.starts_with("hooks.") {
-            return true;
+    std::iter::from_fn(move || {
+        loop {
+            let word = words.next()?;
+            let value = match word.as_str() {
+                "-c" | "--config" => words.next().map(String::as_str),
+                other => other
+                    .strip_prefix("--config=")
+                    .or_else(|| other.strip_prefix("-c="))
+                    .or_else(|| other.strip_prefix("-c")),
+            };
+            if let Some(value) = value {
+                let (key, value) = value.split_once('=').unwrap_or((value, ""));
+                return Some((key.trim(), value.trim()));
+            }
         }
-    }
-    false
+    })
 }
 
 /// Where Codex keeps its files for a launch: `CODEX_HOME` as the launch gets it,
@@ -508,13 +538,22 @@ pub(crate) fn history_file(codex_home: &Path, id: &ConversationId) -> Option<Pat
 /// conversation `id`, from Codex's `config.toml` under `codex_home`:
 /// `Some(false)` when it holds no `trusted_hash` for it. `None` when `id` has no
 /// history file there, since then the launch may keep its files, and its
-/// approvals, elsewhere, as under a wrapper that sets its own `CODEX_HOME`; and
-/// `None` when the file is missing or is not TOML. Reads files, so it runs on a
-/// worker.
+/// approvals, elsewhere, as under a wrapper that sets its own `CODEX_HOME`;
+/// `None` when the file is missing or is not TOML; and `None` when it turns
+/// Codex's hooks feature off, since then Codex asked nothing. Reads files, so
+/// it runs on a worker.
 pub(crate) fn approval_answer(codex_home: &Path, id: &ConversationId) -> Option<bool> {
     history_file(codex_home, id)?;
     let text = std::fs::read_to_string(codex_home.join("config.toml")).ok()?;
     let config: toml::Table = toml::from_str(&text).ok()?;
+    let hooks_off = config
+        .get("features")
+        .and_then(|features| features.get("hooks"))
+        .and_then(toml::Value::as_bool)
+        == Some(false);
+    if hooks_off {
+        return None;
+    }
     let trusted = config
         .get("hooks")
         .and_then(|hooks| hooks.get("state"))
@@ -555,7 +594,7 @@ impl TitleFollow {
 }
 
 /// What a Codex launch that ended left for dux to learn from Codex's files.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unsettled {
     /// Where Codex keeps its files for the launch.
     pub codex_home: Option<PathBuf>,
@@ -584,6 +623,9 @@ pub struct Settled {
     pub used: Option<ConversationId>,
     /// Whether the person approved dux's hook, when that could be learned.
     pub approved: Option<bool>,
+    /// A cut id no file completed yet, with what completes it, to look for
+    /// again: Codex may still have been writing its files.
+    pub(crate) left: Unsettled,
 }
 
 /// Learn what `unsettled` asks: the conversation a pending cut id names, else
@@ -593,6 +635,7 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
     let Some(home) = unsettled.codex_home.as_deref() else {
         return Settled::default();
     };
+    let mut left = Unsettled::default();
     let completed = unsettled.pending.as_ref().and_then(|prefix| {
         match look_up_title(
             &TitleShows::Named(prefix.clone()),
@@ -600,7 +643,16 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
             Some(home),
         ) {
             TitleOutcome::Showing { id, .. } => Some(id),
-            TitleOutcome::Subagent(_) | TitleOutcome::Pending(_) => None,
+            TitleOutcome::Subagent(_) => None,
+            TitleOutcome::Pending(prefix) => {
+                left = Unsettled {
+                    codex_home: unsettled.codex_home.clone(),
+                    seen: unsettled.seen.clone(),
+                    pending: Some(prefix),
+                    ..Unsettled::default()
+                };
+                None
+            }
         }
     });
     let used = completed.or_else(|| {
@@ -613,7 +665,11 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
         approval_answer(home, id)
             .or_else(|| used.as_ref().and_then(|used| approval_answer(home, used)))
     });
-    Settled { used, approved }
+    Settled {
+        used,
+        approved,
+        left,
+    }
 }
 
 #[cfg(test)]
@@ -920,8 +976,14 @@ mod tests {
         assert_eq!(found(&["--remote", "x"]), Some("--remote".into()));
         assert_eq!(found(&["-m", "exec"]), None, "a value is not a subcommand");
         assert_eq!(found(&["--search", "-c", "model=\"o4\""]), None);
-        // Subcommands of 0.177.4, and one only an earlier Codex has.
-        for word in ["agents", "queue", "doctor", "remote-control", "apply"] {
+        // Subcommands of 0.177.4, a hidden one included.
+        for word in [
+            "agents",
+            "queue",
+            "doctor",
+            "remote-control",
+            "responses-api-proxy",
+        ] {
             let found = untracking_arg(&args(&[word])).expect("a subcommand");
             assert_eq!(
                 (found.arg.as_str(), found.effect),
@@ -976,6 +1038,36 @@ mod tests {
         assert_eq!(approval_answer(home.path(), &elsewhere), None);
         std::fs::write(home.path().join("config.toml"), "not = [toml").expect("write");
         assert_eq!(approval_answer(home.path(), &shown), None);
+        // With the hooks feature off Codex runs no hook and asks nothing.
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[features]\nhooks = false\n",
+        )
+        .expect("write");
+        assert_eq!(approval_answer(home.path(), &shown), None);
+    }
+
+    #[test]
+    fn codex_asks_about_the_hook_only_with_its_hooks_on_and_their_trust_kept() {
+        let hook = vec![
+            "-c".to_string(),
+            hook_definition(Path::new("/r/report")).expect("text"),
+        ];
+        assert!(asks_about_hook(&[], &hook));
+        assert!(!asks_about_hook(&[], &[]), "no hook passed");
+        assert!(asks_about_hook(&args(&["--disable", "web_search"]), &hook));
+        assert!(asks_about_hook(&args(&["-m", "hooks"]), &hook));
+        for person in [
+            &["--disable", "hooks"][..],
+            &["--disable=hooks"],
+            &["-c", "features.hooks=false"],
+            &["--config", "features.hooks = false"],
+            &["--config=features.hooks=false"],
+            &["-cfeatures.hooks=false"],
+            &["--dangerously-bypass-hook-trust"],
+        ] {
+            assert!(!asks_about_hook(&args(person), &hook), "{person:?}");
+        }
     }
 
     #[test]

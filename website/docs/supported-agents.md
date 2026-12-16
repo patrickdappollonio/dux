@@ -110,7 +110,10 @@ The default provider.
   `approval_hook = false` to the provider's block, and the title works alone. dux reads
   your answer from Codex's own `config.toml`, and only once Codex has saved the tab's
   conversation beside it; with no such file, or with a wrapper that keeps Codex's files
-  elsewhere through its own `CODEX_HOME`, dux takes nothing for a no. Set it back
+  elsewhere through its own `CODEX_HOME`, dux takes nothing for a no. Nor does it when
+  Codex could not ask: its hooks feature off (`--disable hooks` or `features.hooks=false`
+  in the provider's `args`, or `hooks = false` under `[features]` in Codex's
+  `config.toml`), or `--dangerously-bypass-hook-trust` in the `args`. Set it back
   to `true` (in the providers dialog in the browser, with
   `dux providers edit codex --approval-hook yes`, or in `config.toml`) and Codex asks
   again. Your own `hooks.` setting in the provider's `args` keeps dux's hook out.
@@ -119,7 +122,8 @@ The default provider.
   conversation**. A conversation you never sent a message in was never saved by Codex, so
   such a tab starts a new one. One Codex saved is kept even when Codex ended before its
   name showed in the title: dux looks for Codex's file when the run ends and again before
-  the tab's next start, which waits for that look.
+  the tab's next start, which waits for that look. A conversation Codex saves as it
+  shuts down, after the first look, is found by the second.
 - **Not followed:** a subcommand, an opening prompt, `-C`/`--cd`, `--worktree`, `--remote`
   or `--cloud` in the provider's `args` runs Codex as configured, and dux says which
   argument it was. Codex takes a subcommand only before a prompt, so a prompt leaves no

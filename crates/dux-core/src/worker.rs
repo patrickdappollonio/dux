@@ -969,6 +969,8 @@ pub enum WorkerEvent {
         tab_id: crate::ids::TabId,
         /// The provider the tab ran.
         provider: String,
+        /// The look's number: a newer look of the same tab has a higher one.
+        look: u64,
         /// What dux learned.
         settled: crate::conversation::codex::Settled,
     },
