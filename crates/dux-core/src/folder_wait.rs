@@ -471,19 +471,6 @@ pub fn place_now(path: &Path) -> Option<Place> {
     }
 }
 
-/// What a look finds at `path` within `limit`, or `None` when the folder is
-/// silent or has not answered by then. Waits for at most `limit`, so a thread
-/// that asks nothing may call it for a short one.
-pub fn place_within(path: &Path, limit: Duration) -> Option<Place> {
-    if silent_folder_holding(path).is_some() {
-        return None;
-    }
-    match look(path).wait_until(Instant::now() + limit) {
-        Late::Answered(place) => Some(place),
-        Late::Waiting | Late::Never => None,
-    }
-}
-
 /// The real folder `path` names now, or `None` when there is none to be had.
 /// Blocking, as [`place_now`] is.
 pub(crate) fn real_now(path: &Path) -> Option<PathBuf> {
@@ -764,6 +751,20 @@ impl<T> HandOff<T> {
     }
 }
 
+/// Say through `tx` how work dux stopped waiting for ended: `status`, under
+/// `key` when it replaces the final the work answered with.
+pub(crate) fn say_how_it_ended(
+    tx: &std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    key: Option<String>,
+    status: crate::engine::StatusUpdate,
+) {
+    let status = match key {
+        Some(key) => status.with_key(key),
+        None => status,
+    };
+    let _ = tx.send(crate::worker::WorkerEvent::PollerStatus(status));
+}
+
 /// How long work that waits on a folder gets to answer after the folder is
 /// called silent, before [`unless_silent`] answers in its place.
 const HEARD_SILENCE_GRACE: Duration = Duration::from_secs(1);
@@ -817,13 +818,8 @@ impl Doing {
     }
 }
 
-/// The sentence for a deletion at `removing` dux no longer waits for because
-/// `silent`, itself or the folder of its project, stopped answering.
-pub(crate) fn gave_up_removing(removing: &Path, silent: &Path) -> crate::prose::Prose {
-    gave_up(Doing::Deleting, removing, silent)
-}
-
-/// [`gave_up_removing`] for any operation `doing` at `at`.
+/// The sentence for the operation `doing` at `at` dux no longer waits for
+/// because `silent`, itself or the folder of its project, stopped answering.
 pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")

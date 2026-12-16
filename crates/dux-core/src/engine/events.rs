@@ -446,6 +446,17 @@ pub enum EventReaction {
     SettingsChanged,
 }
 
+impl EventReaction {
+    /// `reactions` as one: none is [`Self::Nothing`], one is itself, more are [`Self::Multi`].
+    pub(crate) fn of_all(mut reactions: Vec<EventReaction>) -> Self {
+        match reactions.len() {
+            0 => Self::Nothing,
+            1 => reactions.remove(0),
+            _ => Self::Multi(reactions),
+        }
+    }
+}
+
 /// The agent `Engine::detach_conflicting_worktree_session` detached, for the caller's status.
 #[derive(Clone, Debug)]
 pub struct DetachedSession {
@@ -1032,11 +1043,7 @@ pub(crate) fn removal_unless_silent(
             ),
             Err(reason) => StatusUpdate::warning(reason.into_prose()),
         };
-        let status = match key {
-            Some(key) => status.with_key(key),
-            None => status,
-        };
-        let _ = tx.send(crate::worker::WorkerEvent::PollerStatus(status));
+        crate::folder_wait::say_how_it_ended(&tx, key, status);
     };
     crate::folder_wait::unless_silent(
         &[worktree, std::path::PathBuf::from(project_path)],
@@ -1044,9 +1051,11 @@ pub(crate) fn removal_unless_silent(
         late,
     )
     .unwrap_or_else(|silent| {
-        Err(KeptReason::AlreadyInstructs(
-            crate::folder_wait::gave_up_removing(&asked_for, &silent),
-        ))
+        Err(KeptReason::AlreadyInstructs(crate::folder_wait::gave_up(
+            crate::folder_wait::Doing::Deleting,
+            &asked_for,
+            &silent,
+        )))
     })
 }
 
@@ -4653,6 +4662,8 @@ impl Engine {
         self.process_registry.unwatch_pending(&session_id);
         let our_busy_message = self.deletion_busy_messages.remove(&session_id);
         self.removal_coordination.labels.remove(&session_id);
+        // Noted after the removal started when it started at once.
+        self.removal_coordination.final_keys.remove(&session_id);
         // A removal that was one agent of a project deletion reports into that
         // deletion's single final rather than as a delete of its own.
         let cascade_failure = match (&result, kept_reason) {

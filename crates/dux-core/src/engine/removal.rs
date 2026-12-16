@@ -44,7 +44,7 @@ pub struct RemovalCoordination {
     pub(crate) labels: HashMap<String, String>,
     /// Deletes waiting for the look for a mount in their worktree, by session id.
     pub(crate) mount_checks: HashMap<String, crate::engine::mount_check::PendingAgentDelete>,
-    /// The key of each delete's final by session id, until its removal starts.
+    /// The key of each delete's final by session id, until its removal starts or ends.
     pub(crate) final_keys: HashMap<String, String>,
 }
 
@@ -1229,6 +1229,24 @@ mod tests {
 
     fn is_waiting(event: &WorkerEvent) -> bool {
         matches!(event, WorkerEvent::WorktreeRemoveWaiting { .. })
+    }
+
+    /// A delete of an agent with nothing running removes its worktree at once,
+    /// before the surface notes the key of its final; once the removal ends,
+    /// dux keeps nothing of that key.
+    #[test]
+    fn a_finished_removal_keeps_no_key_for_its_final() {
+        let (mut engine, tmp) = test_engine();
+        let _ = world(&mut engine, tmp.path(), &["agent"]);
+        let outcome =
+            engine.begin_delete_session("s-agent", crate::engine::WorktreeOnDelete::Remove, None);
+        assert!(matches!(
+            outcome,
+            BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ));
+        engine.note_delete_final_key("s-agent", "op-the-delete");
+        let _ = pump_until(&mut engine, is_completion);
+        assert!(engine.removal_coordination.final_keys.is_empty());
     }
 
     /// A delete that finds a pull running in the worktree waits for it, says so,

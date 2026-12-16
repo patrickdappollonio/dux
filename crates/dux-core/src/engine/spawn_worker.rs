@@ -201,7 +201,8 @@ impl Engine {
     }
 
     /// [`Self::spawn_status_op`] for work that changes `worktree`'s files: it runs
-    /// after earlier changes there, and its completion refreshes the listing.
+    /// after earlier changes there, holds the turn it is handed until it lets
+    /// it go, and its completion refreshes the listing.
     pub(crate) fn spawn_changes_op<T, E, F>(
         &mut self,
         worktree: &std::path::Path,
@@ -211,17 +212,10 @@ impl Engine {
     where
         T: Send + 'static,
         E: Send + 'static,
-        F: FnOnce() -> Result<T, E> + Send + 'static,
+        F: FnOnce(crate::changes_lane::Turn) -> Result<T, E> + Send + 'static,
     {
         let ticket = crate::changes_lane::ticket(worktree);
-        self.spawn_status_op_with(
-            op,
-            move || {
-                let _turn = ticket.wait();
-                work()
-            },
-            ChangedFiles::ReadAgain,
-        )
+        self.spawn_status_op_with(op, move || work(ticket.wait()), ChangedFiles::ReadAgain)
     }
 
     fn spawn_status_op_with<T, E, F>(

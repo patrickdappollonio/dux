@@ -115,7 +115,7 @@ impl Engine {
         let seen = follow.seen.clone();
         let codex_home = follow.codex_home.clone();
         let profile = follow.profile.clone();
-        let at_ms = now_ms();
+        let at_ms = crate::conversation::now_ms();
         let tab_id = tab_id.to_owned();
         let _spawned = self.spawn_background_worker(
             BackgroundWorkerSpec {
@@ -458,11 +458,7 @@ impl Engine {
         }
         reactions.extend(self.dispatch_parked_launches());
         reactions.retain(|reaction| !matches!(reaction, EventReaction::Nothing));
-        match reactions.len() {
-            0 => EventReaction::Nothing,
-            1 => reactions.remove(0),
-            _ => EventReaction::Multi(reactions),
-        }
+        EventReaction::of_all(reactions)
     }
 
     fn keep_used_codex_conversation(&self, tab_id: &TabIdRef, provider: &str, id: &ConversationId) {
@@ -537,15 +533,6 @@ impl Engine {
             follow.approval_unchecked = false;
         }
     }
-}
-
-/// Now, in milliseconds since the Unix epoch.
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

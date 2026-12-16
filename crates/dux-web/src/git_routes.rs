@@ -479,6 +479,7 @@ where
 }
 
 /// [`run_git`] for an operation whose destructive clearance returns a reason and structured prose.
+#[cfg(test)]
 async fn run_git_with_clearance<F, T>(
     action: &'static str,
     worktree: &Path,
@@ -490,11 +491,27 @@ where
     F: FnOnce(&mut Option<(Reason, Prose)>) -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
+    run_clearing(action, worktree, move |refused| {
+        let _held = (hold, turn);
+        op(refused)
+    })
+    .await
+}
+
+/// [`run_git_with_clearance`] for an operation that holds the worktree and its
+/// turn in the lane itself, until git has ended.
+async fn run_clearing<F, T>(
+    action: &'static str,
+    worktree: &Path,
+    op: F,
+) -> Result<T, RouteRejection>
+where
+    F: FnOnce(&mut Option<(Reason, Prose)>) -> anyhow::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
     let worktree = worktree.to_path_buf();
     let wt = worktree.clone();
     match tokio::task::spawn_blocking(move || {
-        let _hold = hold;
-        let _turn = turn;
         let mut refused = None;
         let res = op(&mut refused);
         res.map_err(|e| (e, refused, std::fs::canonicalize(&wt).ok()))
@@ -752,15 +769,14 @@ async fn discard(
     } else {
         dux_core::git::FileTracking::Tracked
     };
-    let files_deleted = match run_git_with_clearance(
+    let files_deleted = match run_clearing(
         "discard the file's changes",
         &worktree,
-        hold,
-        turn,
         move |refused_prose| {
             let guarded = check.clone();
             let bounded =
                 guarded.unless_silent(dux_core::folder_wait::Doing::Discarding, None, move || {
+                    let _held = (hold, turn);
                     let mut refused = None;
                     dux_core::git::discard_confirmed(&wt, &path, tracking, confirmed, || {
                         clear_discard_target(&check, claim.as_ref(), &target, &mut refused)
@@ -1993,6 +2009,97 @@ mod tests {
         let request = tokio::spawn(app.clone().oneshot(json_req("POST", uri, body)));
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         request
+    }
+
+    /// A discard the server stopped waiting for on a dead drive still holds the
+    /// worktree and its turn in the worktree's lane until git has ended. Git
+    /// hangs in a smudge filter that waits on a pipe until the test writes to it.
+    #[tokio::test]
+    async fn a_given_up_discard_holds_the_worktree_until_git_ends() {
+        let (tmp, app, state) = router_with_session_and_state().await;
+        let worktree = tmp.path().join("wt");
+        let pipe = tmp.path().join("pipe");
+        let started = tmp.path().join("started");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        let release = OpensOnDrop(pipe.clone());
+        let smudge = format!(
+            "touch '{}'; cat '{}' >/dev/null; cat",
+            started.display(),
+            pipe.display()
+        );
+        run_git(&worktree, &["config", "filter.hang.clean", "cat"]);
+        run_git(&worktree, &["config", "filter.hang.smudge", &smudge]);
+        std::fs::create_dir_all(worktree.join(".git/info")).unwrap();
+        std::fs::write(worktree.join(".git/info/attributes"), "f.txt filter=hang\n").unwrap();
+        std::fs::write(worktree.join("f.txt"), "edited\n").unwrap();
+
+        let discard = tokio::spawn(app.clone().oneshot(json_req(
+            "POST",
+            "/api/v1/sessions/s1/git/discard",
+            r#"{"path":"f.txt","kind":"file"}"#,
+        )));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !started.exists() {
+            assert!(std::time::Instant::now() < deadline, "git never ran");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let dead = dux_core::folder_wait::silence(&worktree);
+        while !discard.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the discard stayed busy"
+            );
+            dead.pass_the_wait();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        drop(dead);
+        let answered = discard.await.unwrap().unwrap();
+        let reason = hdr(answered.headers(), "x-dux-reason").map(str::to_string);
+        assert_eq!(
+            reason.as_deref(),
+            Some("no-answer"),
+            "{}",
+            body_text(answered).await
+        );
+        assert!(
+            !state.engine.worktree_ops().holders(&worktree).is_empty(),
+            "the worktree was let go while git still ran"
+        );
+        assert!(
+            dux_core::changes_lane::try_turn(&worktree).is_none(),
+            "the next change could start while git still ran"
+        );
+
+        drop(release);
+        while !state.engine.worktree_ops().holders(&worktree).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worktree stayed held after git ended"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(dux_core::changes_lane::try_turn(&worktree).is_some());
+    }
+
+    /// A pipe a hung reader waits on, opened and closed when this drops so the
+    /// reader reads its end.
+    struct OpensOnDrop(PathBuf);
+
+    impl Drop for OpensOnDrop {
+        fn drop(&mut self) {
+            // Opened for both, a pipe opens at once whether a reader waits or not;
+            // held until the reader has opened it, closing it ends the read.
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.0);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(opened);
+        }
     }
 
     /// A commit asked for after a stage sees the stage: its nothing-staged

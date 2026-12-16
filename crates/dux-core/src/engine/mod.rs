@@ -6528,9 +6528,9 @@ impl Engine {
         if let Some(existing) = self.agent_recorded_at_new_folder(&root, name) {
             anyhow::bail!(crate::answer::Refused::status(crate::status_text![
                 "The standalone agent was not created at ",
-                q(crate::home_path::shorten_home(&folder)),
+                n(crate::home_path::shorten_home(&folder)),
                 ". Agent ",
-                q(existing.display_label()),
+                n(existing.display_label()),
                 " already has that folder. Pick another name."
             ]));
         }
@@ -6746,29 +6746,15 @@ impl Engine {
         }
     }
 
-    /// The status message when an existing agent's provider becomes ready after a reconnect,
-    /// shared so every surface reports the same one. `start` is what the decision on a request to
-    /// continue gave; a new start says when another agent in the folder is why.
+    /// The status message shown when an existing agent's provider becomes ready after a
+    /// reconnect, shared so both surfaces report the same completion message.
     pub fn agent_reconnect_status_message(
         &self,
         session: &AgentSession,
         start: crate::model::ConversationStart,
     ) -> StatusText {
         let resolved = crate::config::resolve_provider(&self.config, &session.provider);
-        let mut message =
-            self.agent_reconnect_status_message_for(session, &resolved.provider, start);
-        if !start.is_resume()
-            && let Some(note) = self.shared_folder_fresh_note(
-                session,
-                session.slot_tab_id(),
-                &resolved.provider,
-                crate::model::ConversationStart::Resume,
-                ResumeStart::Eligible,
-            )
-        {
-            message.push(note);
-        }
-        message
+        self.agent_reconnect_status_message_for(session, &resolved.provider, start)
     }
 
     pub(crate) fn agent_reconnect_status_message_for(
@@ -7243,7 +7229,7 @@ impl Engine {
         provider: &ProviderKind,
         requested: crate::model::ConversationStart,
         resume_start: ResumeStart,
-    ) -> Option<StatusText> {
+    ) -> Option<crate::prose::Prose> {
         let resolved = crate::config::resolve_provider(&self.config, provider);
         if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
             return None;
@@ -7253,19 +7239,17 @@ impl Engine {
         else {
             return None;
         };
-        let sentence = crate::prose::Prose::new()
-            .text(" ")
-            .then(folder_neighbour_reason(
-                "Agent",
-                agent,
-                &ran,
-                &resolved.provider,
-            ))
-            .text(", so this agent started a new one.");
-        Some(StatusText::from_parts(
-            sentence.plain(),
-            Some(sentence.segments().to_vec()),
-        ))
+        Some(
+            crate::prose::Prose::new()
+                .text(" ")
+                .then(folder_neighbour_reason(
+                    "Agent",
+                    agent,
+                    &ran,
+                    &resolved.provider,
+                ))
+                .text(", so this agent started a new one."),
+        )
     }
 
     /// What starting the stopped tab `tab_id` of `session` says when another agent in its folder
@@ -9544,6 +9528,10 @@ mod tests {
             }
         };
         assert!(refused.contains("already has that folder"), "{refused}");
+        assert!(
+            !refused.contains('"'),
+            "names are chips, not quoted: {refused}"
+        );
     }
 
     /// "Nobody has looked yet" reads as a wait, not as a fault on the user's

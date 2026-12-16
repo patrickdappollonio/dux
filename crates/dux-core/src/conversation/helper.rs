@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use super::KnownCli;
 use super::report::{REPORT_ROUTE, SOCKET_VARIABLE, SocketEvent, SocketReport, TOKEN_VARIABLE};
@@ -83,7 +83,7 @@ pub fn run(args: &[OsString]) -> ! {
     }
     let env = HelperEnv {
         token: std::env::var(TOKEN_VARIABLE).ok(),
-        time_ms: now_ms(),
+        time_ms: super::now_ms(),
     };
     let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
     let (pass_on, passed_on) = if passes_input_on {
@@ -296,14 +296,6 @@ fn post_report(socket: &Path, body: &SocketReport, deadline: Instant) -> std::io
         .and_then(|text| text.split(' ').nth(1))
         .and_then(|status| status.parse().ok())
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
