@@ -17,6 +17,9 @@ const AT_ONCE: Duration = Duration::from_millis(1500);
 /// What makes a `test-support` build's helper answer for one CLI.
 const TEST_ANSWER: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
 
+/// The person's own title command, which agy's helper runs beside its report.
+const TITLE_COMMAND: &str = "DUX_REPORT_TITLE_COMMAND";
+
 struct Ran {
     code: Option<i32>,
     stdout: Vec<u8>,
@@ -47,7 +50,8 @@ fn run_helper(
         .env("DUX_HOME", home.join("dux"))
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env("DUX_REPORT_TOKEN", "t".repeat(32))
-        .env_remove(TEST_ANSWER);
+        .env_remove(TEST_ANSWER)
+        .env_remove(TITLE_COMMAND);
     match socket {
         Some(socket) => command.env("DUX_REPORT_SOCKET", socket),
         None => command.env_remove("DUX_REPORT_SOCKET"),
@@ -218,6 +222,209 @@ fn the_helper_prints_its_text_whether_or_not_the_report_is_taken() {
         );
         assert!(ran.took < LIMIT, "{socket:?} took {:?}", ran.took);
     }
+}
+
+/// What a report socket saw of one report: whether `watched` existed before
+/// it answered, and the report's body.
+type Seen = (bool, String);
+
+/// A socket that holds each report until `watched` exists or `hold` passes,
+/// then answers 204, or never answers when `hold` is `None`; answers what it
+/// saw once the test ends it.
+fn report_socket(
+    path: &std::path::Path,
+    watched: std::path::PathBuf,
+    hold: Option<Duration>,
+) -> std::thread::JoinHandle<Vec<Seen>> {
+    use std::io::Read as _;
+    let listener = UnixListener::bind(path).expect("bind");
+    std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        let mut silent = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !String::from_utf8_lossy(&request).contains("\"time_ms\"") {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            if request.starts_with("GET /end") {
+                break;
+            }
+            let body = request
+                .split_once("\r\n\r\n")
+                .map_or_else(String::new, |(_, body)| body.to_string());
+            let Some(hold) = hold else {
+                seen.push((watched.exists(), body));
+                silent.push(stream);
+                continue;
+            };
+            let until = Instant::now() + hold;
+            while !watched.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            seen.push((watched.exists(), body));
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+        }
+        seen
+    })
+}
+
+/// End a socket [`report_socket`] serves, and answer what it saw.
+fn end_socket(path: &std::path::Path, server: std::thread::JoinHandle<Vec<Seen>>) -> Vec<Seen> {
+    let mut end = std::os::unix::net::UnixStream::connect(path).expect("connect");
+    end.write_all(b"GET /end \"time_ms\"")
+        .expect("end the socket");
+    server.join().expect("the socket")
+}
+
+/// The helper for agy, reporting to `socket`, whose person's title command
+/// runs `script` with `home` as its first argument.
+fn agy_helper(home: &std::path::Path, script: &str, socket: &std::path::Path) -> Command {
+    let title = home.join("title.sh");
+    std::fs::write(&title, script).expect("the title command");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dux"));
+    command
+        .args(["report-conversation", "agy"])
+        .env("HOME", home)
+        .env("DUX_REPORT_TOKEN", "t".repeat(32))
+        .env("DUX_REPORT_SOCKET", socket)
+        .env(
+            TITLE_COMMAND,
+            format!("sh '{}' '{}'", title.display(), home.display()),
+        )
+        .env_remove(TEST_ANSWER);
+    command
+}
+
+/// One input agy gives its title command.
+fn agy_input() -> Vec<u8> {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../dux-core/tests/fixtures/agy_title_inputs.json"
+    ))
+    .expect("the fixture reads");
+    serde_json::to_vec(&fixture["whole_input"]).expect("the input")
+}
+
+#[test]
+fn agys_helper_starts_the_persons_title_command_beside_its_report_with_the_same_input() {
+    let home = tempfile::tempdir().expect("home");
+    let input = agy_input();
+    let got = home.path().join("got");
+    let socket = home.path().join("dux.sock");
+    let server = report_socket(&socket, got.clone(), Some(Duration::from_millis(1500)));
+    let script = "cat > \"$1/got\"\nprintf 'T-FIRST'\nexit 3\n";
+
+    let ran = run(
+        agy_helper(home.path(), script, &socket),
+        &input,
+        Input::Ends,
+    );
+    assert_eq!(ran.code, Some(0));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "T-FIRST");
+    assert_eq!(std::fs::read(&got).expect("its input"), input);
+
+    let seen = end_socket(&socket, server);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (title_had_its_input, body) = &seen[0];
+    assert!(
+        title_had_its_input,
+        "the title command had its input while dux had not answered yet"
+    );
+    let body: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    assert_eq!(body["cli"], "agy");
+    assert_eq!(body["event"], "used");
+    assert_eq!(body["id"], "4d22f7eb-e419-43a0-8ba7-2f38970ca8e2");
+    assert!(
+        !seen[0].1.contains("person@example.com") && !seen[0].1.contains("/work"),
+        "nothing else of agy's input leaves the helper: {}",
+        seen[0].1
+    );
+}
+
+#[test]
+fn agys_title_is_not_held_up_by_a_dux_that_never_answers_nor_its_report_by_the_title() {
+    use std::io::Read as _;
+    let home = tempfile::tempdir().expect("home");
+    let input = agy_input();
+    let done = home.path().join("done");
+    let socket = home.path().join("dux.sock");
+    let server = report_socket(&socket, done.clone(), None);
+    // Slow to start and never reading its input.
+    let script = "sleep 0.5\nprintf 'T-SLOW'\ntouch \"$1/done\"\n";
+
+    let mut command = agy_helper(home.path(), script, &socket);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let started = Instant::now();
+    let mut child = command.spawn().expect("spawn the helper");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(&input)
+        .expect("write the input");
+    let mut title = String::new();
+    child
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_to_string(&mut title)
+        .expect("read the title");
+    let title_took = started.elapsed();
+    let status = child.wait().expect("wait");
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(title, "T-SLOW");
+    assert!(
+        title_took < AT_ONCE,
+        "the title ended {title_took:?} in, waiting for no answer from dux"
+    );
+    assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
+
+    let seen = end_socket(&socket, server);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        !seen[0].0,
+        "the report went before the title command was done"
+    );
+}
+
+#[test]
+fn an_input_too_large_for_dux_still_reaches_the_persons_title_command_whole() {
+    let home = tempfile::tempdir().expect("home");
+    let mut input = br#"{"agent_state":"idle","conversation_id":"4d22f7eb-e419-43a0-8ba7-2f38970ca8e2","padding":""#.to_vec();
+    input.extend(std::iter::repeat_n(b'a', 2 * 1024 * 1024));
+    input.extend_from_slice(b"\"}");
+    let got = home.path().join("got");
+    let socket = home.path().join("dux.sock");
+    let server = report_socket(&socket, got.clone(), Some(Duration::ZERO));
+    let script = "cat > \"$1/got\"\nprintf 'T-BIG'\n";
+
+    let ran = run(
+        agy_helper(home.path(), script, &socket),
+        &input,
+        Input::Ends,
+    );
+    assert_eq!(ran.code, Some(0));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "T-BIG");
+    assert!(
+        std::fs::read(&got).expect("its input") == input,
+        "the title command got all {} bytes",
+        input.len()
+    );
+    assert!(ran.took < LIMIT, "{:?}", ran.took);
+    assert_eq!(
+        end_socket(&socket, server),
+        Vec::new(),
+        "dux reads none of it"
+    );
 }
 
 /// A copilot agent `s1` in project `p1`, whose provider dux knows as Copilot

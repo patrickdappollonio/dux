@@ -300,6 +300,57 @@ pub(crate) fn set_report_socket(path: Option<&Path>) {
         .unwrap_or_else(PoisonError::into_inner) = path.map(Path::to_path_buf);
 }
 
+/// Whether this dux serves a control socket that a report posted over it
+/// reaches.
+pub(crate) fn serves_report_socket() -> bool {
+    #[cfg(test)]
+    {
+        test_hooks::SERVES_SOCKET.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        REPORT_SOCKET
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+}
+
+/// Whether this dux has said in `dux.log` that a CLI which reports only over
+/// the control socket runs untracked without one.
+#[cfg(not(test))]
+static SAID_NO_SOCKET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Say once in `dux.log` that `cli`'s tabs run as configured, because this dux
+/// serves no control socket for its reports to reach.
+pub(crate) fn say_no_socket_once(cli: KnownCli) {
+    #[cfg(test)]
+    let first = !test_hooks::SAID_NO_SOCKET.with(|said| said.replace(true));
+    #[cfg(not(test))]
+    let first = !SAID_NO_SOCKET.swap(true, std::sync::atomic::Ordering::Relaxed);
+    if first {
+        crate::logger::warn(&format!(
+            "{} tabs continue the folder's last conversation with the provider's resume_args \
+             and dux keeps no conversation of theirs, because this dux serves no control socket \
+             for their reports; they keep their own again once dux starts with its socket.",
+            cli.display_name()
+        ));
+    }
+}
+
+/// What a test sets in place of this process's control socket, per thread.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Whether this dux serves its control socket; tests run as one that does.
+        pub(crate) static SERVES_SOCKET: Cell<bool> = const { Cell::new(true) };
+        /// Whether `dux.log` has said that there is no socket.
+        pub(crate) static SAID_NO_SOCKET: Cell<bool> = const { Cell::new(false) };
+    }
+}
+
 /// The variables a launch whose hooks report through the helper gets, for its
 /// secret `secret`. A variable whose value dux does not have is left out, and
 /// the helper then sends nothing that needs it.

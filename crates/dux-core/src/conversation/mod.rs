@@ -582,6 +582,12 @@ pub(crate) enum UntrackingEffect {
     RunsWithoutScreen,
     /// It is an opening prompt, after which the CLI takes no reopen of its own.
     OpensWithPrompt,
+    /// It names a settings file, which dux leaves as it is, so the CLI gets
+    /// none of dux's settings.
+    NamesSettingsFile,
+    /// It gives settings text that is not a JSON object, which dux cannot add
+    /// its own settings to.
+    SettingsNotJson,
 }
 
 /// One of the person's arguments that turns tracking off, and what it does.
@@ -705,6 +711,15 @@ impl KnownCli {
         })
     }
 
+    /// Whether every report of this CLI travels over the control socket, so
+    /// that without one dux learns nothing of its conversations.
+    pub(crate) const fn reports_only_over_socket(self) -> bool {
+        match self {
+            Self::Agy => true,
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => false,
+        }
+    }
+
     /// Whether a reopen of this CLI counts as opened only once a report names
     /// the conversation dux asked for, because a missing one opens without
     /// failing.
@@ -712,7 +727,8 @@ impl KnownCli {
         match self {
             Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
             Self::Grok => grok::FIRST_REPORT_CONFIRMS_REOPEN,
-            Self::Claude | Self::Codex | Self::Copilot | Self::Agy => false,
+            Self::Agy => agy::FIRST_REPORT_CONFIRMS_REOPEN,
+            Self::Claude | Self::Codex | Self::Copilot => false,
         }
     }
 
@@ -814,7 +830,8 @@ impl KnownCli {
                 let args = request.plan.launch_args(&request.provider_config);
                 opencode::prepare_launch(args, request, launch_env)
             }
-            Self::Copilot | Self::Agy => {
+            Self::Agy => agy::prepare_launch(request, launch_env),
+            Self::Copilot => {
                 LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config))
             }
         }
@@ -915,6 +932,15 @@ impl KnownCli {
         }
     }
 
+    /// The person's own command the report helper runs beside its report,
+    /// with the same input, printing what it prints.
+    pub(crate) fn command_beside_report(self) -> Option<String> {
+        match self {
+            Self::Agy => agy::command_beside_report(),
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => None,
+        }
+    }
+
     /// How dux words a reopen that ended before it opened, from the run's last
     /// lines.
     pub(crate) fn missing_wording(self, excerpt: &[String]) -> MissingWording {
@@ -945,6 +971,9 @@ pub(crate) struct LaunchPreparation {
     pub missing: Option<MissingWording>,
     /// What the person is told about a part of the launch dux could not set up.
     pub warning: Option<crate::prose::Prose>,
+    /// What the person is told once, under its name, about a part of the
+    /// launch dux could not set up.
+    pub said_once: Option<(String, crate::prose::Prose)>,
 }
 
 impl LaunchPreparation {
@@ -955,6 +984,7 @@ impl LaunchPreparation {
             env: Vec::new(),
             missing: None,
             warning: None,
+            said_once: None,
         }
     }
 }

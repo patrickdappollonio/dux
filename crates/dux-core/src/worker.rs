@@ -832,6 +832,14 @@ pub enum WorkerEvent {
     /// A background poller's warning is over: take down the status standing on
     /// this key, quietly, on whichever surface is draining.
     PollerStatusWithdrawn(String),
+    /// A sentence to say once under `name`, kept until a surface shows it and
+    /// never raised again after.
+    SayOnce {
+        /// What the database records it as said under.
+        name: String,
+        /// What the person is told.
+        sentence: crate::prose::Prose,
+    },
     /// Branch sync found an agent's worktree with no branch checked out, or found
     /// one checked out again; sent when the answer changes, not on every pass.
     BranchCheckoutChanged {

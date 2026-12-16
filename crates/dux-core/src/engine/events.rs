@@ -5858,6 +5858,10 @@ impl Engine {
                 EventReaction::Status(status)
             }
             WorkerEvent::PollerStatusWithdrawn(key) => EventReaction::ClearStatus(key),
+            WorkerEvent::SayOnce { name, sentence } => {
+                self.say_once(&name, super::conversations::SaidMark::Database, sentence);
+                EventReaction::Nothing
+            }
             WorkerEvent::BranchCheckoutChanged {
                 session_id,
                 checkout,

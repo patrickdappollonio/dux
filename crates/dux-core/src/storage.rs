@@ -81,6 +81,8 @@ impl std::error::Error for TabNotOfAgent {}
 #[derive(Debug)]
 pub struct SessionStore {
     conn: Connection,
+    /// How many rows of `tab_conversations` this connection has changed.
+    tab_conversation_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// SQLite appends its journal suffix to the whole file name (`sessions.sqlite3-wal`),
@@ -244,7 +246,7 @@ impl SessionStore {
         ] {
             crate::file_modes::restrict_to_owner_best_effort(&path, "session database");
         }
-        let store = Self { conn };
+        let store = Self::with_connection(conn);
         store.migrate()?;
         Ok(store)
     }
@@ -259,7 +261,34 @@ impl SessionStore {
         let conn =
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self { conn })
+        Ok(Self::with_connection(conn))
+    }
+
+    /// The store over `conn`, counting the changes it makes to `tab_conversations`.
+    fn with_connection(conn: Connection) -> Self {
+        let tab_conversation_changes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counter = std::sync::Arc::clone(&tab_conversation_changes);
+        // The hook is refused only on a connection dux does not own, and dux
+        // opened this one.
+        let _ = conn.update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if table == "tab_conversations" {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        ));
+        Self {
+            conn,
+            tab_conversation_changes,
+        }
+    }
+
+    /// How many rows of `tab_conversations` this store has inserted, updated or
+    /// deleted, by any of its methods: a record read when it was this number is
+    /// still the one stored while it stays the same.
+    pub(crate) fn tab_conversation_changes(&self) -> u64 {
+        self.tab_conversation_changes
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn migrate(&self) -> Result<()> {
@@ -5220,7 +5249,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let store = SessionStore { conn };
+        let store = SessionStore::with_connection(conn);
         store.migrate().unwrap();
 
         // Proof the freeze really ran in this fixture: the managed row's NULL
@@ -6996,7 +7025,7 @@ mod tests {
         )
         .unwrap();
 
-        let store = SessionStore { conn };
+        let store = SessionStore::with_connection(conn);
         store.migrate().unwrap();
 
         let loaded = store.load_sessions().unwrap();
@@ -7468,7 +7497,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let store = SessionStore { conn };
+        let store = SessionStore::with_connection(conn);
         store.migrate().unwrap();
 
         let loaded = store.load_sessions().unwrap();
@@ -7514,7 +7543,7 @@ mod tests {
             )
             .unwrap();
         }
-        let store = SessionStore { conn };
+        let store = SessionStore::with_connection(conn);
         store.migrate().unwrap();
         store
     }

@@ -4097,6 +4097,9 @@ fn ready_launch(
                 .with_key(format!("launch-setup:{}", request.tab_id)),
         ));
     }
+    if let Some((name, sentence)) = preparation.said_once {
+        let _ = worker_tx.send(WorkerEvent::SayOnce { name, sentence });
+    }
     if let Some(wording) = preparation.missing {
         logger::info(&format!(
             "tab {} of {} did not start: its conversation does not exist",
