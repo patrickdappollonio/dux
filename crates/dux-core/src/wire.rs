@@ -3591,6 +3591,12 @@ impl Engine {
                 "info",
                 crate::engine::detach_not_running_message(&label),
             )),
+            crate::engine::DetachSessionOutcome::StoppedBeforeStart { label } => {
+                Ok(WireStatus::new(
+                    "info",
+                    crate::engine::detach_stopped_before_start_message(&label),
+                ))
+            }
             crate::engine::DetachSessionOutcome::Started { key, busy, .. } => {
                 Ok(WireStatus::keyed(key, "busy", busy))
             }

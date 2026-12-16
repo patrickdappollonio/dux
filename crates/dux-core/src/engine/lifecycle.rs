@@ -636,6 +636,12 @@ pub enum DetachSessionOutcome {
         /// The agent's name, for the sentence.
         label: String,
     },
+    /// Nothing of the agent ran, and the starts that waited for their decision
+    /// were stopped: none launches, and the agent is `Detached`.
+    StoppedBeforeStart {
+        /// The agent's name, for the sentence.
+        label: String,
+    },
     /// Every live tab was asked to shut down and the agent is already listed as
     /// `Detached`; the reaper resolves `key` when the last of them is gone.
     Started {
@@ -702,6 +708,16 @@ pub fn detach_not_running_message(label: &str) -> crate::status_text::StatusText
         "Agent ",
         q(label),
         " is not running, so there is nothing to detach."
+    ]
+}
+
+/// What a stop of an agent whose starts still waited for their decision says.
+pub fn detach_stopped_before_start_message(label: &str) -> crate::status_text::StatusText {
+    crate::status_text![
+        "Agent ",
+        q(label),
+        " was stopped before it started and is now detached. Start it again from its row \
+         when you need it."
     ]
 }
 
@@ -1268,6 +1284,15 @@ impl Engine {
         crate::config::shutdown_grace(self.config.shutdown_timeout_seconds)
     }
 
+    /// Stop every start of `session_id`'s tabs that waits for its decision,
+    /// answering how many there were.
+    fn stop_waiting_starts_of(&mut self, session_id: &str) -> usize {
+        self.tab_ids_for_session(session_id)
+            .iter()
+            .filter(|id| self.stop_waiting_start(id.as_ref_id()))
+            .count()
+    }
+
     /// Tear down one tab's live provider as a deliberate, user-initiated kill and
     /// report what happened; the single-source teardown every surface's kill path shares.
     pub fn kill_tab_runtime(&mut self, tab_id: &str) -> KillTabRuntimeOutcome {
@@ -1278,7 +1303,9 @@ impl Engine {
         // A tab waiting for a working-copy recreate to start it again has no
         // process here, but stopping it is a real stop: it stays stopped.
         let restart_stopped = self.stop_tab_restart(tab_id);
-        if !self.providers.contains_key(tab_id) && !restart_stopped {
+        // So is stopping a start that waits for its decision: it never launches.
+        let start_stopped = self.stop_waiting_start(tab_id);
+        if !self.providers.contains_key(tab_id) && !restart_stopped && !start_stopped {
             return KillTabRuntimeOutcome {
                 killed: false,
                 session_id,
@@ -1442,11 +1469,18 @@ impl Engine {
             session_id,
             crate::engine::lifecycle::RestartsStop::AgentStopped,
         );
+        let starts_stopped = self.stop_waiting_starts_of(session_id);
         let live_tabs = self.live_tab_ids(session_id);
         if live_tabs.is_empty() && restarting.is_empty() {
             // Nothing runs, but the stop still means none of its tabs returns.
             self.mark_agent_stopped(session_id);
-            return DetachSessionOutcome::NotRunning { label };
+            if starts_stopped == 0 {
+                return DetachSessionOutcome::NotRunning { label };
+            }
+            if self.mark_session_status(session_id, SessionStatus::Detached) {
+                self.update_pr_sync_sessions();
+            }
+            return DetachSessionOutcome::StoppedBeforeStart { label };
         }
 
         let grace_seconds = self.individual_close_grace().as_secs();
@@ -1498,7 +1532,8 @@ impl Engine {
         let stopped = tabs
             .iter()
             .filter(|id| self.providers.contains_key(id.as_ref_id()))
-            .count();
+            .count()
+            + self.stop_waiting_starts_of(session_id);
         // Clear every tab's runtime, live or not, so no stale entry leaks.
         for id in &tabs {
             self.clear_tab_runtime(id.as_ref_id());

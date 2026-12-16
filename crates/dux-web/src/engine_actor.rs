@@ -3490,6 +3490,8 @@ impl EngineService {
         // from its own loop, so with the background server on it is not doubled.
         engine.poll_gh_probe_schedule();
         engine.poll_provider_command_schedule();
+        // A start waiting on a folder that does not answer goes ahead.
+        engine.poll_folder_look_waits();
 
         // These compares also run inside `check_spine`; running them here as well
         // preserves this loop's original ordering, and the second call costs nothing.

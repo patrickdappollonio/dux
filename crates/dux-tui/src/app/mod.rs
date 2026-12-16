@@ -5878,6 +5878,8 @@ impl App {
         self.engine.poll_gh_probe_schedule();
         // Look for the providers' commands again when one changed or the interval passed.
         self.engine.poll_provider_command_schedule();
+        // A start waiting on a folder that does not answer goes ahead.
+        self.engine.poll_folder_look_waits();
         self.tick_count = self.tick_count.wrapping_add(1);
         self.reconcile_scroll_mode();
         self.announce_slow_changed_files_read(Instant::now());

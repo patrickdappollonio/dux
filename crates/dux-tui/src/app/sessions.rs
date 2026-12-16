@@ -9132,6 +9132,7 @@ mod tests {
                 matches!(
                     event,
                     dux_core::worker::WorkerEvent::FolderRepoStatusReady { .. }
+                        | dux_core::worker::WorkerEvent::RealFolderFound { .. }
                 ),
                 "resume must post no launch work"
             );

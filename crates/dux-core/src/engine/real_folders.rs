@@ -3,19 +3,33 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::model::{AgentSession, ConversationStart};
+use crate::conversation::KnownCli;
+use crate::ids::TabIdRef;
+use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::SessionStore;
+use crate::worker::{AgentLaunchKind, AgentLaunchRequest};
 
-use super::{Engine, ResumeStart};
+use super::conversations::Tracking;
+use super::{Engine, InFlightKey, ResumeStart};
 
 /// The prefix of the `app_state` keys that keep the real folder of a written
 /// spelling, followed by the spelling.
 const REAL_FOLDER_STATE_PREFIX: &str = "real_folder:";
 
+/// The prefix of the name of the message that a folder did not answer,
+/// followed by the folder as written.
+const FOLDER_UNANSWERED_NOTICE_PREFIX: &str = "folder_unanswered:";
+
+/// How long a start waits for dux to learn where a folder leads before it goes
+/// ahead with what dux knows.
+pub(super) const FOLDER_LOOK_WAIT: Duration = Duration::from_secs(5);
+
 /// The real folders agents' written folders name, as the folder probe last
 /// resolved them, kept in the database so a start of dux knows them before any
-/// probe of its own answers; and which spellings a probe of this run answered.
+/// probe of its own answers; which spellings a probe of this run answered; and
+/// the waits of starts for the others.
 #[derive(Debug, Default)]
 pub struct RealFolders {
     /// The real folder of each written spelling that names one.
@@ -23,6 +37,11 @@ pub struct RealFolders {
     /// The spellings a probe of this run answered, whether or not they name a
     /// folder.
     looked: HashSet<String>,
+    /// When a waiting start first asked about each spelling not answered yet.
+    asked: HashMap<String, Instant>,
+    /// The spellings whose look did not answer in time or could not start: no
+    /// start waits for them again until a look answers.
+    unanswered: HashSet<String>,
 }
 
 impl RealFolders {
@@ -49,7 +68,7 @@ impl RealFolders {
             .collect();
         Self {
             known,
-            looked: HashSet::new(),
+            ..Self::default()
         }
     }
 
@@ -60,9 +79,18 @@ impl RealFolders {
             .map_or_else(|| Path::new(written), PathBuf::as_path)
     }
 
-    /// Whether a probe of this run answered for `written`.
-    fn looked_at(&self, written: &str) -> bool {
-        self.looked.contains(written)
+    /// Whether a start that reads `written` waits for a look at it: no look of
+    /// this run has answered for it, and none has been given up on.
+    fn awaits(&self, written: &str) -> bool {
+        !self.looked.contains(written) && !self.unanswered.contains(written)
+    }
+
+    /// Start every wait for a look as if it had begun `by` earlier.
+    #[cfg(test)]
+    pub(super) fn age_waits_for_tests(&mut self, by: Duration) {
+        for asked in self.asked.values_mut() {
+            *asked = asked.checked_sub(by).expect("an earlier instant");
+        }
     }
 
     /// Keep a probe's answer for `written`: the folder it names, or `None`
@@ -90,12 +118,16 @@ impl RealFolders {
             Some(real) => self.known.insert(written.clone(), real),
             None => self.known.remove(&written),
         };
+        self.asked.remove(&written);
+        self.unanswered.remove(&written);
         self.looked.insert(written);
     }
 
     /// Drop what is kept about `written`, which no agent's folder is any more.
     fn forget(&mut self, store: &SessionStore, written: &str) {
         self.looked.remove(written);
+        self.asked.remove(written);
+        self.unanswered.remove(written);
         if self.known.remove(written).is_some()
             && let Err(err) =
                 store.remove_app_state(&format!("{REAL_FOLDER_STATE_PREFIX}{written}"))
@@ -143,41 +175,266 @@ impl Engine {
         self.real_folders.forget(&self.session_store, written);
     }
 
-    /// Whether how `session` starts, asked to start as `requested`, waits for
-    /// the folder probe: it may continue the conversation its folder keeps,
-    /// there is a standalone agent that may share the folder, and the folder
-    /// of one of them has not been looked at in this run, so a link could
-    /// still make them one folder.
-    pub(super) fn waits_for_folder_answers(
+    /// The agents whose folders the start of `tab_id` of `session` running
+    /// `provider`, asked to start as `requested`, waits for: of `session` and
+    /// the agents whose earlier runs its decision reads, those whose folder no
+    /// look of this run has answered and none has given up on. Empty for a
+    /// start whose decision reads no folder, and while dux has not learned
+    /// which CLI the provider runs, which is asked again once it has.
+    pub(super) fn folders_a_start_waits_for(
         &self,
         session: &AgentSession,
+        tab_id: &TabIdRef,
+        provider: &ProviderKind,
+        requested: ConversationStart,
+        resume_start: ResumeStart,
+    ) -> Vec<String> {
+        if !session.workspace.takes_other_agents() {
+            return Vec::new();
+        }
+        let resolved = crate::config::resolve_provider(&self.config, provider);
+        let readers = match self.provider_tracking(&resolved.config) {
+            Tracking::Pending => return Vec::new(),
+            Tracking::Tracked(cli) => {
+                if !self.may_continue_once(tab_id, &resolved.provider, cli, requested, resume_start)
+                {
+                    return Vec::new();
+                }
+                self.agents_with_a_conversation_of(session, cli)
+            }
+            Tracking::Untracked => {
+                let continues = (requested.is_resume() || resume_start == ResumeStart::Required)
+                    && resolved.config.supports_session_resume()
+                    && (resume_start == ResumeStart::Required
+                        || session.has_started_provider(&resolved.provider));
+                if !continues {
+                    return Vec::new();
+                }
+                self.sessions
+                    .iter()
+                    .filter(|other| {
+                        other.id != session.id
+                            && other.started_providers.iter().any(|ran| {
+                                self.providers_share_continue(
+                                    &ProviderKind::new(ran.clone()),
+                                    &resolved.provider,
+                                )
+                            })
+                    })
+                    .collect()
+            }
+        };
+        if readers.is_empty() {
+            return Vec::new();
+        }
+        std::iter::once(session)
+            .chain(readers)
+            .filter(|agent| self.real_folders.awaits(agent.directory()))
+            .map(|agent| agent.id.clone())
+            .collect()
+    }
+
+    /// [`Self::folders_a_start_waits_for`] for a launch whose decision waits.
+    pub(super) fn folders_awaited_by(&self, request: &AgentLaunchRequest) -> Vec<String> {
+        let Some((requested, resume_start)) = request.plan.awaiting else {
+            return Vec::new();
+        };
+        self.folders_a_start_waits_for(
+            &request.session,
+            &request.tab_id,
+            &request.provider,
+            requested,
+            resume_start,
+        )
+    }
+
+    /// Whether a tracked start of `tab_id` may continue the folder's last
+    /// conversation once, the one tracked decision that reads other folders.
+    fn may_continue_once(
+        &self,
+        tab_id: &TabIdRef,
+        provider: &ProviderKind,
+        cli: KnownCli,
         requested: ConversationStart,
         resume_start: ResumeStart,
     ) -> bool {
-        if !requested.is_resume() && resume_start == ResumeStart::Eligible {
-            return false;
+        if resume_start == ResumeStart::Required {
+            return cli.continues_from_before();
         }
-        let mut neighbours = self
-            .sessions
-            .iter()
-            .filter(|other| other.id != session.id && other.workspace.takes_other_agents())
-            .peekable();
-        neighbours.peek().is_some()
-            && (!self.real_folders.looked_at(session.directory())
-                || neighbours.any(|other| !self.real_folders.looked_at(other.directory())))
+        requested.is_resume()
+            && self
+                .session_store
+                .tab_conversation(tab_id.as_str(), provider.as_str())
+                .ok()
+                .flatten()
+                .is_some_and(|row| row.cli == cli.as_str() && row.continue_once)
     }
 
-    /// Ask the folder probe about every agent's folder no probe of this run
-    /// has answered for; one already asking is left to answer.
-    pub(super) fn look_at_unanswered_folders(&mut self) {
-        let unanswered: Vec<String> = self
-            .sessions
+    /// The agents other than `session` with a tab that has a recorded or
+    /// running conversation of `cli`, which continuing once may pick.
+    fn agents_with_a_conversation_of(
+        &self,
+        session: &AgentSession,
+        cli: KnownCli,
+    ) -> Vec<&AgentSession> {
+        let recorded = self.session_store.tab_conversations().unwrap_or_default();
+        self.sessions
             .iter()
-            .filter(|session| !self.real_folders.looked_at(session.directory()))
-            .map(|session| session.id.clone())
+            .filter(|other| {
+                other.id != session.id
+                    && self.tab_ids_for_session(&other.id).iter().any(|id| {
+                        self.tab_launch_runs(id, cli)
+                            || recorded.iter().any(|row| {
+                                row.tab_id == id.as_str()
+                                    && row.cli == cli.as_str()
+                                    && (row.conversation_id.is_some() || row.continue_once)
+                            })
+                    })
+            })
+            .collect()
+    }
+
+    /// Ask the folder probe about the folders of the agents `ids`, and start
+    /// the wait for each folder not asked about yet; a look that cannot start
+    /// is given up on at once.
+    pub(super) fn look_at_folders_of(&mut self, ids: &[String]) {
+        let now = Instant::now();
+        let mut not_started = Vec::new();
+        for id in ids {
+            let Some(written) = self
+                .session_by_id(id)
+                .map(|session| session.directory().to_string())
+            else {
+                continue;
+            };
+            self.real_folders
+                .asked
+                .entry(written.clone())
+                .or_insert(now);
+            self.spawn_folder_repo_probe(id);
+            if !self.is_in_flight(&InFlightKey::FolderRepoProbe(id.clone())) {
+                not_started.push(written);
+            }
+        }
+        self.give_up_on_folders(not_started);
+    }
+
+    /// Give up on the folders a waiting start has waited for past
+    /// [`FOLDER_LOOK_WAIT`], so it goes ahead; the tick supplies the clock.
+    pub fn poll_folder_look_waits(&mut self) {
+        if self.real_folders.asked.is_empty() {
+            return;
+        }
+        let waited: HashSet<String> = self
+            .parked_launches()
+            .iter()
+            .flat_map(|request| self.folders_awaited_by(request))
+            .filter_map(|id| {
+                self.session_by_id(&id)
+                    .map(|session| session.directory().to_string())
+            })
             .collect();
-        for id in unanswered {
-            self.spawn_folder_repo_probe(&id);
+        // A wait no start is in any more ends, so a later start waits afresh.
+        self.real_folders
+            .asked
+            .retain(|written, _| waited.contains(written));
+        let overdue: Vec<String> = self
+            .real_folders
+            .asked
+            .iter()
+            .filter(|(_, asked)| asked.elapsed() >= FOLDER_LOOK_WAIT)
+            .map(|(written, _)| written.clone())
+            .collect();
+        self.give_up_on_folders(overdue);
+    }
+
+    /// Stop waiting for the looks at `folders`: say once for each which folder
+    /// did not answer, and let the starts that waited for them go ahead with
+    /// what dux knows.
+    fn give_up_on_folders(&mut self, folders: Vec<String>) {
+        if folders.is_empty() {
+            return;
+        }
+        for written in folders {
+            self.real_folders.asked.remove(&written);
+            if !self.real_folders.unanswered.insert(written.clone()) {
+                continue;
+            }
+            crate::logger::warn(&format!(
+                "the look at folder {written} did not answer, so the starts waiting for it go ahead"
+            ));
+            let sentence = crate::prose::Prose::new()
+                .text("dux could not learn where the folder ")
+                .name(written.clone())
+                .text(format!(
+                    " leads within {} seconds, so the start that waited for it went ahead \
+                     with what dux knew of it. Check that the folder can be reached; if \
+                     another agent reaches it through a link, check which conversation each \
+                     agent continued.",
+                    FOLDER_LOOK_WAIT.as_secs()
+                ));
+            self.say_once(
+                &format!("{FOLDER_UNANSWERED_NOTICE_PREFIX}{written}"),
+                super::conversations::SaidMark::Elsewhere,
+                sentence,
+            );
+        }
+        let _ = self
+            .worker_tx
+            .send(crate::worker::WorkerEvent::WaitingStartsDue);
+    }
+
+    /// Word `request` again by the start it now makes, after it waited and
+    /// its decision was made again: a standalone agent's start that may
+    /// continue a conversation, whose sentence was worded before it waited.
+    pub(super) fn word_waited_start(
+        &self,
+        request: &mut AgentLaunchRequest,
+        requested: ConversationStart,
+        resume_start: ResumeStart,
+    ) {
+        if !request.session.workspace.takes_other_agents()
+            || !(requested.is_resume() || resume_start == ResumeStart::Required)
+        {
+            return;
+        }
+        let note = self.shared_folder_fresh_note(
+            &request.session,
+            &request.tab_id,
+            &request.provider,
+            requested,
+            resume_start,
+        );
+        let start = &request.plan.start;
+        let mut sentence = match &request.kind {
+            AgentLaunchKind::Reconnect { .. } => self.agent_reconnect_status_message_for(
+                &request.session,
+                &request.provider,
+                start.conversation_start(),
+            ),
+            AgentLaunchKind::Tab { .. } => {
+                super::resume_fallback::tab_start_sentence(request.provider.as_str(), start).into()
+            }
+            AgentLaunchKind::Create { .. }
+            | AgentLaunchKind::ForceReconnect { .. }
+            | AgentLaunchKind::ResumeFallback { .. }
+            | AgentLaunchKind::StartupAutoReopen => return,
+        };
+        if let Some(note) = note {
+            sentence.push(note);
+        }
+        request.status_quiet = if start.is_resume() {
+            crate::statusline::QuietSurfaces::BOTH
+        } else {
+            crate::statusline::QuietSurfaces::LOUD
+        };
+        match &mut request.kind {
+            AgentLaunchKind::Reconnect { status_message }
+            | AgentLaunchKind::Tab { status_message, .. } => *status_message = sentence,
+            AgentLaunchKind::Create { .. }
+            | AgentLaunchKind::ForceReconnect { .. }
+            | AgentLaunchKind::ResumeFallback { .. }
+            | AgentLaunchKind::StartupAutoReopen => {}
         }
     }
 }

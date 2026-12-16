@@ -190,28 +190,10 @@ impl Engine {
             crate::model::ConversationStart::Resume,
             crate::engine::ResumeStart::Eligible,
         );
-        let status_message = if resume.is_tracked() && resume.is_resume() {
-            format!(
-                "Reopened this tab's {} conversation.",
-                resolved.provider.as_str()
-            )
-        } else if resume.is_tracked() {
-            format!(
-                "Started a new {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        } else if resume.is_resume() {
-            format!(
-                "Resumed the {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        } else {
-            format!(
-                "Started a fresh {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        };
-        let mut status_message = crate::status_text::StatusText::from(status_message);
+        let mut status_message = crate::status_text::StatusText::from(tab_start_sentence(
+            resolved.provider.as_str(),
+            &resume,
+        ));
         if let Some(note) = self.shared_folder_fresh_note(
             &session,
             tab_id,
@@ -419,6 +401,16 @@ impl Engine {
             }
         }
         reactions
+    }
+}
+
+/// What starting a stopped tab of `provider` as `start` says.
+pub(super) fn tab_start_sentence(provider: &str, start: &crate::conversation::TabStart) -> String {
+    match (start.is_tracked(), start.is_resume()) {
+        (true, true) => format!("Reopened this tab's {provider} conversation."),
+        (true, false) => format!("Started a new {provider} conversation in this tab."),
+        (false, true) => format!("Resumed the {provider} conversation in this tab."),
+        (false, false) => format!("Started a fresh {provider} conversation in this tab."),
     }
 }
 

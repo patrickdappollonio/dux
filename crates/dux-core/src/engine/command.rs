@@ -1380,7 +1380,6 @@ impl Engine {
                 status: Some(status),
             }));
         }
-        let startup_note = self.startup_fresh_note(&request);
         let request = match self.prepare_conversation(request) {
             super::conversations::Prepared::Go(request) => request,
             super::conversations::Prepared::Parked => {
@@ -1408,6 +1407,8 @@ impl Engine {
                 }));
             }
         };
+        // Worded from the start as decided, after any wait for it.
+        let startup_note = self.startup_fresh_note(&request);
         // The same provider of the same agent still shutting down: the new CLI
         // waits rather than sharing the worktree and conversation with it.
         let predecessors = self.terminating_predecessors(&session_id, &request.provider);

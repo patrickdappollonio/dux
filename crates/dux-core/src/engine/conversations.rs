@@ -743,7 +743,9 @@ impl Engine {
     ) -> LaunchPlan {
         let resolved = crate::config::resolve_provider(&self.config, provider);
         if self.provider_tracking(&resolved.config) == Tracking::Pending
-            || self.waits_for_folder_answers(session, requested, resume_start)
+            || !self
+                .folders_a_start_waits_for(session, tab_id, provider, requested, resume_start)
+                .is_empty()
         {
             return LaunchPlan {
                 awaiting: Some((requested, resume_start)),
@@ -775,9 +777,7 @@ impl Engine {
                 if self.provider_tracking(&request.provider_config) == Tracking::Pending {
                     self.spawn_provider_command_check();
                 }
-                if self.waits_for_folder_answers(&request.session, requested, resume_start) {
-                    self.look_at_unanswered_folders();
-                }
+                self.look_at_folders_of(&self.folders_awaited_by(&request));
                 self.conversations.parked.push(*request);
                 return Prepared::Parked;
             }
@@ -789,6 +789,7 @@ impl Engine {
                 resume_start,
             );
             request.resume = request.plan.start.is_resume();
+            self.word_waited_start(&mut request, requested, resume_start);
         }
         match self.begin_tracked_launch(&request) {
             Some(blocked) => Prepared::Blocked(blocked),
@@ -890,11 +891,9 @@ impl Engine {
 
     /// Whether a launch whose decision waits still lacks what it waits for.
     fn launch_still_waits(&self, request: &AgentLaunchRequest) -> bool {
-        let Some((requested, resume_start)) = request.plan.awaiting else {
-            return false;
-        };
-        self.provider_tracking(&request.provider_config) == Tracking::Pending
-            || self.waits_for_folder_answers(&request.session, requested, resume_start)
+        request.plan.awaiting.is_some()
+            && (self.provider_tracking(&request.provider_config) == Tracking::Pending
+                || !self.folders_awaited_by(request).is_empty())
     }
 
     /// The parked launches that no longer wait, dispatched again.
@@ -903,6 +902,8 @@ impl Engine {
         let mut reactions = Vec::new();
         for request in parked {
             if self.launch_still_waits(&request) {
+                // A folder it waits for now, once its CLI is known, is asked about.
+                self.look_at_folders_of(&self.folders_awaited_by(&request));
                 self.conversations.parked.push(request);
                 continue;
             }
@@ -920,6 +921,52 @@ impl Engine {
             }
         }
         reactions
+    }
+
+    /// The launches whose decision waits.
+    pub(super) fn parked_launches(&self) -> &[AgentLaunchRequest] {
+        &self.conversations.parked
+    }
+
+    /// Whether the tracked launch of `tab_id` runs `cli`.
+    pub(super) fn tab_launch_runs(&self, tab_id: &TabIdRef, cli: KnownCli) -> bool {
+        self.conversations
+            .launches
+            .get(tab_id)
+            .is_some_and(|launch| launch.cli == cli)
+    }
+
+    /// Drop the start of `tab_id` whose decision waits, as a stop does: it
+    /// never launches, and a client or browser following it learns it ended.
+    /// Answers whether there was one.
+    pub(super) fn stop_waiting_start(&mut self, tab_id: &TabIdRef) -> bool {
+        let parked = self.conversations.parked.len();
+        self.conversations
+            .parked
+            .retain(|request| request.tab_id.as_ref_id() != tab_id);
+        if self.conversations.parked.len() == parked {
+            return false;
+        }
+        self.clear_in_flight(&super::InFlightKey::AgentLaunch(tab_id.to_owned()));
+        let key = crate::operations::launch_binding_key(tab_id.as_str());
+        self.finish_launch_operations(
+            &key,
+            Some(tab_id.as_str()),
+            crate::operations::LaunchEnded::Failed,
+            "The start was stopped before it began.",
+            None,
+        );
+        self.attachments.finish_key(&key);
+        if let Some(session_id) = self.owning_session_for_tab(tab_id.as_str())
+            && let Some(op) = self.pending_web_launch_ops.remove(&session_id)
+        {
+            let _ = self
+                .worker_tx
+                .send(crate::worker::WorkerEvent::PollerStatusWithdrawn(
+                    op.id().to_string(),
+                ));
+        }
+        true
     }
 
     /// Forget the tracked launch of `tab_id`, with its secret.

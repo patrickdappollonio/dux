@@ -2160,6 +2160,17 @@ impl Engine {
         ))
     }
 
+    /// `reaction`, followed by what the parked launches that no longer wait do
+    /// as they are dispatched again.
+    fn with_parked_launches_dispatched(&mut self, reaction: EventReaction) -> EventReaction {
+        self.dispatch_parked_launches()
+            .into_iter()
+            .fold(reaction, |done, next| match done {
+                EventReaction::Nothing => next,
+                done => Self::combine_reactions(done, next),
+            })
+    }
+
     fn combine_reactions(first: EventReaction, second: EventReaction) -> EventReaction {
         match (first, second) {
             (EventReaction::Multi(mut items), EventReaction::Multi(more)) => {
@@ -5876,32 +5887,30 @@ impl Engine {
                 worktree,
                 read,
             } => self.process_changed_files_ready(outcome, &worktree, read),
-            WorkerEvent::FolderRepoStatusReady {
-                session_id,
-                status,
-                real_folder,
-            } => {
-                let looked = match real_folder {
-                    Some(look) => Some(look),
-                    // Any other look that finds the folder gone ends what was
-                    // known of where it led.
-                    None if status == crate::git::FolderRepoStatus::Missing => self
-                        .session_by_id(&session_id)
-                        .map(|session| (session.directory().to_string(), None)),
-                    None => None,
-                };
-                if let Some((written, real)) = looked {
-                    self.learn_real_folder(written, real);
+            WorkerEvent::FolderRepoStatusReady { session_id, status } => {
+                // A look that finds the folder gone ends what was known of
+                // where it led.
+                let gone = (status == crate::git::FolderRepoStatus::Missing)
+                    .then(|| self.session_by_id(&session_id))
+                    .flatten()
+                    .map(|session| session.directory().to_string());
+                if let Some(written) = &gone {
+                    self.learn_real_folder(written.clone(), None);
                 }
                 let reaction = self.process_folder_repo_status_ready(&session_id, status);
+                if gone.is_some() {
+                    self.with_parked_launches_dispatched(reaction)
+                } else {
+                    reaction
+                }
+            }
+            WorkerEvent::RealFolderFound { written, real } => {
+                self.learn_real_folder(written, real);
                 // A launch that waited for this answer is decided now.
-                self.dispatch_parked_launches().into_iter().fold(
-                    reaction,
-                    |done, next| match done {
-                        EventReaction::Nothing => next,
-                        done => Self::combine_reactions(done, next),
-                    },
-                )
+                self.with_parked_launches_dispatched(EventReaction::Nothing)
+            }
+            WorkerEvent::WaitingStartsDue => {
+                self.with_parked_launches_dispatched(EventReaction::Nothing)
             }
             WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {
                 self.process_checkout_repository_read(&session_id, remote)
@@ -9442,7 +9451,6 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
             session_id: "deleted".into(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
-            real_folder: None,
         });
 
         assert!(matches!(reaction, EventReaction::Nothing));

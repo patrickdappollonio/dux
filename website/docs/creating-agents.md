@@ -1214,8 +1214,12 @@ folder continues only while no other agent there has run that provider, or anoth
 provider that runs the same command or CLI; otherwise it starts a new conversation, and
 dux says why when you start the agent or the tab again, and when it reopens at startup.
 dux learns where each agent's folder leads in the background: a start that would continue
-a conversation waits until it knows, so a link to the folder counts from the first start
+a conversation waits until it knows where its own folder and the folders of the agents
+that ran the same provider lead, so a link to the folder counts from the first start
 after dux opens, and a link that now leads elsewhere stops counting once dux has looked.
+A folder that does not answer within five seconds holds the start no longer: it goes
+ahead with what dux last learned of that folder, and dux names the folder once. Stopping
+the tab or the agent while its start waits cancels the start.
 
 The agents share the folder's files: their Changes panes show the same changes, and git
 run from one changes what the others see. Each agent's row is still driven from one

@@ -1004,6 +1004,12 @@ impl App {
             dux_core::engine::DetachSessionOutcome::NotRunning { label } => {
                 self.set_warning(dux_core::engine::detach_not_running_message(&label));
             }
+            dux_core::engine::DetachSessionOutcome::StoppedBeforeStart { label } => {
+                self.set_info(dux_core::engine::detach_stopped_before_start_message(
+                    &label,
+                ));
+                self.rebuild_left_items();
+            }
             dux_core::engine::DetachSessionOutcome::Started { key, busy, .. } => {
                 // The agent shuts down after this returns; nobody attaches to
                 // it until the stop's final lands.

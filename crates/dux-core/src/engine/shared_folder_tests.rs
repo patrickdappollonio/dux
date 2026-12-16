@@ -690,3 +690,301 @@ fn a_kept_reopened_new_sentence_about_a_gone_tab_is_never_shown() {
     }
     assert_eq!(restored_messages(tmp.path()), Vec::<String>::new());
 }
+
+/// `first` in a folder and `second` in a link to it, both having run the
+/// untracked `mycli`, with no look of this run at either folder yet.
+fn link_pair(engine: &mut Engine, root: &Path) -> (AgentSession, AgentSession) {
+    untracked(engine, "mycli", "mycli", Some(&["--continue"]));
+    let (folder, link) = folder_and_link(root);
+    let mut first = agent_in(engine, "first", &folder, "mycli");
+    let mut second = agent_in(engine, "second", &link, "mycli");
+    first.started_providers = vec!["mycli".to_string()];
+    second.started_providers = vec!["mycli".to_string()];
+    engine.sessions = vec![first.clone(), second.clone()];
+    (first, second)
+}
+
+/// The agents whose folders a resuming start of `session`'s first tab on
+/// `provider` waits for, sorted.
+fn waits_for(engine: &Engine, session: &AgentSession, provider: &str) -> Vec<String> {
+    let mut ids = engine.folders_a_start_waits_for(
+        session,
+        session.slot_tab_id(),
+        &ProviderKind::new(provider),
+        ConversationStart::Resume,
+        ResumeStart::Eligible,
+    );
+    ids.sort();
+    ids
+}
+
+/// Dispatch the startup reopen of `session`, which parks while its decision waits.
+fn reopen_parked(engine: &mut Engine, session: AgentSession) {
+    let request = engine.build_agent_launch_request(
+        session,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    assert_eq!(engine.parked_launches().len(), 1, "the reopen waits");
+}
+
+/// Process every worker event that arrives within `quiet` of the last one.
+fn drain(engine: &mut Engine, quiet: std::time::Duration) {
+    while let Ok(event) = engine.worker_rx.recv_timeout(quiet) {
+        let _ = engine.process_worker_event(event);
+    }
+}
+
+/// The sentences still to be said that a folder did not answer.
+fn unanswered_sentences(engine: &Engine) -> Vec<String> {
+    engine
+        .unsaid_notices()
+        .into_iter()
+        .map(|status| status.message)
+        .filter(|message| message.contains("could not learn where the folder"))
+        .collect()
+}
+
+/// A start waits only for the folders its decision reads: its own and those of
+/// the agents that ran a provider sharing its "continue", never an unrelated
+/// agent's, never a start that continues nothing, and never a managed agent's.
+#[test]
+fn a_start_waits_only_for_the_folders_its_decision_reads() {
+    use crate::engine::test_support::sample_session;
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    let elsewhere = tempfile::tempdir().expect("elsewhere");
+    let (_, second) = link_pair(&mut engine, root.path());
+    untracked(&mut engine, "other", "othercli", Some(&["--continue"]));
+    let mut stranger = agent_in(&mut engine, "stranger", elsewhere.path(), "other");
+    stranger.started_providers = vec!["other".to_string()];
+    engine.sessions.retain(|session| session.id != "stranger");
+    engine.sessions.push(stranger);
+    let mut managed = sample_session("managed", "p1", "feat");
+    managed.provider = ProviderKind::new("other");
+    managed.started_providers = vec!["other".to_string()];
+    engine.sessions.push(managed.clone());
+
+    assert_eq!(waits_for(&engine, &second, "mycli"), ["first", "second"]);
+    assert!(
+        waits_for(&engine, &managed, "other").is_empty(),
+        "beside the stranger, which ran the same provider"
+    );
+    assert!(
+        engine
+            .folders_a_start_waits_for(
+                &second,
+                second.slot_tab_id(),
+                &ProviderKind::new("mycli"),
+                ConversationStart::Fresh,
+                ResumeStart::Eligible,
+            )
+            .is_empty(),
+        "a fresh start reads no folder"
+    );
+
+    probe_folders(&mut engine, &["first", "second"]);
+    assert!(
+        waits_for(&engine, &second, "mycli").is_empty(),
+        "the stranger's folder, never looked at, holds nothing back"
+    );
+}
+
+/// A tab that opens its own recorded conversation by id reads no folder, so
+/// its start never waits for one.
+#[test]
+fn a_tab_that_opens_its_own_conversation_by_id_does_not_wait() {
+    use crate::storage::TabConversation;
+    let (mut engine, _tmp) = test_engine();
+    let config = engine.config.providers.commands["copilot"].clone();
+    engine.provider_commands.learn(
+        super::provider_commands::provider_cli_key(&config).expect("tracked"),
+        Recognition::Known(CliIdentity {
+            cli: KnownCli::Copilot,
+            version: Version::parse("1.0.127").expect("version"),
+        }),
+    );
+    let root = tempfile::tempdir().expect("root");
+    let (folder, link) = folder_and_link(root.path());
+    let first = agent_in(&mut engine, "first", &folder, "copilot");
+    let second = agent_in(&mut engine, "second", &link, "copilot");
+    for (tab, id) in [
+        (first.slot_tab_id().as_str(), "theirs"),
+        (second.slot_tab_id().as_str(), "mine"),
+    ] {
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: tab.into(),
+                provider: "copilot".into(),
+                cli: "copilot".into(),
+                conversation_id: Some(id.into()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("seed");
+    }
+
+    let plan = engine.launch_plan(
+        &second,
+        second.slot_tab_id(),
+        &ProviderKind::new("copilot"),
+        ConversationStart::Resume,
+        ResumeStart::Eligible,
+    );
+    assert!(plan.awaiting.is_none(), "nothing to wait for: {plan:?}");
+}
+
+/// A folder whose look never answers holds a start only until the wait is
+/// over: then it goes ahead with what dux kept of the folder, the person is
+/// told once which folder did not answer, and the clock is moved, not slept on.
+#[test]
+fn a_folder_that_never_answers_lets_the_start_go_with_the_kept_answer_and_is_named_once() {
+    let tmp = crate::test_scratch::ScratchDir::new();
+    let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
+    let root = tempfile::tempdir().expect("root");
+    let (first, second) = link_pair(&mut engine, root.path());
+    // An earlier run learned that the link leads to the folder.
+    engine
+        .session_store
+        .set_app_state(
+            &format!("real_folder:{}", second.directory()),
+            first.directory(),
+        )
+        .expect("kept");
+    engine.real_folders = crate::engine::RealFolders::restored(&engine.session_store);
+    // The look at the link hangs, as on a dead network drive.
+    engine.mark_in_flight(crate::engine::InFlightKey::FolderRepoProbe(
+        "second".to_string(),
+    ));
+
+    reopen_parked(&mut engine, second);
+    drain(&mut engine, std::time::Duration::from_millis(300));
+    engine.poll_folder_look_waits();
+    drain(&mut engine, std::time::Duration::from_millis(100));
+    assert_eq!(
+        engine.parked_launches().len(),
+        1,
+        "the wait is not over yet"
+    );
+
+    engine
+        .real_folders
+        .age_waits_for_tests(super::real_folders::FOLDER_LOOK_WAIT);
+    engine.poll_folder_look_waits();
+    engine.poll_folder_look_waits();
+    drain(&mut engine, std::time::Duration::from_millis(300));
+    assert!(engine.parked_launches().is_empty(), "the start went ahead");
+    let said = unanswered_sentences(&engine);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&format!("{}", root.path().join("link").display())));
+    assert!(
+        neighbour_sentences(&engine)
+            .iter()
+            .any(|message| message.contains("first-title")),
+        "the kept answer made the link the folder, so it started new"
+    );
+}
+
+/// A look at a folder that cannot start holds no start back, and says so.
+#[test]
+fn a_look_that_cannot_start_lets_the_start_go_at_once() {
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    let (_, second) = link_pair(&mut engine, root.path());
+    engine
+        .force_loop_worker_spawn_failure
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let request = engine.build_agent_launch_request(
+        second,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    drain(&mut engine, std::time::Duration::from_millis(300));
+    assert!(engine.parked_launches().is_empty(), "nothing holds it");
+    let said = unanswered_sentences(&engine);
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+/// The probe says where a folder leads before it asks git about it.
+#[test]
+fn the_probe_says_where_a_folder_leads_before_git_answers() {
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    link_pair(&mut engine, root.path());
+    engine.spawn_folder_repo_probe("second");
+    let first = engine
+        .worker_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("an answer");
+    assert!(
+        matches!(first, crate::worker::WorkerEvent::RealFolderFound { .. }),
+        "{first:?}"
+    );
+}
+
+/// A reconnect worded as a resume before it waited is worded by the start it
+/// made once the folders answered.
+#[test]
+fn a_reconnect_that_waited_is_worded_by_the_start_it_made() {
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    link_pair(&mut engine, root.path());
+    let request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
+    assert!(request.plan.awaiting.is_some(), "it waits");
+    assert!(status_of(&request).starts_with("Resumed"), "worded before");
+
+    probe_folders(&mut engine, &["first", "second"]);
+    let super::conversations::Prepared::Go(request) = engine.prepare_conversation(request) else {
+        panic!("decided now");
+    };
+    let status = status_of(&request);
+    assert!(!request.resume);
+    assert!(status.starts_with("Started fresh"), "{status}");
+    assert!(status.contains("first-title"), "{status}");
+    assert_eq!(request.status_quiet, crate::statusline::QuietSurfaces::LOUD);
+}
+
+/// Stopping a tab, or its agent, whose start still waits cancels the start:
+/// it never launches, and the stop says it stopped something.
+#[test]
+fn stopping_a_waiting_start_cancels_it() {
+    for stop in ["tab", "agent", "agent at once"] {
+        let (mut engine, _tmp) = test_engine();
+        let root = tempfile::tempdir().expect("root");
+        let (_, second) = link_pair(&mut engine, root.path());
+        let tab = second.slot_tab_id().to_owned();
+        reopen_parked(&mut engine, second);
+
+        match stop {
+            "tab" => assert!(engine.kill_tab_runtime(tab.as_str()).killed),
+            "agent" => assert!(matches!(
+                engine.begin_detach_session("second"),
+                crate::engine::DetachSessionOutcome::StoppedBeforeStart { .. }
+            )),
+            _ => assert!(matches!(
+                engine.force_detach_session("second"),
+                crate::engine::ForceDetachOutcome::Stopped { stopped: 1, .. }
+            )),
+        }
+        assert!(engine.parked_launches().is_empty(), "{stop}");
+        assert!(!engine.tab_is_live(&tab), "{stop}");
+
+        drain(&mut engine, std::time::Duration::from_millis(300));
+        assert!(!engine.tab_is_live(&tab), "{stop}: it never launched");
+        assert!(neighbour_sentences(&engine).is_empty(), "{stop}");
+    }
+}

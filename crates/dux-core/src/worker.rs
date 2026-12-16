@@ -813,10 +813,18 @@ pub enum WorkerEvent {
         session_id: String,
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
-        /// The folder as the agent's record writes it, and the real folder that
-        /// spelling names (`None` when it names none), when this look asked.
-        real_folder: Option<(String, Option<PathBuf>)>,
     },
+    /// Where an agent's folder leads, sent by the folder probe before it asks
+    /// git about the folder.
+    RealFolderFound {
+        /// The folder as the agent's record writes it.
+        written: String,
+        /// The real folder that spelling names, `None` when it names none.
+        real: Option<PathBuf>,
+    },
+    /// A start whose decision waits may go ahead now: dux stopped waiting for
+    /// a folder that did not answer.
+    WaitingStartsDue,
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.
     CheckoutRepositoryRead {

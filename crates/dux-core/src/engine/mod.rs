@@ -140,7 +140,8 @@ pub use lifecycle::{
     agent_exit_with_companion_notice, clean_exit_closes_tab_row, closed_tab_exit_notice,
     closed_terminal_notice, closed_terminal_row_notice, detach_busy_message, detach_clean_final,
     detach_confirm_body, detach_confirm_prose, detach_forced_final, detach_not_running_message,
-    detach_status_key, detached_agent_notice, format_shutdown_result, format_shutdown_start,
+    detach_status_key, detach_stopped_before_start_message, detached_agent_notice,
+    format_shutdown_result, format_shutdown_start,
 };
 pub use mount_check::MountCheckSubject;
 pub(crate) use pending_removals::{
@@ -523,11 +524,7 @@ fn read_plain_folder_event_with(
                 );
             }
         }
-        return WorkerEvent::FolderRepoStatusReady {
-            session_id,
-            status,
-            real_folder: None,
-        };
+        return WorkerEvent::FolderRepoStatusReady { session_id, status };
     }
     let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
         .map(|files| {
@@ -3813,7 +3810,6 @@ fn report_missing_directory(
     let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
         session_id: session_id.to_string(),
         status: crate::git::FolderRepoStatus::Missing,
-        real_folder: None,
     });
 }
 
@@ -4382,16 +4378,20 @@ impl Engine {
                 // Every question about the agent's directory starts here on a worker,
                 // so this is where its spelling joins the directory's lane.
                 crate::changes_lane::record_worktree(&folder);
+                // Where the folder leads first: a start may wait for it, and
+                // git's answer can take long in a large repository.
+                let _ = tx.send(WorkerEvent::RealFolderFound {
+                    written: written.clone(),
+                    real: folder.canonicalize().ok(),
+                });
                 let status = if managed {
                     crate::git::managed_worktree_status(&folder)
                 } else {
                     crate::git::folder_repo_status(&folder)
                 };
-                let real_folder = Some((written.clone(), folder.canonicalize().ok()));
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
-                    real_folder,
                 });
                 // One-shot: the next question about the folder asks again, and
                 // the in-flight key above is what stops that becoming a loop.
@@ -9333,7 +9333,6 @@ mod tests {
         let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
             session_id: "s1".to_string(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
-            real_folder: None,
         });
         assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
         assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);
@@ -9485,10 +9484,14 @@ mod tests {
         engine.spawn_folder_repo_probe("sa1");
         engine.spawn_folder_repo_probe("sa1");
 
-        let first = engine
-            .worker_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the first ask really does probe");
+        let next = || {
+            engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the first ask really does probe")
+        };
+        assert!(matches!(next(), WorkerEvent::RealFolderFound { .. }));
+        let first = next();
         assert!(matches!(
             &first,
             WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "sa1"
