@@ -6140,6 +6140,26 @@ mod legacy_exit_interactive_tests {
 mod conversation_settings_render_tests {
     use super::*;
 
+    /// The comment block custom-agents.md quotes is the text dux writes.
+    #[test]
+    fn the_docs_quote_the_comments_dux_writes() {
+        let mut written = String::new();
+        render_provider_conversation_settings(&mut written, &ProviderCommandConfig::default());
+        let docs = include_str!("../../../website/docs/custom-agents.md");
+        let explanations: Vec<&str> = written
+            .lines()
+            .filter(|line| {
+                line.starts_with("# ")
+                    && !line.starts_with("# cli =")
+                    && !line.starts_with("# track_conversations =")
+            })
+            .collect();
+        assert!(explanations.len() >= 10, "{written}");
+        for line in explanations {
+            assert!(docs.contains(&format!("{line}\n")), "the docs lack: {line}");
+        }
+    }
+
     /// A fresh config writes `track_conversations` as a value and `cli` as an
     /// example, and a wrapper's `cli` survives the round trip.
     #[test]

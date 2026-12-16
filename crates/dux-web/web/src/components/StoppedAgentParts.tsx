@@ -1,3 +1,4 @@
+import { ProviderTrackingNote } from "@/components/ProviderTrackingNote"
 import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { NotRunningCard, RunOutput } from "@/components/NotRunningCard"
 import { StartAgentButton } from "@/components/StartAgentButton"
@@ -96,6 +97,7 @@ export function StoppedAgentShortCard({
         </>
       }
       details="Start picks up its last conversation."
+      note={<ProviderTrackingNote provider={tab.provider} />}
       start={{
         sessionId,
         tabId: tab.id,

@@ -3606,8 +3606,6 @@ mod tests {
     /// and then starts once.
     #[test]
     fn a_launch_dispatched_before_the_version_answer_starts_once_after_it() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let (mut engine, tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
         let folder = tmp.path().join("agent-folder");
@@ -3625,18 +3623,15 @@ mod tests {
         let bin = tempfile::tempdir().expect("bin folder");
         let log = bin.path().join("log");
         let program = bin.path().join("sh");
-        std::fs::write(
+        crate::conversation::test_scripts::write(
             &program,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  echo asked >> '{log}'\n  sleep 1\n  \
+            &format!(
+                "if [ \"$1\" = --version ]; then\n  echo asked >> '{log}'\n  sleep 1\n  \
                  echo answered >> '{log}'\n  echo '2.1.348 (Claude Code)'\n  exit 0\nfi\n\
                  echo launched >> '{log}'\nexec cat\n",
                 log = log.display()
             ),
-        )
-        .expect("write the stand-in");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("make it executable");
+        );
 
         let mut request = engine.build_agent_launch_request(
             session,

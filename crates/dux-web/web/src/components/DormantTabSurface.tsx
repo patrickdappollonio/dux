@@ -1,3 +1,4 @@
+import { ProviderTrackingNote } from "@/components/ProviderTrackingNote"
 import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { DormantTabCard } from "@/components/DormantTabCard"
 import { NotRunningCard } from "@/components/NotRunningCard"
@@ -49,6 +50,7 @@ export function DormantTabSurface({
                 provider is already running.
               </>
             }
+            note={<ProviderTrackingNote provider={provider} />}
             start={{
               sessionId,
               tabId,

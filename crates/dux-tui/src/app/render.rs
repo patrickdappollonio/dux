@@ -3715,6 +3715,9 @@ impl App {
                 Style::default().fg(self.theme.warning_fg),
                 &self.theme,
             ))],
+            CardContent::Note(sentence) => {
+                vec![Line::from(prose_spans(sentence, dim_style, &self.theme))]
+            }
             CardContent::KeyHint { before, key, after } => {
                 let mut spans: Vec<Span<'static>> = vec![Span::styled(before.clone(), desc_style)];
                 spans.extend(
@@ -3797,6 +3800,7 @@ impl App {
                 }
                 | CardContent::Prose(_)
                 | CardContent::Warning(_)
+                | CardContent::Note(_)
                 | CardContent::KeyHint { .. } => {
                     render_centered_lines(
                         frame.buffer_mut(),
@@ -3886,6 +3890,9 @@ impl App {
                 RANK_WARNING,
                 CardContent::Warning(warning),
             ));
+        }
+        if let Some(note) = self.stopped_tab_note() {
+            blocks.push(PaneCardBlock::new(RANK_WARNING, CardContent::Note(note)));
         }
         // The hint asks the bindings what launches a dormant tab, so a rebind keeps it right.
         blocks.push(PaneCardBlock::new(
@@ -4014,13 +4021,13 @@ impl App {
 
         // Under the block, where the stopped agent's start key is the next
         // thing a person reaches for.
-        if let Some(warning) = self.stopped_tab_warning() {
+        if let Some((warning, color)) = self.stopped_tab_beneath() {
             let top = y + block_height + 1;
             let bottom = area.y + area.height;
             let width = area.width.saturating_sub(2);
             let line = Line::from(prose_spans(
                 &warning,
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(color),
                 &self.theme,
             ));
             let lines = wrap_styled_lines(&[line], usize::from(width));

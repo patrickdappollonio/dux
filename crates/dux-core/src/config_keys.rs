@@ -2881,6 +2881,18 @@ port = 3890
         assert!(parse_value(&paste, "quoted").is_err());
     }
 
+    #[test]
+    fn a_cli_that_dux_does_not_know_is_refused_with_the_six_it_does() {
+        let cli = lookup("providers.mine.cli").unwrap();
+        assert!(parse_value(&cli, "agy").is_ok());
+        assert!(parse_value(&cli, "").is_ok());
+        let err = parse_value(&cli, "gemini").unwrap_err();
+        assert!(
+            err.contains("claude, codex, opencode, copilot, grok, agy"),
+            "{err}"
+        );
+    }
+
     /// `set` and `get` read a fixed-value setting with one parser: every value
     /// `set` lists is accepted and reads as itself, and a value it refuses is
     /// one `get` says dux uses something else for.
@@ -2895,6 +2907,7 @@ port = 3890
             &["capabilities", "terminal_identity"],
             &["capabilities", "clipboard_passthrough"],
             &["providers", "claude", "web_dragdrop_paste"],
+            &["providers", "claude", "cli"],
             &["editor", "default"],
             &["server", "tailscale"],
             &["server", "color"],

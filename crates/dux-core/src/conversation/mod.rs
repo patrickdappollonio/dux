@@ -237,6 +237,95 @@ pub(crate) fn marks_to_remove<'a>(inherited: impl IntoIterator<Item = &'a str>) 
         .collect()
 }
 
+/// Stand-in programs for tests that write a script and run it at once.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_scripts {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// The first argument a stand-in answers with a quiet exit, before its body.
+    const WARMUP_ARG: &str = "--dux-test-warmup";
+
+    /// Write `body` as the shell script at `path`, executable and ready to run.
+    ///
+    /// A process another test thread forks while the file is open for writing
+    /// keeps that handle until it execs, and exec of the file fails with "text
+    /// file busy" until then. The script is run once, answering the warm-up
+    /// argument without reaching `body`, so it is free when this returns.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the script cannot be written or made executable, or stays busy for ten seconds.
+    pub fn write(path: &Path, body: &str) {
+        let script = format!("#!/bin/sh\ncase \"$1\" in {WARMUP_ARG}) exit 0 ;; esac\n{body}");
+        let mut file = std::fs::File::create(path).expect("create the stand-in");
+        file.write_all(script.as_bytes())
+            .expect("write the stand-in");
+        drop(file);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in executable");
+        wait_until_runnable(path);
+    }
+
+    /// Run `path` with the warm-up argument until it is not busy.
+    fn wait_until_runnable(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::process::Command::new(path).arg(WARMUP_ARG).status() {
+                Ok(_) => return,
+                Err(error) if error.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("the stand-in {} is not runnable: {error}", path.display()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn a_script_still_open_for_writing_is_waited_for() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("stand-in");
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let open = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open for writing");
+            let busy = std::process::Command::new(&path).status();
+            assert_eq!(
+                busy.expect_err("busy while open").raw_os_error(),
+                Some(26),
+                "the precondition: a file open for writing cannot be run"
+            );
+            let closer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(open);
+            });
+            wait_until_runnable(&path);
+            closer.join().expect("closer");
+        }
+
+        #[test]
+        fn a_written_script_runs_and_answers_the_warm_up_without_its_body() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("stand-in");
+            write(&path, "echo body\n");
+            let output = std::process::Command::new(&path).output().expect("run");
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "body\n");
+            let warm = std::process::Command::new(&path)
+                .arg(WARMUP_ARG)
+                .output()
+                .expect("run");
+            assert_eq!(warm.stdout, b"");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

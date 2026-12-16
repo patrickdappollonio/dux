@@ -16,13 +16,13 @@ import {
   type DefaultCandidate,
 } from "@/components/ProvidersConfirmDialogs"
 import {
-  CLI_OPTIONS,
   PASTE_MODE_OPTIONS,
   SAMPLE_DROPPED_PATH,
   SCROLL_MODE_OPTIONS,
   addProvider,
   changeCount,
   cliLabel,
+  cliOptionsFor,
   differsFromShipped,
   droppedPathExample,
   duplicateProvider,
@@ -47,6 +47,7 @@ import {
   shippedFieldNote,
   shouldShowProviderErrors,
   trackingLabel,
+  unknownCliNote,
   updateProvider,
   visibleDraftProblem,
   type DraftProvider,
@@ -71,7 +72,7 @@ import {
 import { chip, prose, renderProse } from "@/lib/prose"
 import { commandFileName } from "@/lib/providerArgs"
 import { providerMarkForProgram } from "@/lib/providerMark"
-import type { KnownCli, WebDragDropPaste } from "@/lib/providersApi"
+import type { WebDragDropPaste } from "@/lib/providersApi"
 import {
   closeProvidersDialog,
   dismissProvidersConflict,
@@ -541,6 +542,8 @@ function ProviderFields({
   // What dux found when it looked for the command this provider was saved with: the row's
   // icon is no tab stop, so a keyboard reads the same sentence here, under the field.
   const savedWarning = useDux().bootstrap?.provider_warnings?.[item.originName ?? ""]
+  const trackingNote = useDux().bootstrap?.provider_notes?.[item.originName ?? ""]
+  const unknownCli = unknownCliNote(item)
   const waitUnitId = useId()
   const firstErrorField = showErrors
     ? (FOCUS_ERROR_ORDER.find((field) => errors[field] !== undefined) ?? null)
@@ -806,14 +809,17 @@ function ProviderFields({
         label="CLI"
         help="Which CLI this command runs. dux knows Claude, Codex, OpenCode, Copilot, Grok and Antigravity by their command's name and builds their command lines itself. Choose one for a wrapper script with another name; dux never runs any other command to find out."
         changed={changedFor("cli")}
-        notes={shippedNotesFor(item, "cli")}
+        notes={[
+          ...(unknownCli ? [{ words: renderProse(unknownCli) }] : []),
+          ...shippedNotesFor(item, "cli"),
+        ]}
       >
         {(field) => (
           <Select
             value={item.cli ?? "auto"}
             disabled={disabled}
             onValueChange={(value) => {
-              onChange({ cli: value && value !== "auto" ? (value as KnownCli) : null })
+              onChange({ cli: value && value !== "auto" ? value : null })
             }}
           >
             <SelectTrigger
@@ -823,7 +829,7 @@ function ProviderFields({
               <SelectValue>{cliLabel(item.cli)}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              {CLI_OPTIONS.map((option) => (
+              {cliOptionsFor(item).map((option) => (
                 <SelectItem key={option.value ?? "auto"} value={option.value ?? "auto"}>
                   {option.label}
                 </SelectItem>
@@ -844,6 +850,7 @@ function ProviderFields({
               ? "For a CLI dux knows, each tab keeps its own conversation and reopens it."
               : "The CLI runs like any other command: a start that resumes adds the arguments to reopen a session.",
           },
+          ...(trackingNote ? [{ words: renderProse(trackingNote) }] : []),
           ...shippedNotesFor(item, "track_conversations"),
         ]}
       >

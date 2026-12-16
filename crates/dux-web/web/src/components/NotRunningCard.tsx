@@ -18,6 +18,7 @@ export function NotRunningCard({
   subtitle,
   output,
   details,
+  note,
   start,
   testId,
 }: {
@@ -32,6 +33,8 @@ export function NotRunningCard({
   output?: readonly string[]
   /** What starting it does. The resume docs link follows it. */
   details: ReactNode
+  /** A quiet sentence about the provider, under the details. */
+  note?: ReactNode
   /** The words on the button are the caller's: "Start" starts the agent,
    * "Start session" one of its tabs. Start loads until the promise `onStart`
    * returns settles. */
@@ -92,6 +95,11 @@ export function NotRunningCard({
               How resume works&nbsp;&rarr;
             </a>
           </div>
+          {note ? (
+            <div data-slot="not-running-note" className="text-sm text-muted-foreground empty:hidden">
+              {note}
+            </div>
+          ) : null}
         </div>
         {/* Matches the take-over card's touch height. */}
         <StartAgentButton

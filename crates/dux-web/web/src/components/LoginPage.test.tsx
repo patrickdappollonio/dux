@@ -237,6 +237,18 @@ describe("BlockedPage", () => {
     )
   })
 
+  it("pads the server page's chips on each side as the app's chip does", () => {
+    render(<BlockedPage />)
+    const ours = [...document.querySelectorAll<HTMLElement>("[data-slot=inline-code]")]
+    expect(ours.length).toBeGreaterThan(0)
+    for (const chip of ours) expect(chip.className.split(/\s+/)).toContain("px-1")
+    const theirs = [...serverPage.querySelectorAll<HTMLElement>("main code")]
+    expect(theirs.length).toBe(ours.length)
+    for (const chip of theirs) {
+      expect([chip.style.paddingLeft, chip.style.paddingRight]).toEqual(["4px", "4px"])
+    }
+  })
+
   it("shows the duck from the bundle itself, because a blocked address is refused the logo's URL", () => {
     render(<BlockedPage />)
     const img = document.querySelector("img")

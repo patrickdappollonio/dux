@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils"
 
 // Short chips stay whole (inline + whitespace-pre, not inline-block so trailing
 // punctuation stays attached); chips wider than a row flow with sliced padding.
-const CHIP_CLASSES = "inline rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]"
+const CHIP_CLASSES = "inline rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]"
 const WHOLE_CLASSES = "whitespace-pre"
 const FLOW_CLASSES = "[white-space-collapse:break-spaces] wrap-anywhere box-decoration-slice"
 
