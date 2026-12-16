@@ -22,7 +22,7 @@ import {
 } from "@/lib/agentName"
 import { standaloneAgentDefaultName } from "@/lib/agentWorkspace"
 import { browseApi } from "@/lib/browseApi"
-import { type Prose, prose, quotedChip, renderProse } from "@/lib/prose"
+import { type Prose, prose, chip, renderProse } from "@/lib/prose"
 import { sessionsApi } from "@/lib/sessionsApi"
 import type { ProjectShortcutView } from "@/lib/types"
 import {
@@ -42,7 +42,7 @@ interface FolderTaken {
 function folderTakenWords(taken: FolderTaken): Prose {
   return taken.agent === null
     ? prose`A folder with that name is already there.`
-    : prose`Agent ${quotedChip(taken.agent)} already has that folder.`
+    : prose`Agent ${chip(taken.agent)} already has that folder.`
 }
 
 function newFolderBlocker(name: string, taken: FolderTaken | null): string | Prose | null {
