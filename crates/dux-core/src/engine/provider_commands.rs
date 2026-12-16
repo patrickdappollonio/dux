@@ -161,6 +161,12 @@ impl ProviderCommandProbe {
     pub(super) fn learn(&mut self, key: ProviderCliKey, recognition: Recognition) {
         self.recognised.insert(key, recognition);
     }
+
+    /// The stamp the latest look's answer has to carry.
+    #[cfg(test)]
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl Engine {

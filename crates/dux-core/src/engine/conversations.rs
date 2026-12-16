@@ -1260,6 +1260,53 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_dispatched_before_dux_knows_the_cli_waits_and_then_starts_tracked() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        // A provider named like Copilot that no look has asked about yet.
+        let mut config = engine.config.providers.commands["copilot"].clone();
+        config.command = "copilot".to_string();
+        engine
+            .config
+            .providers
+            .commands
+            .insert("copilot".to_string(), config.clone());
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let request = engine.build_agent_launch_request(
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(request.plan.awaiting_cli.is_some(), "the decision waits");
+        let reaction = engine
+            .apply(super::super::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert!(matches!(
+            reaction,
+            super::super::EventReaction::DispatchAgentLaunchView(ref view) if view.launched
+        ));
+        assert!(engine.tab_is_live(TabIdRef::new("s1-slot")), "it counts as launching");
+        assert_eq!(row(&engine, "s1-slot"), None, "nothing decided yet");
+
+        let key = super::super::provider_commands::provider_cli_key(&config).expect("key");
+        let generation = engine.provider_commands.generation();
+        let answer = HashMap::from([(
+            key,
+            Recognition::Known(CliIdentity {
+                cli: KnownCli::Copilot,
+                version: Version::parse("1.0.127").expect("version"),
+            }),
+        )]);
+        let _ = engine.process_provider_commands_checked(generation, HashMap::new(), answer);
+        let saved = row(&engine, "s1-slot").expect("decided once the answer arrived");
+        assert!(saved.conversation_id.is_some() && !saved.used);
+        engine.clear_tab_runtime(TabIdRef::new("s1-slot"));
+    }
+
+    #[test]
     fn closing_a_used_tab_names_the_command_that_reopens_it() {
         let folder = tempfile::tempdir().expect("folder");
         let (mut engine, _tmp) = copilot_engine(folder.path());
