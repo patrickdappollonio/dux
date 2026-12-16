@@ -2494,15 +2494,27 @@ mod tests {
         assert!(!before.unstaged.is_empty(), "precondition: unstaged file");
         let computes_before = svc.compute_count();
 
+        let mut events = bus.subscribe();
+
         std::fs::remove_dir_all(&wt).unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if is_worktree_missing(&engine, "s1").await {
-                break;
+        // The folder is marked missing first and its cached lists are emptied
+        // after, announced by `session.changes`; wait for the announcement, so
+        // the lists below are the emptied ones.
+        let emptied = tokio::time::timeout(Duration::from_secs(9), async {
+            loop {
+                let Event::Resource { event, id, .. } =
+                    events.recv().await.expect("the bus stays open");
+                if event == "session.changes" && id.as_deref() == Some("s1") {
+                    break;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await;
+        assert!(
+            emptied.is_ok(),
+            "a deleted working copy must be announced before the 10s idle poll"
+        );
         assert!(
             is_worktree_missing(&engine, "s1").await,
             "a deleted working copy must be reported missing well before the 10s idle poll"
