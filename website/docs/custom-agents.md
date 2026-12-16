@@ -138,7 +138,10 @@ A command dux does not recognise gets the basics, the connection and desktop gro
 the names in `passthrough` from `[agent_environment]`, and none of the variables that
 belong to one CLI. On an install that predates the table, `passthrough` is `["*"]` and
 the command inherits everything until you shorten it. A variable you set in `[env]`
-always reaches it. See
+always reaches it. A wrapper whose `cli` names a known CLI inherits that CLI's own
+variables too, and so does the one `--version` check dux runs on it, which gets nothing
+else dux inherited beyond what the wrapper's tabs get, plus the switches that keep the
+CLI from updating. See
 [Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
 
 ## A worked example

@@ -63,7 +63,10 @@ of the provider's `command` as you wrote it: `claude`, `codex`, `opencode`, `cop
 `grok` or `agy`, plus `cursor-agent` and `agent-host`, the names Grok also installs
 itself under. For a command with one of those names, dux runs it once with `--version`
 and believes the answer, so a `copilot` that is really something else is not mistaken
-for Copilot. A command with any other name is never run to find out: it simply runs as
+for Copilot. That check gets exactly the variables the CLI's agents get under
+`[agent_environment]`, its own group included, plus the switches that keep it from
+updating, and nothing else dux inherited; after you change `[agent_environment]`, dux
+asks again. A command with any other name is never run to find out: it simply runs as
 configured.
 
 For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
@@ -104,8 +107,10 @@ The default provider.
   `SessionStart` and `UserPromptSubmit`, tell dux which conversation is on screen. The
   folder's path and content are the same for every version and install of dux, only you
   can write to it, and dux never removes it. If dux cannot use it, for example because
-  others can write to it, Claude starts without dux's hooks, the tab keeps the
-  conversation it started with, and `dux.log` says why. dux writes nothing into Claude's
+  others can write to it, Claude starts without it, and a warning on the status line and
+  in the browser says why, once per run of dux. Until dux restarts, Claude then runs as
+  a provider dux does not track (see **Not followed**); remove what the warning names and
+  restart dux to have the folder back. dux writes nothing into Claude's
   own settings files, and Claude's update prompt is off inside dux
   (`DISABLE_AUTOUPDATER=1`).
 - **Your own settings:** your `--settings`, `--plugin-dir`, hooks and settings files reach
@@ -119,9 +124,15 @@ The default provider.
 - **Not followed:** `--bare`, hooks turned off, or an organisation's
   `allowManagedHooksOnly` keep the hooks from running, so the tab keeps the conversation
   it started with. An organisation's `disableSideloadFlags` makes Claude refuse to start
-  with `--plugin-dir`: dux then starts the same conversation again without its folder,
-  with no message, and leaves the folder out of Claude's launches until dux restarts, so
-  the tabs keep the conversations they started with; `dux.log` says so once. When your
+  with `--plugin-dir`: dux then leaves its folder out of Claude's launches until dux
+  restarts, starts the tab again without it, and says so once per run in a warning on the
+  status line and in the browser. Without the folder dux cannot tell which conversation a
+  tab shows, so Claude runs as a provider dux does not track: the tab that was refused
+  starts a new conversation, or continues the folder's latest one when it was reopening,
+  and from then on a start that resumes continues the folder's latest conversation with
+  the provider's `resume_args`, as two tabs of one folder do for any untracked command.
+  No tab claims a conversation dux no longer follows, and the conversations dux recorded
+  stay as they were for when the folder is back. When your
   own arguments hold `--plugin-dir`, `--plugin-url`, `--agents` or `--mcp-config`, Claude
   refuses those too, and the tab's card shows Claude's words. Arguments that choose a conversation or run without a screen
   (`--continue`, `--resume`, `--session-id`, `--fork-session`, `--from-pr`,
@@ -300,7 +311,11 @@ does for Claude Code.
   conversations you start there with `/new`. The folder's path and content are the same for
   every version and install of dux, only you can write to it, and dux never removes it,
   because Grok keeps using the folder a conversation was made with. If dux cannot use it,
-  Grok starts without it, and `dux.log` says why. dux writes nothing into Grok's own
+  Grok starts without it until dux restarts, and a warning on the status line and in the
+  browser says why, once per run of dux. Grok tabs stay tracked through the list; what
+  they miss is a return to a conversation still open in the same Grok, where the tab keeps
+  the conversation it left. Remove what the warning names and restart dux to have the
+  folder back. dux writes nothing into Grok's own
   settings files, and Grok's update prompt is off inside dux
   (`GROK_DISABLE_AUTOUPDATER=1`).
 - **Trusting the folder:** Grok runs a plugin's hooks only in a folder you trusted, and
@@ -310,9 +325,11 @@ does for Claude Code.
   the list does not show: dux's hook catches it at your next message. dux never trusts a
   folder for you and never sets `GROK_FOLDER_TRUST`.
 - **A Grok without `--plugin-dir`:** a Grok that does not know the option refuses to start
-  with it. dux then starts the same conversation again without its folder, with no
-  message, leaves the folder out of Grok's launches until dux restarts, and follows the
-  list alone; `dux.log` says so once. When your own arguments hold `--plugin-dir`, the
+  with it. dux then starts the same conversation again without its folder, leaves the
+  folder out of Grok's launches until dux restarts, and follows the list alone, which
+  misses only a return to a conversation still open in the same Grok. A warning on the
+  status line and in the browser says so once per run of dux. When your own arguments
+  hold `--plugin-dir`, the
   tab's card shows Grok's words instead.
 - **Reopening:** when the tab's conversation does not open, Grok stays up with a picker
   over a new conversation of its own. If that new conversation shows up before you type
