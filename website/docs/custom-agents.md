@@ -107,6 +107,12 @@ is already in the file stays as it is until you change it. The web UI's provider
 that when dux starts; typing a new one, with `dux config set` included, is refused.
 [Supported agents](/docs/supported-agents) lists those versions.
 
+A known CLI whose `args` choose a conversation themselves, or whose `resume_args` are not
+the shipped ones, is your choice and runs as configured; dux says which once, in the
+terminal UI's status line and in a browser notice. For `resume_args` of your own it also
+writes `track_conversations = false` to the provider's block once; to turn tracking back
+on, remove `resume_args` from the block and set `track_conversations = true`.
+
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.
 An unrecognized value falls back to `bare` silently.
 

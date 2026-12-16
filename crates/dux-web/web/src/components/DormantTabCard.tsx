@@ -2,9 +2,13 @@ import { ProviderTrackingNote } from "@/components/ProviderTrackingNote"
 import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useSecondTicks } from "@/hooks/use-second-ticks"
 import { NotRunningCard } from "@/components/NotRunningCard"
-import { startDormantTab } from "@/lib/store"
+import { selectTab, startDormantTab, startNewConversation } from "@/lib/store"
 import { chip, prose, renderProse } from "@/lib/prose"
-import { genericEndingSentence, verdictSentenceNow } from "@/lib/tabVerdict"
+import {
+  genericEndingSentence,
+  offersNewConversation,
+  renderVerdictNow,
+} from "@/lib/tabVerdict"
 import type { TabRunVerdict } from "@/lib/types"
 
 // Surface for a dormant tab, gated without opening a PTY socket because
@@ -14,13 +18,18 @@ export function DormantTabCard({
   tabId,
   provider,
   lastRunVerdict,
+  conversationTracked = false,
 }: {
   sessionId: string
   tabId: string
   provider: string
   lastRunVerdict?: TabRunVerdict | null
+  /** Whether dux keeps this tab's own conversation. */
+  conversationTracked?: boolean
 }) {
   useSecondTicks(lastRunVerdict != null)
+  const offersNew = offersNewConversation(lastRunVerdict)
+  const blocked = lastRunVerdict?.ending === "conversation_blocked" ? lastRunVerdict.blocked : null
   return (
     <NotRunningCard
       icon="large"
@@ -31,26 +40,44 @@ export function DormantTabCard({
         </>
       }
       subtitle={
-        lastRunVerdict
-          ? verdictSentenceNow(lastRunVerdict)
-          : genericEndingSentence()
+        lastRunVerdict ? renderVerdictNow(lastRunVerdict) : genericEndingSentence()
       }
       output={lastRunVerdict?.excerpt ?? []}
       details={
-        <>
-          Starting it picks up this provider&rsquo;s most recent conversation in
-          this worktree, unless another tab of the same provider is already running
-          or the provider can&rsquo;t resume, in which case it starts fresh. To reach
-          an older conversation, use the provider&rsquo;s own history command.
-        </>
+        conversationTracked ? (
+          <>Starting it reopens this tab&rsquo;s conversation.</>
+        ) : (
+          <>
+            Starting it picks up this provider&rsquo;s most recent conversation in
+            this worktree, unless another tab of the same provider is already running
+            or the provider can&rsquo;t resume, in which case it starts fresh. To reach
+            an older conversation, use the provider&rsquo;s own history command.
+          </>
+        )
       }
       note={<ProviderTrackingNote provider={provider} />}
       start={{
         sessionId,
         tabId,
         onStart: () => startDormantTab(sessionId, tabId),
-        label: "Start session",
+        label: offersNew ? "Try again" : "Start session",
       }}
+      also={
+        offersNew
+          ? {
+              onPress: () => startNewConversation(sessionId, tabId),
+              label: "Start a new conversation",
+            }
+          : undefined
+      }
+      goTo={
+        blocked
+          ? {
+              onPress: () => selectTab(blocked.session_id, blocked.tab_id),
+              label: "Go to that tab",
+            }
+          : undefined
+      }
     />
   )
 }

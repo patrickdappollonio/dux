@@ -367,6 +367,8 @@ pub struct ClosedTabExit {
     /// How many tabs the agent has left, which is what decides whether the
     /// notice may name the tab the pane fell back to.
     pub tabs_remaining: usize,
+    /// The conversation the tab left in its CLI, for a used, tracked one.
+    pub conversation_left: Option<super::ConversationLeft>,
 }
 
 /// The notice a clean exit that closed a row earns, in the one wording both
@@ -379,7 +381,7 @@ pub fn closed_tab_exit_notice(exit: &ClosedTabExit) -> crate::status_text::Statu
         q(exit.agent_label),
         " exited cleanly and was closed"
     ];
-    if exit.tabs_remaining == 1 {
+    let notice = if exit.tabs_remaining == 1 {
         crate::status_text![
             head,
             "; the pane now shows its ",
@@ -388,6 +390,10 @@ pub fn closed_tab_exit_notice(exit: &ClosedTabExit) -> crate::status_text::Statu
         ]
     } else {
         crate::status_text![head, "."]
+    };
+    match &exit.conversation_left {
+        Some(left) => left.after(notice),
+        None => notice,
     }
 }
 
@@ -972,6 +978,10 @@ impl Engine {
         // Whether THIS run asked to resume, read before the teardown forgets it:
         // the resume-fallback candidacy retires the refusal case, so it cannot answer.
         let was_resume = self.resumed_tab_runs.contains(&tab_id);
+        // The last reports count before the launch is forgotten: a reopen that a
+        // report confirmed did open its conversation.
+        self.take_conversation_reports_of(&tab_id);
+        let unconfirmed_reopen = self.tracked_reopen_unconfirmed(&tab_id);
         // Clear every runtime map keyed by this tab through the single-source
         // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
@@ -1000,7 +1010,13 @@ impl Engine {
             &verdict_excerpt,
         );
         if ended_badly && owning.is_some() {
-            self.record_bad_run_ending(&tab_id, exit_success, exit_code, verdict_excerpt);
+            let failed_reopen = unconfirmed_reopen.filter(|_| exit_success == Some(false));
+            self.record_bad_run_ending(
+                &tab_id,
+                (exit_success, exit_code),
+                failed_reopen,
+                verdict_excerpt,
+            );
         }
         // A read error leaves no exit status, so the tab reads as
         // exited-status-unknown just like a child that was slow to reap.
@@ -1015,6 +1031,8 @@ impl Engine {
             && owning
                 .as_deref()
                 .is_none_or(|sid| self.successor_slot_tab(SessionIdRef::new(sid)).is_none());
+        // Read before a close takes the tab's conversation rows with it.
+        let conversation_left = self.conversation_left_by(owning.as_deref(), &tab_id);
         let tab_closed = clean_exit_closes_tab_row(TabExit {
             is_only_tab,
             exit_success,
@@ -1030,7 +1048,9 @@ impl Engine {
         let closed_tab = tab_closed
             .then(|| {
                 let (agent_label, provider) = exited_facts.as_ref()?;
-                self.closed_tab_exit(owning.as_deref()?, agent_label, provider)
+                let mut closed = self.closed_tab_exit(owning.as_deref()?, agent_label, provider)?;
+                closed.conversation_left = conversation_left;
+                Some(closed)
             })
             .flatten();
         PrunedPty {
@@ -1119,15 +1139,26 @@ impl Engine {
         ))
     }
 
-    /// Record why a tab's run ended badly, in priority order: a non-zero status
-    /// wins even over a blink, and an unknown status is its own answer.
+    /// Record why a tab's run ended badly, in priority order: a reopen of the
+    /// tab's conversation that failed before it opened keeps the record and says
+    /// so, a non-zero status wins even over a blink, and an unknown status is its
+    /// own answer.
     fn record_bad_run_ending(
         &mut self,
         tab_id: &TabId,
-        exit_success: Option<bool>,
-        exit_code: Option<u32>,
+        (exit_success, exit_code): (Option<bool>, Option<u32>),
+        failed_reopen: Option<crate::conversation::KnownCli>,
         verdict_excerpt: Vec<String>,
     ) {
+        if let Some(cli) = failed_reopen {
+            let wording = cli.missing_wording(&verdict_excerpt);
+            self.mark_tab_run_failed(
+                tab_id,
+                TabRunEnding::ConversationMissing { wording },
+                verdict_excerpt,
+            );
+            return;
+        }
         let ending = match (exit_success, exit_code) {
             (Some(false), Some(status)) => TabRunEnding::ExitedWithStatus { status },
             (Some(true), _) => TabRunEnding::RapidCleanExit,
@@ -1195,6 +1226,7 @@ impl Engine {
                 .as_str()
                 .to_string(),
             tabs_remaining: self.tab_ids_for_session(session_id).len(),
+            conversation_left: None,
         })
     }
 
@@ -1988,7 +2020,7 @@ impl Engine {
 
     /// Whether `provider` picks its conversation back up in the same directory.
     fn provider_resumes(&self, provider: &crate::model::ProviderKind) -> bool {
-        crate::config::provider_config(&self.config, provider).supports_session_resume()
+        self.provider_continues(provider)
     }
 
     /// The agent's live tabs, in strip order, sorted by what each does with a
@@ -2008,7 +2040,7 @@ impl Engine {
                 running.push(
                     provider.as_str(),
                     &runs.command_file_name(),
-                    if runs.supports_session_resume() {
+                    if self.provider_config_continues(&runs) {
                         crate::working_copy::ConversationResume::Resumes
                     } else {
                         crate::working_copy::ConversationResume::StartsFresh
@@ -2038,7 +2070,7 @@ impl Engine {
                 );
                 crate::working_copy::RunningTabFate::of(
                     &runs.command_file_name(),
-                    if runs.supports_session_resume() {
+                    if self.provider_config_continues(&runs) {
                         crate::working_copy::ConversationResume::Resumes
                     } else {
                         crate::working_copy::ConversationResume::StartsFresh
@@ -2601,13 +2633,15 @@ impl Engine {
     ) -> Option<(crate::worker::AgentLaunchRequest, bool)> {
         if let Some(session) = self.session_for_slot_tab(tab_id).cloned() {
             let resolved = crate::config::resolve_provider(&self.config, provider);
-            let resume = self.tab_resume_decision(
-                &session,
-                session.slot_tab_id(),
-                &resolved.provider,
-                crate::model::ConversationStart::Resume,
-                crate::engine::ResumeStart::Eligible,
-            );
+            let resume = self
+                .tab_resume_decision(
+                    &session,
+                    session.slot_tab_id(),
+                    &resolved.provider,
+                    crate::model::ConversationStart::Resume,
+                    crate::engine::ResumeStart::Eligible,
+                )
+                .conversation_start();
             let status_message =
                 self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
             let request = self
@@ -2615,7 +2649,7 @@ impl Engine {
                     session.slot_tab_id().to_owned(),
                     Some(provider.clone()),
                     session,
-                    resume,
+                    crate::model::ConversationStart::Resume,
                     pty_size,
                     crate::worker::AgentLaunchKind::Reconnect { status_message },
                 )
@@ -4825,6 +4859,7 @@ mod tests {
             agent_label: "server-mode".to_string(),
             slot_provider: "codex".to_string(),
             tabs_remaining: 1,
+            conversation_left: None,
         };
         assert_eq!(
             closed_tab_exit_notice(&alone),
@@ -4834,6 +4869,7 @@ mod tests {
 
         let with_siblings = ClosedTabExit {
             tabs_remaining: 2,
+            conversation_left: None,
             ..alone
         };
         assert_eq!(
@@ -4973,6 +5009,7 @@ mod tests {
                 agent_label: "s1-title".to_string(),
                 slot_provider: "codex".to_string(),
                 tabs_remaining: 1,
+                conversation_left: None,
             }),
             "the notice is worded from the tab that went and the tab that took over"
         );
@@ -6729,6 +6766,7 @@ mod tests {
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 pty_size: (24, 80),
                 scrollback_lines: 100,
                 kind: crate::worker::AgentLaunchKind::Create {

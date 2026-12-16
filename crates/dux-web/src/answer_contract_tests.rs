@@ -778,6 +778,11 @@ const ROUTE_BODIES: &[RouteBody] = &[
         "/api/v1/sessions/{id}/tabs/{tab}/stop",
         BodySpec::Empty,
     ),
+    (
+        "POST",
+        "/api/v1/sessions/{id}/tabs/{tab}/new-conversation",
+        BodySpec::Empty,
+    ),
     // Terminals & terminal rows
     ("POST", "/api/v1/sessions/{id}/terminals", BodySpec::Empty),
     (

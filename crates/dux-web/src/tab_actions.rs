@@ -49,6 +49,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/v1/sessions/{id}/tabs/{tab}/start", post(start_tab))
         .route("/api/v1/sessions/{id}/tabs/{tab}/stop", post(stop_tab))
         .route(
+            "/api/v1/sessions/{id}/tabs/{tab}/new-conversation",
+            post(new_conversation),
+        )
+        .route(
             "/api/v1/sessions/{id}/tabs/{tab}/make-first",
             post(make_tab_first),
         )
@@ -328,6 +332,45 @@ async fn stop_tab(
         command,
         &headers,
         OperationKind::TabStop,
+        &operation,
+        &force,
+        &client,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(refused) => return refused.into_response(),
+    };
+    recorded_answer(
+        &state,
+        result.map(|guarded| guarded.outcome),
+        &operation,
+        |_| StatusCode::OK.into_response(),
+    )
+}
+
+/// `POST /api/v1/sessions/:id/tabs/:tab/new-conversation` - clear a stopped tab's
+/// conversation and start a new one in it.
+async fn new_conversation(
+    State(state): State<AppState>,
+    Path((id, tab)): Path<(String, String)>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = resolve_tab_of_session(&state, &id, &tab).await {
+        return *resp;
+    }
+    let command = WireCommand::StartNewConversation {
+        session_id: id,
+        tab_id: tab,
+    };
+    let result = match dispatch_guarded(
+        &state,
+        command,
+        &headers,
+        OperationKind::TabNewConversation,
         &operation,
         &force,
         &client,

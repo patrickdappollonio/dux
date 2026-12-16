@@ -3570,6 +3570,7 @@ mod tests {
                 agent_label: "feat".to_string(),
                 slot_provider: "codex".to_string(),
                 tabs_remaining: 1,
+                conversation_left: None,
             }),
         };
 
@@ -4759,6 +4760,7 @@ mod tests {
                 ..Default::default()
             },
             resume: false,
+            plan: dux_core::worker::LaunchPlan::as_today(dux_core::model::ConversationStart::Fresh),
             pty_size: (24, 80),
             scrollback_lines: 1_000,
             env: Vec::new(),

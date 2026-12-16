@@ -290,7 +290,8 @@ These entries are about a branch dux manages, so a standalone agent does not get
 - **Change agent provider…** swaps which CLI the agent runs, taking effect the next time that
   tab launches rather than yanking a running session. That launch follows the usual
   per-provider resume rule (see [how resume works](/docs/agent-tabs#how-resume-works)).
-  Copilot never resumes, so a tab switched to Copilot always starts fresh.
+  A Copilot tab keeps its own conversation, so switching a tab to Copilot and back reopens
+  the one it had.
 - **Force recreate agent…** is the explicit "start clean, abandon the conversation" button.
 
 ## Provider tabs
@@ -319,8 +320,9 @@ Closing it hands its place to the leftmost remaining tab, and only an agent's ve
 refuses to close (detach the agent instead).
 
 Resume is automatic and decided per provider, never a toggle: a Claude tab and an OpenCode
-tab can both resume side by side, while two Claude tabs would not collide. Copilot is
-excluded from resume entirely. The full model, including closing a tab and the per-agent tab
+tab can both resume side by side, while two Claude tabs would not collide. A Copilot tab
+reopens its own conversation, and a stopped one offers **Start a new conversation** in its
+`⋯` menu. The full model, including closing a tab and the per-agent tab
 cap, is in [Agent tabs](/docs/agent-tabs).
 
 ### Dormant tabs after a restart
@@ -336,8 +338,10 @@ process behind it.
   with its terminals left going was stopped on purpose.
 - **A tab whose last run ended badly** (it failed to launch, or the provider exited with an
   error) waits for you too, first tab included. It shows the same card, and only **Start
-  session** retries it. That is deliberate, so a tab that cannot come up does not relaunch
-  every time you open the agent.
+  session** retries it. A tab whose own conversation could not be reopened, or is open in
+  another tab, offers **Try again** and **Start a new conversation** instead, and **Go to
+  that tab** when another tab has it. That is deliberate, so a tab that cannot come up does
+  not relaunch every time you open the agent.
 
 Starting a dormant tab picks up that provider's conversation the same way any launch does;
 see [how resume works](/docs/agent-tabs#how-resume-works). To reach an older conversation,

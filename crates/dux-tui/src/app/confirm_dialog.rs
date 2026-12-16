@@ -1394,18 +1394,31 @@ impl App {
                 } else {
                     " The agent's other tabs are still running."
                 };
-                match (&outcome.promoted, &closed_label, &successor_label) {
-                    (Some(_), Some(closed), Some(next)) => self.set_info(format!(
-                        "Closed the first tab, {closed}. {next} took its place as the agent's first tab.{detached_tail}"
-                    )),
-                    (Some(_), None, Some(next)) => self.set_info(format!(
-                        "Closed the agent's first tab. {next} took its place as the agent's first tab.{detached_tail}"
-                    )),
+                let closed = match (&outcome.promoted, &closed_label, &successor_label) {
+                    (Some(_), Some(closed), Some(next)) => dux_core::status_text![
+                        "Closed the first tab, ",
+                        n(closed),
+                        ". ",
+                        n(next),
+                        " took its place as the agent's first tab."
+                    ],
+                    (Some(_), None, Some(next)) => dux_core::status_text![
+                        "Closed the agent's first tab. ",
+                        n(next),
+                        " took its place as the agent's first tab."
+                    ],
                     (_, Some(closed), _) => {
-                        self.set_info(format!("Closed the {closed} tab.{detached_tail}"));
+                        dux_core::status_text!["Closed the ", n(closed), " tab."]
                     }
-                    (_, None, _) => self.set_info(format!("Tab closed.{detached_tail}")),
-                }
+                    (_, None, _) => "Tab closed.".into(),
+                };
+                // The conversation the tab left goes right after the close, in
+                // the sentence the browser's toast also says.
+                let closed = match &outcome.conversation_left {
+                    Some(left) => left.after(closed),
+                    None => closed,
+                };
+                self.set_info(dux_core::status_text![closed, detached_tail]);
             }
             Err(e) => {
                 self.set_error(format!("Could not close the tab: {e}"));
@@ -4345,6 +4358,59 @@ mod tests {
         assert!(
             status.starts_with("Closed the Codex") && !status.contains("took its place"),
             "the line names the tab that went: {status}"
+        );
+    }
+
+    /// Closing a tab whose conversation dux keeps says how to get it back, with
+    /// the closed tab and the command as names, as the browser's toast does.
+    #[test]
+    fn closing_a_used_tracked_tab_says_how_to_reopen_its_conversation() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        insert_extra_tab(&mut app, &session_id, "tab-1");
+        app.engine.know_provider_cli_for_tests(
+            "codex",
+            dux_core::conversation::KnownCli::Copilot,
+            "1.0.127",
+        );
+        app.engine
+            .record_tab_conversation_for_tests("tab-1", "codex", "7890abcd");
+        app.set_focused_tab(&session_id, "tab-1");
+        app.prompt = PromptState::ConfirmCloseTab {
+            attached: Vec::new(),
+            session_id: session_id.clone(),
+            tab_id: "tab-1".to_string(),
+            provider_label: "Codex".to_string(),
+            promoted_label: None,
+            focus: ConfirmFocus::Confirm,
+        };
+        app.resolve_confirm_close_tab(ConfirmAnswer::Confirm);
+
+        let (_, _, status) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the close is confirmed");
+        let line = status.to_string();
+        assert!(
+            line.contains("Its conversation is still in Copilot; run ")
+                && line.contains(" --resume=7890abcd in "),
+            "{line}"
+        );
+        let names: Vec<String> = status
+            .prose()
+            .expect("built from parts")
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|name| name.ends_with(" --resume=7890abcd")),
+            "the command is a name: {names:?}"
         );
     }
 

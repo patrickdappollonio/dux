@@ -464,6 +464,9 @@ pub struct AgentLaunchRequest {
     pub agent_environment: crate::agent_environment::AgentEnvironment,
     /// Whether the provider continues its previous conversation.
     pub resume: bool,
+    /// How the launch starts its conversation, with dux's own arguments and
+    /// variables for it.
+    pub plan: LaunchPlan,
     /// The terminal size to spawn at, as rows and columns.
     pub pty_size: (u16, u16),
     /// How many lines of scrollback the terminal keeps.
@@ -476,6 +479,65 @@ pub struct AgentLaunchRequest {
     /// Which surfaces withhold this launch's completion message: a relaunch that
     /// streams into its pane confirms nothing.
     pub status_quiet: crate::statusline::QuietSurfaces,
+}
+
+/// How one launch starts its tab's conversation, decided by
+/// `Engine::tab_resume_decision`.
+#[derive(Clone, Debug)]
+pub struct LaunchPlan {
+    /// The decision.
+    pub start: crate::conversation::TabStart,
+    /// The CLI whose command line dux builds; `None` for an untracked provider.
+    pub cli: Option<crate::conversation::KnownCli>,
+    /// This launch, among every launch of this dux.
+    pub launch_id: u64,
+    /// The launch's report secret; empty for an untracked provider.
+    pub secret: String,
+    /// dux's arguments, after the person's own.
+    pub args: Vec<String>,
+    /// dux's variables, applied after every other.
+    pub env: Vec<(String, String)>,
+    /// Set while the decision waits for dux to learn which CLI the provider
+    /// runs: what was asked for, decided again once it knows.
+    pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
+}
+
+impl LaunchPlan {
+    /// The plan of a launch whose provider is not tracked: its `args`, and its
+    /// `resume_args` when `start` resumes.
+    pub fn as_today(start: crate::model::ConversationStart) -> Self {
+        Self {
+            start: crate::conversation::TabStart::AsToday(start),
+            cli: None,
+            launch_id: 0,
+            secret: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            awaiting_cli: None,
+        }
+    }
+
+    /// The arguments the CLI runs with: the person's `args`, then the resume
+    /// arguments or dux's own as the decision says.
+    pub fn launch_args(&self, config: &ProviderCommandConfig) -> Vec<String> {
+        use crate::conversation::TabStart;
+        match &self.start {
+            TabStart::AsToday(start) => config.interactive_args(*start),
+            TabStart::ContinueOnce => {
+                config.interactive_args(crate::model::ConversationStart::Resume)
+            }
+            TabStart::New(_) | TabStart::Reopen(_) | TabStart::Blocked(_) => {
+                let mut args = config.args.clone();
+                args.extend(self.args.iter().cloned());
+                args
+            }
+        }
+    }
+
+    /// Whether the launch's output is read for conversation reports.
+    pub fn reads_reports(&self) -> bool {
+        self.cli.is_some() && self.start.is_tracked()
+    }
 }
 
 impl AgentLaunchRequest {

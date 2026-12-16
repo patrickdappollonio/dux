@@ -43,6 +43,9 @@ pub(super) fn should_forward_page(
 
 impl App {
     pub(super) fn route_minimized_center_key(&mut self, key: KeyEvent) -> bool {
+        if self.handle_dormant_card_key(key) {
+            return true;
+        }
         let typing_owns_key = crate::keybindings::center_typing_owns_key(
             &key,
             if self.engine.config.ui.tab_reaches_agent {
@@ -121,6 +124,7 @@ impl App {
             Action::NewTab => self.open_new_tab_provider_prompt()?,
             Action::CloseTab => self.close_focused_tab_prompt(),
             Action::StopTab => self.stop_focused_tab_prompt(),
+            Action::StartNewConversation => self.start_new_conversation_in_focused_tab(),
             Action::MakeTabFirst => self.make_focused_tab_first(),
             Action::MoveTabLeft => self.move_focused_tab(super::reorder::MoveDir::Up),
             Action::MoveTabRight => self.move_focused_tab(super::reorder::MoveDir::Down),

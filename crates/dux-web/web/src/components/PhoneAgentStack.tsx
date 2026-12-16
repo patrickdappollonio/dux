@@ -56,6 +56,7 @@ export function PhoneAgentStack({
         provider={model.tab.provider}
         lastRunFailed={model.tab.last_run_failed === true}
         lastRunVerdict={model.tab.last_run_verdict}
+        conversationTracked={model.tab.conversation_tracked === true}
       />
     ) : null
 

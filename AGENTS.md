@@ -71,6 +71,7 @@ When a change conflicts with a rule here, the rule wins.
 - A tab is a provider session inside its agent's one worktree, never a list row of its own; every tab, the first included, has a stable id for its whole life.
 - Whether a tab is the first is answered only by the session's pointer through the shared resolvers; never compare a tab id with a session id.
 - Every launch and reopen path decides resume through `Engine::tab_resume_decision`.
+- A tab's conversation is read only from its `tab_conversations` row. An ending never changes it, dux never replaces it without the person's choice, and a resume command a program reports is never run.
 - A terminal's owner is an agent session, a project, or nothing (standalone); every ownership question is an exhaustive method on `TerminalOwner`.
 - Terminals are runtime-only: no SQLite row, no config entry, no restore after a restart.
 - A terminal row and an agent row render through the same shared row component on each surface.

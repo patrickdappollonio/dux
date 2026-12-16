@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { copyCommandAction, readCopyCommand } from "./copyCommand"
 import { isNarrowComputerLayout } from "./shellLayout"
 import { wsUrl } from "./apiBase"
 import { isAuthInterruption } from "./apiFetch"
@@ -1185,6 +1186,7 @@ function handleStatusEvent(event: EventsServerMessage): void {
     event.tone ?? "info",
     wireProse(event.message ?? "", event.segments),
     event.sticky ?? false,
+    readCopyCommand(event.ask),
   )
 }
 
@@ -2717,9 +2719,11 @@ function showStatusToast(
   tone: string,
   message: Notice,
   sticky: boolean,
+  copy: string | null = null,
 ): void {
   const id = key ?? ANON_TOAST_ID
-  notifyStatus(tone, message, { id, sticky })
+  const action = copy === null ? undefined : copyCommandAction(copy, id)
+  notifyStatus(tone, message, { id, sticky, action })
 }
 
 function boot(): void {
@@ -5256,6 +5260,21 @@ export function startDormantTab(sessionId: string, tabId: string): Promise<void>
     (e: unknown) => {
       tellingFailedRecord(e)
       notifyError(errorNotice(e, "Could not start the tab."))
+    },
+  )
+}
+
+/** Clears a stopped tab's conversation and starts a new one in it. */
+export function startNewConversation(sessionId: string, tabId: string): Promise<void> {
+  selectTab(sessionId, tabId)
+  return tabsApi.newConversation(sessionId, tabId).then(
+    (accepted) => {
+      tellAccepted(accepted)
+      markTabStarted(tabId)
+    },
+    (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, "Could not start a new conversation."))
     },
   )
 }

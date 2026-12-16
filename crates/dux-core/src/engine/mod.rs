@@ -7,6 +7,7 @@ mod clone;
 pub mod command;
 mod companion;
 pub mod config_saver;
+mod conversations;
 #[doc(hidden)]
 pub mod destructive_guard;
 mod events;
@@ -99,6 +100,7 @@ pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
+pub use conversations::{ConversationRuntime, create_plan};
 pub use events::{
     AgentLaunchFailedOutcome, AgentLaunchReadyOutcome, AgentLaunchReadyView,
     BeginDeleteSessionOutcome, BeginDeleteSessionView, BranchDeleteInputs, DeleteAskedBy,
@@ -926,6 +928,8 @@ pub struct Engine {
     /// Tabs whose current run was launched with the provider's resume flag, kept
     /// apart from `resume_fallback_candidates` so an exit path can still tell a refused resume.
     pub resumed_tab_runs: HashSet<TabId>,
+    /// Each tracked tab's running launch and the launches waiting for their CLI.
+    pub conversations: ConversationRuntime,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
@@ -2799,6 +2803,8 @@ impl Engine {
 
         // Collect first: iterating `providers` borrows it immutably, so the
         // per-tab map mutations below must happen after the loop.
+        // Conversation reports ride the same output and are taken on the same tick.
+        self.poll_conversation_reports();
         let mut progress_updates: Vec<(TabId, ProgressReport)> = Vec::new();
         let mut fired: Vec<TabId> = Vec::new();
         for (tab_id, provider) in &self.providers {
@@ -6689,17 +6695,20 @@ impl Engine {
         // The one resume decision: collision-aware, used for BOTH the request and
         // the announced message. Force never resumes.
         let resolved = crate::config::resolve_provider(&self.config, &session.provider);
-        let resume = if force {
+        let requested = if force {
             crate::model::ConversationStart::Fresh
         } else {
-            self.tab_resume_decision(
+            crate::model::ConversationStart::Resume
+        };
+        let resume = self
+            .tab_resume_decision(
                 &session,
                 session.slot_tab_id(),
                 &resolved.provider,
-                crate::model::ConversationStart::Resume,
+                requested,
                 crate::engine::ResumeStart::Eligible,
             )
-        };
+            .conversation_start();
         let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
         if let Some(detached) = &detached_label {
             msg.push(crate::status_text![
@@ -6727,7 +6736,7 @@ impl Engine {
         // A resumed pane clears, relaunches and streams the CLI's banner, so nothing is
         // owed; a fresh pane comes up empty and the sentence says why.
         let request = self
-            .build_agent_launch_request(session, resume, pty_size, kind)
+            .build_agent_launch_request(session, requested, pty_size, kind)
             .quiet_status_on(if resume.is_resume() {
                 crate::statusline::QuietSurfaces::BOTH
             } else {
@@ -6944,12 +6953,48 @@ impl Engine {
         crate::config::resolve_provider(&self.config, &running).provider
     }
 
-    /// The single source of truth for "does this tab launch resume?". Resume is per-provider:
-    /// it holds only when requested, eligible for this session, and no other tab owns that provider.
-    /// A [`ResumeStart::Required`] says the launch has to start in resume mode (a create that
-    /// adopts an existing worktree continues the conversation left there), so a provider this
-    /// session never started here does not make it fresh.
+    /// The single source of truth for how a tab's launch starts its conversation.
+    ///
+    /// A provider whose CLI dux tracks follows the tab's own record: a new
+    /// conversation, the recorded one, or "continue" once for one from before
+    /// dux kept ids; and nothing starts while another tab runs that conversation.
+    ///
+    /// Any other provider resumes as it always did: only when requested, eligible
+    /// for this session, and no other tab owns that provider. A
+    /// [`ResumeStart::Required`] says the launch has to start in resume mode (a
+    /// create that adopts an existing worktree continues the conversation left
+    /// there), so a provider this session never started here does not make it fresh.
     pub fn tab_resume_decision(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+        provider: &ProviderKind,
+        requested: crate::model::ConversationStart,
+        resume_start: ResumeStart,
+    ) -> crate::conversation::TabStart {
+        let resolved = crate::config::resolve_provider(&self.config, provider);
+        if let conversations::Tracking::Tracked(cli) = self.provider_tracking(&resolved.config) {
+            return self.tracked_tab_start(
+                session,
+                tab_id,
+                &resolved.provider,
+                cli,
+                requested,
+                resume_start,
+            );
+        }
+        crate::conversation::TabStart::AsToday(self.untracked_resume_decision(
+            session,
+            tab_id,
+            provider,
+            requested,
+            resume_start,
+        ))
+    }
+
+    /// [`Self::tab_resume_decision`] for a provider whose conversations dux does
+    /// not track.
+    fn untracked_resume_decision(
         &self,
         session: &AgentSession,
         tab_id: &TabIdRef,
@@ -7552,6 +7597,8 @@ impl Engine {
         // Transport-facing: two path segments arrive as bare strings, a pair a caller
         // can swap unnoticed. Owner and provider are read before the slot moves and the row goes.
         let owner = self.terminating_owner_for_tab(session_id, TabIdRef::new(tab_id));
+        // The conversation the tab leaves behind is read before its rows go with it.
+        let conversation_left = self.conversation_left_by(Some(session_id), TabIdRef::new(tab_id));
         let promoted =
             if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id)) {
                 Some(self.promote_next_tab_into_slot(
@@ -7603,7 +7650,11 @@ impl Engine {
                 self.update_pr_sync_sessions();
             }
         }
-        Ok(CloseTabOutcome { detached, promoted })
+        Ok(CloseTabOutcome {
+            detached,
+            promoted,
+            conversation_left,
+        })
     }
 
     /// Retarget a tab's provider (effective on its next launch). For the session-slot tab
@@ -7829,6 +7880,45 @@ pub struct CloseTabOutcome {
     /// The tab that took the session slot when the closed tab was in it; `None` for an
     /// ordinary extra tab's close.
     pub promoted: Option<TabId>,
+    /// The conversation the tab left in its CLI, for a used, tracked one.
+    pub conversation_left: Option<ConversationLeft>,
+}
+
+/// A conversation a closed tab left in its CLI, and how a person opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationLeft {
+    /// The CLI it is in.
+    pub cli: crate::conversation::KnownCli,
+    /// The command that opens it, as one line of shell.
+    pub command: String,
+    /// The folder to run it in.
+    pub folder: String,
+}
+
+impl ConversationLeft {
+    /// `closed`, the sentence that confirms a tab closed, followed by where its
+    /// conversation is and how to open it, with the command offered for copying.
+    pub fn after(&self, closed: crate::status_text::StatusText) -> crate::status_text::StatusText {
+        crate::status_text![closed, " ", self.sentence()].with_ask(
+            crate::status_text::StatusAsk::CopyCommand {
+                command: self.command.clone(),
+            },
+        )
+    }
+
+    /// The sentence a close adds: where the conversation is and how to open it.
+    pub fn sentence(&self) -> crate::prose::Prose {
+        let folder = crate::home_path::shorten_home(std::path::Path::new(&self.folder));
+        crate::prose::Prose::new()
+            .text(format!(
+                "Its conversation is still in {}; run ",
+                self.cli.display_name()
+            ))
+            .name(&self.command)
+            .text(" in ")
+            .name(folder)
+            .text(" to open it.")
+    }
 }
 
 /// Result of [`Engine::change_agent_provider`]: the data a surface needs to
@@ -9744,6 +9834,7 @@ mod tests {
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 pty_size: (24, 80),
                 scrollback_lines: 100,
                 kind: crate::worker::AgentLaunchKind::Create {
@@ -10795,6 +10886,7 @@ mod tests {
             crate::pty::PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -10898,6 +10990,7 @@ mod tests {
             crate::pty::PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -17134,13 +17227,15 @@ mod tab_ops_tests {
         let session = sample_session("s1", "p1", "feat");
         engine.sessions.push(session.clone());
         let decide = |resume_start: ResumeStart| {
-            engine.tab_resume_decision(
-                &session,
-                session.slot_tab_id(),
-                &session.provider,
-                crate::model::ConversationStart::Resume,
-                resume_start,
-            )
+            engine
+                .tab_resume_decision(
+                    &session,
+                    session.slot_tab_id(),
+                    &session.provider,
+                    crate::model::ConversationStart::Resume,
+                    resume_start,
+                )
+                .conversation_start()
         };
         assert_eq!(
             decide(ResumeStart::Eligible),

@@ -47,6 +47,17 @@ pub enum TabRunEnding {
     /// The child exited cleanly inside [`crate::engine::RAPID_EXIT_WINDOW`] with
     /// nobody sending input, which dux reads as a provider that never came up.
     RapidCleanExit,
+    /// A reopen of the tab's conversation ended before it opened. dux keeps the
+    /// record and starts nothing by itself.
+    ConversationMissing {
+        /// How dux words it, chosen by what the CLI said.
+        wording: crate::conversation::MissingWording,
+    },
+    /// Nothing started, because the conversation is in another tab's way.
+    ConversationBlocked {
+        /// What is in the way.
+        blocked: crate::conversation::Blocked,
+    },
 }
 
 impl TabRunEnding {
@@ -57,6 +68,8 @@ impl TabRunEnding {
             TabRunEnding::ExitedWithStatus { .. } => "exited",
             TabRunEnding::ExitedUnknownStatus => "exited_unknown",
             TabRunEnding::RapidCleanExit => "rapid_clean_exit",
+            TabRunEnding::ConversationMissing { .. } => "conversation_missing",
+            TabRunEnding::ConversationBlocked { .. } => "conversation_blocked",
         }
     }
 
@@ -66,7 +79,23 @@ impl TabRunEnding {
             TabRunEnding::ExitedWithStatus { status } => Some(*status),
             TabRunEnding::LaunchFailed { .. }
             | TabRunEnding::ExitedUnknownStatus
-            | TabRunEnding::RapidCleanExit => None,
+            | TabRunEnding::RapidCleanExit
+            | TabRunEnding::ConversationMissing { .. }
+            | TabRunEnding::ConversationBlocked { .. } => None,
+        }
+    }
+
+    /// Whether the card offers to start a new conversation: the tab's own one
+    /// did not open, or another tab has it.
+    pub fn offers_new_conversation(&self) -> bool {
+        match self {
+            TabRunEnding::ConversationMissing { .. } | TabRunEnding::ConversationBlocked { .. } => {
+                true
+            }
+            TabRunEnding::LaunchFailed { .. }
+            | TabRunEnding::ExitedWithStatus { .. }
+            | TabRunEnding::ExitedUnknownStatus
+            | TabRunEnding::RapidCleanExit => false,
         }
     }
 
@@ -76,7 +105,9 @@ impl TabRunEnding {
             TabRunEnding::LaunchFailed { error } => Some(error.as_str()),
             TabRunEnding::ExitedWithStatus { .. }
             | TabRunEnding::ExitedUnknownStatus
-            | TabRunEnding::RapidCleanExit => None,
+            | TabRunEnding::RapidCleanExit
+            | TabRunEnding::ConversationMissing { .. }
+            | TabRunEnding::ConversationBlocked { .. } => None,
         }
     }
 }
@@ -219,11 +250,47 @@ fn spell_seconds(seconds: u64) -> String {
     }
 }
 
+/// [`ending_sentence`] as prose, so a name in it is a chip.
+pub fn ending_prose(ending: &TabRunEnding, seconds_ago: u64) -> crate::prose::Prose {
+    match ending {
+        TabRunEnding::ConversationBlocked { blocked } => blocked.sentence(),
+        TabRunEnding::LaunchFailed { .. }
+        | TabRunEnding::ExitedWithStatus { .. }
+        | TabRunEnding::ExitedUnknownStatus
+        | TabRunEnding::RapidCleanExit
+        | TabRunEnding::ConversationMissing { .. } => {
+            crate::prose::Prose::new().text(ending_sentence(ending, seconds_ago))
+        }
+    }
+}
+
 /// The one sentence both dormant cards print about how the last run ended,
 /// neutral about blame: dux says what it observed, never that anything crashed.
 pub fn ending_sentence(ending: &TabRunEnding, seconds_ago: u64) -> String {
     let age = humanize_age_ago(seconds_ago);
     match ending {
+        TabRunEnding::ConversationMissing { wording } => {
+            let why = match wording {
+                crate::conversation::MissingWording::Gone => "the CLI says it does not exist",
+                crate::conversation::MissingWording::OpenElsewhere => {
+                    "the CLI says it is open somewhere else"
+                }
+                // The CLI did not say the conversation is missing, so dux says
+                // only what it saw: the run ended first.
+                crate::conversation::MissingWording::DidNotOpen => {
+                    return format!(
+                        "Its last run ended {age} before this tab's conversation opened, so dux \
+                         kept the conversation and started nothing. Its last output says what \
+                         happened; try again, or start a new conversation."
+                    );
+                }
+            };
+            format!(
+                "This tab's conversation could not be reopened {age}: {why}. dux kept it and started \
+                 nothing; try again, or start a new conversation."
+            )
+        }
+        TabRunEnding::ConversationBlocked { blocked } => blocked.sentence().plain(),
         TabRunEnding::LaunchFailed { error } => {
             format!("Its last run could not be launched {age}: {error}")
         }
@@ -313,6 +380,30 @@ mod tests {
         assert_eq!(
             ending_sentence(&TabRunEnding::RapidCleanExit, 120),
             "Its last run ended about 2 minutes ago in under five seconds with status 0, which dux treats as a run that never came up."
+        );
+    }
+
+    /// dux says a conversation could not be reopened only when the CLI's own
+    /// words say so; any other failed run ended before it opened.
+    #[test]
+    fn a_failed_reopen_claims_only_what_the_cli_said() {
+        use crate::conversation::MissingWording;
+        let sentence = |wording| ending_sentence(&TabRunEnding::ConversationMissing { wording }, 0);
+        assert_eq!(
+            sentence(MissingWording::Gone),
+            "This tab's conversation could not be reopened moments ago: the CLI says it does \
+             not exist. dux kept it and started nothing; try again, or start a new conversation."
+        );
+        assert!(
+            sentence(MissingWording::OpenElsewhere).contains(
+                "could not be reopened moments ago: the CLI says it is open somewhere else"
+            )
+        );
+        assert_eq!(
+            sentence(MissingWording::DidNotOpen),
+            "Its last run ended moments ago before this tab's conversation opened, so dux kept \
+             the conversation and started nothing. Its last output says what happened; try \
+             again, or start a new conversation."
         );
     }
 

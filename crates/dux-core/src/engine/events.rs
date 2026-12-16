@@ -2303,7 +2303,9 @@ impl Engine {
         if inserted.kept() {
             self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
-            if request.resume {
+            // A tracked reopen that fails shows its card; only an untracked
+            // resume falls back to a fresh start by itself.
+            if request.resume && !request.plan.start.is_tracked() {
                 self.note_resume_launch(&tab_id);
             }
         }
@@ -2416,6 +2418,9 @@ impl Engine {
             return self.create_persist_failed(&request, status_op_id, &err);
         }
         self.refresh_branch_history(&session.id);
+        // The new agent's conversation is recorded with its tab, and its launch
+        // is known before any of its reports is read.
+        let _never_blocked = self.begin_tracked_launch(&request);
         // The insert decides first, and everything that speaks for the launched
         // process is gated on it joining the tab; see the non-create path. A
         // create's tab is new, so its client is never the latecomer.
@@ -2436,7 +2441,7 @@ impl Engine {
         // mutation gate and its upload seed know the truth from the first frame.
         self.spawn_folder_repo_probe(&session.id);
         self.spawn_checkout_repository_read(&session.id);
-        if inserted.kept() && request.resume {
+        if inserted.kept() && request.resume && !request.plan.start.is_tracked() {
             self.note_resume_launch(&tab_id);
         }
         self.update_branch_sync_sessions();
@@ -2868,6 +2873,7 @@ impl Engine {
         // Every other caller is a deliberate end; the non-zero-exit prune records
         // its verdict after this call, so a clean slate here is safe.
         self.failed_tab_runs.remove(tab_id);
+        self.forget_tracked_launch(tab_id);
         self.clear_in_flight(&InFlightKey::AgentLaunch(tab_id.to_owned()));
     }
 
@@ -10631,6 +10637,7 @@ mod tests {
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 pty_size: (24, 80),
                 scrollback_lines: 1000,
                 kind,
@@ -10710,6 +10717,7 @@ mod tests {
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 pty_size: (24, 80),
                 scrollback_lines: 1000,
                 kind: AgentLaunchKind::Reconnect {
@@ -10769,6 +10777,7 @@ mod tests {
                 // The launch this drop is about is the one kind that arms a
                 // candidate; without it the test would pass on any code.
                 resume: true,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Resume),
                 pty_size: (24, 80),
                 scrollback_lines: 1000,
                 kind: AgentLaunchKind::Reconnect {
@@ -11004,6 +11013,7 @@ mod tests {
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 pty_size: (24, 80),
                 scrollback_lines: 1000,
                 kind: AgentLaunchKind::Tab {
@@ -11923,6 +11933,7 @@ mod tests {
             identity: crate::term_identity::TerminalIdentity::default(),
             agent_environment: crate::agent_environment::AgentEnvironment::default(),
             resume: false,
+            plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
             pty_size: (24, 80),
             scrollback_lines: 1000,
             kind: AgentLaunchKind::Reconnect {

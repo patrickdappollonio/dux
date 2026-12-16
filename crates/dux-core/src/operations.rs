@@ -71,6 +71,9 @@ pub enum OperationKind {
     /// Stopping a tab.
     #[serde(rename = "tab.stop")]
     TabStop,
+    /// Starting a new conversation in a tab.
+    #[serde(rename = "tab.new_conversation")]
+    TabNewConversation,
     /// Making a tab the agent's first tab.
     #[serde(rename = "tab.make_first")]
     TabMakeFirst,
@@ -155,6 +158,7 @@ impl OperationKind {
             Self::TabClose => "closing a tab",
             Self::TabStart => "starting a tab",
             Self::TabStop => "stopping a tab",
+            Self::TabNewConversation => "starting a new conversation in a tab",
             Self::TabMakeFirst => "making a tab the first tab",
             Self::TerminalCreate => "opening a terminal",
             Self::TerminalClose => "closing a terminal",

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 
 import { StartAgentButton } from "@/components/StartAgentButton"
+import { ActionButton } from "@/components/ui/action-button"
 import { DOCS_AGENT_TABS_RESUME } from "@/lib/docs"
 import { cn } from "@/lib/utils"
 
@@ -20,6 +21,8 @@ export function NotRunningCard({
   details,
   note,
   start,
+  also,
+  goTo,
   testId,
 }: {
   /** The duck: large on a card with the pane to itself, small beside the
@@ -42,6 +45,18 @@ export function NotRunningCard({
     sessionId: string
     tabId: string
     onStart: () => Promise<unknown> | void
+    label: string
+  }
+  /** A second, outlined action beside Start, such as starting a new
+   * conversation in place of the one that did not open. */
+  also?: {
+    onPress: () => Promise<unknown> | void
+    label: string
+  }
+  /** An outlined action that only moves the view, such as going to the tab
+   * that has the conversation; it changes nothing, so it stays enabled. */
+  goTo?: {
+    onPress: () => void
     label: string
   }
   testId?: string
@@ -101,15 +116,34 @@ export function NotRunningCard({
             </div>
           ) : null}
         </div>
-        {/* Matches the take-over card's touch height. */}
-        <StartAgentButton
-          sessionId={start.sessionId}
-          tabId={start.tabId}
-          onStart={start.onStart}
-          place="card"
-        >
-          {start.label}
-        </StartAgentButton>
+        {/* Matches the take-over card's touch height; gap-3 keeps the two
+            actions apart so a loose press cannot land on the wrong one. */}
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <StartAgentButton
+            sessionId={start.sessionId}
+            tabId={start.tabId}
+            onStart={start.onStart}
+            place="card"
+          >
+            {start.label}
+          </StartAgentButton>
+          {also ? (
+            <StartAgentButton
+              sessionId={start.sessionId}
+              tabId={start.tabId}
+              onStart={also.onPress}
+              place="card"
+              look="standard"
+            >
+              {also.label}
+            </StartAgentButton>
+          ) : null}
+          {goTo ? (
+            <ActionButton purpose="standard" size="md" touch="grow" onClick={goTo.onPress}>
+              {goTo.label}
+            </ActionButton>
+          ) : null}
+        </div>
       </div>
     </div>
   )

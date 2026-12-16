@@ -327,6 +327,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         resume_fallback_candidates: std::collections::HashMap::new(),
         resumed_tab_runs: std::collections::HashSet::new(),
+        conversations: dux_core::engine::ConversationRuntime::default(),
         pending_deletions: std::collections::HashSet::new(),
         folder_repo_statuses: std::collections::HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),
@@ -500,6 +501,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pressed_button: None,
         takeover_press: None,
         dormant_tab_press: None,
+        dormant_card_focus: 0,
         interactive_patterns: crate::keybindings::InteractiveBytePatterns {
             bindings: Vec::new(),
         },
@@ -1290,6 +1292,7 @@ pub(crate) fn install_mouse_layout(app: &mut App) {
         other_term: None,
         takeover_button: None,
         dormant_tab_button: None,
+        dormant_card_acts: Vec::new(),
         pr_banner: None,
         unstaged_list: Some(Rect::new(78, 1, 21, 8)),
         staged_list: Some(Rect::new(78, 9, 21, 5)),

@@ -87,9 +87,10 @@ coming up**, meaning no other tab running that provider is already live or launc
 > tab never reaches for a previous conversation.
 
 > [!IMPORTANT]
-> Copilot never resumes. Its `--continue` is not directory-scoped the way the others
-> are, so resuming could reattach to a conversation from a completely different
-> directory. A Copilot tab always starts fresh.
+> A Copilot tab keeps **its own** conversation instead: dux records which conversation
+> each Copilot tab has, follows you when you switch conversations inside it, and
+> reopens exactly that one. Two tabs cannot have one conversation open at once: the
+> second one's card names the agent whose tab has it, and starts nothing.
 
 ### "Resume" reopens the *newest* conversation, not a particular tab
 
@@ -323,6 +324,27 @@ It is the same on the terminal UI and the web UI, and it is one of two things:
 
 That last output is usually where the answer is: a provider refusing to resume a
 conversation that is already open somewhere else says so on its way out.
+
+### When a tab's own conversation does not open
+
+For a tab that keeps its own conversation (Copilot today), a reopen that finds nothing
+never replaces the conversation and never starts anything by itself. The tab's card shows
+the CLI's own last lines and says what dux knows: that the conversation could not be
+reopened, when the CLI said it does not exist or is open somewhere else, and otherwise only
+that the run ended before the conversation opened. Both cards offer two buttons: **Try
+again**, and **Start a new conversation**, which starts a new conversation in the tab and
+replaces the old one only once that start goes ahead. In the browser it is also in the
+stopped tab's menu; in the terminal UI it is also the `start-new-conversation` palette
+command, and the card's buttons take focus with the same keys a dialog's buttons do.
+
+When the conversation is open in another tab, nothing starts: the card names the agent
+whose tab has it and adds a third button, **Go to that tab**, on both surfaces. In the
+browser, a stopped agent's band says the same sentence.
+
+Closing such a tab tells you where its conversation went: the message names the command
+and the folder that open it in the CLI itself, in the terminal UI's status line and in the
+browser's notice, which has a **Copy command** button. A tab that closes because its CLI
+exited cleanly says the same.
 
 ### When a resume is refused
 

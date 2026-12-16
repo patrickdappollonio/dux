@@ -68,11 +68,12 @@ only when it is the only tab of its CLI coming up, and any tab you create starts
 reach an older conversation, use the CLI's own history or resume command in a fresh tab.
 See [how resume works](/docs/agent-tabs#how-resume-works).
 
-### A Copilot tab never resumes its conversation
+### Copilot conversations from before this version are not reopened
 
-Copilot's own "continue" picks up the most recent conversation from anywhere on your
-machine, not the one that belongs to this worktree, so dux never uses it. Every Copilot
-tab starts fresh. See [Copilot](/docs/supported-agents#copilot).
+dux has never resumed Copilot, so it has no record of which conversation a Copilot tab had
+before this version. Such a tab starts a new conversation the first time; the older ones
+are still in Copilot's own `/resume` list. From then on each Copilot tab reopens its own.
+See [Copilot](/docs/supported-agents#copilot).
 
 ### The working spinner drops to idle for a moment while you type or scroll
 

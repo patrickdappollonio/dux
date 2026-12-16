@@ -81,6 +81,8 @@ pub enum Action {
     CloseTab,
     /// Stop the focused tab of the selected agent; the tab stays, ready to start again.
     StopTab,
+    /// Clear the focused stopped tab's conversation and start a new one in it.
+    StartNewConversation,
     /// Make the focused tab of the selected agent its first tab, the one that starts and resumes
     /// it.
     MakeTabFirst,
@@ -427,6 +429,7 @@ impl Action {
             Action::NewTab => "new_tab",
             Action::CloseTab => "close_tab",
             Action::StopTab => "stop_tab",
+            Action::StartNewConversation => "start_new_conversation",
             Action::MakeTabFirst => "make_tab_first",
             Action::MoveTabLeft => "move_tab_left",
             Action::MoveTabRight => "move_tab_right",
@@ -631,6 +634,9 @@ impl Action {
             Action::CloseTab => "Close the focused tab of the selected agent.",
             Action::StopTab => {
                 "Stop the focused tab of the selected agent; the tab stays, ready to start again."
+            }
+            Action::StartNewConversation => {
+                "Start a new conversation in the focused stopped tab of the selected agent, in place of the one it had."
             }
             Action::MakeTabFirst => {
                 "Make the focused tab of the selected agent its first tab, the one that starts and resumes it; nothing restarts."
@@ -1004,6 +1010,7 @@ impl Action {
             | Action::NewTab
             | Action::CloseTab
             | Action::StopTab
+            | Action::StartNewConversation
             | Action::MakeTabFirst
             | Action::MoveTabLeft
             | Action::MoveTabRight

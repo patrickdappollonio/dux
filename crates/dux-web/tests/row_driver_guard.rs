@@ -362,6 +362,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("retarget_tab", Decision::Gated),
     ("start_tab", Decision::Gated),
     ("stop_tab", Decision::Gated),
+    ("new_conversation", Decision::Gated),
     ("make_tab_first", Decision::Gated),
     ("create_terminal", Decision::Gated),
     ("delete_terminal", Decision::Gated),
@@ -780,6 +781,7 @@ fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
     } = terminals;
     let none = serde_json::Value::Null;
     let tab = format!("{AGENT}/tabs/s1-slot");
+    let renew = format!("{tab}/new-conversation");
     let order = json!({ "terminal_ids": [docked_too, docked, of_project, standalone] });
     vec![
         post("create_tab", format!("{AGENT}/tabs"), none.clone()),
@@ -797,6 +799,7 @@ fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
         ),
         post("start_tab", format!("{tab}/start"), none.clone()),
         post("stop_tab", format!("{tab}/stop"), none.clone()),
+        post("new_conversation", renew, none.clone()),
         post("make_tab_first", format!("{tab}/make-first"), none.clone()),
         post(
             "create_terminal",

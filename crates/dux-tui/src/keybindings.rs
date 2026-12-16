@@ -608,6 +608,13 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
+        action: Action::StartNewConversation,
+        default_keys: &[],
+        scopes: &[],
+        help: None,
+        hint_contexts: &[],
+    },
+    BindingDef {
         action: Action::MakeTabFirst,
         default_keys: &[],
         scopes: &[],
@@ -4121,7 +4128,7 @@ mod tests {
     }
 
     /// The TUI palette's command set, sorted, kept by hand.
-    const EXPECTED_PALETTE_COMMANDS: [&str; 93] = [
+    const EXPECTED_PALETTE_COMMANDS: [&str; 94] = [
         "add-project",
         "add-terminal-tab",
         "agent-info",
@@ -4197,6 +4204,7 @@ mod tests {
         "show-welcome-screen",
         "sort-agents",
         "start-background-server",
+        "start-new-conversation",
         "start-web-server",
         "stop-agent-tab",
         "stop-background-server",

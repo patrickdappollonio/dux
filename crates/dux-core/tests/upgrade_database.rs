@@ -987,3 +987,68 @@ fn opening_a_database_this_build_created_is_a_no_op_the_second_time() {
         Some("abc")
     );
 }
+
+/// The first time a provider's conversations are kept, every agent that ran it
+/// gets a record for its first tab that continues its earlier conversation once;
+/// an agent that never ran it, and every extra tab, gets none, and a second open
+/// adds nothing.
+#[test]
+fn earlier_conversations_get_one_continue_once_record_per_provider_and_only_once() {
+    let (_tmp, path) = old_database();
+    {
+        let conn = Connection::open(&path).expect("open");
+        conn.execute(
+            "update agent_sessions set started_providers = '[\"claude\",\"codex\"]' \
+             where id = 'sess-1'",
+            [],
+        )
+        .expect("an agent that used two providers");
+    }
+    let store = SessionStore::open(&path).expect("open");
+    store
+        .insert_agent_tab(&AgentTab {
+            id: "extra".to_string(),
+            session_id: "sess-1".to_string(),
+            provider: ProviderKind::new("claude"),
+            sort_order: 1,
+            created_at: Utc::now(),
+        })
+        .expect("an extra tab");
+    assert_eq!(
+        store
+            .seed_continue_once_rows("claude", "claude")
+            .expect("seed"),
+        1
+    );
+    assert_eq!(
+        store
+            .seed_continue_once_rows("codex", "codex")
+            .expect("seed"),
+        1
+    );
+    assert_eq!(
+        store
+            .seed_continue_once_rows("opencode", "opencode")
+            .expect("seed"),
+        0
+    );
+    let first = session(&store.load_sessions().expect("sessions"), "sess-1")
+        .slot_tab_id
+        .clone();
+    let rows = store.tab_conversations().expect("rows");
+    assert_eq!(rows.len(), 2, "one per provider the agent used: {rows:?}");
+    for row in &rows {
+        assert_eq!(row.tab_id, first, "only the first tab");
+        assert!(row.continue_once && row.conversation_id.is_none() && !row.used);
+    }
+    drop(store);
+
+    let store = SessionStore::open(&path).expect("reopen");
+    assert_eq!(
+        store
+            .seed_continue_once_rows("claude", "claude")
+            .expect("again"),
+        0
+    );
+    assert_eq!(store.tab_conversations().expect("rows").len(), 2);
+}

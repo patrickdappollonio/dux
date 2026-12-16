@@ -4,6 +4,12 @@
 //! A provider is any command. Six of them dux knows by their own answer to
 //! `--version` (see [`recognise`]); every other command runs as configured.
 
+pub mod agy;
+pub mod claude;
+pub mod codex;
+pub mod copilot;
+pub mod grok;
+pub mod opencode;
 pub mod recognise;
 
 use std::fmt;
@@ -323,6 +329,413 @@ pub mod test_scripts {
                 .expect("run");
             assert_eq!(warm.stdout, b"");
         }
+    }
+}
+
+/// The id of one conversation of a CLI: 1 to 128 characters from `A-Z a-z 0-9 _ -`,
+/// not starting with `-`, so it can never be read as an option. Anything else
+/// is refused before it is stored or put on a command line.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConversationId(String);
+
+impl ConversationId {
+    /// The longest id dux accepts, in characters.
+    pub const MAX_CHARS: usize = 128;
+
+    /// `text` as an id, or `None` when it breaks the rule above.
+    pub fn parse(text: &str) -> Option<Self> {
+        let valid = !text.is_empty()
+            && text.len() <= Self::MAX_CHARS
+            && !text.starts_with('-')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        valid.then(|| Self(text.to_string()))
+    }
+
+    /// A new random id in the UUID form the CLIs that take a chosen id accept.
+    pub(crate) fn new_uuid() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+
+    /// The id as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConversationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// How one launch of a tab starts its conversation: the answer of
+/// `Engine::tab_resume_decision`, the one place that decides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabStart {
+    /// The provider's conversations are not tracked: its `args`, plus its
+    /// `resume_args` when this says resume.
+    AsToday(crate::model::ConversationStart),
+    /// A new conversation, under this id when the CLI takes a chosen one.
+    New(Option<ConversationId>),
+    /// The conversation the tab's record names.
+    Reopen(ConversationId),
+    /// The CLI's own "continue" once, for a conversation from before dux kept ids.
+    ContinueOnce,
+    /// Nothing starts, for the reason given.
+    Blocked(Blocked),
+}
+
+impl TabStart {
+    /// Whether the launch picks a conversation back up rather than starting one.
+    pub fn is_resume(&self) -> bool {
+        match self {
+            Self::AsToday(start) => start.is_resume(),
+            Self::Reopen(_) | Self::ContinueOnce => true,
+            Self::New(_) | Self::Blocked(_) => false,
+        }
+    }
+
+    /// Whether the launch follows the tab's own conversation record.
+    pub fn is_tracked(&self) -> bool {
+        match self {
+            Self::AsToday(_) => false,
+            Self::New(_) | Self::Reopen(_) | Self::ContinueOnce | Self::Blocked(_) => true,
+        }
+    }
+
+    /// The conversation start a surface words: resume or fresh.
+    pub fn conversation_start(&self) -> crate::model::ConversationStart {
+        if self.is_resume() {
+            crate::model::ConversationStart::Resume
+        } else {
+            crate::model::ConversationStart::Fresh
+        }
+    }
+}
+
+/// Why a tab's launch starts nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    /// What is in the way.
+    pub reason: BlockReason,
+    /// The agent of the tab in the way.
+    pub session_id: String,
+    /// The tab in the way.
+    pub tab_id: String,
+    /// That agent's name.
+    pub agent_label: String,
+}
+
+/// What keeps a tab's launch from starting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReason {
+    /// Another tab runs this conversation, or is starting it.
+    OpenInAnotherTab,
+    /// The CLI's "continue" would pick the conversation another tab in the same
+    /// folder has.
+    FolderHasAnother,
+}
+
+impl Blocked {
+    /// The sentence the card and the status give.
+    pub fn sentence(&self) -> crate::prose::Prose {
+        match self.reason {
+            BlockReason::OpenInAnotherTab => crate::prose::Prose::new()
+                .text("This conversation is open in a tab of ")
+                .name(&self.agent_label)
+                .text(". Close it there first, or start a new conversation here."),
+            BlockReason::FolderHasAnother => crate::prose::Prose::new()
+                .text("Continuing here would pick the conversation a tab of ")
+                .name(&self.agent_label)
+                .text(" has in this folder. Start a new conversation here instead."),
+        }
+    }
+}
+
+/// How dux words a reopen that found nothing, chosen by what the CLI said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingWording {
+    /// The CLI says the conversation does not exist.
+    Gone,
+    /// The CLI says the conversation is open somewhere else.
+    OpenElsewhere,
+    /// Anything else.
+    DidNotOpen,
+}
+
+impl MissingWording {
+    /// The stable wire spelling.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Gone => "gone",
+            Self::OpenElsewhere => "open_elsewhere",
+            Self::DidNotOpen => "did_not_open",
+        }
+    }
+}
+
+/// Where a report about a tab's conversation came from: the CLI's own feature
+/// wins over what dux reads off its output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReportOrigin {
+    /// An id option, a hook, a plugin or a report the CLI makes.
+    Feature,
+    /// Text such as a title.
+    Output,
+}
+
+/// What a report says is on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportEvent {
+    /// This conversation; `used` when it holds a message.
+    Showing {
+        /// The conversation.
+        id: ConversationId,
+        /// Whether it holds a message, as far as the report says.
+        used: bool,
+    },
+    /// No conversation. It changes nothing.
+    NothingOpen,
+}
+
+/// One report about a tab's conversation, already read and its signature checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Where it came from.
+    pub origin: ReportOrigin,
+    /// When it was made, in milliseconds since the Unix epoch.
+    pub time_ms: u64,
+    /// The process that made it, where the report names one.
+    pub pid: Option<u32>,
+    /// What it says.
+    pub event: ReportEvent,
+}
+
+/// A conversation report as the tab's terminal carried it, with what was true of
+/// the process that made it when it arrived: a CLI that exits right after its
+/// last report is gone by the time dux judges it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArrivedReport {
+    /// The bytes after `7577;`, not yet checked.
+    pub payload: Vec<u8>,
+    /// The process the report names and its process session as it was then;
+    /// `None` when the report names none.
+    pub sender: Option<(u32, Option<u32>)>,
+}
+
+impl ArrivedReport {
+    /// `payload` as it arrives now, with the session of the process it names.
+    pub(crate) fn now(payload: Vec<u8>) -> Self {
+        let sender = reporting_pid(&payload).map(|pid| (pid, process_session_of(pid)));
+        Self { payload, sender }
+    }
+}
+
+/// The `pid=` field of a report's body, which names the process that made it.
+fn reporting_pid(payload: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(payload).ok()?;
+    text.split(':')
+        .find_map(|field| field.strip_prefix("pid="))
+        .and_then(|pid| pid.parse().ok())
+}
+
+/// The process session of process `pid`, `None` when it is gone.
+pub(crate) fn process_session_of(pid: u32) -> Option<u32> {
+    rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
+        .and_then(|pid| rustix::process::getsid(Some(pid)).ok())
+        .map(|sid| sid.as_raw_pid().unsigned_abs())
+}
+
+/// A launch's secret: 32 random letters and digits.
+pub(crate) fn new_secret() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut raw = [0u8; 32];
+    if getrandom::fill(&mut raw).is_err() {
+        // Without the system's randomness a launch still gets a secret no
+        // earlier launch had, from a fresh UUID's own randomness.
+        let fallback = uuid::Uuid::new_v4();
+        raw[..16].copy_from_slice(fallback.as_bytes());
+        raw[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    raw.iter()
+        .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
+        .collect()
+}
+
+/// The first of `args` that picks a conversation or a mode without a screen,
+/// by the long names in `long` and the one-letter names in `short`: `--flag`,
+/// `--flag=value`, `-f` and `-f` joined with other one-letter flags.
+pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {
+    args.iter().find_map(|arg| {
+        if let Some(name) = arg.strip_prefix("--") {
+            let name = name.split_once('=').map_or(name, |(name, _)| name);
+            return long
+                .iter()
+                .any(|listed| listed.strip_prefix("--") == Some(name))
+                .then(|| arg.clone());
+        }
+        let letters = arg.strip_prefix('-')?;
+        letters
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .any(|letter| short.contains(&letter))
+            .then(|| arg.clone())
+    })
+}
+
+impl KnownCli {
+    /// Whether dux keeps this CLI's conversations yet; a CLI whose piece has not
+    /// landed runs as an untracked command.
+    pub const fn tracked_yet(self) -> bool {
+        match self {
+            Self::Claude => claude::TRACKED,
+            Self::Codex => codex::TRACKED,
+            Self::OpenCode => opencode::TRACKED,
+            Self::Copilot => copilot::TRACKED,
+            Self::Grok => grok::TRACKED,
+            Self::Agy => agy::TRACKED,
+        }
+    }
+
+    /// Whether an agent that ran this CLI before dux kept ids continues its
+    /// earlier conversation once.
+    pub(crate) fn continues_from_before(self) -> bool {
+        #[cfg(test)]
+        if self == Self::Copilot && test_hooks::COPILOT_CONTINUES.get() {
+            return true;
+        }
+        match self {
+            Self::Claude => claude::CONTINUES_FROM_BEFORE,
+            Self::Codex => codex::CONTINUES_FROM_BEFORE,
+            Self::OpenCode => opencode::CONTINUES_FROM_BEFORE,
+            Self::Copilot => copilot::CONTINUES_FROM_BEFORE,
+            Self::Grok => grok::CONTINUES_FROM_BEFORE,
+            Self::Agy => agy::CONTINUES_FROM_BEFORE,
+        }
+    }
+
+    /// What a person types inside the CLI to pick one of its own earlier
+    /// conversations, for a CLI whose agents from before start new.
+    pub(crate) const fn earlier_conversations_command(self) -> Option<&'static str> {
+        match self {
+            Self::Copilot => Some("/resume"),
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Grok | Self::Agy => None,
+        }
+    }
+
+    /// Whether dux chooses a new conversation's id before the CLI starts.
+    pub(crate) const fn picks_id(self) -> bool {
+        match self {
+            Self::Claude => claude::PICKS_ID,
+            Self::Codex => codex::PICKS_ID,
+            Self::OpenCode => opencode::PICKS_ID,
+            Self::Copilot => copilot::PICKS_ID,
+            Self::Grok => grok::PICKS_ID,
+            Self::Agy => agy::PICKS_ID,
+        }
+    }
+
+    /// dux's arguments for a new conversation, after the person's own.
+    pub(crate) fn create_args(self, id: Option<&ConversationId>) -> Vec<String> {
+        match self {
+            Self::Claude => claude::create_args(id),
+            Self::Codex => codex::create_args(id),
+            Self::OpenCode => opencode::create_args(id),
+            Self::Copilot => copilot::create_args(id),
+            Self::Grok => grok::create_args(id),
+            Self::Agy => agy::create_args(id),
+        }
+    }
+
+    /// dux's arguments to reopen `id`, after the person's own.
+    pub(crate) fn reopen_args(self, id: &ConversationId) -> Vec<String> {
+        match self {
+            Self::Claude => claude::reopen_args(id),
+            Self::Codex => codex::reopen_args(id),
+            Self::OpenCode => opencode::reopen_args(id),
+            Self::Copilot => copilot::reopen_args(id),
+            Self::Grok => grok::reopen_args(id),
+            Self::Agy => agy::reopen_args(id),
+        }
+    }
+
+    /// The arguments a person types after the command to open `id` outside dux.
+    pub fn resume_command_args(self, id: &ConversationId) -> Vec<String> {
+        match self {
+            Self::Claude => claude::resume_command_args(id),
+            Self::Codex => codex::resume_command_args(id),
+            Self::OpenCode => opencode::resume_command_args(id),
+            Self::Copilot => copilot::resume_command_args(id),
+            Self::Grok => grok::resume_command_args(id),
+            Self::Agy => agy::resume_command_args(id),
+        }
+    }
+
+    /// dux's variables for a launch whose secret is `secret`, applied last.
+    pub(crate) fn launch_variables(self, secret: &str) -> Vec<(String, String)> {
+        match self {
+            Self::Claude => claude::launch_variables(secret),
+            Self::Codex => codex::launch_variables(secret),
+            Self::OpenCode => opencode::launch_variables(secret),
+            Self::Copilot => copilot::launch_variables(secret),
+            Self::Grok => grok::launch_variables(secret),
+            Self::Agy => agy::launch_variables(secret),
+        }
+    }
+
+    /// The first of the person's `args` that chooses a conversation or a mode
+    /// without a screen, which turns tracking off for the provider.
+    pub(crate) fn untracking_arg(self, args: &[String]) -> Option<String> {
+        match self {
+            Self::Claude => claude::untracking_arg(args),
+            Self::Codex => codex::untracking_arg(args),
+            Self::OpenCode => opencode::untracking_arg(args),
+            Self::Copilot => copilot::untracking_arg(args),
+            Self::Grok => grok::untracking_arg(args),
+            Self::Agy => agy::untracking_arg(args),
+        }
+    }
+
+    /// The `resume_args` that are the person's plain "continue", besides the
+    /// shipped value: anything else turns tracking off once.
+    pub(crate) fn plain_continue_args(self) -> &'static [&'static [&'static str]] {
+        match self {
+            Self::Claude => claude::PLAIN_CONTINUE,
+            Self::Codex => codex::PLAIN_CONTINUE,
+            Self::OpenCode => opencode::PLAIN_CONTINUE,
+            Self::Copilot => copilot::PLAIN_CONTINUE,
+            Self::Grok => grok::PLAIN_CONTINUE,
+            Self::Agy => agy::PLAIN_CONTINUE,
+        }
+    }
+
+    /// How dux words a reopen that ended before it opened, from the run's last
+    /// lines.
+    pub(crate) fn missing_wording(self, excerpt: &[String]) -> MissingWording {
+        let sentences = match self {
+            Self::Claude => claude::SENTENCES,
+            Self::Codex => codex::SENTENCES,
+            Self::OpenCode => opencode::SENTENCES,
+            Self::Copilot => copilot::SENTENCES,
+            Self::Grok => grok::SENTENCES,
+            Self::Agy => agy::SENTENCES,
+        };
+        sentences
+            .iter()
+            .find(|(text, _)| excerpt.iter().any(|line| line.contains(text)))
+            .map_or(MissingWording::DidNotOpen, |(_, wording)| *wording)
+    }
+}
+
+/// Test-only switches. A CLI that continues its earlier conversations once is
+/// not tracked yet, so a test of that path makes Copilot act as one.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    thread_local! {
+        /// Copilot continues an agent's earlier conversation once, on this thread.
+        pub(crate) static COPILOT_CONTINUES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 }
 

@@ -2393,7 +2393,8 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 command: "copilot".to_string(),
                 args: Vec::new(),
                 // Copilot's --continue resumes the most recent session globally,
-                // with no flag to limit it to the CWD, so resume is disabled.
+                // with no flag to limit it to the CWD; dux reopens each tab's own
+                // conversation by its id instead.
                 resume_args: None,
                 resume_wait_timeout_ms: None,
                 install_hint: Some("curl -fsSL https://gh.io/copilot-install | bash".to_string()),

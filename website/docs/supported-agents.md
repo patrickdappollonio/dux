@@ -42,7 +42,7 @@ how they read a pasted path. That is what the table and notes below cover.
 | Claude Code | `claude` | Yes, per worktree | Yes, out of the box |
 | Codex | `codex` | Yes, per worktree | After a one-line setting |
 | OpenCode | `opencode` | Yes, per worktree | No signal today |
-| Copilot | `copilot` | Never | Progress yes, finished turn after a setting |
+| Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
 | Grok | `grok` | Yes, per worktree | Not verified yet |
 | Antigravity | `agy` | Yes, per worktree | Not verified yet |
 
@@ -118,9 +118,29 @@ The default provider.
 ## Copilot
 
 > [!IMPORTANT]
-> Copilot never resumes. Its own `--continue` picks up the most recent conversation from
-> anywhere on your machine, not the one that belongs to this worktree, so resuming could
-> reattach to a different project's conversation. Every Copilot tab starts fresh.
+> Each Copilot tab keeps its own conversation. dux chooses a new conversation's id before
+> Copilot starts and reopens that conversation by its id, so a tab never lands in another
+> project's conversation. When you switch conversations inside Copilot (`/new`,
+> `/resume`), the tab follows; quitting right after `/new` reopens the conversation before
+> it. Conversations from before this version are still in Copilot's own `/resume` list.
+
+- **Reopening:** when Copilot cannot find the tab's conversation, the tab keeps it and
+  starts nothing by itself: its card shows Copilot's words with **Try again** and **Start
+  a new conversation**. A conversation open in one tab cannot be opened in a second one;
+  that tab's card names the agent that has it.
+- **Not followed:** with `COPILOT_HOME` set, or a session started with `--sandbox`,
+  Copilot does not report switches, so the tab keeps the conversation it started with.
+  Arguments that choose a conversation themselves (`--resume`, `--continue`,
+  `--session-id`, `--name`, `--prompt`, `--connect`, `--acp`, `--worktree`) make dux run
+  the provider as configured, and say so once in the status line and in a browser notice;
+  `track_conversations = false` does the same.
+- **Your own `resume_args`:** a provider whose `resume_args` are not the shipped ones (for
+  Copilot, anything but none or `--continue`) is your choice, so dux writes
+  `track_conversations = false` to its block once and says how to turn tracking back on:
+  remove `resume_args` and set `track_conversations = true`.
+- **Agents from before this version:** the first start of a Copilot agent that ran before
+  starts a new conversation, and the status line and a browser notice say the earlier ones
+  are in Copilot's own `/resume` list.
 
 - **Progress:** Copilot reports it on its own, so the working spinner is accurate with
   no setup.

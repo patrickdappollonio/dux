@@ -92,6 +92,41 @@ fn pane_card_button_width(label: &str) -> u16 {
     u16::try_from(columns).unwrap_or(u16::MAX).saturating_add(6)
 }
 
+/// The columns the buttons `line` of `buttons` span side by side, gaps included.
+fn pane_card_line_width(buttons: &[super::components::CardButton], line: &[usize]) -> u16 {
+    let count = u16::try_from(line.len()).unwrap_or(u16::MAX);
+    line.iter()
+        .map(|index| pane_card_button_width(&buttons[*index].label))
+        .fold(0u16, u16::saturating_add)
+        .saturating_add(BUTTON_GAP.saturating_mul(count.saturating_sub(1)))
+}
+
+/// `buttons` in reading order, as many to a row as `width` holds.
+fn pane_card_button_lines(
+    buttons: &[super::components::CardButton],
+    width: u16,
+) -> Vec<Vec<usize>> {
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    for index in 0..buttons.len() {
+        let fits = lines.last().is_some_and(|line| {
+            let mut wider = line.clone();
+            wider.push(index);
+            pane_card_line_width(buttons, &wider) <= width
+        });
+        match lines.last_mut() {
+            Some(line) if fits => line.push(index),
+            _ => lines.push(vec![index]),
+        }
+    }
+    lines
+}
+
+/// The rows `buttons` take at `width`: each row of them with the blank row under it.
+fn pane_card_button_rows_height(buttons: &[super::components::CardButton], width: u16) -> u16 {
+    let rows = u16::try_from(pane_card_button_lines(buttons, width).len()).unwrap_or(u16::MAX);
+    rows.saturating_mul(super::components::BUTTON_ROW_HEIGHT)
+}
+
 /// A pane card block's lines cut to `rows`, marking the last surviving row when the
 /// planner says the block did not fit; the cut is by display column, not character.
 fn cut_card_lines(
@@ -3655,10 +3690,28 @@ impl App {
         preferred_inner: u16,
         blocks: &[PaneCardBlock],
     ) -> Option<Rect> {
+        self.render_pane_card_buttons(frame, area, title, preferred_inner, blocks)
+            .into_iter()
+            .next()
+    }
+
+    /// [`Self::render_pane_card`] reporting where every button landed, in order.
+    pub(super) fn render_pane_card_buttons(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        title: &str,
+        preferred_inner: u16,
+        blocks: &[PaneCardBlock],
+    ) -> Vec<Rect> {
         // A button decides the narrowest ring worth drawing: one column of padding each
         // side plus the borders leaves an odd inner width around an odd label, centring it.
         let button_width = blocks.iter().find_map(|block| match &block.content {
             CardContent::Button { label, .. } => Some(pane_card_button_width(label)),
+            CardContent::Buttons(buttons) => buttons
+                .iter()
+                .map(|button| pane_card_button_width(&button.label))
+                .max(),
             _ => None,
         });
 
@@ -3666,9 +3719,11 @@ impl App {
         // theme, wrapped on demand because the planner asks about more than one width.
         let sources: Vec<Vec<Line<'static>>> =
             blocks.iter().map(|block| self.card_source(block)).collect();
-        let measure = |index: usize, width: u16| {
-            u16::try_from(wrap_styled_lines(&sources[index], usize::from(width)).len())
-                .unwrap_or(u16::MAX)
+        let measure = |index: usize, width: u16| match &blocks[index].content {
+            CardContent::Button { .. } => BUTTON_HEIGHT,
+            CardContent::Buttons(buttons) => pane_card_button_rows_height(buttons, width),
+            _ => u16::try_from(wrap_styled_lines(&sources[index], usize::from(width)).len())
+                .unwrap_or(u16::MAX),
         };
 
         // A block with empty content would spend a gap row on an empty stripe, so it is
@@ -3677,19 +3732,24 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(index, block)| {
-                matches!(block.content, CardContent::Button { .. }) || !sources[*index].is_empty()
+                matches!(
+                    block.content,
+                    CardContent::Button { .. } | CardContent::Buttons(_)
+                ) || !sources[*index].is_empty()
             })
             .map(|(index, _)| index)
             .collect();
         let plans: Vec<CardBlockPlan> = kept.iter().map(|index| blocks[*index].plan()).collect();
 
-        let plan = plan_pane_card(
+        let Some(plan) = plan_pane_card(
             area,
             preferred_inner,
             button_width,
             &plans,
             |position, width| measure(kept[position], width),
-        )?;
+        ) else {
+            return Vec::new();
+        };
         // Wrap for the paint at the width the plan settled on: dropping the ring widens
         // it, and painting at another measure would put a line in the wrong place.
         let wrapped: Vec<Vec<Line<'static>>> = sources
@@ -3729,7 +3789,7 @@ impl App {
                 spans.push(Span::styled(after.clone(), desc_style));
                 vec![Line::from(spans)]
             }
-            CardContent::Button { .. } => Vec::new(),
+            CardContent::Button { .. } | CardContent::Buttons(_) => Vec::new(),
         }
     }
 
@@ -3743,14 +3803,14 @@ impl App {
         blocks: &[PaneCardBlock],
         wrapped: &[Vec<Line<'static>>],
         kept: &[usize],
-    ) -> Option<Rect> {
+    ) -> Vec<Rect> {
         if let Some(ring) = plan.ring {
             // Centred title, unlike a dialog's: the card names a state of the
             // pane rather than the dialog it is not.
             self.pane_card_block(title).render(ring, frame.buffer_mut());
         }
 
-        let mut button_rect = None;
+        let mut button_rects = Vec::new();
         for placed in &plan.blocks {
             let Some(index) = kept.get(placed.index).copied() else {
                 continue;
@@ -3772,7 +3832,28 @@ impl App {
                         .state(*state)
                         .kind(ButtonKind::Confirm)
                         .render(frame, rect, &self.theme);
-                    button_rect = Some(rect);
+                    button_rects.push(rect);
+                }
+                CardContent::Buttons(buttons) => {
+                    // Each row centred as a group; a blank row separates two rows
+                    // and ends the block, so no button touches the ring.
+                    let mut y = placed.area.y;
+                    for line in pane_card_button_lines(buttons, placed.area.width) {
+                        let total = pane_card_line_width(buttons, &line);
+                        let mut x = placed.area.x + placed.area.width.saturating_sub(total) / 2;
+                        for index in line {
+                            let button = &buttons[index];
+                            let width = pane_card_button_width(&button.label);
+                            let rect = Rect::new(x, y, width, BUTTON_HEIGHT);
+                            Button::new(&button.label)
+                                .state(button.state)
+                                .kind(ButtonKind::Confirm)
+                                .render(frame, rect, &self.theme);
+                            button_rects.push(rect);
+                            x += width + BUTTON_GAP;
+                        }
+                        y += super::components::BUTTON_ROW_HEIGHT;
+                    }
                 }
                 CardContent::Detail {
                     align:
@@ -3820,7 +3901,7 @@ impl App {
                 }
             }
         }
-        button_rect
+        button_rects
     }
 
     /// The dormant tab's card: why it is not running, its last run, the resume rule
@@ -3847,20 +3928,27 @@ impl App {
             .and_then(|id| self.engine.tab_run_verdict(id))
             .map(|verdict| {
                 (
-                    dux_core::tab_verdict::ending_sentence(
+                    dux_core::tab_verdict::ending_prose(
                         &verdict.ending,
                         verdict.ended_seconds_ago(),
                     ),
                     verdict.excerpt.clone(),
+                    verdict.ending.offers_new_conversation(),
+                    match &verdict.ending {
+                        dux_core::tab_verdict::TabRunEnding::ConversationBlocked { blocked } => {
+                            Some((blocked.session_id.clone(), blocked.tab_id.clone()))
+                        }
+                        _ => None,
+                    },
                 )
             });
+        let offers_new = verdict.as_ref().is_some_and(|(_, _, offers, _)| *offers);
+        let in_the_way = verdict.as_ref().and_then(|(_, _, _, tab)| tab.clone());
+        let tracked = tab_id.is_some_and(|id| self.tab_conversation_tracked(id));
 
         let mut blocks: Vec<PaneCardBlock> = Vec::new();
-        if let Some((sentence, excerpt)) = &verdict {
-            blocks.push(PaneCardBlock::new(
-                RANK_ENDING,
-                CardContent::Prose(sentence.clone()),
-            ));
+        if let Some((sentence, excerpt, _, _)) = &verdict {
+            blocks.push(PaneCardBlock::new(RANK_ENDING, ending_content(sentence)));
             if !excerpt.is_empty() {
                 // "Last output" is part of the block rather than a heading so the two
                 // drop together: a title over nothing is worse than neither.
@@ -3879,11 +3967,13 @@ impl App {
         }
         blocks.push(PaneCardBlock::new(
             RANK_RESUME_RULE,
-            CardContent::Prose(
+            CardContent::Prose(if tracked {
+                "Starting it reopens this tab's conversation.".to_string()
+            } else {
                 "Launching picks up this provider's most recent conversation, unless another \
                  tab of the same provider is already running or the provider can't resume."
-                    .to_string(),
-            ),
+                    .to_string()
+            }),
         ));
         if let Some(warning) = self.stopped_tab_warning() {
             blocks.push(PaneCardBlock::new(
@@ -3900,27 +3990,49 @@ impl App {
             CardContent::KeyHint {
                 before: "Press ".to_string(),
                 key: self.bindings.label_for(Action::FocusAgent),
-                after: " to launch this tab.".to_string(),
+                after: if offers_new {
+                    " to press the button with focus.".to_string()
+                } else {
+                    " to launch this tab.".to_string()
+                },
             },
         ));
+        let mut acts = vec![super::dormant_card::DormantCardAct::Start];
+        let mut labels = vec![if offers_new {
+            "Try again"
+        } else {
+            "Start session"
+        }];
+        if offers_new {
+            acts.push(super::dormant_card::DormantCardAct::NewConversation);
+            labels.push("Start a new conversation");
+        }
+        if let Some((session_id, tab_id)) = in_the_way {
+            acts.push(super::dormant_card::DormantCardAct::GoToTab { session_id, tab_id });
+            labels.push("Go to that tab");
+        }
         blocks.push(PaneCardBlock::new(
             RANK_ENDING,
-            CardContent::Button {
-                label: "Start session".to_string(),
-                state: button_state_for(
-                    ButtonPressedTarget::DormantTabCard,
-                    self.dormant_tab_press,
-                    if self.focus == FocusPane::Center {
-                        ButtonState::Focused
-                    } else {
-                        ButtonState::Normal
-                    },
-                ),
-            },
+            CardContent::Buttons(self.dormant_card_buttons(&acts, &labels)),
         ));
 
-        self.mouse_layout.dormant_tab_button =
-            self.render_pane_card(frame, area, " Tab not running ", 46, &blocks);
+        let rects = self.render_pane_card_buttons(frame, area, " Tab not running ", 46, &blocks);
+        self.publish_dormant_card_acts(rects, acts);
+    }
+
+    /// Whether dux keeps the conversation of the agent tab `tab_id`.
+    fn tab_conversation_tracked(&self, tab_id: &str) -> bool {
+        let Some(session) = self
+            .engine
+            .owning_session_for_tab(tab_id)
+            .and_then(|id| self.engine.session_by_id(&id))
+        else {
+            return false;
+        };
+        let provider = self
+            .engine
+            .tab_running_provider(session, dux_core::ids::TabIdRef::new(tab_id));
+        self.engine.provider_is_tracked(&provider)
     }
 
     /// Render the ASCII "dux" logo centered in `area`, with an optional feature tip
@@ -16446,6 +16558,20 @@ fn bare_repositories_kept_line(
     Some(Line::from(spans))
 }
 
+/// How a dormant card draws the sentence on how the last run ended: one that
+/// names an agent draws the name as a chip.
+fn ending_content(sentence: &dux_core::prose::Prose) -> CardContent {
+    if sentence
+        .segments()
+        .iter()
+        .any(|segment| !matches!(segment, dux_core::prose::ProseSegment::Text(_)))
+    {
+        CardContent::Warning(sentence.clone())
+    } else {
+        CardContent::Prose(sentence.plain())
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -20196,6 +20322,139 @@ mod tests {
             app.mouse_layout.dormant_tab_button.is_some(),
             "the button publishes its rect so a click can land on it"
         );
+    }
+
+    /// A reopen that found nothing offers to try again and to start a new
+    /// conversation, and keeps the CLI's words.
+    #[test]
+    fn dormant_tab_card_offers_try_again_and_a_new_conversation_after_a_failed_reopen() {
+        let mut app = test_app(default_bindings());
+        app.engine.mark_tab_run_failed(
+            dux_core::ids::TabIdRef::new("tab-x"),
+            dux_core::tab_verdict::TabRunEnding::ConversationMissing {
+                wording: dux_core::conversation::MissingWording::Gone,
+            },
+            vec!["Error: No session, task, or name matched 'x'.".to_string()],
+        );
+        let rows = dormant_card_rows(&mut app, Some("tab-x"), 100, 40);
+        let rendered = card_prose(&rows);
+        assert!(
+            rendered.contains("the CLI says it does not exist"),
+            "the card says why; got:\n{rendered}"
+        );
+        let acts: Vec<_> = app
+            .mouse_layout
+            .dormant_card_acts
+            .iter()
+            .map(|(_, act)| act.clone())
+            .collect();
+        assert_eq!(
+            acts,
+            [
+                super::super::dormant_card::DormantCardAct::Start,
+                super::super::dormant_card::DormantCardAct::NewConversation,
+            ],
+            "Try again and Start a new conversation are both buttons"
+        );
+        let screen = rows.join("\n");
+        assert!(screen.contains("Try again") && screen.contains("Start a new conversation"));
+        assert_buttons_have_blank_rows_around(&rows, &app.mouse_layout.dormant_card_acts);
+    }
+
+    /// Every button of the card has a blank row over it and under it, across
+    /// its own columns.
+    fn assert_buttons_have_blank_rows_around(
+        rows: &[String],
+        acts: &[(Rect, super::super::dormant_card::DormantCardAct)],
+    ) {
+        for (rect, act) in acts {
+            for y in [rect.y - 1, rect.y + rect.height] {
+                let row: String = rows[usize::from(y)]
+                    .chars()
+                    .skip(usize::from(rect.x))
+                    .take(usize::from(rect.width))
+                    .collect();
+                assert!(
+                    row.trim().is_empty(),
+                    "row {y} beside {act:?} is not blank: {row:?}\n{}",
+                    rows.join("\n")
+                );
+            }
+        }
+    }
+
+    fn blocked_by(app: &App, tab: &str) -> dux_core::conversation::Blocked {
+        let session = &app.engine.sessions[0];
+        dux_core::conversation::Blocked {
+            reason: dux_core::conversation::BlockReason::OpenInAnotherTab,
+            session_id: session.id.clone(),
+            tab_id: tab.to_string(),
+            agent_label: session.display_label(),
+        }
+    }
+
+    /// A start blocked by another tab names that tab's agent and offers to go
+    /// there, by click and by focus.
+    #[test]
+    fn dormant_tab_card_goes_to_the_tab_that_has_the_conversation() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        crate::app::test_support::insert_extra_tab(&mut app, &session_id, "tab-there");
+        crate::app::test_support::insert_extra_tab(&mut app, &session_id, "tab-x");
+        let blocked = blocked_by(&app, "tab-there");
+        app.engine.mark_tab_run_failed(
+            dux_core::ids::TabIdRef::new("tab-x"),
+            dux_core::tab_verdict::TabRunEnding::ConversationBlocked { blocked },
+            Vec::new(),
+        );
+        let rows = dormant_card_rows(&mut app, Some("tab-x"), 100, 40);
+        assert!(card_prose(&rows).contains("This conversation is open in a tab of"));
+        assert_buttons_have_blank_rows_around(&rows, &app.mouse_layout.dormant_card_acts);
+        let (go, act) = app.mouse_layout.dormant_card_acts[2].clone();
+        assert_eq!(
+            act,
+            super::super::dormant_card::DormantCardAct::GoToTab {
+                session_id: session_id.clone(),
+                tab_id: "tab-there".to_string(),
+            }
+        );
+
+        // By click.
+        let click = |kind| crossterm::event::MouseEvent {
+            kind,
+            column: go.x + 1,
+            row: go.y + 1,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(
+            app.handle_dormant_card_mouse(click(crossterm::event::MouseEventKind::Down(
+                crossterm::event::MouseButton::Left
+            )))
+        );
+        assert!(
+            app.handle_dormant_card_mouse(click(crossterm::event::MouseEventKind::Up(
+                crossterm::event::MouseButton::Left
+            )))
+        );
+        assert_eq!(app.focused_tab_id(&session_id), "tab-there");
+        assert_eq!(
+            app.selected_session().map(|s| s.id.clone()),
+            Some(session_id.clone())
+        );
+
+        // By focus: the focus keys move to it and the start key presses it.
+        app.set_focused_tab(&session_id, "tab-x");
+        app.dormant_card_focus = 0;
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        let _ = dormant_card_rows(&mut app, Some("tab-x"), 100, 40);
+        let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
+        assert!(app.handle_dormant_card_key(right));
+        assert!(app.handle_dormant_card_key(right));
+        assert_eq!(app.dormant_card_focus, 2);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.handle_dormant_card_key(enter));
+        assert_eq!(app.focused_tab_id(&session_id), "tab-there");
     }
 
     /// A recorded verdict turns the card into the diagnosis surface it exists to

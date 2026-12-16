@@ -35,6 +35,7 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::NewTab
         | Action::CloseTab
         | Action::StopTab
+        | Action::StartNewConversation
         | Action::MakeTabFirst
         | Action::MoveTabLeft
         | Action::MoveTabRight
@@ -1457,6 +1458,10 @@ mod tests {
         },
     }
 
+    fn confirm_stop_tab(app: &mut App) {
+        app.resolve_confirm_stop_tab(ConfirmAnswer::Confirm);
+    }
+
     fn palette(app: &mut App, command: &str) {
         app.focus = FocusPane::Center;
         app.execute_command(command).unwrap();
@@ -1474,6 +1479,7 @@ mod tests {
             | Action::MoveTabLeft
             | Action::MoveTabRight
             | Action::MakeTabFirst
+            | Action::StartNewConversation
             | Action::ShowTerminal
             | Action::CycleTerminalLayout
             | Action::NewTerminal
@@ -1513,9 +1519,7 @@ mod tests {
             },
             Action::StopTab => Finish::Dialog {
                 open: App::stop_focused_tab_prompt,
-                confirm: |app| {
-                    app.resolve_confirm_stop_tab(ConfirmAnswer::Confirm);
-                },
+                confirm: confirm_stop_tab,
             },
             Action::DetachAgent => Finish::Dialog {
                 open: |app| palette(app, "detach-agent"),

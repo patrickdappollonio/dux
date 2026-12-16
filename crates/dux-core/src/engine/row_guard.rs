@@ -225,7 +225,8 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::MakeAgentTabFirst { session_id, .. } => {
             RowChange::Agent(session_id.clone())
         }
-        // This starts the agent, or tabs of it.
+        // This starts the agent, or one of its tabs.
+        WireCommand::StartNewConversation { tab_id, .. } => RowChange::StartPty(tab_id.clone()),
         WireCommand::ReconnectSession { session_id, .. } => {
             RowChange::StartAgent(session_id.clone())
         }
@@ -245,9 +246,7 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         }
         // Changes the rows of agents whose own terminals move; placing a
         // project or standalone row, like `PlaceTerminalInList`, changes none.
-        WireCommand::ApplySidebarOrder { order } => {
-            RowChange::SidebarOrder(Box::new(order.clone()))
-        }
+        WireCommand::ApplySidebarOrder { order } => RowChange::SidebarOrder(Box::new(order.clone())),
         // Ends every agent and terminal of the project.
         WireCommand::RemoveProject { project_id } | WireCommand::DeleteProject { project_id } => {
             RowChange::Project(project_id.clone())

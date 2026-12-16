@@ -849,11 +849,48 @@ pub(crate) struct TabRunVerdictView {
     /// The last visible non-blank lines of the run, already capped and
     /// character-truncated by the engine.
     pub excerpt: Vec<String>,
+    /// For `conversation_missing`: `gone`, `open_elsewhere` or `did_not_open`.
+    pub wording: Option<&'static str>,
+    /// For `conversation_blocked`: why, the agent and tab in the way, and that
+    /// agent's name.
+    pub blocked: Option<BlockedView>,
+}
+
+/// The wire shape of [`crate::conversation::Blocked`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct BlockedView {
+    /// `open_in_another_tab` or `folder_has_another`.
+    pub reason: &'static str,
+    /// The agent in the way.
+    pub session_id: String,
+    /// The tab in the way.
+    pub tab_id: String,
+    /// That agent's name.
+    pub agent_label: String,
 }
 
 impl TabRunVerdictView {
     fn of(verdict: &crate::tab_verdict::TabRunVerdict) -> Self {
+        use crate::tab_verdict::TabRunEnding;
+        let wording = match &verdict.ending {
+            TabRunEnding::ConversationMissing { wording } => Some(wording.wire()),
+            _ => None,
+        };
+        let blocked = match &verdict.ending {
+            TabRunEnding::ConversationBlocked { blocked } => Some(BlockedView {
+                reason: match blocked.reason {
+                    crate::conversation::BlockReason::OpenInAnotherTab => "open_in_another_tab",
+                    crate::conversation::BlockReason::FolderHasAnother => "folder_has_another",
+                },
+                session_id: blocked.session_id.clone(),
+                tab_id: blocked.tab_id.clone(),
+                agent_label: blocked.agent_label.clone(),
+            }),
+            _ => None,
+        };
         Self {
+            wording,
+            blocked,
             ending: verdict.ending.wire_kind().to_string(),
             status: verdict.ending.status(),
             error: verdict.ending.error().map(str::to_string),
@@ -907,6 +944,9 @@ pub struct AgentTabView {
     /// `None` exactly when `last_run_failed` is false. Ended at a run-clock reading
     /// so an aging verdict does not churn the document.
     pub(crate) last_run_verdict: Option<TabRunVerdictView>,
+    /// Whether dux keeps this tab's own conversation with its provider, so
+    /// starting it reopens that conversation.
+    pub conversation_tracked: bool,
     /// What this tab's live process launched with, `None` when none is live. It
     /// rides the spine because a launch or termination refreshes the spine, and it
     /// is per tab because two tabs of one provider can differ.
@@ -1493,9 +1533,7 @@ impl Engine {
             .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
             .any(|id| self.tab_needs_attention(id.as_str()));
         let tabs = self.strip_tab_views(s, extra_tabs);
-        let conversation = if crate::config::provider_config(&self.config, &s.provider)
-            .supports_session_resume()
-        {
+        let conversation = if self.provider_continues(&s.provider) {
             ConversationResume::Resumes
         } else {
             ConversationResume::StartsFresh
@@ -1632,6 +1670,7 @@ impl Engine {
                 .map_or_default(|client| client.held_back_variables().to_vec()),
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
+            conversation_tracked: self.provider_is_tracked(provider),
             // Both halves come from the one recorded launch entry, never topped up
             // from current config: an edit after the launch does not reach a running
             // process.
@@ -2755,6 +2794,7 @@ mod tests {
             40,
             100,
             crate::pty::PtySpawnOptions {
+                reads_conversation_reports: false,
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),

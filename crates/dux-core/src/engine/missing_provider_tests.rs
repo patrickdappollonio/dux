@@ -767,7 +767,7 @@ fn tab_resume_decision_detects_collision_against_resolved_fallback_provider() {
         crate::engine::ResumeStart::Eligible,
     );
     assert_eq!(
-        decision,
+        decision.conversation_start(),
         crate::model::ConversationStart::Fresh,
         "unresolved missing provider `echo` falling back to `codex` must detect live sibling `codex` collision"
     );
@@ -1210,7 +1210,10 @@ fn a_tab_running_a_removed_provider_does_not_block_resuming_the_new_one_of_that_
         crate::engine::ResumeStart::Eligible,
     );
     engine.providers.remove(&slot);
-    assert_eq!(decision, crate::model::ConversationStart::Resume);
+    assert_eq!(
+        decision.conversation_start(),
+        crate::model::ConversationStart::Resume
+    );
 }
 
 /// The one missing-provider warning names exactly what is missing a provider

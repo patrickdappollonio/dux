@@ -21,7 +21,6 @@ use super::{
     project_display_name,
 };
 use crate::app::ui_jobs::RequestKind;
-use crate::config::provider_config;
 use crate::editor;
 use crate::keybindings::{Action, BindingScope, text_field_owns_key};
 use crate::model::{AgentSession, Project, ProjectBranchStatus, ProviderKind, SessionSurface};
@@ -230,8 +229,7 @@ impl App {
                 let provider = ProviderKind::new(name.clone());
                 ChangeAgentProviderOption {
                     is_current: provider == default,
-                    supports_resume: provider_config(&self.engine.config, &provider)
-                        .supports_session_resume(),
+                    supports_resume: self.engine.provider_continues(&provider),
                     provider,
                     resume_available: false,
                 }
@@ -2268,6 +2266,19 @@ impl App {
         }
     }
 
+    /// Start a new conversation in the selected agent's focused tab, which must
+    /// be stopped.
+    pub(crate) fn start_new_conversation_in_focused_tab(&mut self) {
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let tab_id = self.focused_tab_id(&session_id);
+        if let Some(Err(error)) = self.row_start_new_conversation(&session_id, &tab_id) {
+            self.set_error(format!("{error:#}"));
+        }
+    }
+
     /// Stop the selected agent's focused tab: one with nothing running gets only
     /// a line saying so, a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {
@@ -3236,9 +3247,22 @@ impl App {
             .keys()
             .map(|name| {
                 let provider = ProviderKind::new(name.clone());
-                let cfg = provider_config(&self.engine.config, &provider);
-                let supports_resume = cfg.supports_session_resume();
-                let resume_available = supports_resume && session.has_started_provider(&provider);
+                let supports_resume = self.engine.provider_continues(&provider);
+                // A tracked provider continues when this tab has a conversation
+                // with it; any other when the agent ran it here before.
+                let resume_available = if self.engine.provider_is_tracked(&provider) {
+                    self.engine
+                        .tab_resume_decision(
+                            session,
+                            session.slot_tab_id(),
+                            &provider,
+                            dux_core::model::ConversationStart::Resume,
+                            dux_core::engine::ResumeStart::Eligible,
+                        )
+                        .is_resume()
+                } else {
+                    supports_resume && session.has_started_provider(&provider)
+                };
                 ChangeAgentProviderOption {
                     is_current: provider == *current,
                     provider,
@@ -7123,6 +7147,7 @@ mod tests {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: std::collections::HashMap::new(),
             resumed_tab_runs: std::collections::HashSet::new(),
+            conversations: dux_core::engine::ConversationRuntime::default(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -7290,6 +7315,7 @@ mod tests {
             pressed_button: None,
             takeover_press: None,
             dormant_tab_press: None,
+            dormant_card_focus: 0,
             interactive_patterns: crate::keybindings::InteractiveBytePatterns {
                 bindings: Vec::new(),
             },
@@ -7635,6 +7661,7 @@ mod tests {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: std::collections::HashMap::new(),
             resumed_tab_runs: std::collections::HashSet::new(),
+            conversations: dux_core::engine::ConversationRuntime::default(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),

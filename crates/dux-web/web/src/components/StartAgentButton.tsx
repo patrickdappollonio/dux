@@ -29,6 +29,7 @@ export function StartAgentButton({
   reason = "full",
   place,
   label,
+  look = "primary",
   children,
 }: {
   sessionId: string
@@ -40,11 +41,16 @@ export function StartAgentButton({
   /** The accessible name, when the visible words alone would match another
    * Start on screen that starts something else. */
   label?: string
+  /** Filled for the surface's main action, outlined for a second one beside it. */
+  look?: "primary" | "standard"
   children: string
 }) {
   const block = useAgentChangeBlockById(sessionId)
   const device = useRowDriverLabel({ sessionId })
   const { pending, press } = usePendingPress(`${sessionId}/${tabId}`)
+  // A second action beside the main one is disabled with it and leaves the
+  // reason to the main one, so the reason shows once.
+  const says = look === "primary"
   const why =
     block === null
       ? null
@@ -53,12 +59,12 @@ export function StartAgentButton({
         : agentChangeBlockReason(block, device)
   return (
     <>
-      {why !== null && reason === "hint" ? (
+      {says && why !== null && reason === "hint" ? (
         <span className="shrink-0 text-xs text-muted-foreground">{why}</span>
       ) : null}
-      {/* Filled: starting the agent is the surface's main action. */}
+      {/* Filled when starting the agent is the surface's main action. */}
       <ActionButton
-        purpose="primary"
+        purpose={look}
         size={PLACE[place].size}
         touch={PLACE[place].touch}
         aria-label={label}
@@ -68,7 +74,7 @@ export function StartAgentButton({
       >
         {children}
       </ActionButton>
-      {why !== null && reason === "full" ? (
+      {says && why !== null && reason === "full" ? (
         <p className="max-w-md text-xs text-muted-foreground">{why}</p>
       ) : null}
     </>

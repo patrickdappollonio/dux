@@ -852,6 +852,8 @@ pub struct PtyClient {
     /// clipboard SETs, kitty notifications), drained by
     /// [`PtyClient::take_passthrough`]; the oldest entries are dropped.
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
+    /// Conversation reports the reader found, for the engine to check.
+    conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// Run once the child is gone, at the end of `Drop`: the engine records what is
     /// still running in the child's session at that moment. A mutex only so the
     /// client stays `Sync`.
@@ -894,6 +896,9 @@ const PASSTHROUGH_RING_CAP: usize = 64;
 /// Maximum size of a single captured passthrough sequence. A larger one (a huge
 /// OSC 52 clipboard payload, say) is dropped rather than buffered.
 const PASSTHROUGH_SEQ_MAX: usize = 8 * 1024;
+/// Most conversation reports kept for the engine; the oldest goes first, since
+/// only the newest says what is on screen.
+const CONVERSATION_REPORT_QUEUE_CAP: usize = 64;
 
 /// The most recent `OSC 9;4` progress report an agent emitted, with the moment it
 /// arrived; while fresh it overrides the output-activity heuristic, and `working`
@@ -924,6 +929,11 @@ struct ReaderLoopState {
     progress: Arc<Mutex<Option<ProgressReport>>>,
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
     track_agent_signals: bool,
+    /// Conversation reports read and not yet taken by the engine, oldest first:
+    /// two can arrive in one read.
+    conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
+    /// Whether the scanner reads conversation reports at all.
+    reads_conversation_reports: bool,
 }
 
 impl ReaderLoopState {
@@ -972,6 +982,17 @@ impl ReaderLoopState {
                         });
                     }
                 }
+            }
+        }
+        let reports = scanner.take_reports();
+        if !reports.is_empty()
+            && let Ok(mut queue) = self.conversation_reports.lock()
+        {
+            for report in reports {
+                if queue.len() >= CONVERSATION_REPORT_QUEUE_CAP {
+                    queue.pop_front();
+                }
+                queue.push_back(crate::conversation::ArrivedReport::now(report));
             }
         }
         let drops = scanner.overflow_drops();
@@ -1051,6 +1072,13 @@ impl ReaderLoopState {
     }
 }
 
+/// The session a just-spawned child with pid `pid` leads, recorded as spawned.
+fn note_spawned_child(pid: Option<u32>) -> Option<crate::process_sessions::ProcessSession> {
+    let session = pid.map(crate::process_sessions::ProcessSession::started_now)?;
+    crate::process_sessions::note_spawned(session);
+    Some(session)
+}
+
 /// What fails when `command` cannot start in a PTY, naming the program as a name.
 fn spawn_failure(command: &str) -> crate::answer::Refused {
     crate::answer::Refused::prose(
@@ -1104,6 +1132,7 @@ impl PtyClient {
             PtySpawnOptions {
                 env,
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -1125,6 +1154,7 @@ impl PtyClient {
         let PtySpawnOptions {
             env,
             track_agent_signals,
+            reads_conversation_reports,
             identity,
             agent_environment,
         } = opts;
@@ -1182,6 +1212,7 @@ impl PtyClient {
         let progress: Arc<Mutex<Option<ProgressReport>>> = Arc::new(Mutex::new(None));
         let passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>> =
             Arc::new(Mutex::new(VecDeque::new()));
+        let conversation_reports = Arc::new(Mutex::new(VecDeque::new()));
 
         let reader_state = ReaderLoopState {
             terminal: Arc::clone(&terminal),
@@ -1200,14 +1231,11 @@ impl PtyClient {
             progress: Arc::clone(&progress),
             passthrough: Arc::clone(&passthrough),
             track_agent_signals,
+            conversation_reports: Arc::clone(&conversation_reports),
+            reads_conversation_reports,
         };
         let reader_thread = thread::spawn(move || Self::reader_loop(reader, &reader_state));
-        let process_session = child
-            .process_id()
-            .map(crate::process_sessions::ProcessSession::started_now);
-        if let Some(session) = process_session {
-            crate::process_sessions::note_spawned(session);
-        }
+        let process_session = note_spawned_child(child.process_id());
 
         Ok(Self {
             master: pair.master,
@@ -1233,6 +1261,7 @@ impl PtyClient {
             attention_notify,
             progress,
             passthrough,
+            conversation_reports,
             leader_exit_hook: Mutex::new(None),
             recording: Mutex::new(None),
             recorded_members: Mutex::new(None),
@@ -1357,7 +1386,11 @@ impl PtyClient {
 
     fn reader_loop(mut reader: Box<dyn std::io::Read + Send>, state: &ReaderLoopState) {
         let mut buf = [0u8; 4096];
-        let mut scanner = crate::attention::AttentionScanner::new();
+        let mut scanner = if state.reads_conversation_reports {
+            crate::attention::AttentionScanner::reading_reports()
+        } else {
+            crate::attention::AttentionScanner::new()
+        };
         let mut overflow_seen = 0u64;
         loop {
             match crate::io_retry::retry_on_interrupt(|| reader.read(&mut buf)) {
@@ -1683,6 +1716,14 @@ impl PtyClient {
     #[cfg(test)]
     pub(crate) fn passthrough_pending(&self) -> usize {
         self.passthrough.lock().map_or(0, |ring| ring.len())
+    }
+
+    /// Take every conversation report read since the last call, oldest first, not
+    /// yet checked.
+    pub(crate) fn take_conversation_reports(&self) -> Vec<crate::conversation::ArrivedReport> {
+        self.conversation_reports
+            .lock()
+            .map_or_default(|mut queue| queue.drain(..).collect())
     }
 
     /// The most recent `OSC 9;4` progress report, if the agent emitted one; a
@@ -2943,6 +2984,9 @@ pub(crate) struct PtySpawnOptions<'a> {
     /// Whether the reader loop runs the attention/passthrough scanner (agents:
     /// true; companion shells: false).
     pub(crate) track_agent_signals: bool,
+    /// Whether the scanner also reads conversation reports: only for a launch
+    /// whose conversation dux tracks.
+    pub(crate) reads_conversation_reports: bool,
     /// The terminal-identity env mutation to apply before the caller env.
     pub identity: &'a crate::term_identity::TerminalIdentity,
     /// What an agent's CLI may inherit; `None` for a companion shell, which gets
@@ -3546,6 +3590,7 @@ mod tests {
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3576,6 +3621,7 @@ mod tests {
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3608,6 +3654,7 @@ mod tests {
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: false,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3640,6 +3687,7 @@ mod tests {
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3685,6 +3733,7 @@ mod tests {
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3714,6 +3763,7 @@ mod tests {
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: false,
+                reads_conversation_reports: false,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -5571,6 +5621,8 @@ mod tests {
             progress: Arc::new(Mutex::new(None)),
             passthrough: Arc::new(Mutex::new(VecDeque::new())),
             track_agent_signals: true,
+            conversation_reports: Arc::new(Mutex::new(VecDeque::new())),
+            reads_conversation_reports: false,
         };
         // The receiver is handed back so the writer channel is not hung up under
         // the loop.

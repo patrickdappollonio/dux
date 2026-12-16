@@ -108,6 +108,15 @@ export interface TabRunVerdict {
   status?: number | null
   /** The spawn error, for `launch_failed` only. */
   error?: string | null
+  /** For `conversation_missing`: `gone`, `open_elsewhere` or `did_not_open`. */
+  wording?: string | null
+  /** For `conversation_blocked`: what is in the way, and that agent's name. */
+  blocked?: {
+    reason: string
+    session_id: string
+    tab_id: string
+    agent_label: string
+  } | null
   /** When the run ended, on the server's run clock: aged by `lib/serverClock.ts`. */
   ended_at: number
   excerpt: string[]
@@ -140,6 +149,8 @@ export interface AgentTabView {
   /** Failure verdict for the dormant card; present when `last_run_failed` is true,
    * else null/absent (both fall back to the generic message). */
   last_run_verdict?: TabRunVerdict | null
+  /** Whether dux keeps this tab's own conversation, so starting it reopens it. */
+  conversation_tracked?: boolean
   /** Live process's file-drop paste profile, falling back to `bootstrap.provider_drop_paste`
    * when null/absent (see `dragDropPasteFormFor`). */
   drop_paste?: DropPasteProfile | null

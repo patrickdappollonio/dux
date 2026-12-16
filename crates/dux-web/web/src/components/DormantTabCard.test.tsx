@@ -2,8 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen } from "@testing-library/react"
 
+const startDormantTab = vi.fn()
+const startNewConversation = vi.fn()
+const selectTab = vi.fn()
 vi.mock("@/lib/store", () => ({
-  startDormantTab: vi.fn(),
+  selectTab,
+  startDormantTab,
+  startNewConversation,
   // Nothing drives the agent in these cases, so its Start is a live button.
   useDux: () => ({ spine: null }),
   useDuxSelector: () => false,
@@ -24,6 +29,87 @@ afterEach(() => {
 })
 
 describe("DormantTabCard", () => {
+  it("says a tracked tab reopens its own conversation", () => {
+    render(<DormantTabCard sessionId="s1" tabId="b2" provider="copilot" conversationTracked />)
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Starting it reopens this tab’s conversation\./)
+    expect(body).not.toMatch(/most recent conversation/)
+  })
+
+  it("offers to try again or start a new conversation when the reopen found nothing", () => {
+    render(
+      <DormantTabCard
+        sessionId="s1"
+        tabId="b2"
+        provider="copilot"
+        conversationTracked
+        lastRunVerdict={{
+          ending: "conversation_missing",
+          wording: "gone",
+          ended_at: CLOCK,
+          excerpt: ["Error: No session, task, or name matched 'x'."],
+        }}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/could not be reopened moments ago: the CLI says it does not exist/)
+    expect(body).toMatch(/No session, task, or name matched/)
+    act(() => screen.getByText("Start a new conversation").click())
+    expect(startNewConversation).toHaveBeenCalledWith("s1", "b2")
+    act(() => screen.getByText("Try again").click())
+    expect(startDormantTab).toHaveBeenCalledWith("s1", "b2")
+  })
+
+  it("names the agent whose tab has the conversation", () => {
+    render(
+      <DormantTabCard
+        sessionId="s1"
+        tabId="b2"
+        provider="copilot"
+        conversationTracked
+        lastRunVerdict={{
+          ending: "conversation_blocked",
+          blocked: {
+            reason: "open_in_another_tab",
+            session_id: "s2",
+            tab_id: "t9",
+            agent_label: "other-agent",
+          },
+          ended_at: CLOCK,
+          excerpt: [],
+        }}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/This conversation is open in a tab of other-agent\./)
+    expect(screen.getByText("other-agent").tagName).toBe("CODE")
+    expect(screen.getByText("Start a new conversation")).toBeTruthy()
+    act(() => screen.getByText("Go to that tab").click())
+    expect(selectTab).toHaveBeenCalledWith("s2", "t9")
+  })
+
+  it("says only that the run ended first when the CLI did not say the conversation is missing", () => {
+    render(
+      <DormantTabCard
+        sessionId="s1"
+        tabId="b2"
+        provider="copilot"
+        conversationTracked
+        lastRunVerdict={{
+          ending: "conversation_missing",
+          wording: "did_not_open",
+          ended_at: CLOCK,
+          excerpt: ["Error: network unreachable"],
+        }}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Its last run ended moments ago before this tab’s conversation opened/)
+    expect(body).not.toMatch(/could not be reopened/)
+    expect(body).toMatch(/network unreachable/)
+    expect(screen.queryByText("Go to that tab")).toBeNull()
+  })
+
   // Launching a dormant tab picks up that provider's most recent conversation
   // when it is the sole live-or-launching tab of that provider, so the card must
   // state that rule rather than claim a conversation is never restored.
