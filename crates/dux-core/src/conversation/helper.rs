@@ -79,7 +79,7 @@ pub fn run(args: &[OsString]) -> ! {
         .and_then(KnownCli::parse);
     let passes_input_on = args.get(1).is_some_and(|word| word == PASS_INPUT_ON);
     if let Some(cli) = cli.filter(|cli| cli.report_runs_apart() && !passes_input_on) {
-        report_apart_and_become(cli, cli.command_beside_report());
+        report_apart_and_become(cli, cli.command_to_become());
     }
     let env = HelperEnv {
         token: std::env::var(TOKEN_VARIABLE).ok(),
@@ -142,13 +142,13 @@ fn report_apart_and_become(cli: KnownCli, command: Option<String>) -> ! {
     let Some(command) = command else {
         std::process::exit(0)
     };
-    let mut title = std::process::Command::new("sh");
-    title.args(["-c", &command]);
+    let mut persons = std::process::Command::new("sh");
+    persons.args(["-c", &command]);
     // Without a report's process, the command reads the CLI's input itself.
     if let Some(input) = report.and_then(|mut report| report.stdout.take()) {
-        title.stdin(input);
+        persons.stdin(input);
     }
-    let _ = std::os::unix::process::CommandExt::exec(&mut title);
+    let _ = std::os::unix::process::CommandExt::exec(&mut persons);
     // The exit status of a shell that cannot run the command.
     std::process::exit(127)
 }

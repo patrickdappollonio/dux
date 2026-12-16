@@ -284,7 +284,7 @@ pub(super) fn helper_answer(
 
 /// The person's title command the helper becomes, from
 /// [`TITLE_COMMAND_VARIABLE`].
-pub(super) fn command_beside_report() -> Option<String> {
+pub(super) fn command_to_become() -> Option<String> {
     std::env::var(TITLE_COMMAND_VARIABLE)
         .ok()
         .filter(|command| !command.trim().is_empty())

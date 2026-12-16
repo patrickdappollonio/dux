@@ -907,7 +907,7 @@ impl KnownCli {
     }
 
     /// Whether the CLI waits for its hook's program to exit and its output to close, so the
-    /// helper reports from its own process and becomes [`Self::command_beside_report`].
+    /// helper reports from its own process and becomes [`Self::command_to_become`].
     pub(crate) fn report_runs_apart(self) -> bool {
         match self {
             Self::Agy => true,
@@ -917,9 +917,9 @@ impl KnownCli {
 
     /// The person's own command the report helper becomes, with the same
     /// input, when [`Self::report_runs_apart`].
-    pub(crate) fn command_beside_report(self) -> Option<String> {
+    pub(crate) fn command_to_become(self) -> Option<String> {
         match self {
-            Self::Agy => agy::command_beside_report(),
+            Self::Agy => agy::command_to_become(),
             Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => None,
         }
     }
