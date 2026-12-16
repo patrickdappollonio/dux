@@ -132,9 +132,7 @@ pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
 }
 
 pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    let mut variables = vec![(NO_UPDATE.0.to_string(), NO_UPDATE.1.to_string())];
-    variables.extend(super::report::report_variables(secret));
-    variables
+    super::report::launch_variables(NO_UPDATE, secret)
 }
 
 /// One word of agy's arguments read as an option: its name without the one or two
