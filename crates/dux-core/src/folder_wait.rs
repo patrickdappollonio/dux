@@ -804,13 +804,8 @@ impl Doing {
     }
 }
 
-/// The sentence for a deletion at `removing` dux no longer waits for because
-/// `silent`, itself or the folder of its project, stopped answering.
-pub(crate) fn gave_up_removing(removing: &Path, silent: &Path) -> crate::prose::Prose {
-    gave_up(Doing::Deleting, removing, silent)
-}
-
-/// [`gave_up_removing`] for any operation `doing` at `at`.
+/// The sentence for the operation `doing` at `at` dux no longer waits for
+/// because `silent`, itself or the folder of its project, stopped answering.
 pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")

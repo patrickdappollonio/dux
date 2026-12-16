@@ -716,9 +716,11 @@ impl AdmittedRemoval {
             },
         )
         .unwrap_or_else(|folder| {
-            Err(RemovalError::InTheWay(
-                crate::folder_wait::gave_up_removing(&worktree, &folder),
-            ))
+            Err(RemovalError::InTheWay(crate::folder_wait::gave_up(
+                crate::folder_wait::Doing::Deleting,
+                &worktree,
+                &folder,
+            )))
         })
     }
 

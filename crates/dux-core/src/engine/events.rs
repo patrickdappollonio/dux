@@ -1055,9 +1055,11 @@ pub(crate) fn removal_unless_silent(
         late,
     )
     .unwrap_or_else(|silent| {
-        Err(KeptReason::AlreadyInstructs(
-            crate::folder_wait::gave_up_removing(&asked_for, &silent),
-        ))
+        Err(KeptReason::AlreadyInstructs(crate::folder_wait::gave_up(
+            crate::folder_wait::Doing::Deleting,
+            &asked_for,
+            &silent,
+        )))
     })
 }
 

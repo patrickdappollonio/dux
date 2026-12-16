@@ -720,7 +720,11 @@ impl AdmittedLeftoverRemoval {
         )
         .unwrap_or_else(|folder| {
             Ok(LeftoverRemovalOutcome::NoAnswer {
-                prose: crate::folder_wait::gave_up_removing(&requested, &folder),
+                prose: crate::folder_wait::gave_up(
+                    crate::folder_wait::Doing::Deleting,
+                    &requested,
+                    &folder,
+                ),
             })
         })
     }
