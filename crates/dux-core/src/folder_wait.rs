@@ -751,6 +751,20 @@ impl<T> HandOff<T> {
     }
 }
 
+/// Say through `tx` how work dux stopped waiting for ended: `status`, under
+/// `key` when it replaces the final the work answered with.
+pub(crate) fn say_how_it_ended(
+    tx: &std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    key: Option<String>,
+    status: crate::engine::StatusUpdate,
+) {
+    let status = match key {
+        Some(key) => status.with_key(key),
+        None => status,
+    };
+    let _ = tx.send(crate::worker::WorkerEvent::PollerStatus(status));
+}
+
 /// How long work that waits on a folder gets to answer after the folder is
 /// called silent, before [`unless_silent`] answers in its place.
 const HEARD_SILENCE_GRACE: Duration = Duration::from_secs(1);

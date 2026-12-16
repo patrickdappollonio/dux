@@ -711,11 +711,7 @@ impl AdmittedLeftoverRemoval {
                             .text(". Open the worktree manager to see what is left."),
                     ),
                 };
-                let status = match late_key {
-                    Some(key) => status.with_key(key),
-                    None => status,
-                };
-                let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
+                crate::folder_wait::say_how_it_ended(&told, late_key, status);
             },
         )
         .unwrap_or_else(|folder| {

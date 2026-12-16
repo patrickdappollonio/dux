@@ -708,11 +708,7 @@ impl AdmittedRemoval {
             move || self.run_while_it_answers(),
             move |outcome| {
                 let status = late_removal_status(&late_worktree, outcome);
-                let status = match late_key {
-                    Some(key) => status.with_key(key),
-                    None => status,
-                };
-                let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
+                crate::folder_wait::say_how_it_ended(&told, late_key, status);
             },
         )
         .unwrap_or_else(|folder| {

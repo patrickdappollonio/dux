@@ -1043,11 +1043,7 @@ pub(crate) fn removal_unless_silent(
             ),
             Err(reason) => StatusUpdate::warning(reason.into_prose()),
         };
-        let status = match key {
-            Some(key) => status.with_key(key),
-            None => status,
-        };
-        let _ = tx.send(crate::worker::WorkerEvent::PollerStatus(status));
+        crate::folder_wait::say_how_it_ended(&tx, key, status);
     };
     crate::folder_wait::unless_silent(
         &[worktree, std::path::PathBuf::from(project_path)],

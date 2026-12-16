@@ -141,14 +141,8 @@ impl DestructiveCheck {
                         )),
                 ),
             };
-            let status = match key {
-                Some(key) => status.with_key(key),
-                None => status,
-            };
             match told {
-                Some(told) => {
-                    let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
-                }
+                Some(told) => crate::folder_wait::say_how_it_ended(&told, key, status),
                 None => crate::logger::warn(&status.message),
             }
         };

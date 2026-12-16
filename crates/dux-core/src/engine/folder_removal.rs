@@ -479,7 +479,7 @@ fn folder_removal_unless_silent(
                 crate::engine::StatusUpdate::warning(kept_message(&late_label, &late_path, &kept))
             }
         };
-        let _ = tx.send(WorkerEvent::PollerStatus(status.with_key(key)));
+        crate::folder_wait::say_how_it_ended(&tx, Some(key), status);
     })
     .unwrap_or_else(|_| {
         Err(FolderKept::untouched_then(
