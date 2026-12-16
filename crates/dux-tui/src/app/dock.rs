@@ -758,6 +758,29 @@ impl App {
         )
     }
 
+    /// The quiet note for the selected agent's focused tab, when its provider's
+    /// CLI is too old for dux to keep each tab's conversation.
+    pub(super) fn stopped_tab_note(&self) -> Option<Prose> {
+        let session = self.selected_session()?;
+        let provider = self.focused_tab_provider(session);
+        Some(
+            self.engine
+                .provider_tracking_note(provider.as_str())?
+                .sentence(),
+        )
+    }
+
+    /// What the logo screen of a stopped agent says under its block, and in which
+    /// colour: the warning, else the quiet note.
+    pub(super) fn stopped_tab_beneath(&self) -> Option<(Prose, ratatui::style::Color)> {
+        self.stopped_tab_warning()
+            .map(|warning| (warning, self.theme.warning_fg))
+            .or_else(|| {
+                self.stopped_tab_note()
+                    .map(|note| (note, self.theme.hint_dim_desc_fg))
+            })
+    }
+
     /// The short card a stopped agent shows beside its terminals: one line, the
     /// key that starts it and Start, without the logo and its tip.
     pub(super) fn render_short_agent_card(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -766,6 +789,7 @@ impl App {
         };
         let provider = self.focused_tab_provider(session).as_str().to_string();
         let warning = self.stopped_tab_warning();
+        let note = self.stopped_tab_note();
         let mut blocks = vec![
             PaneCardBlock::new(
                 0,
@@ -795,6 +819,9 @@ impl App {
         ];
         if let Some(warning) = warning {
             blocks.insert(1, PaneCardBlock::new(1, CardContent::Warning(warning)));
+        }
+        if let Some(note) = note {
+            blocks.insert(1, PaneCardBlock::new(1, CardContent::Note(note)));
         }
         self.mouse_layout.dormant_tab_button = self.render_pane_card(frame, area, "", 40, &blocks);
     }

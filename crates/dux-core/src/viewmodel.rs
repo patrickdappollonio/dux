@@ -45,6 +45,9 @@ pub struct BootstrapView {
     /// detected, by provider name; a provider whose command was found, or has
     /// not been looked for yet, is absent.
     pub provider_warnings: BTreeMap<String, crate::prose::Prose>,
+    /// The quiet note for a provider whose CLI is older than the first version
+    /// dux keeps each tab's conversation for, by provider name; no warning.
+    pub provider_notes: BTreeMap<String, crate::prose::Prose>,
     /// How a dropped file's path is formed for each configured provider, keyed by
     /// block name: the browser's fallback for a pane with no live process. A name
     /// absent here means `bare`; a live tab's own form rides [`AgentTabView::drop_paste`].
@@ -1719,6 +1722,7 @@ impl Engine {
         BootstrapView {
             available_providers: self.available_providers(),
             provider_warnings: self.provider_command_warnings(),
+            provider_notes: self.provider_tracking_notes(),
             provider_drop_paste: self.provider_drop_paste(),
             macros: self.macro_views(),
             macros_version: crate::wire::macros_version(&self.config.macros),
@@ -3960,6 +3964,7 @@ mod tests {
         for field in [
             "available_providers",
             "provider_warnings",
+            "provider_notes",
             "provider_drop_paste",
             "macros",
             "welcome_tips",

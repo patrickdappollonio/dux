@@ -3,9 +3,9 @@
 //! surfaces to read.
 //!
 //! A provider whose command was looked for and not found carries a warning
-//! wherever a person chooses or launches it, and so does one whose CLI is older
-//! than the first version dux keeps each tab's conversation for. The warning is
-//! advice only: the provider stays selectable and a launch still fails at launch
+//! wherever a person chooses or launches it. One whose CLI is older than the
+//! first version dux keeps each tab's conversation for carries only a quiet
+//! note, where its details are read. The warning is advice only: the provider stays selectable and a launch still fails at launch
 //! time exactly as it did before.
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 use super::events::EventReaction;
 use super::{Engine, InFlightKey, spawn_worker::BackgroundWorkerSpec};
 use crate::conversation::CliIdentity;
-use crate::conversation::recognise::Recognition;
+use crate::conversation::recognise::{CHECK_LIMIT, Recognition};
 use crate::prose::Prose;
 use crate::worker::WorkerEvent;
 
-/// A provider dux has something to tell a person about.
+/// What dux has to tell a person about a provider: a warning when its command
+/// was not found, a quiet note when its CLI is too old to track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderCommandWarning {
     /// The command was not found when dux last looked for it.
@@ -149,25 +150,32 @@ const STUCK_LOOK_FLOOR: Duration = Duration::from_secs(60);
 
 impl Engine {
     /// The warning for the configured provider `provider`, or `None` when its
-    /// command was found and is no known CLI too old to track, has not been
-    /// looked for yet, or the provider is not configured. Reads what the
-    /// background look left; never touches the disk.
+    /// command was found, has not been looked for yet, or the provider is not
+    /// configured. Reads what the background look left; never touches the disk.
+    /// A CLI too old to track is no warning: see [`Engine::provider_tracking_note`].
     pub fn provider_command_warning(&self, provider: &str) -> Option<ProviderCommandWarning> {
         let config = self.config.providers.commands.get(provider)?;
-        match self.provider_commands.found.get(&config.command) {
-            Some(false) => {
-                return Some(ProviderCommandWarning::NotFound {
-                    command: config.command.clone(),
-                    install_hint: config
-                        .install_hint
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|hint| !hint.is_empty())
-                        .map(str::to_string),
-                });
+        (self.provider_commands.found.get(&config.command) == Some(&false)).then(|| {
+            ProviderCommandWarning::NotFound {
+                command: config.command.clone(),
+                install_hint: config
+                    .install_hint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|hint| !hint.is_empty())
+                    .map(str::to_string),
             }
-            Some(true) => {}
-            None => return None,
+        })
+    }
+
+    /// The quiet note for the configured provider `provider` when its command
+    /// was found and is a known CLI older than the first version dux keeps each
+    /// tab's conversation for; `None` otherwise. Shown where a provider's
+    /// details are read and on a stopped tab's card, never as a warning.
+    pub fn provider_tracking_note(&self, provider: &str) -> Option<ProviderCommandWarning> {
+        let config = self.config.providers.commands.get(provider)?;
+        if self.provider_commands.found.get(&config.command) != Some(&true) {
+            return None;
         }
         let identity = self
             .provider_commands
@@ -193,6 +201,19 @@ impl Engine {
             .collect()
     }
 
+    /// Every configured provider with a tracking note, by provider name.
+    pub fn provider_tracking_notes(&self) -> std::collections::BTreeMap<String, Prose> {
+        self.config
+            .providers
+            .commands
+            .keys()
+            .filter_map(|name| {
+                self.provider_tracking_note(name)
+                    .map(|note| (name.clone(), note.sentence()))
+            })
+            .collect()
+    }
+
     /// Look for the configured providers' commands again when one is not
     /// covered by the last look, or the configured interval has passed; the
     /// tick supplies the clock and the work runs on a worker.
@@ -210,7 +231,8 @@ impl Engine {
     }
 
     /// Write one line to `dux.log` when the running look has outlasted four
-    /// intervals, and at least a minute; a later tick of the same look is silent.
+    /// intervals, and at least a minute plus the longest each version check may
+    /// take for every provider asked; a later tick of the same look is silent.
     fn log_stuck_provider_command_check(&mut self, interval: Duration) {
         if self.provider_commands.stuck_logged
             || !self.is_in_flight(&InFlightKey::ProviderCommandCheck)
@@ -220,7 +242,9 @@ impl Engine {
         let Some(started) = self.provider_commands.last_probe_at else {
             return;
         };
-        let limit = (interval * 4).max(STUCK_LOOK_FLOOR);
+        let checks = u32::try_from(self.provider_commands.covered_clis.len()).unwrap_or(u32::MAX);
+        let floor = STUCK_LOOK_FLOOR.saturating_add(CHECK_LIMIT.saturating_mul(checks));
+        let limit = (interval * 4).max(floor);
         if started.elapsed() < limit {
             return;
         }
@@ -338,10 +362,17 @@ impl Engine {
         if generation != self.provider_commands.generation {
             return EventReaction::Nothing;
         }
-        let before = self.provider_command_warnings();
+        let before = (
+            self.provider_command_warnings(),
+            self.provider_tracking_notes(),
+        );
         self.provider_commands.found = found;
         self.provider_commands.recognised = recognised;
-        if self.provider_command_warnings() == before {
+        if (
+            self.provider_command_warnings(),
+            self.provider_tracking_notes(),
+        ) == before
+        {
             EventReaction::Nothing
         } else {
             EventReaction::SettingsChanged
@@ -395,10 +426,7 @@ mod tests {
 
     /// A stand-in at `path` that answers `--version` with `answer`.
     fn install_answering(path: &Path, answer: &str) {
-        std::fs::write(path, format!("#!/bin/sh\necho '{answer}'\n"))
-            .expect("write the stand-in command");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the stand-in executable");
+        crate::conversation::test_scripts::write(path, &format!("echo '{answer}'\n"));
     }
 
     #[test]
@@ -428,7 +456,30 @@ mod tests {
             EventReaction::SettingsChanged
         ));
 
-        let warning = engine.provider_command_warning("old").expect("noted");
+        assert_eq!(
+            engine.provider_command_warning("old"),
+            None,
+            "too old to track is a note and never the not-installed warning"
+        );
+        assert!(engine.provider_command_warnings().is_empty());
+        assert_eq!(
+            engine.provider_tracking_notes().keys().collect::<Vec<_>>(),
+            ["old"]
+        );
+        assert!(
+            engine.bootstrap().provider_warnings.is_empty(),
+            "no warning icon reaches the browser"
+        );
+        let json = serde_json::to_value(engine.bootstrap()).expect("serialize");
+        assert_eq!(
+            json["provider_notes"]["old"],
+            engine
+                .provider_tracking_note("old")
+                .unwrap()
+                .sentence()
+                .to_json()
+        );
+        let warning = engine.provider_tracking_note("old").expect("noted");
         assert_eq!(
             warning.sentence().plain(),
             format!(
@@ -445,9 +496,9 @@ mod tests {
                 old.display()
             )
         );
-        assert_eq!(engine.provider_command_warning("new"), None);
+        assert_eq!(engine.provider_tracking_note("new"), None);
         assert_eq!(
-            engine.provider_command_warning("old-untracked"),
+            engine.provider_tracking_note("old-untracked"),
             None,
             "a provider that does not track conversations needs no newer version"
         );
@@ -657,6 +708,33 @@ mod tests {
             "the line says what is stuck: {}",
             lines[0]
         );
+    }
+
+    #[test]
+    fn slow_version_checks_of_every_provider_are_not_a_stuck_look() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut engine, _tmp) = test_engine();
+        engine.config.providers.commands.clear();
+        engine.config.ui.provider_probe_interval_secs = 1;
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            configure(&mut engine, name, &dir.path().join(name), None);
+        }
+        engine.spawn_provider_command_check();
+
+        // Six checks that each use their whole limit take this long.
+        engine.provider_commands.last_probe_at =
+            Instant::now().checked_sub(STUCK_LOOK_FLOOR + CHECK_LIMIT * 5);
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            engine.log_stuck_provider_command_check(Duration::from_secs(1));
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+
+        engine.provider_commands.last_probe_at =
+            Instant::now().checked_sub(STUCK_LOOK_FLOOR + CHECK_LIMIT * 7);
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            engine.log_stuck_provider_command_check(Duration::from_secs(1));
+        });
+        assert_eq!(lines.len(), 1, "a look past even that is stuck: {lines:?}");
     }
 
     #[test]

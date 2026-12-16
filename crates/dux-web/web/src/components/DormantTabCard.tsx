@@ -1,3 +1,4 @@
+import { ProviderTrackingNote } from "@/components/ProviderTrackingNote"
 import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { useSecondTicks } from "@/hooks/use-second-ticks"
 import { NotRunningCard } from "@/components/NotRunningCard"
@@ -43,6 +44,7 @@ export function DormantTabCard({
           an older conversation, use the provider&rsquo;s own history command.
         </>
       }
+      note={<ProviderTrackingNote provider={provider} />}
       start={{
         sessionId,
         tabId,

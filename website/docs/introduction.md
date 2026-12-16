@@ -7,7 +7,7 @@ order: 1
 
 `dux` runs multiple AI coding agents in parallel, usually one git worktree each, and
 straight in a folder you already have when you want that instead. It spawns the real
-CLI for each agent (Claude Code, Codex, Copilot, Grok, OpenCode, or anything else you can run
+CLI for each agent (Claude Code, Codex, Copilot, Grok, OpenCode, Antigravity, or anything else you can run
 in a terminal) inside an embedded pseudo-terminal. No protocol layer, no adapters, no
 JSON-RPC. Just the tools you already use, side by side, each in its own branch.
 
@@ -53,8 +53,8 @@ dux has three nouns:
   one dux creates for it or one you already have, with no branch and no worktree of
   dux's. dux never moves or removes a folder you chose. See
   [Creating agents](/docs/creating-agents).
-- **Providers** are the CLIs that power agents. Claude, Codex, OpenCode, Copilot, and Grok
-  ship configured out of the box, and you can wire up any other command yourself.
+- **Providers** are the CLIs that power agents. Claude, Codex, OpenCode, Copilot, Grok, and
+  Antigravity ship configured out of the box, and you can wire up any other command yourself.
 
 The flow is: add a project, spin up an agent. It starts on the project's default provider;
 dux creates the worktree, launches the CLI in a real terminal, and tracks the session so you

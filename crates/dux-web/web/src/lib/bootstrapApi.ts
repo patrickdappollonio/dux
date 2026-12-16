@@ -13,6 +13,8 @@ export interface Bootstrap {
   available_providers: string[]
   /** The sentence warning that a provider's command is not installed or was not detected, by provider; absent for one that was found. */
   provider_warnings?: Record<string, Prose>
+  /** The quiet sentence for a provider whose CLI is too old for dux to keep each tab's conversation, by provider; shown with the provider's details, never as a warning. */
+  provider_notes?: Record<string, Prose>
   /** Per-provider fallback drop-paste profile for panes without a live process; absent resolves to "bare". */
   provider_drop_paste?: Record<string, DropPasteProfile>
   macros: MacroView[]

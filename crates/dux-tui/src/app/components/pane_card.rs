@@ -40,6 +40,8 @@ pub(crate) enum CardContent {
     },
     /// A warning sentence in the warning tone, with its names as chips.
     Warning(Prose),
+    /// A quiet sentence in the dim tone, with its names as chips.
+    Note(Prose),
     /// "Press <key> to <verb>." The caller looks the key up through the bindings.
     KeyHint {
         before: String,

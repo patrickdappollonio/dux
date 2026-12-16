@@ -361,7 +361,8 @@ RUN curl -sSfL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 
 # Then your agent CLIs, installed the way each project documents. Claude Code,
 # Codex, OpenCode and Copilot ship as npm packages today; Grok installs with its
-# own curl script (https://x.ai/cli/install.sh).
+# own curl script (https://x.ai/cli/install.sh). Antigravity's `agy` has no install
+# line in dux: install it the way its own documentation says.
 
 WORKDIR /root/code
 ```

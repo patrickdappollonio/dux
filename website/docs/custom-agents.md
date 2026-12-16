@@ -83,13 +83,17 @@ install_hint = "curl -fsSL https://claude.ai/install.sh | bash"
 # terminal emulator's job. One of "bare", "single_quoted", "double_quoted" or
 # "backslash_escaped"; absent means "bare".
 web_dragdrop_paste = "bare"
-# Which CLI the command runs, for a wrapper script whose name is not the CLI's:
-# one of "claude", "codex", "opencode", "copilot", "grok" or "agy". Absent lets
-# the command's file name decide. A value dux does not know means the command
-# runs as configured.
+# Which CLI this command runs, for a wrapper script whose name is not the CLI's.
+# dux knows claude, codex, opencode, copilot, grok and agy: for a command with
+# one of those names it asks the command for its version, and builds the command
+# line itself so each tab keeps its own conversation. It never runs a command with
+# any other name to find out, so set this for a wrapper. A value dux does not know
+# means the command runs as configured. Leave it absent to go by the name.
 # cli = "claude"
 # Whether each tab of a CLI dux knows keeps its own conversation and reopens it.
-# false runs the CLI like any other command. Absent means true.
+# false runs the CLI like any other command: a start that resumes adds
+# resume_args, which continue the folder's last conversation. A CLI older than the
+# first version dux tracks also runs that way. Absent means true.
 track_conversations = true
 ```
 
@@ -97,7 +101,9 @@ track_conversations = true
 those by the file name of `command` and asks the command for its version; it never runs a
 command with any other name to find out, so a wrapper such as `work-claude` needs
 `cli = "claude"`. A CLI older than the first version dux tracks runs as configured, and
-its provider carries a note naming the version it needs.
+its provider carries a note naming the version it needs. A `cli` value dux does not know that
+is already in the file stays as it is until you change it, and every place that shows it says
+dux does not know it; typing a new one, with `dux config set` included, is refused.
 [Supported agents](/docs/supported-agents) lists those versions.
 
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.

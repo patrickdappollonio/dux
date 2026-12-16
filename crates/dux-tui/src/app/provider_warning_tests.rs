@@ -338,3 +338,72 @@ fn a_new_tab_made_without_a_picker_says_nothing_of_a_command_that_is_found() {
         app.status.text()
     );
 }
+
+#[test]
+fn a_cli_too_old_to_track_has_no_warning_in_a_picker_and_none_when_a_tab_is_added() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_a_too_old_provider(dir.path());
+    app.open_change_default_provider_prompt();
+    let text = screen(&render_at(&mut app, 160, 30));
+    let row = row_of(&text, "old");
+    assert!(!row.contains('\u{26A0}'), "{row}");
+    assert!(
+        !row.contains("too old") && !row.contains("not found"),
+        "{row}"
+    );
+
+    app.selected_left = 1;
+    app.open_new_tab_provider_prompt().expect("open the tab");
+    let status = app.status.text();
+    assert!(!status.contains("older than"), "{status}");
+    assert!(!status.contains("not installed"), "{status}");
+}
+
+#[test]
+fn the_cards_of_a_stopped_tab_carry_the_too_old_note_quietly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_a_too_old_provider(dir.path());
+    app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("old");
+    let backend = ratatui::backend::TestBackend::new(110, 28);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| {
+            let area = frame.area();
+            app.render_short_agent_card(frame, area);
+        })
+        .expect("render");
+    let card = screen(terminal.backend().buffer());
+    assert!(card.contains("Claude 2.1.300"), "{card}");
+    assert!(!card.contains('\u{26A0}'), "{card}");
+
+    app.selected_left = 1;
+    let logo = screen(&render_at(&mut app, 160, 50));
+    assert!(app.welcome_logo.visible, "{logo}");
+    assert!(logo.contains("Claude 2.1.300"), "{logo}");
+    assert!(!logo.contains("not installed"), "{logo}");
+}
+
+/// An app whose provider `old` runs a Claude of a version too old to track, with
+/// the engine's look at it already applied.
+fn app_with_a_too_old_provider(dir: &std::path::Path) -> App {
+    let claude = dir.join("claude");
+    dux_core::conversation::test_scripts::write(&claude, "echo '2.1.300 (Claude Code)'\n");
+    let mut app = test_app(default_bindings());
+    app.engine.config.providers.commands.clear();
+    app.engine.config.providers.commands.insert(
+        "old".to_string(),
+        dux_core::config::ProviderCommandConfig {
+            command: claude.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    );
+    app.engine.spawn_provider_command_check();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.engine.provider_tracking_note("old").is_none() {
+        assert!(Instant::now() < deadline, "the look never reported");
+        if !app.drain_one_worker_event() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    app
+}
