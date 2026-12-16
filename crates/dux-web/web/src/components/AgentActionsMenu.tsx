@@ -2,6 +2,7 @@ import {
   Check,
   ClipboardCopy,
   Cpu,
+  EyeOff,
   ExternalLink,
   FileCode2,
   Folder,
@@ -62,6 +63,7 @@ import {
   createTerminal,
   openAgentEnv,
   openAgentInfo,
+  openHeldBackVariables,
   openAgentStartupCommand,
   openPullRequests,
   openChangeProvider,
@@ -369,6 +371,10 @@ function AgentIdentityItems({
       <DropdownMenuItem onClick={() => openAgentInfo(sessionId)}>
         <Info />
         Agent info…
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => openHeldBackVariables(sessionId)}>
+        <EyeOff />
+        Held-back variables…
       </DropdownMenuItem>
     </>
   )

@@ -316,6 +316,40 @@ describe("ProvidersDialog framing, loading and list", () => {
     expect(described).toContain("The command aider is not installed or was not detected.")
   })
 
+  it("shows a cli value dux does not know as written, says dux does not know it, and saves it unchanged", async () => {
+    const snapshot = makeSnapshot()
+    snapshot.providers.find((p) => p.name === "aider")!.settings.cli = "gemini"
+    seed({}, snapshot)
+    render(<ProvidersDialog />)
+    await settle()
+
+    await click(entry("aider"))
+    const trigger = await screen.findByRole("combobox", { name: "CLI" })
+    expect(trigger.textContent).toContain("gemini (dux does not know it)")
+    const described = (trigger.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ")
+    expect(described).toContain("dux does not know the CLI gemini")
+
+    const saved = buildSaveRequest(mockState.providersDraft!)
+    expect(saved.providers.find((p) => p.name === "aider")!.settings.cli).toBe("gemini")
+  })
+
+  it("says under Conversations that a CLI is too old to track, as a note and not a warning", async () => {
+    seed({
+      bootstrap: {
+        provider_notes: { aider: ["The command ", { name: "aider" }, " is Claude 2.1.300, older than 2.1.348."] },
+      } as unknown as DuxState["bootstrap"],
+    })
+    render(<ProvidersDialog />)
+    await settle()
+
+    expect(row("aider").querySelector('[role="img"]')).toBeNull()
+    await click(entry("aider"))
+    expect(document.body.textContent).toContain("The command aider is Claude 2.1.300, older than 2.1.348.")
+  })
+
   it("filters by Built in / Yours and searches by name, command or args", async () => {
     render(<ProvidersDialog />)
     await settle()

@@ -4,7 +4,9 @@ import { act, cleanup, render, screen } from "@testing-library/react"
 
 const startDormantTab = vi.fn()
 const startNewConversation = vi.fn()
+const selectTab = vi.fn()
 vi.mock("@/lib/store", () => ({
+  selectTab,
   startDormantTab,
   startNewConversation,
   // Nothing drives the agent in these cases, so its Start is a live button.
@@ -80,7 +82,32 @@ describe("DormantTabCard", () => {
     )
     const body = document.body.textContent ?? ""
     expect(body).toMatch(/This conversation is open in a tab of other-agent\./)
+    expect(screen.getByText("other-agent").tagName).toBe("CODE")
     expect(screen.getByText("Start a new conversation")).toBeTruthy()
+    act(() => screen.getByText("Go to that tab").click())
+    expect(selectTab).toHaveBeenCalledWith("s2", "t9")
+  })
+
+  it("says only that the run ended first when the CLI did not say the conversation is missing", () => {
+    render(
+      <DormantTabCard
+        sessionId="s1"
+        tabId="b2"
+        provider="copilot"
+        conversationTracked
+        lastRunVerdict={{
+          ending: "conversation_missing",
+          wording: "did_not_open",
+          ended_at: CLOCK,
+          excerpt: ["Error: network unreachable"],
+        }}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Its last run ended moments ago before this tab’s conversation opened/)
+    expect(body).not.toMatch(/could not be reopened/)
+    expect(body).toMatch(/network unreachable/)
+    expect(screen.queryByText("Go to that tab")).toBeNull()
   })
 
   // Launching a dormant tab picks up that provider's most recent conversation

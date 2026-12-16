@@ -7967,6 +7967,7 @@ mod tests {
                 agent_label: "feat/x".to_string(),
                 slot_provider: "codex".to_string(),
                 tabs_remaining: 2,
+                conversation_left: None,
             }),
         }
     }
@@ -8013,6 +8014,7 @@ mod tests {
             agent_label: "feat/x".to_string(),
             slot_provider: "codex".to_string(),
             tabs_remaining: 1,
+            conversation_left: None,
         });
 
         let status = prune_wire_status(&closed).expect("nothing else is left to say it");

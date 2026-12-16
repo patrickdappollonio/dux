@@ -18,6 +18,7 @@ When a change conflicts with a rule here, the rule wins.
 - When a setting has a sensible default at first boot, resolve it and write the concrete value into `config.toml`.
 - `[[projects]]` holds portable intent only: id, path, name, default provider, auto-reopen, startup command, environment variables; a leading branch written there is read once into the database and not saved back.
 - Derived state (branch status, worktree paths, agent branch names, the leading branch, provider process and session state, tabs) lives in SQLite or memory, never in config.
+- An agent's CLI gets the variables `[agent_environment]` allows; dux shows the names it held back, never their values.
 - A project's startup command text is project config; the shell that runs it is the global `[startup_command_terminal]` section.
 - For a project in both config and SQLite, explicit config values for preference fields overwrite SQLite on startup and reload, SQLite fills only the fields config lacks, and only duplicate ids or disagreeing paths are sync conflicts.
 

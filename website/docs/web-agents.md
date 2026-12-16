@@ -339,8 +339,9 @@ process behind it.
 - **A tab whose last run ended badly** (it failed to launch, or the provider exited with an
   error) waits for you too, first tab included. It shows the same card, and only **Start
   session** retries it. A tab whose own conversation could not be reopened, or is open in
-  another tab, offers **Try again** and **Start a new conversation** instead. That is deliberate, so a tab that cannot come up does not relaunch
-  every time you open the agent.
+  another tab, offers **Try again** and **Start a new conversation** instead, and **Go to
+  that tab** when another tab has it. That is deliberate, so a tab that cannot come up does
+  not relaunch every time you open the agent.
 
 Starting a dormant tab picks up that provider's conversation the same way any launch does;
 see [how resume works](/docs/agent-tabs#how-resume-works). To reach an older conversation,

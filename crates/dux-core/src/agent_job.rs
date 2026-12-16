@@ -1,6 +1,7 @@
 //! Standalone background-job functions that spawn a CLI provider PTY for a
 //! new or relaunching agent; results go back to the App's worker threads via `worker_tx`.
 
+use crate::agent_environment::AgentEnvironment;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -3279,6 +3280,10 @@ fn launch_standalone_session(
             crate::model::ConversationStart::Fresh,
         ),
         session,
+        agent_environment: AgentEnvironment::new(
+            &config.agent_environment,
+            &prepared.provider_config,
+        ),
         provider_config: prepared.provider_config,
         env: prepared.env,
         identity,
@@ -3597,6 +3602,7 @@ impl ProvisionedCreate {
             provider: session.provider.clone(),
             replaced_missing_provider: None,
             session,
+            agent_environment: AgentEnvironment::new(&config.agent_environment, &provider_cfg),
             provider_config: provider_cfg,
             env,
             identity,
@@ -4139,9 +4145,22 @@ fn run_agent_launch_job_with(
             track_agent_signals: true,
             reads_conversation_reports: request.plan.reads_reports(),
             identity: &request.identity,
+            agent_environment: Some(&request.agent_environment),
         },
     ) {
-        Ok(client) => client,
+        Ok(client) => {
+            let held = client.held_back_variables();
+            if !held.is_empty() {
+                logger::info(&format!(
+                    "tab {} of {} started without {} inherited variables, by name: {}",
+                    request.tab_id,
+                    request.session.id,
+                    held.len(),
+                    held.join(", ")
+                ));
+            }
+            client
+        }
         Err(err) => {
             // Nothing started, so nothing is left to register; the rollback
             // below is a removal of this very folder and must not wait for it.
@@ -4961,6 +4980,7 @@ mod tests {
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
                 identity: crate::term_identity::TerminalIdentity::default(),
+                agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 pty_size: (24, 80),
                 scrollback_lines: 100,
                 kind: AgentLaunchKind::Create {
@@ -7353,6 +7373,34 @@ mod tests {
             copy_uncommitted_changes: uncommitted == UncommittedCopy::CopyIntoAgent,
             cloned: None,
         }
+    }
+
+    /// The launch's log line names the variables dux held back, never a value.
+    #[test]
+    fn a_launch_logs_the_names_it_held_back_and_never_a_value() {
+        let repo = init_test_repo();
+        // Cargo gives every test process this variable, and no group passes it.
+        let value = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+        let (run, logged) = crate::logger::capture_for_test(|| {
+            drive_create_job_run(
+                repo.path(),
+                new_project_request(
+                    repo.path(),
+                    PreCreatePull::Skip,
+                    UncommittedCopy::LeaveInProject,
+                ),
+            )
+        });
+        assert!(run.failure.is_none(), "creation must succeed");
+        let line = logged
+            .iter()
+            .find(|line| line.contains("started without"))
+            .unwrap_or_else(|| panic!("no line names what was held back: {logged:?}"));
+        assert!(line.contains("CARGO_MANIFEST_DIR"), "{line}");
+        assert!(
+            logged.iter().all(|line| !line.contains(&value)),
+            "{logged:?}"
+        );
     }
 
     /// A plain create says only what the new row and its streaming pane already say, so

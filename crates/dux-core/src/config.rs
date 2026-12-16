@@ -1851,6 +1851,45 @@ impl Default for CapabilitiesConfig {
     }
 }
 
+/// The `[agent_environment]` table: which of dux's own environment variables an
+/// agent's CLI receives. The basics always pass; the groups below and the
+/// `passthrough` list add to them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentEnvironmentConfig {
+    /// Whether the launched CLI's own variables pass, such as `ANTHROPIC_*` for Claude.
+    pub cli_variables: bool,
+    /// Whether the proxy, certificate and SSH agent variables pass.
+    pub connection: bool,
+    /// Whether the display and session bus variables pass.
+    pub desktop: bool,
+    /// Further names that pass, or beginnings such as `AWS_*`; `*` passes everything.
+    pub passthrough: Vec<String>,
+}
+
+impl Default for AgentEnvironmentConfig {
+    fn default() -> Self {
+        Self {
+            cli_variables: true,
+            connection: true,
+            desktop: true,
+            passthrough: Vec::new(),
+        }
+    }
+}
+
+impl AgentEnvironmentConfig {
+    /// What a config file without the table means: an install from before the
+    /// table existed, which keeps passing every variable. A file dux creates
+    /// holds the table, so this never reaches a new install.
+    pub fn without_the_table() -> Self {
+        Self {
+            passthrough: vec!["*".to_string()],
+            ..Self::default()
+        }
+    }
+}
+
 /// Default `ui.upload_directory`: inside the worktree (so a CLI that restricts
 /// reads to its workspace can still open the file), and self-ignoring.
 pub(crate) const DEFAULT_UPLOAD_DIRECTORY: &str = ".dux/uploads";
@@ -2863,6 +2902,9 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// The `[startup_command_terminal]` table.
     pub startup_command_terminal: StartupCommandTerminalConfig,
+    /// The `[agent_environment]` table; a file without it passes everything.
+    #[serde(default = "AgentEnvironmentConfig::without_the_table")]
+    pub agent_environment: AgentEnvironmentConfig,
     /// The `[logging]` table.
     pub logging: LoggingConfig,
     /// The `[[projects]]` entries.
@@ -3019,6 +3061,7 @@ impl Default for Config {
             providers: ProvidersConfig::default(),
             terminal: TerminalConfig::default(),
             startup_command_terminal: StartupCommandTerminalConfig::default(),
+            agent_environment: AgentEnvironmentConfig::default(),
             logging: LoggingConfig::default(),
             projects: Vec::new(),
             ui: UiConfig::default(),
@@ -5337,8 +5380,23 @@ fn recover_config_table(doc: toml::Table, raw: &str, report: Report) -> Config {
                     problem_kind(&e)
                 ),
             );
-            Config::default()
+            defaults_keeping_the_environment_table(&pruned)
         }
+    }
+}
+
+/// The defaults for a file that cannot be read at all. It is still not a new
+/// install: its own `[agent_environment]` counts when that alone reads, else the
+/// file is read as one from before the table, which passes everything.
+fn defaults_keeping_the_environment_table(doc: &toml::Table) -> Config {
+    let agent_environment = doc
+        .get("agent_environment")
+        .cloned()
+        .and_then(|table| table.try_into().ok())
+        .unwrap_or_else(AgentEnvironmentConfig::without_the_table);
+    Config {
+        agent_environment,
+        ..Config::default()
     }
 }
 
@@ -8220,6 +8278,49 @@ auth = { minimum_password_score = 9 }
         let config = load_config(&paths).expect("config loads");
         assert_eq!(config.server.host, "0.0.0.0");
         assert_eq!(config.server.port, 9000);
+    }
+
+    /// `dux server` reads an older file whose other settings do not migrate or
+    /// do not read as one that keeps passing every variable, at a start and at a
+    /// reload, and the person's own table still counts.
+    #[test]
+    fn an_older_file_dux_server_cannot_fully_read_keeps_passing_everything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = make_test_paths(dir.path());
+        for body in [
+            "[defaults]\nprompt_for_name = \"yes\"\n",
+            "[ui]\nleft_width_pct = \"wide\"\n",
+        ] {
+            std::fs::write(&paths.config_path, body).expect("write config");
+            let start = load_config(&paths).expect("loads");
+            assert_eq!(start.agent_environment.passthrough, ["*"], "{body}");
+            let reload = load_config_for_reload(&paths).expect("reloads");
+            assert_eq!(reload.agent_environment.passthrough, ["*"], "{body}");
+            let own = format!("{body}[agent_environment]\npassthrough = []\n");
+            std::fs::write(&paths.config_path, &own).expect("write config");
+            let reload = load_config_for_reload(&paths).expect("reloads");
+            assert_eq!(
+                reload.agent_environment.passthrough,
+                Vec::<String>::new(),
+                "{own}"
+            );
+        }
+    }
+
+    /// No input is known to reach the last-resort defaults through a load, so the
+    /// function is read directly: the file's own table, else everything passes.
+    #[test]
+    fn the_last_resort_defaults_keep_the_files_own_environment_table() {
+        let table = |text: &str| text.parse::<toml::Table>().expect("toml");
+        let own = defaults_keeping_the_environment_table(&table(
+            "[agent_environment]\ncli_variables = false\npassthrough = []\n",
+        ));
+        assert!(!own.agent_environment.cli_variables);
+        assert_eq!(own.agent_environment.passthrough, Vec::<String>::new());
+        for text in ["[ui]\nleft_width_pct = 30\n", "agent_environment = 5\n"] {
+            let config = defaults_keeping_the_environment_table(&table(text));
+            assert_eq!(config.agent_environment.passthrough, ["*"], "{text}");
+        }
     }
 
     /// An untouched stock block for a retired provider (gemini) must be

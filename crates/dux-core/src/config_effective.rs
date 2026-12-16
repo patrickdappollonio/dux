@@ -965,6 +965,21 @@ fn capability_provider_and_editor_corrections(found: &mut Corrections, config: &
         );
     }
 
+    for (name, provider) in &config.providers.commands {
+        let Some(cli) = provider.cli_setting() else {
+            continue;
+        };
+        if crate::conversation::KnownCli::parse(cli).is_some() {
+            continue;
+        }
+        found.note(&["providers", name, "cli"], &json(&cli), json(&""), &|| {
+            "dux does not recognise this value, which is none of claude, codex, opencode, \
+             copilot, grok and agy, so it runs this provider's command as configured, never \
+             asks it for its version and does not go by the command's name"
+                .to_string()
+        });
+    }
+
     let editor = &config.editor.default;
     if !editor.trim().is_empty() && effective_editor_default(editor).is_none() {
         found.note(&["editor", "default"], &json(editor), json(&""), &|| {
@@ -1208,6 +1223,17 @@ pub(crate) fn fixed_values(path: &[String]) -> Option<FixedValues> {
             ],
             |value| WebDragDropPaste::parse(value).is_some(),
         ),
+        ["providers", _, "cli"] => FixedValues {
+            listed: crate::conversation::KnownCli::ALL
+                .iter()
+                .map(|cli| cli.as_str())
+                .collect(),
+            or_empty: true,
+            accepts: |value| {
+                value.trim().is_empty()
+                    || crate::conversation::KnownCli::parse(value.trim()).is_some()
+            },
+        },
         ["editor", "default"] => FixedValues {
             listed: crate::editor::editor_config_keys(),
             or_empty: true,
@@ -1357,6 +1383,27 @@ mod tests {
         for correction in found {
             assert!(!correction.reason.contains(TOKEN), "{correction:?}");
         }
+    }
+
+    #[test]
+    fn a_cli_value_dux_does_not_know_is_reported_as_unused_and_a_known_one_is_not() {
+        const TOKEN: &str = "zzTOKENabc123";
+        let found = corrections_of(&format!(
+            "[providers.mine]\ncommand = \"mine\"\ncli = \"{TOKEN}\"\n\
+             [providers.work]\ncommand = \"work\"\ncli = \"claude\"\n"
+        ));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].path, ["providers", "mine", "cli"]);
+        assert_eq!(found[0].used, serde_json::json!(""));
+        assert!(found[0].reason.contains("agy"), "{found:?}");
+        assert!(
+            found[0].reason.contains("does not recognise")
+                && found[0]
+                    .reason
+                    .contains("does not go by the command's name"),
+            "{found:?}"
+        );
+        assert!(!found[0].reason.contains(TOKEN), "{found:?}");
     }
 
     // The browser runs what it is sent; it applies none of these rules itself.

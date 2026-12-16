@@ -1,3 +1,4 @@
+import { ProviderTrackingNote } from "@/components/ProviderTrackingNote"
 import { ProviderWarningIcon } from "@/components/ProviderWarningIcon"
 import { NotRunningCard, RunOutput } from "@/components/NotRunningCard"
 import { StartAgentButton } from "@/components/StartAgentButton"
@@ -10,7 +11,7 @@ import {
 import { useSecondTicks } from "@/hooks/use-second-ticks"
 import { startStoppedAgent } from "@/lib/store"
 import { chip, prose, renderProse } from "@/lib/prose"
-import { verdictSentenceNow } from "@/lib/tabVerdict"
+import { renderVerdictNow } from "@/lib/tabVerdict"
 import type { AgentTabView } from "@/lib/types"
 
 /** Top band replacing a stopped agent's tab strip, showing its last failure
@@ -42,7 +43,7 @@ export function StoppedAgentBand({
           "The agent isn’t running."
         )}
         {verdict ? (
-          <span className="text-muted-foreground"> {verdictSentenceNow(verdict)}</span>
+          <span className="text-muted-foreground"> {renderVerdictNow(verdict)}</span>
         ) : null}
       </p>
       {excerpt.length > 0 ? (
@@ -96,6 +97,7 @@ export function StoppedAgentShortCard({
         </>
       }
       details="Start picks up its last conversation."
+      note={<ProviderTrackingNote provider={tab.provider} />}
       start={{
         sessionId,
         tabId: tab.id,

@@ -28,6 +28,11 @@ The same treatment, whichever CLI is behind the agent:
   `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, are not passed on, so an agent you start
   from inside another agent's tab does not take that agent's conversation for its own. A
   variable you set in `[env]` still reaches the CLI.
+- Its own variables and the basics, not everything dux was started with: on a new install
+  an agent gets the basics, the variables of the CLI it runs (such as `ANTHROPIC_*` for
+  Claude), the connection and desktop groups, and the names you list in `passthrough`.
+  [Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)
+  has the groups and how to see what was held back.
 
 Where the agents differ is in resuming, in how they announce that they need you, and in
 how they read a pasted path. That is what the table and notes below cover.
@@ -127,7 +132,15 @@ The default provider.
   Copilot does not report switches, so the tab keeps the conversation it started with.
   Arguments that choose a conversation themselves (`--resume`, `--continue`,
   `--session-id`, `--name`, `--prompt`, `--connect`, `--acp`, `--worktree`) make dux run
-  the provider as configured, and `track_conversations = false` does the same.
+  the provider as configured, and say so once in the status line and in a browser notice;
+  `track_conversations = false` does the same.
+- **Your own `resume_args`:** a provider whose `resume_args` are not the shipped ones (for
+  Copilot, anything but none or `--continue`) is your choice, so dux writes
+  `track_conversations = false` to its block once and says how to turn tracking back on:
+  remove `resume_args` and set `track_conversations = true`.
+- **Agents from before this version:** the first start of a Copilot agent that ran before
+  starts a new conversation, and the status line and a browser notice say the earlier ones
+  are in Copilot's own `/resume` list.
 
 - **Progress:** Copilot reports it on its own, so the working spinner is accurate with
   no setup.

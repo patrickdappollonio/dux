@@ -367,6 +367,8 @@ pub struct ClosedTabExit {
     /// How many tabs the agent has left, which is what decides whether the
     /// notice may name the tab the pane fell back to.
     pub tabs_remaining: usize,
+    /// The conversation the tab left in its CLI, for a used, tracked one.
+    pub conversation_left: Option<super::ConversationLeft>,
 }
 
 /// The notice a clean exit that closed a row earns, in the one wording both
@@ -379,7 +381,7 @@ pub fn closed_tab_exit_notice(exit: &ClosedTabExit) -> crate::status_text::Statu
         q(exit.agent_label),
         " exited cleanly and was closed"
     ];
-    if exit.tabs_remaining == 1 {
+    let notice = if exit.tabs_remaining == 1 {
         crate::status_text![
             head,
             "; the pane now shows its ",
@@ -388,6 +390,10 @@ pub fn closed_tab_exit_notice(exit: &ClosedTabExit) -> crate::status_text::Statu
         ]
     } else {
         crate::status_text![head, "."]
+    };
+    match &exit.conversation_left {
+        Some(left) => left.after(notice),
+        None => notice,
     }
 }
 
@@ -1025,6 +1031,8 @@ impl Engine {
             && owning
                 .as_deref()
                 .is_none_or(|sid| self.successor_slot_tab(SessionIdRef::new(sid)).is_none());
+        // Read before a close takes the tab's conversation rows with it.
+        let conversation_left = self.conversation_left_by(owning.as_deref(), &tab_id);
         let tab_closed = clean_exit_closes_tab_row(TabExit {
             is_only_tab,
             exit_success,
@@ -1040,7 +1048,9 @@ impl Engine {
         let closed_tab = tab_closed
             .then(|| {
                 let (agent_label, provider) = exited_facts.as_ref()?;
-                self.closed_tab_exit(owning.as_deref()?, agent_label, provider)
+                let mut closed = self.closed_tab_exit(owning.as_deref()?, agent_label, provider)?;
+                closed.conversation_left = conversation_left;
+                Some(closed)
             })
             .flatten();
         PrunedPty {
@@ -1216,6 +1226,7 @@ impl Engine {
                 .as_str()
                 .to_string(),
             tabs_remaining: self.tab_ids_for_session(session_id).len(),
+            conversation_left: None,
         })
     }
 
@@ -4848,6 +4859,7 @@ mod tests {
             agent_label: "server-mode".to_string(),
             slot_provider: "codex".to_string(),
             tabs_remaining: 1,
+            conversation_left: None,
         };
         assert_eq!(
             closed_tab_exit_notice(&alone),
@@ -4857,6 +4869,7 @@ mod tests {
 
         let with_siblings = ClosedTabExit {
             tabs_remaining: 2,
+            conversation_left: None,
             ..alone
         };
         assert_eq!(
@@ -4996,6 +5009,7 @@ mod tests {
                 agent_label: "s1-title".to_string(),
                 slot_provider: "codex".to_string(),
                 tabs_remaining: 1,
+                conversation_left: None,
             }),
             "the notice is worded from the tab that went and the tab that took over"
         );
@@ -6750,6 +6764,7 @@ mod tests {
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
                 identity: crate::term_identity::TerminalIdentity::default(),
+                agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
                 plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
                 pty_size: (24, 80),

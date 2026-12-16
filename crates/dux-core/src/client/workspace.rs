@@ -272,6 +272,8 @@ struct Tab {
     #[serde(default)]
     has_live_process: bool,
     #[serde(default)]
+    held_back_variables: Vec<String>,
+    #[serde(default)]
     working: bool,
     #[serde(default)]
     needs_attention: bool,
@@ -854,6 +856,17 @@ pub fn agents_ls(
     ))
 }
 
+/// One line per running tab that was started without some inherited variables:
+/// the tab and the names, never the values.
+fn held_back_lines(agent: &Agent) -> Vec<String> {
+    agent
+        .tabs
+        .iter()
+        .filter(|tab| !tab.held_back_variables.is_empty())
+        .map(|tab| format!("{}: {}", tab.id, tab.held_back_variables.join(", ")))
+        .collect()
+}
+
 /// `dux agents show <a>`.
 ///
 /// # Errors
@@ -883,6 +896,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
         .iter()
         .map(|t| format!("{} ({})", t.id, t.label))
         .collect();
+    let held_back = held_back_lines(&agent);
     let mut shown = json!({
         "id": agent.id,
         "name": agent.name(),
@@ -891,6 +905,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
         "state": agent.state(),
         "tabs": tabs,
         "terminals": terminals,
+        "held_back_variables": (!held_back.is_empty()).then_some(held_back),
         "remote_viewers": agent.remote_viewers,
         "pull_request": agent.pr.as_ref().map(Pr::shown_line),
         "pull_requests": agent.prs.iter().map(Pr::list_line).collect::<Vec<_>>(),
@@ -6478,6 +6493,26 @@ mod pull_request_tests {
         .to_string()
     }
 
+    #[test]
+    fn show_lists_the_names_a_running_tab_was_started_without_and_no_values() {
+        let mut listed: Vec<Value> = serde_json::from_str(&agents()).unwrap();
+        listed[1]["tabs"] = json!([
+            {"id": "t1", "provider": "claude", "has_live_process": true,
+             "held_back_variables": ["AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"]},
+            {"id": "t2", "provider": "codex", "has_live_process": true}
+        ]);
+        let dux = dux_holding(Value::Array(listed).to_string(), |_| Reply::json(404, "{}"));
+        let shown = agents_show(&dux.client, "notes").unwrap();
+        let line = shown
+            .lines()
+            .find_map(|line| line.strip_prefix("held_back_variables: "))
+            .unwrap_or_else(|| panic!("no held_back_variables in {shown}"));
+        assert_eq!(
+            serde_json::from_str::<Value>(line).unwrap(),
+            json!(["t1: AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY"])
+        );
+    }
+
     const BRANCHES: &str = r#"{"branches":[
           {"name":"store-tab-rows","former_names":["tab-rows","rows"],"current":true,"first_seen_at":"2026-10-02T00:00:00Z","prs":[{"host":"github.com","owner_repo":"octo/hello","number":418}]},
           {"name":"older","former_names":[],"current":false,"first_seen_at":"2026-09-01T00:00:00Z","prs":[{"host":"github.com","owner_repo":"octo/hello","number":415},{"host":"GitHub.com","owner_repo":"Octo/Hello","number":402},{"host":"github.com","owner_repo":"octo/hello","number":399}]}
@@ -6494,9 +6529,16 @@ mod pull_request_tests {
     }
 
     fn dux(answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Dux {
+        dux_holding(agents(), answer)
+    }
+
+    /// [`dux`] holding `sessions` in place of [`agents`].
+    fn dux_holding(
+        sessions: String,
+        answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> Dux {
         let dir = private_dir();
         let socket = dir.path().join("dux.sock");
-        let sessions = agents();
         let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
             "/api/v1/projects" => {

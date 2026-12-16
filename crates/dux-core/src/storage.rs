@@ -4022,14 +4022,14 @@ fn rewrite_tab_conversation_providers(
         {
             continue;
         }
-        let renamed = renames.get(row.provider.as_str()).copied();
-        let provider = renamed.unwrap_or(row.provider.as_str()).to_string();
+        let new_name = renames.get(row.provider.as_str()).copied();
+        let provider = new_name.unwrap_or(row.provider.as_str()).to_string();
         let key = (row.tab_id.clone(), provider.clone());
         let row = TabConversation { provider, ..row };
         match kept.get(&key) {
             Some((true, _, _)) => {}
             Some((false, _, _)) | None => {
-                kept.insert(key, (renamed.is_some(), row, updated_at));
+                kept.insert(key, (new_name.is_some(), row, updated_at));
             }
         }
     }
@@ -7684,6 +7684,44 @@ mod tests {
         rows.iter()
             .map(|(t, p, i)| ((*t).to_string(), (*p).to_string(), (*i).to_string()))
             .collect()
+    }
+
+    #[test]
+    fn removing_an_agent_or_a_project_leaves_none_of_their_tabs_conversations() {
+        let store = test_store();
+        let now = Utc::now();
+        for (id, project) in [("a", "proj"), ("b", "proj"), ("c", "other")] {
+            store
+                .create_session(&test_session_in(id, project, now, now))
+                .unwrap();
+        }
+        store
+            .insert_agent_tab(&test_tab("a-extra", "a", 1))
+            .unwrap();
+        for tab in ["a-slot", "a-extra", "b-slot", "c-slot"] {
+            store
+                .put_tab_conversation(&TabConversation {
+                    tab_id: tab.to_string(),
+                    provider: "copilot".to_string(),
+                    cli: "copilot".to_string(),
+                    conversation_id: Some(format!("{tab}-id")),
+                    used: true,
+                    continue_once: false,
+                })
+                .unwrap();
+        }
+        let tabs = |store: &SessionStore| -> Vec<String> {
+            store
+                .tab_conversations()
+                .unwrap()
+                .into_iter()
+                .map(|row| row.tab_id)
+                .collect()
+        };
+        store.delete_session("a").unwrap();
+        assert_eq!(tabs(&store), ["b-slot", "c-slot"]);
+        store.remove_project_records("proj").unwrap();
+        assert_eq!(tabs(&store), ["c-slot"]);
     }
 
     #[test]

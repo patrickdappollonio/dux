@@ -30,9 +30,12 @@ The modes:
   terminal renders well.
 - **`mirror`** always mirrors the real host terminal, tmux see-through included.
 - **`ghostty`**, **`iterm2`**, or **`kitty`** force that identity outright.
-- **`none`** presents nothing. The agent inherits dux's own environment untouched, so
-  agents like Claude Code will likely detect an unknown terminal and stay quiet. Reach
-  for this if a forced identity ever confuses a tool.
+- **`none`** presents nothing: dux neither sets nor removes a terminal identity, so the
+  agent sees the identity variables dux itself was started with, alongside whatever else
+  [`[agent_environment]`](/docs/configuration#which-variables-an-agent-inherits) lets
+  through. What an agent makes of that depends on the terminal dux was started in: it sees
+  that terminal's identity, or none at all when dux was started outside a terminal.
+  Reach for this if a forced identity ever confuses a tool.
 
 > [!NOTE]
 > `kitty` also sets `TERM=xterm-kitty`, which expects the kitty terminfo entry to be
@@ -268,7 +271,7 @@ them all:
 
 ```toml
 [capabilities]
-terminal_identity = "none"       # inherit dux's own environment, present nothing
+terminal_identity = "none"       # present no terminal identity of dux's own
 passthrough = false              # TUI: forward nothing to the host terminal
                                  # web: never mirror OSC 52 clipboard writes
 clipboard_passthrough = "off"    # both surfaces: never mirror OSC 52 clipboard writes

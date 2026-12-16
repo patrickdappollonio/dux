@@ -171,6 +171,7 @@ describe("AgentActionsMenu while the agent is active on another device", () => {
     "Fork agent…",
     "Pull requests…",
     "Agent info…",
+    "Held-back variables…",
     "Configure startup command…",
     "Configure environment variables…",
     "Startup command logs…",
@@ -468,6 +469,7 @@ describe("AgentActionsMenu for a standalone agent", () => {
       "Change agent provider…",
       "Pull requests…",
       "Agent info…",
+      "Held-back variables…",
       "New terminal tab in the folder",
     ]) {
       expect(screen.getByText(present)).toBeTruthy()

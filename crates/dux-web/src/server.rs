@@ -8003,6 +8003,7 @@ mod tests {
         for field in [
             "available_providers",
             "provider_warnings",
+            "provider_notes",
             "macros",
             "welcome_tips",
             "dux_version",

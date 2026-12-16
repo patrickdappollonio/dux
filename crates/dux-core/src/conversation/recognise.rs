@@ -9,19 +9,31 @@
 //!
 //! Answers are kept for the life of the process, by the resolved path and the
 //! file's size and modification time, so an update is asked about again. Two
-//! callers asking about one file while the check runs share its answer.
+//! callers asking about one file while the check runs share its answer. A check
+//! that failed or timed out is kept only for [`RETRY_AFTER`], or for
+//! [`LOOK_RETRY_AFTER`] when the periodic look asks: callers within it get "no
+//! answer" at once, and the first one after it asks again. A check writes to
+//! `dux.log` only when its outcome differs from the one it last logged.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::{CliIdentity, KnownCli, UPDATE_SWITCH_VARIABLES, Version};
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
 
 /// How long a CLI may take to answer `--version`.
-const CHECK_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a failed or timed-out check stands before the next caller asks again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a failed or timed-out check stands before the periodic look asks
+/// again, so a CLI that keeps failing is not run every few seconds in the
+/// background. A launch still asks once [`RETRY_AFTER`] has passed.
+const LOOK_RETRY_AFTER: Duration = Duration::from_secs(600);
 
 /// What dux knows about the CLI behind a provider's command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,9 +68,9 @@ fn cli_named(command: &str) -> Option<KnownCli> {
     }
 }
 
-/// The CLI a provider's command would be asked about as, from its `cli` setting
-/// or its file name, without running it; `None` when it is never asked.
-pub(crate) fn expected_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
+/// The CLI a provider stands for by name alone: the `cli` setting, else the
+/// command's file name. Nothing is run, so it is safe on any thread.
+pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
     match cli.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => KnownCli::parse(value),
         None => cli_named(command.trim()),
@@ -70,6 +82,23 @@ pub(crate) fn expected_cli(command: &str, cli: Option<&str>) -> Option<KnownCli>
 /// for up to the check's limit the first time a file is asked about, so call it
 /// from a worker.
 pub fn recognise(command: &str, cli: Option<&str>) -> Recognition {
+    recognise_at(command, cli, Instant::now(), RETRY_AFTER)
+}
+
+/// [`recognise`] for the periodic background look, which asks a failed check
+/// again only after [`LOOK_RETRY_AFTER`].
+pub fn recognise_in_look(command: &str, cli: Option<&str>) -> Recognition {
+    recognise_at(command, cli, Instant::now(), LOOK_RETRY_AFTER)
+}
+
+/// [`recognise`] at the instant `now`, where a failed check is asked again once
+/// `retry_after` has passed since it failed.
+fn recognise_at(
+    command: &str,
+    cli: Option<&str>,
+    now: Instant,
+    retry_after: Duration,
+) -> Recognition {
     let forced = match cli.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => match KnownCli::parse(value) {
             Some(cli) => Some(cli),
@@ -97,7 +126,7 @@ pub fn recognise(command: &str, cli: Option<&str>) -> Recognition {
             NamedBy::FileName
         },
     };
-    match answer_for(&key) {
+    match answer_for(&key, now, retry_after) {
         Some(identity) => Recognition::Known(identity),
         None => Recognition::Unanswered,
     }
@@ -128,7 +157,19 @@ enum NamedBy {
 #[derive(Clone)]
 enum Slot {
     Running,
-    Done(Option<CliIdentity>),
+    Done {
+        answer: Option<CliIdentity>,
+        /// When a failed check failed; `None` for one that answered.
+        failed_at: Option<Instant>,
+    },
+}
+
+/// How a check ended.
+enum Asked {
+    /// The CLI answered, with an identity dux understands or without one.
+    Answered(Option<CliIdentity>),
+    /// It timed out, exited with a failure or could not be run.
+    Failed,
 }
 
 /// Every check of this process, with the signal that one has ended.
@@ -136,49 +177,62 @@ static CHECKS: LazyLock<(Mutex<HashMap<CheckKey, Slot>>, Condvar)> =
     LazyLock::new(|| (Mutex::new(HashMap::new()), Condvar::new()));
 
 /// The answer for `key`: a kept one, the one a running check gives, or a new
-/// check's.
-fn answer_for(key: &CheckKey) -> Option<CliIdentity> {
+/// check's. A failed check older than `retry_after` at `now` is asked again.
+fn answer_for(key: &CheckKey, now: Instant, retry_after: Duration) -> Option<CliIdentity> {
     let (checks, ended) = &*CHECKS;
     let mut map = checks.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         match map.get(key) {
-            Some(Slot::Done(answer)) => return answer.clone(),
+            Some(Slot::Done { answer, failed_at })
+                if failed_at.is_none_or(|failed_at| now < failed_at + retry_after) =>
+            {
+                return answer.clone();
+            }
             Some(Slot::Running) => {
                 map = ended.wait(map).unwrap_or_else(PoisonError::into_inner);
             }
-            None => {
+            Some(Slot::Done { .. }) | None => {
                 map.insert(key.clone(), Slot::Running);
                 break;
             }
         }
     }
     drop(map);
-    let mut running = RunningCheck { key, answer: None };
-    running.answer = ask(key);
-    running.answer.clone()
+    let mut running = RunningCheck {
+        key,
+        asked: Asked::Failed,
+    };
+    running.asked = ask(key);
+    match &running.asked {
+        Asked::Answered(answer) => answer.clone(),
+        Asked::Failed => None,
+    }
 }
 
-/// Records a check's answer when it ends, and "no answer" when it panics, so
+/// Records a check's answer when it ends, and a failure when it panics, so
 /// nobody waits on it forever.
 struct RunningCheck<'a> {
     key: &'a CheckKey,
-    answer: Option<CliIdentity>,
+    asked: Asked,
 }
 
 impl Drop for RunningCheck<'_> {
     fn drop(&mut self) {
         let (checks, ended) = &*CHECKS;
-        let answer = self.answer.take();
+        let (answer, failed_at) = match std::mem::replace(&mut self.asked, Asked::Failed) {
+            Asked::Answered(answer) => (answer, None),
+            Asked::Failed => (None, Some(Instant::now())),
+        };
         checks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.key.clone(), Slot::Done(answer));
+            .insert(self.key.clone(), Slot::Done { answer, failed_at });
         ended.notify_all();
     }
 }
 
 /// Run the file with `--version` and read its answer.
-fn ask(key: &CheckKey) -> Option<CliIdentity> {
+fn ask(key: &CheckKey) -> Asked {
     // Test builds run only stand-ins a test wrote, never a developer's real CLI.
     #[cfg(any(test, feature = "test-support"))]
     if !key.path.starts_with(std::env::temp_dir()) {
@@ -186,7 +240,7 @@ fn ask(key: &CheckKey) -> Option<CliIdentity> {
             "test guard: did not ask {} for its version, which is outside the temporary folder",
             key.path.display()
         ));
-        return None;
+        return Asked::Failed;
     }
     let mut command = Command::new(&key.path);
     command.args(key.expected.update_switch_args());
@@ -202,49 +256,81 @@ fn ask(key: &CheckKey) -> Option<CliIdentity> {
         &key.path.display().to_string(),
     );
     let shown = key.path.display();
-    let answer = match outcome {
+    let asked = match outcome {
         CommandOutcome::Completed(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout);
             let answer = read_answer(&text, key.expected, key.named_by);
             if answer.is_none() {
                 let first = text.lines().map(str::trim).find(|line| !line.is_empty());
-                crate::logger::info(&format!(
-                    "{shown} answered --version with {:?}, which names no CLI dux knows; \
-                     it runs as configured",
-                    first.unwrap_or("")
-                ));
+                log_outcome(
+                    &key.path,
+                    crate::logger::info,
+                    format!(
+                        "{shown} answered --version with {:?}, which names no CLI dux knows; \
+                         it runs as configured",
+                        first.unwrap_or("")
+                    ),
+                );
             }
-            answer
+            Asked::Answered(answer)
         }
         CommandOutcome::Completed(output) => {
-            crate::logger::info(&format!(
-                "{shown} --version exited with {}; it runs as configured",
-                output.status
-            ));
-            None
+            log_outcome(
+                &key.path,
+                crate::logger::info,
+                format!(
+                    "{shown} --version exited with {}; it runs as configured",
+                    output.status
+                ),
+            );
+            Asked::Failed
         }
         CommandOutcome::TimedOut => {
-            crate::logger::warn(&format!(
-                "{shown} did not answer --version within {} seconds; it runs as configured",
-                CHECK_LIMIT.as_secs()
-            ));
-            None
+            log_outcome(
+                &key.path,
+                crate::logger::warn,
+                format!(
+                    "{shown} did not answer --version within {} seconds; it runs as configured",
+                    CHECK_LIMIT.as_secs()
+                ),
+            );
+            Asked::Failed
         }
         CommandOutcome::Failed(reason) | CommandOutcome::NotFound(reason) => {
-            crate::logger::info(&format!(
-                "could not ask {shown} for its version: {reason}; it runs as configured"
-            ));
-            None
+            log_outcome(
+                &key.path,
+                crate::logger::info,
+                format!("could not ask {shown} for its version: {reason}; it runs as configured"),
+            );
+            Asked::Failed
         }
     };
-    if let Some(identity) = &answer {
-        crate::logger::info(&format!(
-            "{shown} is {} {}",
-            identity.cli.display_name(),
-            identity.version
-        ));
+    if let Asked::Answered(Some(identity)) = &asked {
+        log_outcome(
+            &key.path,
+            crate::logger::info,
+            format!(
+                "{shown} is {} {}",
+                identity.cli.display_name(),
+                identity.version
+            ),
+        );
     }
-    answer
+    asked
+}
+
+/// The last line each file's check wrote to `dux.log`.
+static LAST_LOGGED: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Write `message` with `log` unless it is the line this file's check wrote last,
+/// so a CLI that keeps failing the same way is logged once.
+fn log_outcome(path: &Path, log: fn(&str), message: String) {
+    let mut last = LAST_LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.get(path) != Some(&message) {
+        log(&message);
+        last.insert(path.to_path_buf(), message);
+    }
 }
 
 /// The CLI and version in a `--version` answer. Each CLI's answer names it,
@@ -276,8 +362,6 @@ fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliI
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     /// A script at `dir/name` that appends a line to `dir/runs` each time it is
@@ -285,16 +369,13 @@ mod tests {
     fn stand_in(dir: &Path, name: &str, answer: &str, delay: &str) -> PathBuf {
         let path = dir.join(name);
         let runs = dir.join("runs");
-        std::fs::write(
+        crate::conversation::test_scripts::write(
             &path,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nsleep {delay}\necho '{answer}'\n",
+            &format!(
+                "echo \"$*\" >> '{}'\nsleep {delay}\necho '{answer}'\n",
                 runs.display()
             ),
-        )
-        .expect("write the stand-in");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make it executable");
+        );
         path
     }
 
@@ -446,5 +527,125 @@ mod tests {
             recognise(&command, None),
             identity(KnownCli::Codex, "0.180.10")
         );
+    }
+
+    #[test]
+    fn a_failed_check_is_asked_again_after_the_retry_wait_and_not_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codex");
+        let runs = dir.path().join("runs");
+        let ready = dir.path().join("ready");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "echo run >> '{}'\n[ -e '{}' ] || exit 1\necho 'codex-cli 0.177.4'\n",
+                runs.display(),
+                ready.display()
+            ),
+        );
+        let command = path.to_str().unwrap();
+        let start = Instant::now();
+
+        assert_eq!(
+            recognise_at(command, None, start, RETRY_AFTER),
+            Recognition::Unanswered
+        );
+        std::fs::write(&ready, "").expect("make it answer");
+        assert_eq!(
+            recognise_at(command, None, start + RETRY_AFTER / 2, RETRY_AFTER),
+            Recognition::Unanswered,
+            "within the wait a failure stands, and nothing is run"
+        );
+        assert_eq!(runs_of(&runs), 1);
+
+        assert_eq!(
+            recognise_at(command, None, start + RETRY_AFTER * 2, RETRY_AFTER),
+            identity(KnownCli::Codex, "0.177.4")
+        );
+        assert_eq!(runs_of(&runs), 2);
+        assert_eq!(
+            recognise_at(command, None, start + RETRY_AFTER * 4, RETRY_AFTER),
+            identity(KnownCli::Codex, "0.177.4"),
+            "an answer is kept for good"
+        );
+        assert_eq!(runs_of(&runs), 2);
+    }
+
+    #[test]
+    fn a_check_that_keeps_failing_the_same_way_logs_once_and_a_new_answer_logs_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codex");
+        let ready = dir.path().join("ready");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "[ -e '{}' ] || exit 1\necho 'codex-cli 0.177.4'\n",
+                ready.display()
+            ),
+        );
+        let command = path.to_str().unwrap();
+        let start = Instant::now();
+        let shown = path.display().to_string();
+        let lines_about_it = |lines: Vec<String>| {
+            lines
+                .into_iter()
+                .filter(|line| line.contains(&shown))
+                .count()
+        };
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            for round in 1..=3 {
+                assert_eq!(
+                    recognise_at(command, None, start + RETRY_AFTER * 2 * round, RETRY_AFTER),
+                    Recognition::Unanswered
+                );
+            }
+        });
+        assert_eq!(lines_about_it(lines), 1, "three failed checks, one line");
+
+        std::fs::write(&ready, "").expect("make it answer");
+        let (_, lines) = crate::logger::capture_for_test(|| {
+            recognise_at(command, None, start + RETRY_AFTER * 8, RETRY_AFTER)
+        });
+        assert_eq!(lines_about_it(lines), 1, "the new answer is logged");
+    }
+
+    #[test]
+    fn the_periodic_look_asks_a_failed_check_again_only_after_ten_minutes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codex");
+        let runs = dir.path().join("runs");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!("echo run >> '{}'\nexit 1\n", runs.display()),
+        );
+        let command = path.to_str().unwrap();
+        let start = Instant::now();
+
+        recognise_at(command, None, start, LOOK_RETRY_AFTER);
+        recognise_at(command, None, start + RETRY_AFTER * 2, LOOK_RETRY_AFTER);
+        assert_eq!(
+            runs_of(&runs),
+            1,
+            "the look leaves a failure alone for ten minutes"
+        );
+
+        recognise_at(command, None, start + RETRY_AFTER * 2, RETRY_AFTER);
+        assert_eq!(runs_of(&runs), 2, "a launch asks again after a minute");
+
+        recognise_at(
+            command,
+            None,
+            start + LOOK_RETRY_AFTER * 2,
+            LOOK_RETRY_AFTER,
+        );
+        assert_eq!(runs_of(&runs), 3, "the look asks again after ten minutes");
+    }
+
+    fn runs_of(runs: &Path) -> usize {
+        std::fs::read_to_string(runs)
+            .unwrap_or_default()
+            .lines()
+            .count()
     }
 }

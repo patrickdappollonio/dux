@@ -1,4 +1,6 @@
-import { chip, prose, type Prose } from "@/lib/prose"
+import type { ReactNode } from "react"
+
+import { chip, prose, renderProse, type Prose } from "@/lib/prose"
 import { runClockAgeSeconds } from "@/lib/serverClock"
 import type { TabRunVerdict } from "@/lib/types"
 
@@ -33,6 +35,14 @@ export function verdictSentenceNow(verdict: TabRunVerdict): string {
   return ageSeconds === null
     ? genericEndingSentence()
     : endingSentence(verdict, ageSeconds)
+}
+
+/** The sentence on how `verdict`'s run ended, aged now, with any agent it
+ * names as a chip: a blocked start's sentence names the agent in the way. */
+export function renderVerdictNow(verdict: TabRunVerdict): ReactNode {
+  return verdict.ending === "conversation_blocked" && verdict.blocked
+    ? renderProse(blockedProse(verdict.blocked))
+    : verdictSentenceNow(verdict)
 }
 
 /** Formats the dormant-card sentence for `verdict` at `ageSeconds` elapsed;

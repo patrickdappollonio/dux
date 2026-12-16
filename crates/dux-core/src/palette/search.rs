@@ -417,6 +417,7 @@ mod tests {
                 "clone-project",
                 "cycle-terminal-layout",
                 "recreate-working-copy",
+                "show-held-back-variables",
                 "toggle-always-show-tabs",
                 "toggle-hide-finished-prs",
                 "toggle-randomized-pet-name-default",

@@ -1,14 +1,14 @@
 import { pastePayload } from "@/lib/fileDrop"
 import { formatArgLine, splitArgLine, type SplitArgLineResult } from "@/lib/providerArgs"
-import type {
-  KnownCli,
-  ProviderEntry,
-  ProviderSettings,
-  ProvidersSnapshot,
-  ProviderUsage,
-  SaveProviderEntry,
-  SaveProvidersRequest,
-  WebDragDropPaste,
+import {
+  isKnownCli,
+  type ProviderEntry,
+  type ProviderSettings,
+  type ProvidersSnapshot,
+  type ProviderUsage,
+  type SaveProviderEntry,
+  type SaveProvidersRequest,
+  type WebDragDropPaste,
 } from "@/lib/providersApi"
 import { chip, prose, type Prose } from "@/lib/prose"
 
@@ -51,7 +51,10 @@ export interface DraftProvider {
   forwardScroll: boolean | null
   webDragDropPaste: WebDragDropPaste
   /** The CLI a wrapper runs, or null to let the command's name decide. */
-  cli: KnownCli | null
+  cli: string | null
+  /** The `cli` the file holds when dux does not know it: kept as it is until the person
+   * picks another, and offered in the select so they can come back to it. */
+  savedUnknownCli: string | null
   trackConversations: boolean
 }
 
@@ -125,7 +128,7 @@ export const SCROLL_MODE_OPTIONS: readonly {
 ]
 
 /** The choices for which CLI a provider runs: by the command's name, or one dux knows. */
-export const CLI_OPTIONS: readonly { value: KnownCli | null; label: string }[] = [
+export const CLI_OPTIONS: readonly { value: string | null; label: string }[] = [
   { value: null, label: "By the command's name" },
   { value: "claude", label: "Claude" },
   { value: "codex", label: "Codex" },
@@ -135,8 +138,23 @@ export const CLI_OPTIONS: readonly { value: KnownCli | null; label: string }[] =
   { value: "agy", label: "Antigravity" },
 ]
 
-export function cliLabel(cli: KnownCli | null): string {
+export function cliLabel(cli: string | null): string {
+  if (cli !== null && !isKnownCli(cli)) return `${cli} (dux does not know it)`
   return CLI_OPTIONS.find((option) => option.value === cli)?.label ?? "By the command's name"
+}
+
+/** The choices for `item`: the CLIs dux knows, then the value the file holds when dux does
+ * not know it. */
+export function cliOptionsFor(item: DraftProvider): readonly { value: string | null; label: string }[] {
+  return item.savedUnknownCli === null
+    ? CLI_OPTIONS
+    : [...CLI_OPTIONS, { value: item.savedUnknownCli, label: cliLabel(item.savedUnknownCli) }]
+}
+
+/** What to say under the CLI choice when it holds a value dux does not know. */
+export function unknownCliNote(item: DraftProvider): Prose | null {
+  if (item.cli === null || isKnownCli(item.cli)) return null
+  return prose`dux does not know the CLI ${chip(item.cli)}, so it runs this provider's command as configured and never asks it for its version. Choose one of the CLIs above to change it.`
 }
 
 export function trackingLabel(track: boolean): string {
@@ -207,6 +225,8 @@ function entryToDraft(entry: ProviderEntry, key: number): DraftProvider {
     forwardScroll: entry.settings.forward_scroll,
     webDragDropPaste: entry.settings.web_dragdrop_paste,
     cli: entry.settings.cli,
+    savedUnknownCli:
+      entry.settings.cli !== null && !isKnownCli(entry.settings.cli) ? entry.settings.cli : null,
     trackConversations: entry.settings.track_conversations,
   }
 }
@@ -277,6 +297,7 @@ export function addProvider(
     forwardScroll: null,
     webDragDropPaste: "bare",
     cli: null,
+    savedUnknownCli: null,
     trackConversations: true,
   }
   return { items: [...items, created], key }
@@ -317,6 +338,9 @@ export function duplicateProvider(
     shipped: null,
     usage: cloneUsage(EMPTY_USAGE),
     name,
+    // A new provider cannot start with a CLI dux does not know.
+    cli: source.cli !== null && isKnownCli(source.cli) ? source.cli : null,
+    savedUnknownCli: null,
   }
   return { items: [...items, copy], key: copyKey }
 }

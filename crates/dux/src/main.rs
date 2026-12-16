@@ -317,9 +317,6 @@ fn init_server_logger(
     paths: &dux_core::config::DuxPaths,
 ) {
     let _ = dux_core::logger::init(logging, paths);
-    // The folder was tightened before the log existed, dropping its warnings; tightening is
-    // idempotent, so running it again puts them in the log.
-    dux_core::file_modes::restrict_to_owner_best_effort(&paths.root, "directory");
 }
 
 fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {

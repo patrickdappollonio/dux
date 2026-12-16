@@ -7315,6 +7315,7 @@ mod tests {
             pressed_button: None,
             takeover_press: None,
             dormant_tab_press: None,
+            dormant_card_focus: 0,
             interactive_patterns: crate::keybindings::InteractiveBytePatterns {
                 bindings: Vec::new(),
             },

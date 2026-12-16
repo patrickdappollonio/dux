@@ -80,6 +80,7 @@ impl App {
                 Action::DeleteSession => self.confirm_delete_selected_session(),
                 Action::RenameSession => self.open_rename_session(),
                 Action::OpenAgentInfo => self.open_agent_info(),
+                Action::ShowHeldBackVariables => self.show_held_back_variables(),
                 Action::EditMacros => self.open_edit_macros(),
                 Action::CopyPath => self.copy_selected_path()?,
                 Action::OpenWorktreeInEditor => self.open_selected_worktree_in_default_editor(),

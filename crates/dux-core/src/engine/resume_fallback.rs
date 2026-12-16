@@ -136,6 +136,10 @@ impl Engine {
             tab_id,
             provider,
             replaced_missing_provider: resolved.replaced,
+            agent_environment: crate::agent_environment::AgentEnvironment::new(
+                &self.config.agent_environment,
+                &provider_config,
+            ),
             provider_config,
             env,
             identity: self.resolved_identity(),
