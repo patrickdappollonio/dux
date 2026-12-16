@@ -12,6 +12,7 @@ pub mod grok;
 pub mod helper;
 pub mod launcher;
 pub mod opencode;
+mod plugin_folder;
 pub mod recognise;
 pub mod report;
 
@@ -1065,7 +1066,10 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let environment = vec![
             ("HOME".into(), "/home/me".into()),
-            ("BYTES".into(), std::ffi::OsString::from_vec(vec![0xff, 0xfe])),
+            (
+                "BYTES".into(),
+                std::ffi::OsString::from_vec(vec![0xff, 0xfe]),
+            ),
         ];
         assert_eq!(
             environment_text(&environment, "HOME").as_deref(),

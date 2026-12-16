@@ -26,11 +26,11 @@
 //! out of Claude's launches from then on.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
 use super::launcher::{LauncherRefused, ReporterFile};
+use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder};
 use super::{ConversationId, KnownCli, MissingWording, ReportEvent};
 
 /// Whether an agent that ran it before continues its earlier conversation once.
@@ -53,9 +53,6 @@ pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
 /// What Claude says when a new conversation's id already has a transcript,
 /// around the id.
 const ID_TAKEN: (&str, &str) = ("Session ID ", " is already in use");
-
-/// The option that loads a plugin from a folder for one launch.
-const PLUGIN_DIR_OPTION: &str = "--plugin-dir";
 
 /// The options that load something from outside Claude's own settings, which
 /// managed settings with `disableSideloadFlags` refuse at start-up.
@@ -80,17 +77,8 @@ const PLUGIN_MANIFEST: ReporterFile<'static> = ReporterFile {
     mode: crate::file_modes::PRIVATE_FILE_MODE,
 };
 
-/// Where Claude looks for a plugin's hooks in its folder.
-const PLUGIN_HOOKS_PATH: &str = "hooks/hooks.json";
-
 /// The update switch: Claude does not update itself inside dux.
 pub(super) const NO_UPDATE: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
-
-/// How long Claude waits for dux's hook, in seconds.
-const HOOK_TIMEOUT_SECONDS: u64 = 5;
-
-/// The hook events dux adds a hook to.
-const HOOK_EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
 
 /// The person's arguments that choose which conversation Claude runs.
 const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
@@ -216,17 +204,7 @@ fn plugin_hooks(launcher: &Path) -> String {
         "[ -x {launcher} ] || exit 0; exec {launcher} {}",
         KnownCli::Claude.as_str()
     );
-    let group = serde_json::json!({
-        "hooks": [{ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS }]
-    });
-    let hooks: serde_json::Map<String, Value> = HOOK_EVENTS
-        .iter()
-        .map(|event| (event.to_string(), Value::Array(vec![group.clone()])))
-        .collect();
-    let mut text =
-        serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks })).unwrap_or_default();
-    text.push('\n');
-    text
+    super::plugin_folder::hooks_text(serde_json::json!({ "type": "command", "command": command }))
 }
 
 /// `text` as one single-quoted shell word.
@@ -235,59 +213,29 @@ fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// Claude's plugin folder, which managed settings with `disableSideloadFlags` can
+/// make it refuse.
+static PLUGIN: PluginFolder = PluginFolder::new(
+    PLUGIN_FOLDER,
+    PLUGIN_MANIFEST,
+    plugin_hooks,
+    SIDELOAD_OPTIONS,
+    "Claude starts without dux's hooks, so its tabs do not follow a switch of conversation",
+    "Claude starts without dux's hooks while this dux runs, so its tabs do not follow a \
+     switch of conversation: the organisation's managed settings turn on \
+     disableSideloadFlags, which refuses --plugin-dir.",
+);
+
 /// The plugin folder for the person whose home is `home`, with the launcher its
 /// hooks run, each written first when missing or different; the error says why not.
 pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
-    let launcher = super::launcher::ensure_launcher(home)?;
-    let hooks = plugin_hooks(&launcher);
-    super::launcher::ensure_reporter_folder(
-        home,
-        PLUGIN_FOLDER,
-        &[
-            PLUGIN_MANIFEST,
-            ReporterFile {
-                path: PLUGIN_HOOKS_PATH,
-                text: hooks.as_bytes(),
-                mode: crate::file_modes::PRIVATE_FILE_MODE,
-            },
-        ],
-    )
+    PLUGIN.ensure(home)
 }
-
-/// Whether this process has said in `dux.log` that Claude starts without
-/// dux's hooks.
-static SAID_UNUSABLE: AtomicBool = AtomicBool::new(false);
-
-/// [`ensure_plugin`] in the launches' home; the first time it cannot be used,
-/// `dux.log` says why.
-fn plugin_for_user() -> Option<PathBuf> {
-    let found = super::launcher::launch_home()
-        .ok_or_else(|| "this user has no home folder".to_string())
-        .and_then(|home| {
-            ensure_plugin(&home)
-                .map_err(|refused| format!("{refused}; remove it so dux can write it again"))
-        });
-    found
-        .inspect_err(|why| {
-            if !SAID_UNUSABLE.swap(true, Ordering::Relaxed) {
-                crate::logger::warn(&format!(
-                    "Claude starts without dux's hooks, so its tabs do not follow a switch of \
-                     conversation: {why}."
-                ));
-            }
-        })
-        .ok()
-}
-
-/// Whether this dux leaves its plugin folder out of Claude's launches, because
-/// the organisation's managed settings refuse `--plugin-dir`.
-static LEAVES_PLUGIN_OUT: AtomicBool = AtomicBool::new(false);
 
 /// Whether a launch with `args` may start again without the plugin folder after
 /// Claude refuses it; not when `args` hold an option the managed settings refuse.
 pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
-    !LEAVES_PLUGIN_OUT.load(Ordering::Relaxed)
-        && super::first_listed_arg(args, SIDELOAD_OPTIONS, &[]).is_none()
+    PLUGIN.may_leave_out(args)
 }
 
 /// Whether the run's last lines say that managed settings refused an option such
@@ -296,31 +244,15 @@ pub(super) fn sideload_refused(excerpt: &[String]) -> bool {
     super::excerpt_says(excerpt, SIDELOAD_REFUSED)
 }
 
-/// Leave dux's plugin folder out of Claude's launches while this dux runs;
-/// the first time, `dux.log` says so.
+/// Leave dux's plugin folder out of Claude's launches while this dux runs.
 pub(super) fn leave_out_plugin() {
-    if !LEAVES_PLUGIN_OUT.swap(true, Ordering::Relaxed) {
-        crate::logger::warn(
-            "Claude starts without dux's hooks while this dux runs, so its tabs do not follow a \
-             switch of conversation: the organisation's managed settings turn on \
-             disableSideloadFlags, which refuses --plugin-dir.",
-        );
-    }
+    PLUGIN.leave_out();
 }
 
 /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
 /// be used or is left out; it may write the folder, so it runs on the launch worker.
-pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
-    if LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
-        return args;
-    }
-    if let Some(folder) = plugin_for_user() {
-        args.extend([
-            PLUGIN_DIR_OPTION.to_string(),
-            folder.to_string_lossy().into_owned(),
-        ]);
-    }
-    args
+pub(super) fn settle_args(args: Vec<String>) -> Vec<String> {
+    PLUGIN.settle_args(args)
 }
 
 #[cfg(test)]
@@ -330,6 +262,7 @@ mod launch_tests;
 mod tests {
     use super::*;
     use crate::conversation::helper::HelperEnv;
+    use crate::conversation::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use crate::conversation::report::read_signed_line;
 
     const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
