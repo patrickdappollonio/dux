@@ -98,12 +98,14 @@ impl AgentEnvironment {
     /// The rules for a launch of `provider` under `groups`. The CLI is the one the
     /// command's name or the provider's `cli` setting gives; nothing is run to find it.
     pub fn new(groups: &AgentEnvironmentConfig, provider: &ProviderCommandConfig) -> Self {
+        Self::for_command(groups, &provider.command, provider.cli_setting())
+    }
+
+    /// [`Self::new`] for a provider known by its `command` and `cli` setting alone.
+    pub fn for_command(groups: &AgentEnvironmentConfig, command: &str, cli: Option<&str>) -> Self {
         Self {
             groups: groups.clone(),
-            cli: crate::conversation::recognise::named_cli(
-                &provider.command,
-                provider.cli_setting(),
-            ),
+            cli: crate::conversation::recognise::named_cli(command, cli),
         }
     }
 

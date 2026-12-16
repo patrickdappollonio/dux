@@ -106,6 +106,8 @@ pub struct ProviderCommandProbe {
     covered: BTreeSet<String>,
     /// The tracked providers the latest look asked about.
     covered_clis: BTreeSet<ProviderCliKey>,
+    /// The `[agent_environment]` the latest look asked under.
+    covered_environment: Option<crate::config::AgentEnvironmentConfig>,
     /// Stamp of the latest look: a result carrying another one is discarded.
     generation: u64,
     /// When the latest look was dispatched, which the interval counts from.
@@ -256,9 +258,13 @@ impl Engine {
     }
 
     /// Whether the configured commands and the commands the last look covered
-    /// are different sets, or a tracked provider's command or `cli` setting moved.
+    /// are different sets, a tracked provider's command or `cli` setting moved,
+    /// or `[agent_environment]` changed.
     fn provider_commands_changed_since_look(&self) -> bool {
-        if self.configured_cli_keys() != self.provider_commands.covered_clis {
+        if self.configured_cli_keys() != self.provider_commands.covered_clis
+            || self.provider_commands.covered_environment.as_ref()
+                != Some(&self.config.agent_environment)
+        {
             return true;
         }
         let configured = || {
@@ -296,6 +302,8 @@ impl Engine {
         self.provider_commands.covered.clone_from(&commands);
         let clis = self.configured_cli_keys();
         self.provider_commands.covered_clis.clone_from(&clis);
+        let groups = self.config.agent_environment.clone();
+        self.provider_commands.covered_environment = Some(groups.clone());
         let generation = self.provider_commands.generation;
         // The generation, stamp and covered set are already recorded, so an
         // unspawnable worker is looked for again only when the interval passes
@@ -324,9 +332,15 @@ impl Engine {
                 let recognised = clis
                     .into_iter()
                     .map(|key| {
+                        let allowed = crate::agent_environment::AgentEnvironment::for_command(
+                            &groups,
+                            &key.0,
+                            key.1.as_deref(),
+                        );
                         let recognition = crate::conversation::recognise::recognise_in_look(
                             &key.0,
                             key.1.as_deref(),
+                            &allowed,
                         );
                         (key, recognition)
                     })
@@ -796,6 +810,14 @@ mod tests {
             engine.provider_commands.generation,
             first + 2,
             "a removed provider changes the set too"
+        );
+        settle(&mut engine);
+        engine.config.agent_environment.passthrough = vec!["AWS_*".to_string()];
+        engine.poll_provider_command_schedule();
+        assert_eq!(
+            engine.provider_commands.generation,
+            first + 3,
+            "a change of [agent_environment] looks again"
         );
     }
 

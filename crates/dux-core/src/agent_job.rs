@@ -3235,15 +3235,17 @@ fn prepare_standalone_launch(
 }
 
 /// How a new agent's first launch starts its conversation: what its provider
-/// runs decides, once dux has asked it.
+/// runs decides, once dux has asked it with what `allowed` lets its agents inherit.
 fn new_agent_plan(
     provider_config: &crate::config::ProviderCommandConfig,
+    allowed: &AgentEnvironment,
     start: crate::model::ConversationStart,
 ) -> crate::worker::LaunchPlan {
     let recognition = if provider_config.tracks_conversations() {
         crate::conversation::recognise::recognise(
             &provider_config.command,
             provider_config.cli_setting(),
+            allowed,
         )
     } else {
         crate::conversation::recognise::Recognition::NotKnown
@@ -3298,6 +3300,8 @@ fn launch_standalone_session(
     );
     // crossterm::terminal::size() returns (cols, rows).
     let (cols, rows) = term_size;
+    let agent_environment =
+        AgentEnvironment::new(&config.agent_environment, &prepared.provider_config);
     let request = AgentLaunchRequest {
         // Create is always the session-slot tab. (Evaluated before `session` is moved.)
         tab_id: session.slot_tab_id().to_owned(),
@@ -3308,13 +3312,11 @@ fn launch_standalone_session(
         resume: false,
         plan: new_agent_plan(
             &prepared.provider_config,
+            &agent_environment,
             crate::model::ConversationStart::Fresh,
         ),
         session,
-        agent_environment: AgentEnvironment::new(
-            &config.agent_environment,
-            &prepared.provider_config,
-        ),
+        agent_environment,
         provider_config: prepared.provider_config,
         env: prepared.env,
         identity,
@@ -3625,7 +3627,8 @@ impl ProvisionedCreate {
         // crossterm::terminal::size() returns (cols, rows).
         let (cols, rows) = term_size;
         let birth_identity = birth_identity_of(&session, &repo_path).map(Box::new);
-        let plan = new_agent_plan(&provider_cfg, start);
+        let agent_environment = AgentEnvironment::new(&config.agent_environment, &provider_cfg);
+        let plan = new_agent_plan(&provider_cfg, &agent_environment, start);
         let request = AgentLaunchRequest {
             // Create is always the session-slot tab, effective provider ==
             // session.provider. (Evaluated before `session` is moved.)
@@ -3633,7 +3636,7 @@ impl ProvisionedCreate {
             provider: session.provider.clone(),
             replaced_missing_provider: None,
             session,
-            agent_environment: AgentEnvironment::new(&config.agent_environment, &provider_cfg),
+            agent_environment,
             provider_config: provider_cfg,
             env,
             identity,

@@ -6,20 +6,26 @@
 //! other name is never run, because a program that ignores `--version` would start
 //! working. A `cli` setting names the CLI behind a wrapper, which is asked the same way.
 //!
-//! Answers are kept for the life of the process by resolved path, size and modification
-//! time, so an update is asked about again; callers asking about one file while its
+//! The check gets the variables the CLI's agents get under `[agent_environment]` and the
+//! switches that keep it from updating, and nothing else dux inherited.
+//!
+//! Answers are kept for the life of the process by resolved path, size, modification
+//! time and the variables the check got, so an update or a change of
+//! `[agent_environment]` is asked about again; callers asking about one file while its
 //! check runs share the answer. A failed or timed-out check is kept only for
 //! [`RETRY_AFTER`], or [`LOOK_RETRY_AFTER`] for the periodic look: callers within it
 //! get "no answer" at once and the first after it asks again. A check writes to
 //! `dux.log` only when its outcome differs from the last one logged.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{CliIdentity, KnownCli, UPDATE_SWITCH_VARIABLES, Version};
+use crate::agent_environment::AgentEnvironment;
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
 
 /// How long a CLI may take to answer `--version`.
@@ -74,23 +80,52 @@ pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
     }
 }
 
-/// Which CLI `command` runs; a `cli` setting naming no known CLI means it is never run.
-/// Blocks up to the check's time limit on a file's first check: call it from a worker.
-pub fn recognise(command: &str, cli: Option<&str>) -> Recognition {
-    recognise_at(command, cli, Instant::now(), RETRY_AFTER)
+/// Which CLI `command` runs, asked with what `allowed` lets its agents inherit; a `cli`
+/// setting naming no known CLI means it is never run. Blocks up to the check's time
+/// limit on a file's first check: call it from a worker.
+pub fn recognise(command: &str, cli: Option<&str>, allowed: &AgentEnvironment) -> Recognition {
+    let environment = check_environment(allowed, std::env::vars_os());
+    recognise_at(command, cli, &environment, Instant::now(), RETRY_AFTER)
 }
 
 /// [`recognise`] for the periodic background look, which asks a failed check
 /// again only after [`LOOK_RETRY_AFTER`].
-pub fn recognise_in_look(command: &str, cli: Option<&str>) -> Recognition {
-    recognise_at(command, cli, Instant::now(), LOOK_RETRY_AFTER)
+pub fn recognise_in_look(
+    command: &str,
+    cli: Option<&str>,
+    allowed: &AgentEnvironment,
+) -> Recognition {
+    let environment = check_environment(allowed, std::env::vars_os());
+    recognise_at(command, cli, &environment, Instant::now(), LOOK_RETRY_AFTER)
 }
 
-/// [`recognise`] at the instant `now`, where a failed check is asked again once
-/// `retry_after` has passed since it failed.
+/// The whole environment of a check: what `allowed` keeps of `inherited`, without the marks
+/// a launch drops, then the update switches.
+fn check_environment(
+    allowed: &AgentEnvironment,
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    let inherited: Vec<(OsString, OsString)> = inherited.into_iter().collect();
+    let marks = super::marks_to_remove(inherited.iter().filter_map(|(name, _)| name.to_str()));
+    inherited
+        .into_iter()
+        .filter(|(name, _)| {
+            allowed.allows(name) && !marks.iter().any(|mark| name.as_os_str() == mark.as_str())
+        })
+        .chain(
+            UPDATE_SWITCH_VARIABLES
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        )
+        .collect()
+}
+
+/// [`recognise`] at the instant `now` with `environment`, where a failed check is asked
+/// again once `retry_after` has passed since it failed.
 fn recognise_at(
     command: &str,
     cli: Option<&str>,
+    environment: &[(OsString, OsString)],
     now: Instant,
     retry_after: Duration,
 ) -> Recognition {
@@ -114,6 +149,7 @@ fn recognise_at(
         modified: metadata.modified().ok(),
         expected,
         named_by,
+        environment: environment.to_vec(),
     };
     match answer_for(&key, now, retry_after) {
         Some(identity) => Recognition::Known(identity),
@@ -131,6 +167,8 @@ struct CheckKey {
     expected: KnownCli,
     /// Where `expected` came from.
     named_by: NamedBy,
+    /// Every variable the check runs with.
+    environment: Vec<(OsString, OsString)>,
 }
 
 /// What named the CLI a command is expected to be.
@@ -233,9 +271,8 @@ fn ask(key: &CheckKey) -> Asked {
     let mut command = Command::new(&key.path);
     command.args(key.expected.update_switch_args());
     command.arg("--version");
-    for (name, value) in UPDATE_SWITCH_VARIABLES {
-        command.env(name, value);
-    }
+    command.env_clear();
+    command.envs(key.environment.iter().map(|(name, value)| (name, value)));
     let outcome = run_command_with_timeout(
         command,
         ChildGroup::New,
@@ -350,6 +387,89 @@ fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliI
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AgentEnvironmentConfig;
+
+    /// [`super::recognise`] with what an agent gets under the default `[agent_environment]`.
+    fn recognise(command: &str, cli: Option<&str>) -> Recognition {
+        super::recognise(command, cli, &AgentEnvironment::default())
+    }
+
+    /// The environment of a check under the default `[agent_environment]`.
+    fn everyday() -> Vec<(OsString, OsString)> {
+        check_environment(&AgentEnvironment::default(), std::env::vars_os())
+    }
+
+    /// `pairs` as an inherited environment, with this process's `PATH` so a stand-in runs.
+    fn inherited(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::iter::once((OsString::from("PATH"), path))
+            .chain(
+                pairs
+                    .iter()
+                    .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+            )
+            .collect()
+    }
+
+    #[test]
+    fn a_check_gets_what_the_clis_agents_get_and_nothing_else_dux_inherited() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seen = dir.path().join("seen");
+        let path = dir.path().join("claude");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "echo \"$ANTHROPIC_API_KEY|$OPENAI_API_KEY|$AWS_SECRET|$CLAUDECODE|$DISABLE_AUTOUPDATER\" >> '{}'\necho '2.1.348 (Claude Code)'\n",
+                seen.display()
+            ),
+        );
+        let command = path.to_str().unwrap();
+        let allowed =
+            AgentEnvironment::for_command(&AgentEnvironmentConfig::default(), command, None);
+        let environment = check_environment(
+            &allowed,
+            inherited(&[
+                ("ANTHROPIC_API_KEY", "mine"),
+                ("OPENAI_API_KEY", "codexs"),
+                ("AWS_SECRET", "held"),
+                ("CLAUDECODE", "1"),
+            ]),
+        );
+        assert_eq!(
+            recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER),
+            identity(KnownCli::Claude, "2.1.348")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&seen).expect("seen"),
+            "mine||||1\n",
+            "Claude's own variable and its update switch, nothing else"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_asked_again_under_other_agent_environment_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = stand_in(dir.path(), "codex", "codex-cli 0.177.4", "0");
+        let command = path.to_str().unwrap();
+        let held_back = AgentEnvironmentConfig {
+            passthrough: Vec::new(),
+            ..AgentEnvironmentConfig::default()
+        };
+        let passed = AgentEnvironmentConfig {
+            passthrough: vec!["AWS_*".to_string()],
+            ..AgentEnvironmentConfig::default()
+        };
+        let ask_under = |groups: &AgentEnvironmentConfig| {
+            let allowed = AgentEnvironment::for_command(groups, command, None);
+            let environment = check_environment(&allowed, inherited(&[("AWS_PROFILE", "work")]));
+            recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER)
+        };
+        assert_eq!(ask_under(&held_back), identity(KnownCli::Codex, "0.177.4"));
+        assert_eq!(ask_under(&held_back), identity(KnownCli::Codex, "0.177.4"));
+        assert_eq!(runs(dir.path()).len(), 1, "the same settings ask once");
+        assert_eq!(ask_under(&passed), identity(KnownCli::Codex, "0.177.4"));
+        assert_eq!(runs(dir.path()).len(), 2, "other settings ask again");
+    }
 
     /// A script at `dir/name` that appends a line to `dir/runs` each time it is
     /// run, waits `delay`, then prints `answer` to `--version`.
@@ -556,24 +676,42 @@ mod tests {
         let start = Instant::now();
 
         assert_eq!(
-            recognise_at(command, None, start, RETRY_AFTER),
+            recognise_at(command, None, &everyday(), start, RETRY_AFTER),
             Recognition::Unanswered
         );
         std::fs::write(&ready, "").expect("make it answer");
         assert_eq!(
-            recognise_at(command, None, start + RETRY_AFTER / 2, RETRY_AFTER),
+            recognise_at(
+                command,
+                None,
+                &everyday(),
+                start + RETRY_AFTER / 2,
+                RETRY_AFTER
+            ),
             Recognition::Unanswered,
             "within the wait a failure stands, and nothing is run"
         );
         assert_eq!(runs_of(&runs), 1);
 
         assert_eq!(
-            recognise_at(command, None, start + RETRY_AFTER * 2, RETRY_AFTER),
+            recognise_at(
+                command,
+                None,
+                &everyday(),
+                start + RETRY_AFTER * 2,
+                RETRY_AFTER
+            ),
             identity(KnownCli::Codex, "0.177.4")
         );
         assert_eq!(runs_of(&runs), 2);
         assert_eq!(
-            recognise_at(command, None, start + RETRY_AFTER * 4, RETRY_AFTER),
+            recognise_at(
+                command,
+                None,
+                &everyday(),
+                start + RETRY_AFTER * 4,
+                RETRY_AFTER
+            ),
             identity(KnownCli::Codex, "0.177.4"),
             "an answer is kept for good"
         );
@@ -605,7 +743,13 @@ mod tests {
         let ((), lines) = crate::logger::capture_for_test(|| {
             for round in 1..=3 {
                 assert_eq!(
-                    recognise_at(command, None, start + RETRY_AFTER * 2 * round, RETRY_AFTER),
+                    recognise_at(
+                        command,
+                        None,
+                        &everyday(),
+                        start + RETRY_AFTER * 2 * round,
+                        RETRY_AFTER
+                    ),
                     Recognition::Unanswered
                 );
             }
@@ -614,7 +758,13 @@ mod tests {
 
         std::fs::write(&ready, "").expect("make it answer");
         let (_, lines) = crate::logger::capture_for_test(|| {
-            recognise_at(command, None, start + RETRY_AFTER * 8, RETRY_AFTER)
+            recognise_at(
+                command,
+                None,
+                &everyday(),
+                start + RETRY_AFTER * 8,
+                RETRY_AFTER,
+            )
         });
         assert_eq!(lines_about_it(lines), 1, "the new answer is logged");
     }
@@ -631,20 +781,33 @@ mod tests {
         let command = path.to_str().unwrap();
         let start = Instant::now();
 
-        recognise_at(command, None, start, LOOK_RETRY_AFTER);
-        recognise_at(command, None, start + RETRY_AFTER * 2, LOOK_RETRY_AFTER);
+        recognise_at(command, None, &everyday(), start, LOOK_RETRY_AFTER);
+        recognise_at(
+            command,
+            None,
+            &everyday(),
+            start + RETRY_AFTER * 2,
+            LOOK_RETRY_AFTER,
+        );
         assert_eq!(
             runs_of(&runs),
             1,
             "the look leaves a failure alone for ten minutes"
         );
 
-        recognise_at(command, None, start + RETRY_AFTER * 2, RETRY_AFTER);
+        recognise_at(
+            command,
+            None,
+            &everyday(),
+            start + RETRY_AFTER * 2,
+            RETRY_AFTER,
+        );
         assert_eq!(runs_of(&runs), 2, "a launch asks again after a minute");
 
         recognise_at(
             command,
             None,
+            &everyday(),
             start + LOOK_RETRY_AFTER * 2,
             LOOK_RETRY_AFTER,
         );
