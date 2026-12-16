@@ -281,10 +281,17 @@ file changed since you opened it, and gives you three choices: overwrite anyway,
 disk version, or cancel. Cancelling keeps your text exactly as typed.
 
 > [!NOTE]
-> dux does not watch the filesystem. It checks when git reports the file as changed, when
-> you come back to the browser window, and when you switch to the tab. The one gap is a
-> file that changes while you sit on its tab with the window already focused and git
-> silent, and looking away and back resolves it.
+> dux does not watch the filesystem. It checks when the agent's changed-files list moves, when
+> you come back to the browser window, and when you switch to the tab. That list carries each
+> changed file's modification time and size as well as its status and line counts, so an edit
+> that keeps the counts the same is still noticed. A change goes unnoticed while you sit on the
+> file's tab with the window already focused when the file is:
+>
+> - ignored by git,
+> - open in an editor that starts in a terminal's folder, which gets no changed-files list, or
+> - inside a folded folder, which the Changes pane shows as one row: only a file added to it or removed from it moves that row.
+>
+> Looking away and back resolves each.
 
 > [!IMPORTANT]
 > While another device is driving the agent (or the terminal the editor is rooted at),

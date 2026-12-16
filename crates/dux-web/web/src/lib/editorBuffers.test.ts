@@ -238,7 +238,7 @@ function loadedBuffer(over: Partial<TabBuffer> = {}): TabBuffer {
     loadedPath: "a.ts",
     loaded: "on disk\n",
     draft: "on disk\n",
-    fileLoadedSignal: "M:3:1",
+    fileLoadedSignal: "M:3:1:",
     stamp: { modified: "2026-01-01T00:00:00+00:00", size: 9 },
     ...over,
   }
@@ -246,7 +246,18 @@ function loadedBuffer(over: Partial<TabBuffer> = {}): TabBuffer {
 
 describe("changeSignalFor", () => {
   it("is the row's status and line counts, so content edits move it", () => {
-    expect(changeSignalFor(slice(), "a.ts")).toBe("M:3:1")
+    expect(changeSignalFor(slice(), "a.ts")).toBe("M:3:1:")
+  })
+
+  // An edit that keeps the status and the line counts (a changed character, a
+  // swapped line) is told apart only by the stamp the server read off the file.
+  it("moves with the row's stamp when status and counts stay the same", () => {
+    const stamped = (stamp: string) =>
+      slice({
+        unstaged: [{ path: "a.ts", status: "M", additions: 3, deletions: 1, stamp }],
+      })
+    expect(changeSignalFor(stamped("1:9"), "a.ts")).not.toBe(changeSignalFor(stamped("2:9"), "a.ts"))
+    expect(changeSignalFor(stamped("1:9"), "a.ts")).toBe(changeSignalFor(stamped("1:9"), "a.ts"))
   })
 
   it("prefers the unstaged row and falls back to the staged one", () => {
@@ -254,7 +265,7 @@ describe("changeSignalFor", () => {
       unstaged: [],
       staged: [{ path: "a.ts", status: "A", additions: 7, deletions: 0 }],
     })
-    expect(changeSignalFor(s, "a.ts")).toBe("A:7:0")
+    expect(changeSignalFor(s, "a.ts")).toBe("A:7:0:")
   })
 
   it("is empty for a path git has nothing to say about, and for no path", () => {
@@ -327,6 +338,18 @@ describe("fileSignalMoved", () => {
       unstaged: [{ path: "a.ts", status: "M", additions: 9, deletions: 1 }],
     })
     expect(fileSignalMoved(loadedBuffer(), "a.ts", s)).toBe(true)
+  })
+
+  it("is false when only another file's stamp moved", () => {
+    const rows = (otherStamp: string) =>
+      slice({
+        unstaged: [
+          { path: "a.ts", status: "M", additions: 3, deletions: 1, stamp: "1:9" },
+          { path: "b.ts", status: "M", additions: 2, deletions: 0, stamp: otherStamp },
+        ],
+      })
+    const open = loadedBuffer({ fileLoadedSignal: changeSignalFor(rows("1:5"), "a.ts") })
+    expect(fileSignalMoved(open, "a.ts", rows("2:5"))).toBe(false)
   })
 
   it("is true when the file left the changed list entirely (reverted)", () => {
@@ -457,20 +480,20 @@ describe("reloadedInPlace", () => {
   }
 
   it("keeps loadedPath so the editor is never unmounted", () => {
-    const next = reloadedInPlace(loadedBuffer(), "a.ts", fresh, "M:9:1")
+    const next = reloadedInPlace(loadedBuffer(), "a.ts", fresh, "M:9:1:")
     expect(next.loadedPath).toBe("a.ts")
     expect(next.loading).toBe(false)
   })
 
   it("replaces both the baseline and the draft with the disk content", () => {
-    const next = reloadedInPlace(loadedBuffer(), "a.ts", fresh, "M:9:1")
+    const next = reloadedInPlace(loadedBuffer(), "a.ts", fresh, "M:9:1:")
     expect(next.loaded).toBe("the agent's work\n")
     expect(next.draft).toBe("the agent's work\n")
   })
 
   it("re-stamps the signal and the token, so it does not re-trigger", () => {
-    const next = reloadedInPlace(loadedBuffer(), "a.ts", fresh, "M:9:1")
-    expect(next.fileLoadedSignal).toBe("M:9:1")
+    const next = reloadedInPlace(loadedBuffer(), "a.ts", fresh, "M:9:1:")
+    expect(next.fileLoadedSignal).toBe("M:9:1:")
     expect(next.stamp).toEqual({ modified: fresh.modified, size: fresh.size })
     expect(next.diskState).toBe("fresh")
     expect(fileSignalMoved(next, "a.ts", slice({

@@ -223,6 +223,7 @@ export const CHANGED_FILE_FIELDS = {
   path: true,
   additions: true,
   deletions: true,
+  stamp: true,
   binary: true,
   diff_excluded: true,
   renamed_from: true,
