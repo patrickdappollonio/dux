@@ -3465,32 +3465,7 @@ impl Engine {
                 ),
             };
         }
-        // Which agents SHARE this worktree, or work in this folder or a folder
-        // inside it: identity, not occupancy. Whether anything else lives in it
-        // is decided by the occupancy rule before removal, which keeps it and
-        // names what.
-        let sharing = self
-            .sessions
-            .iter()
-            .find(|s| {
-                s.id != session.id
-                    && match session.workspace {
-                        crate::model::AgentWorkspace::Managed(_) => {
-                            crate::project_browser::same_directory(
-                                s.directory(),
-                                session.directory(),
-                            )
-                        }
-                        crate::model::AgentWorkspace::Folder(_) => {
-                            self.agent_folder_holds(session.directory(), s.directory())
-                        }
-                    }
-            })
-            .map_or(WorktreeSharing::Alone, |other| {
-                WorktreeSharing::SharedWithAnotherAgent {
-                    agent: other.display_label(),
-                }
-            });
+        let sharing = self.delete_sharing(&session);
         let other_sessions_on_worktree = sharing != WorktreeSharing::Alone;
         let folder_removal =
             match Self::folder_removal_for_delete(&session, folder_on_delete, &sharing) {
@@ -3579,6 +3554,28 @@ impl Engine {
         self.begin_session_tab_shutdown(&session, worktree_removal);
 
         Self::begin_delete_outcome(&session, worktree, folder_on_delete, sharing, busy_message)
+    }
+
+    /// Which agent SHARES `session`'s worktree, or works in its folder or a
+    /// folder inside it: identity, not occupancy. Whether anything else lives
+    /// in it is decided by the occupancy rule before removal, which keeps it and
+    /// names what.
+    fn delete_sharing(&self, session: &AgentSession) -> WorktreeSharing {
+        self.sessions
+            .iter()
+            .find(|s| {
+                s.id != session.id
+                    && if session.workspace.takes_other_agents() {
+                        self.agent_folder_holds(session.directory(), s.directory())
+                    } else {
+                        crate::project_browser::same_directory(s.directory(), session.directory())
+                    }
+            })
+            .map_or(WorktreeSharing::Alone, |other| {
+                WorktreeSharing::SharedWithAnotherAgent {
+                    agent: other.display_label(),
+                }
+            })
     }
 
     /// How the delete began, once what it ends has been ended.
