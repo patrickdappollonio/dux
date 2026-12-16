@@ -867,6 +867,27 @@ impl Occupant {
         }
     }
 
+    /// Why a folder dux created for a deleted agent stays, at `target`.
+    pub(crate) fn created_folder_kept(
+        &self,
+        target: &std::path::Path,
+    ) -> crate::agent_folders::FolderKept {
+        let reason = crate::status_text::StatusText::from(self.created_folder_reason(target));
+        if self.is_another_agent() {
+            crate::agent_folders::FolderKept::for_another_agent(reason)
+        } else {
+            crate::agent_folders::FolderKept::untouched(reason)
+        }
+    }
+
+    /// Whether this is another agent, which a kept folder stays for.
+    pub(crate) fn is_another_agent(&self) -> bool {
+        match self {
+            Occupant::Agent { .. } => true,
+            Occupant::Project { .. } | Occupant::BeingCreated | Occupant::Process(_) => false,
+        }
+    }
+
     /// What is in the way, as a phrase for the manager's row and refusal.
     pub(crate) fn reason(&self) -> String {
         self.prose_for(None).plain()

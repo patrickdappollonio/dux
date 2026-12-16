@@ -355,6 +355,8 @@ pub struct FolderKept {
     pub mount_trouble: bool,
     /// Why, as the end of a sentence about the folder.
     pub reason: StatusText,
+    /// Whether it stays because another agent works in it.
+    pub for_another_agent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +373,15 @@ impl FolderKept {
             mounted: None,
             mount_trouble: false,
             reason: reason.into(),
+            for_another_agent: false,
+        }
+    }
+
+    /// Kept whole because another agent works in it, as `reason` says.
+    pub fn for_another_agent(reason: impl Into<StatusText>) -> Self {
+        Self {
+            for_another_agent: true,
+            ..Self::untouched(reason)
         }
     }
 
@@ -382,6 +393,7 @@ impl FolderKept {
             mounted: None,
             mount_trouble: true,
             reason: reason.into(),
+            for_another_agent: false,
         }
     }
 
@@ -450,6 +462,7 @@ impl FolderKept {
             mounted,
             mount_trouble: false,
             reason,
+            for_another_agent: false,
         }
     }
 }
@@ -648,6 +661,7 @@ fn mount_inside_with(path: &Path, filesystem_of: FilesystemOf<'_>) -> Result<(),
             mounted: Some(PathBuf::new()),
             mount_trouble: false,
             reason: "another filesystem is mounted on it, and dux never deletes inside one".into(),
+            for_another_agent: false,
         }),
         None => Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),
     }
@@ -733,6 +747,7 @@ fn find_mount_inside(
                         q(child_at.display()),
                         ", and dux never deletes inside one"
                     ],
+                    for_another_agent: false,
                 });
             }
             None => return Err(FolderKept::untouched(CANNOT_TELL_MOUNTED)),

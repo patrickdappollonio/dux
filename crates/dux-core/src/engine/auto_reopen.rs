@@ -510,7 +510,7 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
-        for cli in [KnownCli::Claude, KnownCli::Codex, KnownCli::OpenCode] {
+        for cli in KnownCli::ALL.into_iter().filter(|cli| cli.tracked_yet()) {
             let mut engine = restarted(root.path(), folder.path());
             let name = cli.as_str();
             // The test command's `-c` would read as Claude's "continue", which

@@ -803,5 +803,11 @@ fn the_removals_late_look_names_the_other_agent_and_never_says_to_delete_it() {
         "{text}"
     );
     assert!(!text.contains("elete that agent"), "{text}");
+    assert!(!text.contains("Delete it yourself"), "{text}");
+    assert!(
+        text.contains("Name { name: \"otter-title\", quoted: false }"),
+        "{text}"
+    );
+    assert!(!text.contains("quoted: true"), "{text}");
     assert!(folder.is_dir());
 }

@@ -701,13 +701,15 @@ pub fn detach_busy_message(label: &str) -> crate::status_text::StatusText {
     crate::status_text!["Asking ", q(label), " to shut down…"]
 }
 
-/// The refusal when the agent has no live process. Loud rather than silent: the
-/// row looks the same either way, so silence is indistinguishable from a failure.
+/// What a stop of an agent with no live process says. Loud rather than silent:
+/// the row looks the same either way, so silence is indistinguishable from a
+/// failure.
 pub fn detach_not_running_message(label: &str) -> crate::status_text::StatusText {
     crate::status_text![
         "Agent ",
-        q(label),
-        " is not running, so there is nothing to detach."
+        n(label),
+        " is not running, and its tabs no longer come back when dux starts again. Start it \
+         from its row when you need it."
     ]
 }
 
@@ -715,9 +717,10 @@ pub fn detach_not_running_message(label: &str) -> crate::status_text::StatusText
 pub fn detach_stopped_before_start_message(label: &str) -> crate::status_text::StatusText {
     crate::status_text![
         "Agent ",
-        q(label),
-        " was stopped before it started and is now detached. Start it again from its row \
-         when you need it."
+        n(label),
+        " was stopped before it started: dux cancelled the start that was waiting, and its \
+         tabs no longer come back when dux starts again. Start it from its row when you need \
+         it."
     ]
 }
 
@@ -1483,6 +1486,17 @@ impl Engine {
     /// Whether this agent has anything to detach. See [`Engine::live_tab_ids`].
     pub fn is_detachable(&self, session_id: &str) -> bool {
         !self.live_tab_ids(session_id).is_empty()
+    }
+
+    /// Whether a stop of this agent ends a process: a live tab, or an old one
+    /// a working-copy recreate waits on before it starts the tab again.
+    pub fn stop_ends_processes(&self, session_id: &str) -> bool {
+        self.is_detachable(session_id)
+            || self.pending_tab_restarts.iter().any(|restart| {
+                restart.session_id == session_id
+                    && !restart.dispatched
+                    && !restart.pending_ids.is_empty()
+            })
     }
 
     /// Ask one agent to shut down from outside its own app, leaving it in the list
@@ -4500,6 +4514,32 @@ mod recreate_tests {
             launching: std::collections::HashMap::new(),
             resuming: std::collections::HashMap::new(),
         });
+    }
+
+    /// An agent whose tabs a recreate waits to start again, until their old
+    /// processes have gone, has something a stop ends, though no tab is live.
+    #[test]
+    fn a_stop_ends_the_old_processes_a_recreate_restart_waits_on() {
+        let (mut engine, tmp) = test_engine();
+        let slot = agent_in(&mut engine, tmp.path(), "codex");
+        assert!(!engine.stop_ends_processes("s1"), "nothing runs");
+        restart_waiting_on(
+            &mut engine,
+            vec![(slot.clone(), crate::model::ProviderKind::new("codex"))],
+        );
+        assert!(
+            !engine.stop_ends_processes("s1"),
+            "every old process has gone"
+        );
+        engine.pending_tab_restarts[0]
+            .pending_ids
+            .insert(slot.as_str().to_string());
+        assert!(!engine.is_detachable("s1"), "no tab is live");
+        assert!(engine.stop_ends_processes("s1"));
+        assert!(matches!(
+            engine.begin_detach_session("s1"),
+            super::DetachSessionOutcome::Started { .. }
+        ));
     }
 
     fn the_final(sweep: &RecreateRestartSweep) -> String {
@@ -9389,13 +9429,28 @@ mod tests {
         else {
             panic!("a dormant agent has nothing to detach");
         };
+        let said = super::detach_not_running_message(&label);
         assert_eq!(
-            super::detach_not_running_message(&label),
-            "Agent \"s1-title\" is not running, so there is nothing to detach."
+            said,
+            "Agent s1-title is not running, and its tabs no longer come back when dux starts \
+             again. Start it from its row when you need it."
         );
-        // The refusal changed nothing.
+        assert_eq!(said.chip_names(), ["s1-title"]);
+        // Nothing was running to stop.
         assert!(engine.pending_detachments.is_empty());
         assert!(engine.terminating_ptys.is_empty());
+    }
+
+    #[test]
+    fn a_stop_before_the_start_says_the_start_was_cancelled_and_names_the_agent() {
+        let said = super::detach_stopped_before_start_message("s1-title");
+        assert_eq!(
+            said,
+            "Agent s1-title was stopped before it started: dux cancelled the start that was \
+             waiting, and its tabs no longer come back when dux starts again. Start it from its \
+             row when you need it."
+        );
+        assert_eq!(said.chip_names(), ["s1-title"]);
     }
 
     /// The polite path: every live tab leaves `providers` for the terminating

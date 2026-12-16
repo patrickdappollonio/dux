@@ -262,9 +262,7 @@ impl Engine {
                 Some(&removal.session_id),
                 crate::engine::StoppingProcesses::Occupy,
             )
-            .map(|occupant| {
-                crate::status_text::StatusText::from(occupant.created_folder_reason(&removal.path))
-            });
+            .map(|occupant| occupant.created_folder_kept(&removal.path));
         let key = op.status_key().to_string();
         let tx = self.worker_tx.clone();
         let inputs = FolderRemovalInputs {
@@ -284,7 +282,7 @@ impl Engine {
             let db_path = inputs.db_path.clone();
             let joined = matches!(inputs.claim, crate::worktree_ops::RemovalClaim::Join(_));
             let result = match occupant {
-                Some(reason) => Err(FolderKept::untouched(reason)),
+                Some(kept) => Err(kept),
                 None => perform_created_folder_removal(&session_id, &path, identity, inputs),
             };
             if result.is_err() && !joined {
@@ -379,6 +377,11 @@ fn kept_final(label: &str, path: &Path, kept: &FolderKept) -> Final {
             "Deleted only part of the folder ",
             ". Delete the rest yourself if you no longer need it.",
         )
+    } else if kept.for_another_agent {
+        (
+            "Kept the folder ",
+            ". It stays for that agent, so there is nothing for you to do.",
+        )
     } else {
         (
             "Kept the folder ",
@@ -389,9 +392,9 @@ fn kept_final(label: &str, path: &Path, kept: &FolderKept) -> Final {
     // they can deal with it.
     Final::warning(crate::status_text![
         opening,
-        q(crate::home_path::shorten_home(path)),
+        n(crate::home_path::shorten_home(path)),
         " that dux created for deleted agent ",
-        q(label.to_string()),
+        n(label.to_string()),
         ": ",
         kept.reason.clone(),
         closing
@@ -452,6 +455,7 @@ fn perform_created_folder_removal(
             return Err(crate::status_text::StatusText::from(reason).into());
         }
         let leading: &crate::worktree_ops::RemovalLease = leading;
+        let another_agent = std::cell::Cell::new(false);
         super::events::wait_then_last_look_in(
             leading,
             &folder_text,
@@ -460,7 +464,7 @@ fn perform_created_folder_removal(
             &[&registry],
             RemovalPlace::CreatedFolder,
             || {
-                created_folder_stored_occupant(leading, &db_path, session_id)
+                created_folder_stored_occupant(leading, &db_path, session_id, &another_agent)
                     .or_else(|| {
                         super::events::occupant_after_wait(
                             leading,
@@ -479,7 +483,14 @@ fn perform_created_folder_removal(
                     })
             },
         )
-        .map_err(|reason| crate::status_text::StatusText::from(reason.into_prose()))?;
+        .map_err(|reason| {
+            let reason = crate::status_text::StatusText::from(reason.into_prose());
+            if another_agent.get() {
+                FolderKept::for_another_agent(reason)
+            } else {
+                FolderKept::untouched(reason)
+            }
+        })?;
         crate::agent_folders::remove_created_folder(folder, identity)
     }))
     .unwrap_or_else(|payload| {
@@ -504,11 +515,13 @@ fn perform_created_folder_removal(
 
 /// The agent or project the session database now has in the folder the
 /// lease removes, other than `session_id`, as the reason a created folder
-/// stays; a database that cannot be read keeps it too.
+/// stays; a database that cannot be read keeps it too. Sets `another_agent`
+/// when the reason is an agent.
 fn created_folder_stored_occupant(
     lease: &crate::worktree_ops::RemovalLease,
     db_path: &Path,
     session_id: &str,
+    another_agent: &std::cell::Cell<bool>,
 ) -> Option<super::events::KeptReason> {
     match super::pending_removals::stored_occupant(
         db_path,
@@ -517,6 +530,7 @@ fn created_folder_stored_occupant(
         Some(session_id),
     ) {
         Ok(found) => found.map(|occupant| {
+            another_agent.set(occupant.is_another_agent());
             super::events::KeptReason::AlreadyInstructs(
                 occupant.created_folder_reason(lease.path()),
             )

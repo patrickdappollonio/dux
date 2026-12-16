@@ -306,6 +306,12 @@ impl Engine {
                     .collect()
             }
         };
+        // A managed agent's folder is compared as written: dux keeps no look
+        // at it, so a start never waits for one.
+        let readers: Vec<&AgentSession> = readers
+            .into_iter()
+            .filter(|agent| agent.workspace.takes_other_agents())
+            .collect();
         if readers.is_empty() {
             return Vec::new();
         }

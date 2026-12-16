@@ -2757,9 +2757,9 @@ impl App {
             return;
         };
         let label = session.display_label();
-        // Ask the engine's own `is_detachable` rather than `any_tab_active`: the
-        // same question the engine and the browser's menu gate ask.
-        if !self.engine.is_detachable(&session.id) {
+        // Ask the engine rather than `any_tab_active`: a tab a recreate waits to
+        // start again has an old process the stop ends, so it confirms too.
+        if !self.engine.stop_ends_processes(&session.id) {
             // Nothing runs, so there is nothing to confirm, but the stop still
             // keeps its tabs from returning and cancels a start that waits.
             if let Some(detach) = self.row_begin_detach(&session.id) {
@@ -11840,7 +11840,7 @@ mod tests {
         assert!(
             app.status
                 .text()
-                .contains("is not running, so there is nothing to detach"),
+                .contains("is not running, and its tabs no longer come back"),
             "status: {}",
             app.status.text()
         );
@@ -11878,7 +11878,9 @@ mod tests {
         );
         assert!(!app.engine.sessions[0].desired_running);
         assert!(
-            app.status.text().contains("is not running"),
+            app.status
+                .text()
+                .contains("no longer come back when dux starts again"),
             "status: {}",
             app.status.text()
         );
@@ -11928,7 +11930,9 @@ mod tests {
             "the start was cancelled"
         );
         assert!(
-            app.status.text().contains("was stopped before it started"),
+            app.status
+                .text()
+                .contains("dux cancelled the start that was waiting"),
             "status: {}",
             app.status.text()
         );

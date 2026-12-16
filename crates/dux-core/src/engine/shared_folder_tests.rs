@@ -796,6 +796,38 @@ fn a_start_waits_only_for_the_folders_its_decision_reads() {
     );
 }
 
+/// A managed agent that ran the same command neither holds back a standalone
+/// agent's start nor is named as a folder that did not answer.
+#[test]
+fn a_managed_agent_on_the_same_command_holds_back_no_standalone_start() {
+    use crate::engine::test_support::sample_session;
+    let (mut engine, _tmp) = test_engine();
+    let root = tempfile::tempdir().expect("root");
+    let (_, second) = link_pair(&mut engine, root.path());
+    let worktree = root.path().join("worktree");
+    std::fs::create_dir(&worktree).expect("worktree");
+    let mut managed = sample_session("managed", "p1", "feat");
+    managed.provider = ProviderKind::new("mycli");
+    managed.started_providers = vec!["mycli".to_string()];
+    managed
+        .workspace
+        .as_managed_mut()
+        .expect("managed")
+        .worktree_path = worktree.to_string_lossy().to_string();
+    engine.sessions.push(managed);
+
+    assert_eq!(waits_for(&engine, &second, "mycli"), ["first", "second"]);
+    reopen_parked(&mut engine, second);
+    until_probes_answer(&mut engine, 2);
+    drain(&mut engine, std::time::Duration::from_millis(300));
+    assert!(engine.parked_launches().is_empty(), "the start went ahead");
+    engine
+        .real_folders
+        .age_waits_for_tests(super::real_folders::FOLDER_LOOK_WAIT);
+    engine.poll_folder_look_waits();
+    assert_eq!(unanswered_sentences(&engine), Vec::<String>::new());
+}
+
 /// A tab that opens its own recorded conversation by id reads no folder, so
 /// its start never waits for one.
 #[test]
