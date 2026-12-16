@@ -547,6 +547,9 @@ pub struct LaunchPlan {
     /// Set by the launch's worker when the CLI says the conversation the launch
     /// was to reopen does not exist, so nothing started.
     pub conversation_missing: Option<crate::conversation::MissingWording>,
+    /// How the launch starts when its worker finds that the CLI cannot be tracked
+    /// after all, as the decision for an untracked provider says.
+    pub untracked: crate::model::ConversationStart,
 }
 
 /// Whose sentence a launch worded from its start says.
@@ -585,6 +588,7 @@ impl LaunchPlan {
             awaiting: None,
             words_start: None,
             conversation_missing: None,
+            untracked: start,
         }
     }
 
@@ -617,6 +621,19 @@ impl LaunchPlan {
 }
 
 impl AgentLaunchRequest {
+    /// Run this launch as one of a provider dux does not track, started as its
+    /// plan's [`LaunchPlan::untracked`] says; the plan keeps its launch's id.
+    pub(crate) fn run_untracked(&mut self) {
+        let plan = &self.plan;
+        self.plan = LaunchPlan {
+            launch_id: plan.launch_id,
+            asked: plan.asked,
+            words_start: plan.words_start.clone(),
+            ..LaunchPlan::as_today(plan.untracked)
+        };
+        self.resume = self.plan.start.is_resume();
+    }
+
     /// Withhold this launch's completion message from the named surfaces.
     #[must_use]
     pub fn quiet_status_on(mut self, quiet_on: crate::statusline::QuietSurfaces) -> Self {

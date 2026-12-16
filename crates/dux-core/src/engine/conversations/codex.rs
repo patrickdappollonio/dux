@@ -72,8 +72,8 @@ impl Engine {
         codex::codex_home(&request.env, inherited)
     }
 
-    /// The launch of `request` started: whether it passed Codex the hook is known
-    /// only now, because the launch worker decides it.
+    /// The launch of `request` started: whether its CLI runs tracked, and whether it
+    /// passed Codex the hook, are known only now, because the launch worker decides them.
     pub(crate) fn tracked_launch_ready(&mut self, request: &AgentLaunchRequest) {
         let Some(launch) = self
             .conversations
@@ -83,6 +83,10 @@ impl Engine {
         else {
             return;
         };
+        if !request.plan.start.is_tracked() {
+            self.drop_tracked_launch(&request.tab_id);
+            return;
+        }
         if let Some(follow) = launch.codex.as_mut() {
             follow.approval_unchecked =
                 codex::asks_about_hook(&request.provider_config.args, &request.plan.args);

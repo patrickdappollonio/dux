@@ -131,6 +131,7 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
         secret,
         args,
         asked: (start.conversation_start(), ResumeStart::Eligible),
+        untracked: start.conversation_start(),
         start,
         awaiting: None,
         words_start: None,
@@ -952,7 +953,24 @@ impl Engine {
             self.tab_resume_decision(session, tab_id, &resolved.provider, requested, resume_start);
         let plan = match (&start, tracking) {
             (TabStart::AsToday(start), _) => LaunchPlan::as_today(*start),
-            (_, Tracking::Tracked(cli)) => plan_for(cli, start, next_launch_id()),
+            (_, Tracking::Tracked(cli)) => {
+                let untracked = if start.is_resume() {
+                    self.untracked_start(
+                        session,
+                        tab_id,
+                        &resolved.provider,
+                        ConversationStart::Resume,
+                        resume_start,
+                    )
+                    .conversation_start()
+                } else {
+                    ConversationStart::Fresh
+                };
+                LaunchPlan {
+                    untracked,
+                    ..plan_for(cli, start, next_launch_id())
+                }
+            }
             (_, Tracking::Untracked | Tracking::Pending) => {
                 LaunchPlan::as_today(start.conversation_start())
             }
@@ -2125,6 +2143,13 @@ impl Engine {
             .expect("the launch is known")
             .list = Some(crate::conversation::grok::ListFollow::new(watch.clone()));
         watch
+    }
+
+    /// Whether a tracked launch of `tab_id` waits for reports of its conversation.
+    pub(crate) fn follows_tab_for_tests(&self, tab_id: &str) -> bool {
+        self.conversations
+            .launches
+            .contains_key(TabIdRef::new(tab_id))
     }
 
     pub(crate) fn launch_took_report_for_tests(&self, tab_id: &str) -> bool {
@@ -3838,6 +3863,53 @@ mod tests {
         claude.args = Vec::new();
         claude.cli = Some("claude".to_string());
         engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
+    }
+
+    #[test]
+    fn a_reopen_that_runs_untracked_after_all_continues_only_without_another_tab_of_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        engine.sessions[0]
+            .started_providers
+            .push("claude".to_string());
+        engine.record_tab_conversation_for_tests(
+            "s1-slot",
+            "claude",
+            "bb9c6591-ae2f-450d-9004-873c512a900a",
+        );
+        let plan = |engine: &Engine| {
+            let session = engine.session_by_id("s1").cloned().expect("agent");
+            engine.launch_plan(
+                &session,
+                TabIdRef::new("s1-slot"),
+                &ProviderKind::new("claude"),
+                ConversationStart::Resume,
+                ResumeStart::Eligible,
+            )
+        };
+        let alone = plan(&engine);
+        assert!(
+            matches!(alone.start, TabStart::Reopen(_)),
+            "{:?}",
+            alone.start
+        );
+        assert_eq!(alone.untracked, ConversationStart::Resume);
+        engine
+            .agent_tabs
+            .insert(TabId::new("t2"), sample_tab("t2", "s1", "claude", 1));
+        engine.mark_in_flight(super::super::InFlightKey::AgentLaunch(TabId::new("t2")));
+        let beside = plan(&engine);
+        assert!(
+            matches!(beside.start, TabStart::Reopen(_)),
+            "{:?}",
+            beside.start
+        );
+        assert_eq!(
+            beside.untracked,
+            ConversationStart::Fresh,
+            "another tab of the agent runs Claude"
+        );
+        engine.clear_in_flight(&super::super::InFlightKey::AgentLaunch(TabId::new("t2")));
     }
 
     /// The Claude launch of agent `s1`'s first tab, readied as the dispatch

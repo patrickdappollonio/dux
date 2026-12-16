@@ -4119,7 +4119,12 @@ fn ready_launch(
     launch_env: &mut Vec<(String, String)>,
     worker_tx: &Sender<WorkerEvent>,
 ) -> Result<Vec<String>, crate::status_text::StatusText> {
+    let tracked = request.plan.reads_reports();
     let preparation = crate::conversation::prepare_launch(request, launch_env);
+    if tracked && !request.plan.reads_reports() {
+        // Run untracked after all: none of the tracked launch's variables.
+        *launch_env = launch_variables(&request.env, &request.plan.env);
+    }
     if let Some(warning) = preparation.warning {
         let _ = worker_tx.send(WorkerEvent::PollerStatus(
             crate::engine::StatusUpdate::warning(warning)

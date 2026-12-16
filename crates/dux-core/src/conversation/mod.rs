@@ -945,17 +945,22 @@ impl KnownCli {
 
     /// The launch of `request` with dux's plugin folder joined by `settle`, which
     /// answers too what the person is told the first time the CLI starts without it.
+    /// A CLI tracked only through the folder runs untracked when it is left out.
     fn settle_plugin_args(
         self,
         request: &mut crate::worker::AgentLaunchRequest,
         settle: fn(Vec<String>) -> plugin_folder::Settled,
     ) -> LaunchPreparation {
         let mut notice = None;
-        let args = settle_duxs_args(request, |_, args| {
+        let mut args = settle_duxs_args(request, |_, args| {
             let (args, said) = settle(args);
             notice = said;
             args
         });
+        if self.tracked_only_with_duxs_options() && self.duxs_options_left_out() {
+            request.run_untracked();
+            args = request.plan.launch_args(&request.provider_config);
+        }
         LaunchPreparation {
             warned_this_run: notice.map(|sentence| (self.without_duxs_options_notice(), sentence)),
             ..LaunchPreparation::with_args(args)

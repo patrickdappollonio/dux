@@ -122,6 +122,8 @@ struct Received {
     helper: Option<String>,
     /// Whether the stand-in's process is in the session of the tab's terminal.
     in_tab_session: bool,
+    /// Whether the stand-in got a report secret.
+    secret: bool,
 }
 
 /// An engine whose `claude` provider runs the stand-in at `stand_in` with
@@ -244,12 +246,16 @@ fn received(dir: &Path, variables: &[(String, String)]) -> Received {
         pid,
         helper: read("helper").map(|text| text.trim_end().to_string()),
         in_tab_session: false,
+        secret: got
+            .iter()
+            .any(|(name, _)| name == crate::conversation::report::TOKEN_VARIABLE),
     }
 }
 
 /// Launch agent `s1`'s first tab on the stand-in in `dir` as a real launch
 /// does, the person's `args` being `--model opus` and `theirs`, and answer the
-/// plan's start, what the stand-in received and the warnings said for this run.
+/// start the launch ran with, what the stand-in received and the warnings said
+/// for this run.
 fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received, Vec<(String, String)>) {
     forget_records(dir);
     let (engine, _tmp) = engine_in(dir, start, theirs);
@@ -262,17 +268,15 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received, Vec<
         (24, 80),
         crate::worker::AgentLaunchKind::StartupAutoReopen,
     );
-    let plan_start = request.plan.start.clone();
-    let variables = request.plan.env.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
     let mut warned = Vec::new();
-    let client = loop {
+    let (client, plan) = loop {
         match rx
             .recv_timeout(Duration::from_secs(10))
             .expect("a launch answer")
         {
-            WorkerEvent::AgentLaunchReady(ready) => break ready.client,
+            WorkerEvent::AgentLaunchReady(ready) => break (ready.client, ready.request.plan),
             WorkerEvent::AgentLaunchFailed(failed) => {
                 panic!("the launch failed: {}", failed.message)
             }
@@ -280,13 +284,13 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received, Vec<
             _ => {}
         }
     };
-    let mut received = received(dir, &variables);
+    let mut received = received(dir, &plan.env);
     received.in_tab_session = client.process_session().is_some_and(|session| {
         crate::conversation::process_session_of(received.pid) == Some(session.sid)
     });
     client.terminate();
-    assert_eq!(received.variables, variables, "every variable dux set");
-    (plan_start, received, warned)
+    assert_eq!(received.variables, plan.env, "every variable dux set");
+    (plan.start, received, warned)
 }
 
 /// The variables dux sets for a Claude launch, by name, whose secret is the
@@ -394,37 +398,49 @@ fn check(start: Start, dir: &Path, home: &Path) {
     }
 }
 
-/// The launches of the process of its own whose plugin folder cannot be used: the
-/// first, decided before dux knew, keeps its conversation without the folder and
-/// says why once; Claude then runs as a provider dux does not track.
-fn check_unusable(dir: &Path, home: &Path) {
+/// Open the reporters folder in `home` to its group, so dux cannot use it.
+fn make_unusable(home: &Path) -> String {
     use std::os::unix::fs::PermissionsExt as _;
     let reporters = crate::conversation::launcher::reporters_dir(home);
     std::fs::create_dir_all(&reporters).expect("the reporters folder");
     std::fs::set_permissions(&reporters, std::fs::Permissions::from_mode(0o770))
         .expect("open it to the group");
+    reporters.to_string_lossy().into_owned()
+}
+
+/// What dux says once when the reporters folder `shown` is open to its group.
+fn unusable_notice(shown: &str) -> String {
+    format!(
+        "Claude starts without dux's plugin folder, because others than its owner can write to \
+         {shown}. Until dux restarts, Claude tabs start without it and dux does not keep their \
+         conversations: a tab that resumes continues the latest conversation in its folder with \
+         the provider's resume_args. Remove {shown} and restart dux to use the folder again."
+    )
+}
+
+/// The launches of the process of its own whose plugin folder cannot be used: the
+/// first, planned before dux knew, already runs Claude as a provider dux does not
+/// track, a new conversation as it was to start, and dux says why once.
+fn check_unusable(dir: &Path, home: &Path) {
+    let shown = make_unusable(home);
     let ((first, second), logged) = crate::logger::capture_for_test(|| {
         (
             launch(dir, Start::New, Theirs::Own),
             launch(dir, Start::New, Theirs::Own),
         )
     });
+    let mut args = vec!["--model".to_string(), "opus".to_string()];
+    args.extend(Theirs::Own.args());
     let (start, received, warned) = first;
-    assert!(matches!(start, TabStart::New(Some(_))), "{start:?}");
-    assert_eq!(received.args, expected(&start, Theirs::Own, None));
-    assert_eq!(received.helper, None, "no hook runs");
     assert_eq!(
-        received.variables,
-        expected_variables(&received, &dir.join("dux"), None),
-        "a dux without a socket sets none"
+        start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "a new conversation dux does not track"
     );
-    let shown = reporters.to_string_lossy().into_owned();
-    let notice = format!(
-        "Claude starts without dux's plugin folder, because others than its owner can write to \
-         {shown}. Until dux restarts, Claude tabs start without it and dux does not keep their \
-         conversations: a tab that resumes continues the latest conversation in its folder with \
-         the provider's resume_args. Remove {shown} and restart dux to use the folder again."
-    );
+    assert_eq!(received.args, args);
+    assert_eq!(received.helper, None, "no hook runs");
+    assert!(!received.secret, "no secret");
+    let notice = unusable_notice(&shown);
     assert_eq!(
         warned,
         [("without_duxs_options:claude".to_string(), notice.clone())]
@@ -436,16 +452,155 @@ fn check_unusable(dir: &Path, home: &Path) {
         TabStart::AsToday(ConversationStart::Fresh),
         "a provider dux does not track, in an agent that never ran it"
     );
-    let mut args = vec!["--model".to_string(), "opus".to_string()];
-    args.extend(Theirs::Own.args());
     assert_eq!(received.args, args);
-    assert_eq!(received.variables, Vec::new(), "no secret, no hooks");
+    assert!(!received.secret, "no secret");
     assert_eq!(warned, Vec::new(), "said once");
     let said: Vec<_> = logged
         .iter()
         .filter(|line| line.contains(&notice))
         .collect();
     assert_eq!(said.len(), 1, "{logged:?}");
+}
+
+/// The reopen, in the process of its own whose plugin folder cannot be used,
+/// that the engine planned to follow: it continues the folder's latest
+/// conversation, dux follows nothing, and the tab's record stays as it was.
+fn check_unusable_reopen(dir: &Path, home: &Path) {
+    let shown = make_unusable(home);
+    forget_records(dir);
+    let (mut engine, _tmp) = engine_in(dir, Start::Reopen, Theirs::None);
+    let record = engine
+        .session_store
+        .tab_conversation("s1-slot", "claude")
+        .expect("read");
+    let session = engine.session_by_id("s1").cloned().expect("the agent");
+    let request = engine.build_tab_launch_request(
+        TabId::new("s1-slot"),
+        Some(ProviderKind::new("claude")),
+        session,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    assert!(
+        matches!(request.plan.start, TabStart::Reopen(_)),
+        "{:?}",
+        request.plan.start
+    );
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatched");
+    assert!(
+        engine.follows_tab_for_tests("s1-slot"),
+        "planned as followed"
+    );
+    let (ready, warned) = next_launch_warned(&engine);
+    let ready = ready.expect("the run starts");
+    assert_eq!(
+        ready.request.plan.start,
+        TabStart::AsToday(ConversationStart::Resume),
+        "the folder's latest conversation"
+    );
+    let received = received(dir, &ready.request.plan.env);
+    let _ = engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+    assert_eq!(received.args, ["--model", "opus", "--continue"]);
+    assert_eq!(received.helper, None, "no hook runs");
+    assert!(!received.secret, "no secret");
+    assert!(
+        !engine.follows_tab_for_tests("s1-slot"),
+        "dux follows nothing"
+    );
+    assert_eq!(
+        engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read"),
+        record,
+        "the record stays as it was"
+    );
+    assert_eq!(warned, [unusable_notice(&shown)]);
+    if let Some(client) = engine.providers.get_mut(TabId::new("s1-slot").as_ref_id()) {
+        client.terminate();
+    }
+    engine.providers.clear();
+}
+
+/// The create of a new agent, in the process of its own whose plugin folder
+/// cannot be used: its first tab starts a new conversation dux does not track,
+/// and no record is kept for it.
+fn check_create_unusable(dir: &Path, home: &Path) {
+    let shown = make_unusable(home);
+    forget_records(dir);
+    let (mut engine, _tmp) = engine_in(dir, Start::New, Theirs::None);
+    let session = engine.sessions.pop().expect("the agent");
+    engine
+        .session_store
+        .delete_session(&session.id)
+        .expect("not written yet");
+    let request = create_request(&engine, session);
+    assert!(
+        matches!(request.plan.start, TabStart::New(Some(_))),
+        "{:?}",
+        request.plan.start
+    );
+    crate::agent_job::run_agent_launch_job(
+        request,
+        &engine.worker_tx.clone(),
+        &engine.spawn_gate(),
+    );
+    let (ready, warned) = next_launch_warned(&engine);
+    let ready = ready.expect("the create's run starts");
+    assert_eq!(
+        ready.request.plan.start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "a new conversation dux does not track"
+    );
+    let received = received(dir, &ready.request.plan.env);
+    let _ = engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+    assert_eq!(received.args, ["--model", "opus"]);
+    assert!(!received.secret, "no secret");
+    assert!(
+        !engine.follows_tab_for_tests("s1-slot"),
+        "dux follows nothing"
+    );
+    assert_eq!(
+        engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read"),
+        None,
+        "no record"
+    );
+    assert_eq!(warned, [unusable_notice(&shown)]);
+    if let Some(client) = engine.providers.get_mut(TabId::new("s1-slot").as_ref_id()) {
+        client.terminate();
+    }
+    engine.providers.clear();
+}
+
+/// The launch of a new agent's create of `session`, which starts fresh.
+fn create_request(
+    engine: &crate::engine::Engine,
+    session: crate::model::AgentSession,
+) -> crate::worker::AgentLaunchRequest {
+    engine.build_agent_launch_request(
+        session,
+        ConversationStart::Fresh,
+        (33, 101),
+        crate::worker::AgentLaunchKind::Create {
+            status_message: "Created agent s1.".into(),
+            status_warns: false,
+            status_notes: None,
+            pull_request_pin: None,
+            repo_path: String::new(),
+            owns_worktree: false,
+            startup_result: None,
+            status_op_id: "op-create".to_string(),
+            birth_identity: None,
+        },
+    )
 }
 
 /// Run agent `s1`'s first tab, started as `start` with the person's `theirs`,
@@ -507,17 +662,30 @@ fn run_refused(
 /// The next launch of `engine` that came up, or `None` when none comes within
 /// a few seconds.
 fn next_launch(engine: &crate::engine::Engine) -> Option<Box<crate::worker::AgentLaunchReadyData>> {
+    next_launch_warned(engine).0
+}
+
+/// [`next_launch`], with the plain text of each warning for this run its
+/// worker sent before it.
+fn next_launch_warned(
+    engine: &crate::engine::Engine,
+) -> (
+    Option<Box<crate::worker::AgentLaunchReadyData>>,
+    Vec<String>,
+) {
+    let mut warned = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         match engine.worker_rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(WorkerEvent::AgentLaunchReady(ready)) => return Some(ready),
+            Ok(WorkerEvent::AgentLaunchReady(ready)) => return (Some(ready), warned),
             Ok(WorkerEvent::AgentLaunchFailed(failed)) => {
                 panic!("the launch failed: {}", failed.message)
             }
+            Ok(WorkerEvent::WarnThisRun { sentence, .. }) => warned.push(sentence.plain()),
             Ok(_) | Err(_) => {}
         }
     }
-    None
+    (None, warned)
 }
 
 /// Lines of `logged` that say Claude starts without dux's plugin folder.
@@ -617,22 +785,7 @@ fn check_create_sideload_refused(dir: &Path) {
         .session_store
         .delete_session(&session.id)
         .expect("not written yet");
-    let request = engine.build_agent_launch_request(
-        session,
-        ConversationStart::Fresh,
-        (33, 101),
-        crate::worker::AgentLaunchKind::Create {
-            status_message: "Created agent s1.".into(),
-            status_warns: false,
-            status_notes: None,
-            pull_request_pin: None,
-            repo_path: String::new(),
-            owns_worktree: false,
-            startup_result: None,
-            status_op_id: "op-create".to_string(),
-            birth_identity: None,
-        },
-    );
+    let request = create_request(&engine, session);
     let first = request.plan.start.clone();
     assert!(matches!(first, TabStart::New(Some(_))), "{first:?}");
     crate::agent_job::run_agent_launch_job(
@@ -713,6 +866,8 @@ fn launch_claude_in_a_home_of_its_own() {
     crate::conversation::report::set_report_binary(dux);
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("unusable") => check_unusable(&dir, &home),
+        Ok("unusable-reopen") => check_unusable_reopen(&dir, &home),
+        Ok("create-unusable") => check_create_unusable(&dir, &home),
         Ok("sideload") => check_sideload_refused(&dir),
         Ok("their-sideload") => check_their_sideload_refused(&dir),
         Ok("create-sideload") => check_create_sideload_refused(&dir),
@@ -765,8 +920,19 @@ fn a_conversation_from_before_continues_once_with_duxs_plugin() {
 }
 
 #[test]
-fn a_launch_goes_on_without_duxs_hooks_when_the_folder_cannot_be_used_and_says_why_once() {
+fn a_launch_whose_folder_cannot_be_used_starts_a_new_conversation_dux_does_not_track_and_says_why_once()
+ {
     in_a_home_of_its_own("unusable");
+}
+
+#[test]
+fn a_reopen_whose_folder_cannot_be_used_continues_the_folders_latest_and_keeps_the_record() {
+    in_a_home_of_its_own("unusable-reopen");
+}
+
+#[test]
+fn a_create_whose_folder_cannot_be_used_starts_a_new_conversation_dux_does_not_track() {
+    in_a_home_of_its_own("create-unusable");
 }
 
 #[test]
