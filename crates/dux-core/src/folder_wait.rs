@@ -921,11 +921,16 @@ pub use silent::{Silenced, silence};
 #[cfg(test)]
 pub(crate) struct GitHangs {
     config: PathBuf,
+    /// Another name for the pipe, so it can be opened after the config is real.
+    pipe: PathBuf,
     text: Vec<u8>,
 }
 
 #[cfg(test)]
 impl GitHangs {
+    /// How long after the drop a git that is late to open the pipe still goes on.
+    const LATE_GIT: Duration = Duration::from_secs(30);
+
     pub(crate) fn at(repo: &Path) -> Self {
         let config = repo.join(".git").join("config");
         let text = std::fs::read(&config).expect("the config");
@@ -935,29 +940,58 @@ impl GitHangs {
             .status()
             .expect("mkfifo");
         assert!(made.success());
-        Self { config, text }
+        let pipe = config.with_extension("hung");
+        std::fs::hard_link(&config, &pipe).expect("a second name for the pipe");
+        Self { config, pipe, text }
+    }
+
+    /// Open the pipe for reading and writing and hold it until what is written
+    /// has been read, so that every git waiting on it goes on and reads to the
+    /// end. Whether a git that wakes after the writer has gone goes on or waits
+    /// again depends on the system, so this is repeated for a git that is late.
+    fn let_git_go(pipe: &Path, text: &[u8]) -> bool {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let Ok(mut held) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(pipe)
+        else {
+            return false;
+        };
+        if held.write_all(text).is_ok() {
+            let until = Instant::now() + Duration::from_millis(200);
+            while Instant::now() < until && rustix::io::ioctl_fionread(&held).is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // Closing it ends the read of whoever has taken the text.
+        true
     }
 }
 
 #[cfg(test)]
 impl Drop for GitHangs {
     fn drop(&mut self) {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        // Opened for both, a pipe lets every waiting reader go on.
-        let pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-            .open(&self.config);
         let aside = self.config.with_extension("kept");
         let _ = std::fs::write(&aside, &self.text);
         let _ = std::fs::rename(&aside, &self.config);
-        if let Ok(mut pipe) = pipe {
-            let _ = pipe.write_all(&self.text);
-            // Held until the readers have opened it; closing it ends their read.
-            std::thread::sleep(Duration::from_millis(200));
+        if !Self::let_git_go(&self.pipe, &self.text) {
+            return;
         }
+        let (pipe, text) = (self.pipe.clone(), std::mem::take(&mut self.text));
+        // Detached: a git that never turns up must not hold the test back.
+        std::thread::spawn(move || {
+            let until = Instant::now() + Self::LATE_GIT;
+            while Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+                if !Self::let_git_go(&pipe, &text) {
+                    return;
+                }
+            }
+            let _ = std::fs::remove_file(&pipe);
+        });
     }
 }
 
@@ -1144,5 +1178,30 @@ mod tests {
         }
         assert_eq!(unanswered, std::slice::from_ref(&inside));
         assert_eq!(learned, None, "an error was kept as learned");
+    }
+
+    /// A git that looked the pipe up before the drop and opens it only after
+    /// goes on too, however late it runs.
+    #[test]
+    fn git_hangs_lets_a_reader_that_comes_late_go_on() {
+        let root = ScratchDir::new();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("a repository");
+        std::fs::write(repo.join(".git").join("config"), "text\n").expect("a config");
+        let hangs = GitHangs::at(&repo);
+        // Another name for the pipe stands for a path looked up before the drop.
+        let looked_up = repo.join("looked-up");
+        std::fs::hard_link(repo.join(".git").join("config"), &looked_up).expect("a link");
+        drop(hangs);
+        std::thread::sleep(Duration::from_millis(500));
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(std::fs::read(&looked_up));
+        });
+        let read = got
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the late reader is still waiting on the pipe")
+            .expect("the pipe read");
+        assert_eq!(read, b"text\n");
     }
 }
