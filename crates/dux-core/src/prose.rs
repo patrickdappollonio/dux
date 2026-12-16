@@ -465,6 +465,7 @@ mod tests {
         "delete_worktree_files_checking",
         "delete_worktree_files",
         "delete_folder_label",
+        "delete_folder_kept_for_agent",
         "delete_folder_files",
     ];
 
@@ -524,6 +525,9 @@ mod tests {
             }
             "delete_folder_label" => {
                 crate::delete_agent_prose::folder_box_label_prose(&s("folder"))
+            }
+            "delete_folder_kept_for_agent" => {
+                crate::delete_agent_prose::folder_kept_for_agent_prose(&s("folder"), &s("agent"))
             }
             "delete_folder_files" => {
                 let files: crate::agent_folders::FolderFiles =

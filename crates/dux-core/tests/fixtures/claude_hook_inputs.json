@@ -1,0 +1,68 @@
+{
+  "startup": {
+    "session_id": "7890f91e-577b-4040-a6d0-140cd8ec1ef3",
+    "transcript_path": "/home/user/.claude/projects/-work-tc3/7890f91e-577b-4040-a6d0-140cd8ec1ef3.jsonl",
+    "cwd": "/work/tc3",
+    "scratchpad_dir": "/tmp/scratchpad",
+    "hook_event_name": "SessionStart",
+    "source": "startup",
+    "model": "claude-opus-5-5"
+  },
+  "prompt": {
+    "session_id": "7890f91e-577b-4040-a6d0-140cd8ec1ef3",
+    "transcript_path": "/home/user/.claude/projects/-work-tc3/7890f91e-577b-4040-a6d0-140cd8ec1ef3.jsonl",
+    "cwd": "/work/tc3",
+    "scratchpad_dir": "/tmp/scratchpad",
+    "prompt_id": "7d16623a-7b29-42a0-a0ec-9d027c5ff462",
+    "permission_mode": "auto",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "reply with the single word ok"
+  },
+  "compact": {
+    "session_id": "7890f91e-577b-4040-a6d0-140cd8ec1ef3",
+    "transcript_path": "/home/user/.claude/projects/-work-tc3/7890f91e-577b-4040-a6d0-140cd8ec1ef3.jsonl",
+    "cwd": "/work/tc3",
+    "scratchpad_dir": "/tmp/scratchpad",
+    "prompt_id": "68cc7fac-76f9-4afb-8e52-5f78b9706134",
+    "hook_event_name": "SessionStart",
+    "source": "compact",
+    "model": "claude-opus-5-5"
+  },
+  "clear": {
+    "session_id": "64d20be3-f703-449c-81d6-6e2635ad2a42",
+    "transcript_path": "/home/user/.claude/projects/-work-tc3/64d20be3-f703-449c-81d6-6e2635ad2a42.jsonl",
+    "cwd": "/work/tc3",
+    "scratchpad_dir": "/tmp/scratchpad",
+    "hook_event_name": "SessionStart",
+    "source": "clear"
+  },
+  "branch": {
+    "session_id": "ab39b19f-0f2a-42f7-bfed-a753b457bd58",
+    "transcript_path": "/home/user/.claude/projects/-work-tc3/ab39b19f-0f2a-42f7-bfed-a753b457bd58.jsonl",
+    "cwd": "/work/tc3",
+    "scratchpad_dir": "/tmp/scratchpad",
+    "prompt_id": "e86d056d-d6b9-4656-876d-2b653cebdfe7",
+    "hook_event_name": "SessionStart",
+    "source": "fork",
+    "model": "claude-opus-5-5",
+    "session_title": "reply with the single word ok (Branch)",
+    "seconds_since_last_response": 10,
+    "context_tokens": 41274,
+    "prompt_cache_likely_expired": false,
+    "estimated_cache_write_usd": 0.3302
+  },
+  "resume": {
+    "session_id": "64d20be3-f703-449c-81d6-6e2635ad2a42",
+    "transcript_path": "/home/user/.claude/projects/-work-tc3/64d20be3-f703-449c-81d6-6e2635ad2a42.jsonl",
+    "cwd": "/work/tc3",
+    "scratchpad_dir": "/tmp/scratchpad",
+    "prompt_id": "1a7ebed8-cafd-465f-9782-52b75e1623cf",
+    "hook_event_name": "SessionStart",
+    "source": "resume",
+    "model": "claude-opus-5-5",
+    "seconds_since_last_response": 27,
+    "context_tokens": 41274,
+    "prompt_cache_likely_expired": false,
+    "estimated_cache_write_usd": 0.3302
+  }
+}

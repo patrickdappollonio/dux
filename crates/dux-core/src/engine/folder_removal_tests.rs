@@ -47,14 +47,14 @@ fn delete(engine: &mut Engine, id: &str, folder: FolderOnDelete) -> BeginDeleteS
 
 /// Whether `outcome` is an inline delete that had nothing to remove but the
 /// folder, and `fate` says what became of it.
-fn folder_fate_is(outcome: &BeginDeleteSessionOutcome, fate: FolderFate) -> bool {
+fn folder_fate_is(outcome: &BeginDeleteSessionOutcome, fate: &FolderFate) -> bool {
     let BeginDeleteSessionOutcome::Inline {
         removal: WorktreeRemoval::NothingToRemove { folder, .. },
     } = outcome
     else {
         return false;
     };
-    *folder == fate
+    folder == fate
 }
 
 /// Delete an agent through the wire, asking `delete_folder` about its folder.
@@ -139,12 +139,73 @@ fn deleting_an_agent_with_the_folder_dux_created_deletes_the_folder() {
 
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
     assert!(
-        folder_fate_is(&outcome, FolderFate::Deleting),
+        folder_fate_is(&outcome, &FolderFate::Deleting),
         "{outcome:?}"
     );
     let text = folder_final(&engine);
     assert!(text.contains("Deleted the folder"), "{text}");
     assert!(!folder.exists());
+}
+
+/// A second agent using the folder keeps it, and the delete names that agent.
+#[test]
+fn deleting_the_agent_dux_made_the_folder_for_keeps_it_while_another_agent_uses_it() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    std::fs::write(folder.join("a.md"), "x").unwrap();
+    engine.sessions.push(sample_standalone_session(
+        "other",
+        &folder.to_string_lossy(),
+    ));
+
+    let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let BeginDeleteSessionOutcome::Inline { removal } = &outcome else {
+        panic!("the delete runs inline: {outcome:?}");
+    };
+    assert_eq!(
+        *removal,
+        WorktreeRemoval::NothingToRemove {
+            folder_label: crate::home_path::shorten_home(&folder),
+            folder: FolderFate::KeptShared {
+                agent: "other-title".to_string()
+            },
+        }
+    );
+    let facts = crate::wire::DeleteReportFacts {
+        label: "otter".to_string(),
+        ..crate::wire::DeleteReportFacts::default()
+    };
+    let said = crate::wire::delete_session_status_message(&facts, removal);
+    assert!(said.message().contains("other-title"), "{}", said.message());
+    assert!(engine.pending_folder_removals.is_empty());
+    assert!(folder.join("a.md").exists());
+}
+
+/// An agent working in a folder inside the one dux created keeps it too, and
+/// the delete names that agent.
+#[test]
+fn an_agent_in_a_subfolder_keeps_the_folder_and_the_delete_names_it() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    let inside = folder.join("sub");
+    std::fs::create_dir(&inside).unwrap();
+    engine.sessions.push(sample_standalone_session(
+        "inner",
+        &inside.to_string_lossy(),
+    ));
+
+    let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    assert!(
+        folder_fate_is(
+            &outcome,
+            &FolderFate::KeptShared {
+                agent: "inner-title".to_string()
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(engine.pending_folder_removals.is_empty());
+    assert!(inside.exists());
 }
 
 #[test]
@@ -153,7 +214,7 @@ fn keeping_the_folder_dux_created_leaves_it_with_everything_in_it() {
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
     std::fs::write(folder.join("a.md"), "x").unwrap();
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Keep);
-    assert!(folder_fate_is(&outcome, FolderFate::KeptCreated));
+    assert!(folder_fate_is(&outcome, &FolderFate::KeptCreated));
     assert!(folder.join("a.md").exists());
 }
 
@@ -196,10 +257,10 @@ fn a_folder_kept_because_a_program_works_in_it_is_let_go_of() {
     assert!(folder.is_dir());
 }
 
-/// A folder another agent works in is kept on the engine's own look, and let
-/// go of the same.
+/// A folder kept because another agent uses it is let go of, so nothing in it
+/// says dux may delete it later.
 #[test]
-fn a_folder_kept_because_another_agent_works_in_it_is_let_go_of() {
+fn a_folder_kept_because_another_agent_uses_it_is_let_go_of() {
     let (mut engine, tmp) = test_engine();
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
     engine.sessions.push(sample_standalone_session(
@@ -207,9 +268,8 @@ fn a_folder_kept_because_another_agent_works_in_it_is_let_go_of() {
         &folder.to_string_lossy(),
     ));
     let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
-    let text = folder_final(&engine);
-    assert!(text.contains("runs in"), "{text}");
     wait_for_marker_to_go(&folder);
+    assert!(folder.is_dir());
 }
 
 /// A deletion that cannot go on names where it stopped, keeps the rest, and
@@ -356,22 +416,6 @@ fn a_folder_moved_away_is_not_called_gone() {
     assert!(tmp.path().join("moved/otter").exists());
 }
 
-/// Another agent now working in the folder keeps it.
-#[test]
-fn a_folder_another_agent_works_in_is_kept() {
-    let (mut engine, tmp) = test_engine();
-    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
-    let inside = folder.join("sub");
-    std::fs::create_dir(&inside).unwrap();
-    let other: AgentSession = sample_standalone_session("other", &inside.to_string_lossy());
-    engine.sessions.push(other);
-
-    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
-    let text = folder_final(&engine);
-    assert!(text.contains("runs in"), "{text}");
-    assert!(inside.exists());
-}
-
 /// The wire's `delete_folder` reaches the engine, and a request that claims
 /// a folder the record says the user chose is refused through the wire too.
 #[test]
@@ -405,7 +449,7 @@ fn an_unasked_delete_deletes_the_folder_dux_created() {
     std::fs::write(folder.join("a.md"), "x").unwrap();
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Unasked);
     assert!(
-        folder_fate_is(&outcome, FolderFate::Deleting),
+        folder_fate_is(&outcome, &FolderFate::Deleting),
         "{outcome:?}"
     );
     let text = folder_final(&engine);
@@ -424,7 +468,7 @@ fn an_unasked_delete_keeps_a_folder_the_user_chose() {
     engine.sessions.push(session);
     let outcome = delete(&mut engine, "notes", FolderOnDelete::Unasked);
     assert!(
-        folder_fate_is(&outcome, FolderFate::KeptChosen),
+        folder_fate_is(&outcome, &FolderFate::KeptChosen),
         "{outcome:?}"
     );
     assert!(engine.pending_folder_removals.is_empty());
@@ -453,10 +497,32 @@ fn a_folder_another_agent_reaches_through_a_link_is_kept() {
     std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
     let other: AgentSession = sample_standalone_session("other", &link.to_string_lossy());
     engine.sessions.push(other);
+    // The folder probes are what learn that the link names the folder.
+    for id in ["otter", "other"] {
+        engine.spawn_folder_repo_probe(id);
+    }
+    let mut answered = 0;
+    while answered < 2 {
+        let event = engine
+            .worker_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the probe answers");
+        if matches!(event, WorkerEvent::FolderRepoStatusReady { .. }) {
+            answered += 1;
+        }
+        let _ = engine.process_worker_event(event);
+    }
 
-    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
-    let text = folder_final(&engine);
-    assert!(text.contains("runs in"), "{text}");
+    let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    assert!(
+        folder_fate_is(
+            &outcome,
+            &FolderFate::KeptShared {
+                agent: "other-title".to_string()
+            }
+        ),
+        "{outcome:?}"
+    );
     assert!(folder.join("theirs.txt").exists());
 }
 

@@ -250,6 +250,15 @@ pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
         .map_or_else(Vec::new, |definition| vec!["-c".to_string(), definition])
 }
 
+/// dux's arguments `args` with the hook's first, where a `resume` among them
+/// still finds it before the subcommand; it may write the launcher, so it runs
+/// on the launch worker.
+pub(super) fn settle_args(config: &ProviderCommandConfig, args: Vec<String>) -> Vec<String> {
+    let mut settled = hook_args(config);
+    settled.extend(args);
+    settled
+}
+
 /// Whether dux's own arguments `args` pass the hook.
 pub(crate) fn passes_hook(args: &[String]) -> bool {
     args.iter()
@@ -907,6 +916,9 @@ mod tests {
         if std::env::var_os(HOOK_CHILD_ENV).is_none() {
             return;
         }
+        super::super::launcher::test_home::choose(
+            &home::home_dir().expect("the home this process was given"),
+        );
         let config = ProviderCommandConfig {
             command: "codex".into(),
             ..ProviderCommandConfig::default()

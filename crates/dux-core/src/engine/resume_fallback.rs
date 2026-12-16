@@ -191,7 +191,17 @@ impl Engine {
             crate::engine::ResumeStart::Eligible,
         );
         let wording = crate::worker::StartWording::Tab;
-        let (kind, quiet) = self.start_words(&session, &resolved.provider, wording, &start);
+        let (kind, quiet) = self.start_words(
+            &session,
+            tab_id,
+            &resolved.provider,
+            wording,
+            &start,
+            (
+                crate::model::ConversationStart::Resume,
+                crate::engine::ResumeStart::Eligible,
+            ),
+        );
         let mut request = self
             .build_tab_launch_request(
                 tab_id.to_owned(),

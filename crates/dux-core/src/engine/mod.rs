@@ -77,6 +77,8 @@ mod restore_file_over_held_path_tests;
 #[cfg(test)]
 mod resumed_removal_session_tests;
 #[cfg(test)]
+mod shared_folder_tests;
+#[cfg(test)]
 mod shell_in_worktree_and_link_tests;
 #[cfg(test)]
 mod stop_programs_tests;
@@ -169,6 +171,58 @@ pub enum ResumeStart {
     /// Start in resume mode even though it has not: a create that adopts an
     /// existing worktree continues the conversation its folder holds.
     Required,
+}
+
+/// How a launch of an untracked provider starts, and why it starts new when
+/// another agent in the folder is the reason.
+enum UntrackedStart<'a> {
+    /// With the provider's `resume_args`.
+    Resume,
+    /// New, for a reason of this agent's own.
+    Fresh,
+    /// New, because `agent` in the same folder has run `ran`, whose
+    /// "continue" would pick up its conversation.
+    FreshBesideNeighbour {
+        agent: &'a AgentSession,
+        ran: ProviderKind,
+    },
+}
+
+impl UntrackedStart<'_> {
+    fn conversation_start(&self) -> crate::model::ConversationStart {
+        match self {
+            Self::Resume => crate::model::ConversationStart::Resume,
+            Self::Fresh | Self::FreshBesideNeighbour { .. } => {
+                crate::model::ConversationStart::Fresh
+            }
+        }
+    }
+}
+
+/// Why `agent`, which has run `ran` in the same folder, makes `provider` start
+/// a new conversation there, as a clause opened by `lead`.
+fn folder_neighbour_reason(
+    lead: &str,
+    agent: &AgentSession,
+    ran: &ProviderKind,
+    provider: &ProviderKind,
+) -> crate::prose::Prose {
+    let clause = crate::prose::Prose::new()
+        .text(format!("{lead} "))
+        .quoted(agent.display_label())
+        .text(" in the same folder has run ");
+    if ran == provider {
+        clause
+            .name(provider.as_str())
+            .text(" too, and ")
+            .name(provider.as_str())
+            .text(" continues one conversation per folder")
+    } else {
+        clause
+            .name(ran.as_str())
+            .text(", which continues the same conversation per folder as ")
+            .name(provider.as_str())
+    }
 }
 
 use std::collections::{HashMap, HashSet};
@@ -465,7 +519,11 @@ fn read_plain_folder_event_with(
                 );
             }
         }
-        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+        return WorkerEvent::FolderRepoStatusReady {
+            session_id,
+            status,
+            real_folder: None,
+        };
     }
     let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
         .map(|files| {
@@ -930,6 +988,10 @@ pub struct Engine {
     pub resumed_tab_runs: HashSet<TabId>,
     /// Each tracked tab's running launch and the launches waiting for their CLI.
     pub conversations: ConversationRuntime,
+    /// The real folder each agent's written folder names, as the folder probe
+    /// last resolved it, by the written spelling; read through
+    /// [`Engine::same_agent_folder`].
+    pub real_folders: HashMap<String, PathBuf>,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
@@ -3745,6 +3807,7 @@ fn report_missing_directory(
     let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
         session_id: session_id.to_string(),
         status: crate::git::FolderRepoStatus::Missing,
+        real_folder: None,
     });
 }
 
@@ -4291,7 +4354,8 @@ impl Engine {
             return;
         };
         let managed = session.workspace.as_managed().is_some();
-        let folder = PathBuf::from(session.directory());
+        let written = session.directory().to_string();
+        let folder = PathBuf::from(&written);
         let session_id = session_id.to_string();
         let key = InFlightKey::FolderRepoProbe(session_id.clone());
         if self.is_in_flight(&key) {
@@ -4317,9 +4381,14 @@ impl Engine {
                 } else {
                     crate::git::folder_repo_status(&folder)
                 };
+                let real_folder = folder
+                    .canonicalize()
+                    .ok()
+                    .map(|real| (written.clone(), real));
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
+                    real_folder,
                 });
                 // One-shot: the next question about the folder asks again, and
                 // the in-flight key above is what stops that becoming a loop.
@@ -6259,7 +6328,7 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns the refusal for a relative folder, a folder another agent works in, an
+    /// Returns the refusal for a relative folder, a managed agent's working copy, an
     /// invalid agent name, or an unconfigured provider.
     pub fn plan_standalone_agent(
         &self,
@@ -6282,26 +6351,30 @@ impl Engine {
                     )
             ));
         }
-        // Coding CLIs resume conversation history per directory, so a second agent in one would
-        // pick up the first one's. Canonical paths are compared against every agent, worktrees included.
+        // A managed agent's working copy goes with its agent, so it takes no
+        // other. Any other folder takes several standalone agents. Paths are
+        // compared canonically.
+        let working_copies: Vec<&AgentSession> = self
+            .sessions
+            .iter()
+            .filter(|session| !session.workspace.takes_other_agents())
+            .collect();
         if let Some(existing) = crate::standalone_shortcuts::directory_occupant(
             &folder,
-            self.sessions.iter().map(AgentSession::directory),
+            working_copies.iter().map(|session| session.directory()),
         )
-        .and_then(|index| self.sessions.get(index))
+        .and_then(|index| working_copies.get(index))
         {
             anyhow::bail!(crate::answer::Refused::prose(
                 crate::prose::Prose::new()
-                    .text("Agent ")
-                    .quoted(existing.display_label())
-                    .text(" is already working in ")
+                    .text("The folder ")
                     .quoted(crate::home_path::shorten_home(&folder))
+                    .text(" is the working copy of agent ")
+                    .quoted(existing.display_label())
                     .text(
-                        ". Coding CLIs resume their conversation history per directory, so a \
-                         second agent there would silently pick up the first one's conversation. \
-                         Add that folder as a project instead if you want several agents working \
-                         on it: agents in a project each get their own worktree, so their \
-                         conversations stay separate."
+                        ", and a working copy goes with its agent, so a standalone agent \
+                         cannot use it. Pick another folder, or open a tab in that agent \
+                         instead."
                     )
             ));
         }
@@ -6439,6 +6512,19 @@ impl Engine {
     /// the rows themselves read the filesystem on a worker.
     pub fn standalone_shortcut_inputs(&self) -> crate::standalone_shortcuts::ShortcutInputs {
         crate::standalone_shortcuts::ShortcutInputs::snapshot(&self.projects, &self.sessions)
+    }
+
+    /// Every agent but `session_id`, with its directory, for a worker that asks
+    /// which of them shares that agent's folder.
+    pub fn other_agents(&self, session_id: &str) -> Vec<crate::agent_folders::OtherAgent> {
+        self.sessions
+            .iter()
+            .filter(|session| session.id != session_id)
+            .map(|session| crate::agent_folders::OtherAgent {
+                label: session.display_label(),
+                directory: session.directory().to_string(),
+            })
+            .collect()
     }
 
     /// Folders dux created for standalone agents, whose `.dux-agent-folder` mark
@@ -6602,14 +6688,29 @@ impl Engine {
     }
 
     /// The status message shown when an existing agent's provider becomes ready after a
-    /// reconnect, shared so both surfaces report the same completion message.
+    /// reconnect, shared so both surfaces report the same completion message. `start` is
+    /// what the decision on a request to continue gave, and a new start says when another
+    /// agent in the folder is why.
     pub fn agent_reconnect_status_message(
         &self,
         session: &AgentSession,
         start: crate::model::ConversationStart,
     ) -> StatusText {
         let resolved = crate::config::resolve_provider(&self.config, &session.provider);
-        self.agent_reconnect_status_message_for(session, &resolved.provider, start)
+        let mut message =
+            self.agent_reconnect_status_message_for(session, &resolved.provider, start);
+        if !start.is_resume()
+            && let Some(note) = self.shared_folder_fresh_note(
+                session,
+                session.slot_tab_id(),
+                &resolved.provider,
+                crate::model::ConversationStart::Resume,
+                ResumeStart::Eligible,
+            )
+        {
+            message.push(note);
+        }
+        message
     }
 
     pub(crate) fn agent_reconnect_status_message_for(
@@ -6687,9 +6788,9 @@ impl Engine {
             // `clear_tab_runtime`, so the relaunch is genuinely fresh.
             self.clear_tab_runtime(session.slot_tab_id());
         }
-        // Detach any other session holding the same worktree's live PTY.
+        // Detach any other agent running on the same managed working copy.
         let detached_label = self
-            .detach_conflicting_worktree_session(session.directory(), &session.id)
+            .detach_conflicting_worktree_session(&session)
             .map(|detached| detached.label);
 
         // The one resume decision: collision-aware, used for BOTH the request and
@@ -6710,6 +6811,15 @@ impl Engine {
             )
             .conversation_start();
         let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
+        if let Some(note) = self.shared_folder_fresh_note(
+            &session,
+            session.slot_tab_id(),
+            &resolved.provider,
+            requested,
+            crate::engine::ResumeStart::Eligible,
+        ) {
+            msg.push(note);
+        }
         if let Some(detached) = &detached_label {
             msg.push(crate::status_text![
                 " Agent ",
@@ -6983,37 +7093,37 @@ impl Engine {
                 resume_start,
             );
         }
-        crate::conversation::TabStart::AsToday(self.untracked_resume_decision(
-            session,
-            tab_id,
-            provider,
-            requested,
-            resume_start,
-        ))
+        crate::conversation::TabStart::AsToday(
+            self.untracked_start(session, tab_id, provider, requested, resume_start)
+                .conversation_start(),
+        )
     }
 
     /// [`Self::tab_resume_decision`] for a provider whose conversations dux does
-    /// not track.
-    fn untracked_resume_decision(
+    /// not track, with why it starts new when another agent in the folder is
+    /// the reason.
+    fn untracked_start(
         &self,
         session: &AgentSession,
         tab_id: &TabIdRef,
         provider: &ProviderKind,
         requested: crate::model::ConversationStart,
         resume_start: ResumeStart,
-    ) -> crate::model::ConversationStart {
-        use crate::model::ConversationStart;
+    ) -> UntrackedStart<'_> {
         if !requested.is_resume() && resume_start == ResumeStart::Eligible {
-            return ConversationStart::Fresh;
+            return UntrackedStart::Fresh;
         }
         let resolved = crate::config::resolve_provider(&self.config, provider);
         if !resolved.config.supports_session_resume() {
-            return ConversationStart::Fresh;
+            return UntrackedStart::Fresh;
         }
         if resume_start == ResumeStart::Eligible
             && !session.has_started_provider(&resolved.provider)
         {
-            return ConversationStart::Fresh;
+            return UntrackedStart::Fresh;
+        }
+        if let Some((agent, ran)) = self.folder_neighbour_that_ran(session, &resolved.provider) {
+            return UntrackedStart::FreshBesideNeighbour { agent, ran };
         }
         let others_same_provider = self.tab_ids_for_session(&session.id).into_iter().any(|id| {
             id != tab_id
@@ -7026,10 +7136,161 @@ impl Engine {
         if !others_same_provider
             && !self.restart_will_resume(&session.id, tab_id, &resolved.provider)
         {
-            ConversationStart::Resume
+            UntrackedStart::Resume
         } else {
-            ConversationStart::Fresh
+            UntrackedStart::Fresh
         }
+    }
+
+    /// Another agent in `session`'s standalone folder that has run a provider
+    /// sharing `provider`'s "continue", with that provider: a "continue" there
+    /// may pick up its conversation instead of this agent's own.
+    fn folder_neighbour_that_ran<'a>(
+        &'a self,
+        session: &AgentSession,
+        provider: &ProviderKind,
+    ) -> Option<(&'a AgentSession, ProviderKind)> {
+        if !session.workspace.takes_other_agents() {
+            return None;
+        }
+        self.sessions.iter().find_map(|other| {
+            if other.id == session.id
+                || !self.same_agent_folder(other.directory(), session.directory())
+            {
+                return None;
+            }
+            other
+                .started_providers
+                .iter()
+                .map(|ran| ProviderKind::new(ran.clone()))
+                .find(|ran| self.providers_share_continue(ran, provider))
+                .map(|ran| (other, ran))
+        })
+    }
+
+    /// Whether two agents' folders, as their records write them, are one
+    /// folder: compared by the real folder the folder probe resolved for each,
+    /// else as written. Reads nothing from disk.
+    pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
+        self.real_agent_folder(a) == self.real_agent_folder(b)
+    }
+
+    /// Whether the agent folder written `inner` is the folder written `outer`
+    /// or inside it, compared as [`Self::same_agent_folder`] compares.
+    pub(crate) fn agent_folder_holds(&self, outer: &str, inner: &str) -> bool {
+        self.real_agent_folder(inner)
+            .starts_with(self.real_agent_folder(outer))
+    }
+
+    /// The real folder the agent folder written `written` names, as the folder
+    /// probe resolved it, else the folder as written.
+    fn real_agent_folder<'a>(&'a self, written: &'a str) -> &'a Path {
+        self.real_folders
+            .get(written)
+            .map_or_else(|| Path::new(written), PathBuf::as_path)
+    }
+
+    /// Whether two providers continue the same conversation in a folder: they
+    /// are one provider, run one command, or run one CLI dux knows.
+    fn providers_share_continue(&self, a: &ProviderKind, b: &ProviderKind) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Some(a), Some(b)) = (
+            self.config.providers.commands.get(a.as_str()),
+            self.config.providers.commands.get(b.as_str()),
+        ) else {
+            return false;
+        };
+        a.command.trim() == b.command.trim()
+            || self
+                .provider_known_cli(a)
+                .is_some_and(|cli| self.provider_known_cli(b) == Some(cli))
+    }
+
+    /// The CLI dux knows that `config` runs: as the background look found it,
+    /// else as its `cli` setting or file name says.
+    fn provider_known_cli(
+        &self,
+        config: &crate::config::ProviderCommandConfig,
+    ) -> Option<crate::conversation::KnownCli> {
+        provider_commands::provider_cli_key(config)
+            .and_then(|key| self.provider_commands.recognition(&key))
+            .and_then(crate::conversation::recognise::Recognition::identity)
+            .map(|identity| identity.cli)
+            .or_else(|| {
+                crate::conversation::recognise::named_cli(&config.command, config.cli_setting())
+            })
+    }
+
+    /// Why an untracked provider asked to start as `requested` starts a new
+    /// conversation, when another agent in the folder is the reason: the
+    /// sentence a start appends to its own.
+    pub(crate) fn shared_folder_fresh_note(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+        provider: &ProviderKind,
+        requested: crate::model::ConversationStart,
+        resume_start: ResumeStart,
+    ) -> Option<StatusText> {
+        let resolved = crate::config::resolve_provider(&self.config, provider);
+        if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
+            return None;
+        }
+        let UntrackedStart::FreshBesideNeighbour { agent, ran } =
+            self.untracked_start(session, tab_id, provider, requested, resume_start)
+        else {
+            return None;
+        };
+        let sentence = crate::prose::Prose::new()
+            .text(" ")
+            .then(folder_neighbour_reason(
+                "Agent",
+                agent,
+                &ran,
+                &resolved.provider,
+            ))
+            .text(", so this agent started a new one.");
+        Some(StatusText::from_parts(
+            sentence.plain(),
+            Some(sentence.segments().to_vec()),
+        ))
+    }
+
+    /// What starting the stopped tab `tab_id` of `session` does, when another
+    /// agent in its folder makes an untracked provider start a new conversation
+    /// where it would otherwise continue the folder's last one.
+    pub fn stopped_tab_start_note(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+    ) -> Option<crate::prose::Prose> {
+        let provider = self.tab_running_provider(session, tab_id);
+        let resolved = crate::config::resolve_provider(&self.config, &provider);
+        if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
+            return None;
+        }
+        let UntrackedStart::FreshBesideNeighbour { agent, ran } = self.untracked_start(
+            session,
+            tab_id,
+            &provider,
+            crate::model::ConversationStart::Resume,
+            ResumeStart::Eligible,
+        ) else {
+            return None;
+        };
+        Some(
+            crate::prose::Prose::new()
+                .text("Starting it starts a new conversation, because ")
+                .then(folder_neighbour_reason(
+                    "agent",
+                    agent,
+                    &ran,
+                    &resolved.provider,
+                ))
+                .text("."),
+        )
     }
 
     /// The agent record for `session_id`, or `None`. A plain identity lookup by
@@ -9089,6 +9350,7 @@ mod tests {
         let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
             session_id: "s1".to_string(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            real_folder: None,
         });
         assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
         assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);
@@ -9156,22 +9418,24 @@ mod tests {
         );
     }
 
-    /// The agent and folder an occupied standalone folder is refused for are
-    /// names dux did not write, so both are chips on both surfaces.
+    /// A managed agent's working copy is refused to a standalone agent, and
+    /// the agent and folder it names are names dux did not write, so both are
+    /// chips on both surfaces.
     #[test]
     fn an_occupied_standalone_folder_names_the_agent_and_folder_as_chips() {
         let (mut engine, tmp) = test_engine();
         let folder = tmp.path().join("plain");
         std::fs::create_dir_all(&folder).expect("folder");
-        engine
-            .sessions
-            .push(crate::engine::test_support::sample_standalone_session(
-                "sa1",
-                folder.to_str().expect("utf-8 folder"),
-            ));
+        let mut managed = crate::engine::test_support::sample_session("sa1", "p1", "feat");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = folder.to_string_lossy().into_owned();
+        engine.sessions.push(managed);
         let err = engine
             .plan_standalone_agent(folder.to_str().expect("utf-8 folder"), "", None)
-            .expect_err("a folder another agent works in is refused");
+            .expect_err("a managed agent's working copy is refused");
         let reasoned = crate::answer::reason_of(&err);
         let chips: Vec<&str> = reasoned
             .segments

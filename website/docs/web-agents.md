@@ -290,8 +290,8 @@ These entries are about a branch dux manages, so a standalone agent does not get
 - **Change agent provider…** swaps which CLI the agent runs, taking effect the next time that
   tab launches rather than yanking a running session. That launch follows the usual
   per-provider resume rule (see [how resume works](/docs/agent-tabs#how-resume-works)).
-  A Copilot or Codex tab keeps its own conversation, so switching a tab to Copilot and back
-  reopens the one it had.
+  A Claude, Codex or Copilot tab keeps its own conversation, so switching a tab to Copilot
+  and back reopens the one it had.
 - **Force recreate agent…** is the explicit "start clean, abandon the conversation" button.
 
 ## Provider tabs
@@ -319,10 +319,10 @@ wherever you drag it.
 Closing it hands its place to the leftmost remaining tab, and only an agent's very last tab
 refuses to close (detach the agent instead).
 
-Resume is automatic and decided per provider, never a toggle: a Claude tab and an OpenCode
-tab can both resume side by side, while two Claude tabs would not collide. A Copilot or
-Codex tab reopens its own conversation, and a stopped one offers **Start a new conversation** in its
-`⋯` menu. The full model, including closing a tab and the per-agent tab
+Resume is automatic and decided per provider, never a toggle: a Grok tab and an OpenCode
+tab can both resume side by side, while two OpenCode tabs would not collide. A Claude, Codex
+or Copilot tab reopens its own conversation, and a stopped one offers **Start a new
+conversation** in its `⋯` menu. The full model, including closing a tab and the per-agent tab
 cap, is in [Agent tabs](/docs/agent-tabs).
 
 ### Dormant tabs after a restart
@@ -524,7 +524,7 @@ and nobody has driven it since:
 - deleting an agent, detaching it, force-stopping it, restarting it from scratch;
 - stopping or closing a tab, closing a terminal;
 - removing a project, recreating a working copy with its tabs restarted;
-- starting an agent that would stop another agent already working in the same folder.
+- starting an agent that would stop another agent already working in the same worktree.
 
 An agent's tabs and terminals count as one thing here. Closing or stopping one of an
 agent's tabs, or closing one of its terminals, is refused over anyone in the way of any of

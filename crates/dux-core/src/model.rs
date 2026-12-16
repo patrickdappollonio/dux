@@ -932,6 +932,15 @@ impl AgentWorkspace {
         }
     }
 
+    /// Whether other agents may work in this directory too: a standalone folder
+    /// takes several agents, and a managed working copy goes with its one agent.
+    pub fn takes_other_agents(&self) -> bool {
+        match self {
+            Self::Managed(_) => false,
+            Self::Folder(_) => true,
+        }
+    }
+
     /// Whether deleting this agent may remove the directory it occupies as a
     /// worktree removal; a standalone folder is answered by `folder_removal_right`.
     pub(crate) fn deletion_may_remove_directory(&self) -> bool {

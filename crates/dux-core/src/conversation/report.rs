@@ -165,15 +165,37 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
 /// The most characters of a report's own text that `dux.log` gets.
 const LOGGED_TEXT_CHARS: usize = 32;
 
-/// `text` as `dux.log` may carry it: control characters taken out, and cut
-/// to [`LOGGED_TEXT_CHARS`] characters with a mark where it was cut.
+/// `text` as `dux.log` may carry it: control characters and the characters
+/// that reorder, hide or split text taken out, and cut to [`LOGGED_TEXT_CHARS`]
+/// characters with a mark where it was cut.
 pub(crate) fn loggable(text: &str) -> String {
-    let mut clean = text.chars().filter(|c| !c.is_control());
+    let mut clean = text
+        .chars()
+        .filter(|c| !c.is_control() && !reorders_hides_or_splits(*c));
     let mut shown: String = clean.by_ref().take(LOGGED_TEXT_CHARS).collect();
     if clean.next().is_some() {
         shown.push('…');
     }
     shown
+}
+
+/// Whether `c` changes how the text around it reads without showing itself:
+/// direction marks and overrides, zero-width and invisible characters, line
+/// and paragraph separators, the soft hyphen and the tag characters.
+fn reorders_hides_or_splits(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 /// What a socket report says is on screen.
@@ -359,6 +381,13 @@ mod tests {
             read_signed_line(forged_id.as_bytes(), SECRET, KnownCli::Claude),
             Err(LineFault::InvalidId)
         );
+    }
+
+    #[test]
+    fn loggable_text_has_nothing_that_reorders_hides_or_splits_it() {
+        let wild = "co\u{202e}lipoc\u{2066}x\u{2069}\u{200b}\u{200d}\u{feff}\u{2028}y\u{2029}\u{ad}\u{e0041}z\u{1b}";
+        assert_eq!(loggable(wild), "colipocxyz");
+        assert_eq!(loggable("naïve 日本"), "naïve 日本");
     }
 
     #[test]

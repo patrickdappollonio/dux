@@ -4,7 +4,7 @@
 //! - `GET    /api/v1/standalone-agents/new-folder?name=`: the folder a new
 //!   standalone agent of that name would get, and whether it is taken.
 //! - `GET    /api/v1/sessions/:id/folder-files`: whether dux created the
-//!   agent's folder and how many files it holds.
+//!   agent's folder, how many files it holds and which other agent uses it.
 //! - `DELETE /api/v1/sessions/:id?delete_folder=`: the folder answer, judged by
 //!   who made the folder rather than by the request.
 
@@ -60,6 +60,11 @@ struct Fixture {
 /// Boot a server with two standalone agents: `made`, in a folder dux created
 /// in the agents folder, and `chosen`, in a folder the user already had.
 async fn boot() -> Fixture {
+    boot_with_neighbour(None).await
+}
+
+/// [`boot`], with a third agent of that id in `made`'s folder when one is named.
+async fn boot_with_neighbour(neighbour: Option<&str>) -> Fixture {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     let paths = paths_in(&root);
@@ -89,6 +94,16 @@ async fn boot() -> Fixture {
             dux_core::model::FolderWorkspace::chosen(chosen.to_string_lossy().into_owned()),
         ))
         .expect("save the test agent");
+    if let Some(neighbour) = neighbour {
+        store
+            .create_session(&standalone_session(
+                neighbour,
+                dux_core::model::FolderWorkspace::chosen(
+                    created.path.to_string_lossy().into_owned(),
+                ),
+            ))
+            .expect("save the test agent");
+    }
     drop(store);
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
@@ -203,10 +218,21 @@ async fn the_folder_files_route_counts_only_a_folder_dux_created() {
     assert_eq!(body["created_by_dux"], true, "{body}");
     assert_eq!(body["files"]["state"], "counted", "{body}");
     assert_eq!(body["files"]["count"], 2, "{body}");
+    assert!(body["shared_with"].is_null(), "{body}");
     let (status, body) = get_json(fx.addr, "/api/v1/sessions/chosen/folder-files").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["created_by_dux"], false, "{body}");
     assert!(body["files"].is_null(), "{body}");
+}
+
+/// A folder dux created that another agent uses names that agent, so the delete
+/// dialog says the folder stays.
+#[tokio::test]
+async fn the_folder_files_route_names_another_agent_in_the_folder() {
+    let fx = boot_with_neighbour(Some("neighbour")).await;
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/folder-files").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["shared_with"], "neighbour", "{body}");
 }
 
 /// A request to delete a folder the user chose is refused whole, whoever sends

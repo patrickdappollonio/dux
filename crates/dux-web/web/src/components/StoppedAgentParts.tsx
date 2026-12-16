@@ -101,9 +101,11 @@ export function StoppedAgentShortCard({
         </>
       }
       details={
-        tab.conversation_tracked === true
-          ? "Starting it reopens its conversation."
-          : "Start picks up its last conversation."
+        tab.start_note
+          ? renderProse(tab.start_note)
+          : tab.conversation_tracked === true
+            ? "Starting it reopens its conversation."
+            : "Start picks up its last conversation."
       }
       note={<ProviderTrackingNote provider={tab.provider} />}
       start={{

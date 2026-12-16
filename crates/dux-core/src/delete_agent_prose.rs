@@ -399,6 +399,17 @@ pub fn folder_box_label_prose(folder_label: &str) -> Prose {
         .name(folder_label)
 }
 
+/// What the delete dialog says in place of the folder box when another agent
+/// uses the folder dux created: the folder stays.
+pub fn folder_kept_for_agent_prose(folder_label: &str, agent: &str) -> Prose {
+    Prose::new()
+        .text("Its folder ")
+        .name(folder_label)
+        .text(" stays, because agent ")
+        .name(agent)
+        .text(" also uses it.")
+}
+
 /// The warning under a ticked folder box: how many files go with the folder dux
 /// created, or that dux could not count them. `None` for an empty or missing folder,
 /// which loses nothing.

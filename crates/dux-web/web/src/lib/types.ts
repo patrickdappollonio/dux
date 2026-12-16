@@ -3,6 +3,7 @@
 import type { DropPasteProfile } from "@/lib/fileDrop"
 import type { AgentWorkspaceWire } from "@/lib/agentWorkspace"
 import type { TerminalOwnerWire } from "@/lib/terminalOwner"
+import type { Prose } from "@/lib/prose"
 
 export type SessionStatus = "active" | "detached" | "exited"
 
@@ -151,6 +152,9 @@ export interface AgentTabView {
   last_run_verdict?: TabRunVerdict | null
   /** Whether dux keeps this tab's own conversation, so starting it reopens it. */
   conversation_tracked?: boolean
+  /** What starting this tab does instead of continuing, when another agent in its
+   * folder makes it start a new conversation; null/absent otherwise. */
+  start_note?: Prose | null
   /** Live process's file-drop paste profile, falling back to `bootstrap.provider_drop_paste`
    * when null/absent (see `dragDropPasteFormFor`). */
   drop_paste?: DropPasteProfile | null
@@ -297,7 +301,6 @@ export interface ProjectShortcutView {
   path: string
   state:
     | "available"
-    | "already_has_standalone_agent"
     | "already_has_agent"
     | "folder_missing"
   /** Server-provided disable reason, or null when selectable. */

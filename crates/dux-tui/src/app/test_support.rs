@@ -328,6 +328,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         resume_fallback_candidates: std::collections::HashMap::new(),
         resumed_tab_runs: std::collections::HashSet::new(),
         conversations: dux_core::engine::ConversationRuntime::default(),
+        real_folders: std::collections::HashMap::new(),
         pending_deletions: std::collections::HashSet::new(),
         folder_repo_statuses: std::collections::HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),

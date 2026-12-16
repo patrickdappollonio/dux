@@ -2826,6 +2826,7 @@ impl App {
                         crate::app::CreatedFolderBox {
                             delete: true,
                             files: None,
+                            shared_with: None,
                         },
                     ),
                 }
@@ -2855,15 +2856,17 @@ impl App {
         }
     }
 
-    /// Count the files in a folder dux created, off the UI thread, for the
-    /// delete dialog's warning under its folder box.
+    /// Count the files in a folder dux created, and find another agent using
+    /// it, off the UI thread, for the delete dialog's folder box.
     fn spawn_folder_files_count(&mut self, session_id: &str, folder: String) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.folder_files_rx = Some(rx);
+        let others = self.engine.other_agents(session_id);
         let session_id = session_id.to_string();
         std::thread::spawn(move || {
             let files = dux_core::agent_folders::count_folder_files(std::path::Path::new(&folder));
-            let _ = tx.send((session_id, files));
+            let shared_with = dux_core::agent_folders::agent_sharing(&folder, &others);
+            let _ = tx.send((session_id, files, shared_with));
         });
     }
 
@@ -2873,7 +2876,7 @@ impl App {
         let Some(rx) = self.folder_files_rx.as_ref() else {
             return;
         };
-        let (session, files) = match rx.try_recv() {
+        let (session, files, shared_with) = match rx.try_recv() {
             Ok(answer) => answer,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2890,11 +2893,18 @@ impl App {
                     created: Some(folder_box),
                     ..
                 },
+            focus,
             ..
         } = &mut self.prompt
             && *session_id == session
         {
             folder_box.files = Some(files);
+            // The box goes when another agent uses the folder, and focus
+            // with it, back to the safe default.
+            if shared_with.is_some() && *focus == DeleteAgentFocus::FolderCheckbox {
+                *focus = DeleteAgentFocus::Cancel;
+            }
+            folder_box.shared_with = shared_with;
         }
     }
 
@@ -5215,7 +5225,7 @@ impl App {
         if self.refuse_row_change_of(session_id) {
             return Ok(());
         }
-        // A start ends any other agent in the same folder, a forced one this
+        // A start ends another agent on the same working copy, a forced one this
         // agent's own run too: all of it is reserved before anything is torn down.
         let mut scope = self.engine.launch_conflict_scope(session_id);
         if mode == dux_core::engine::ReconnectMode::Force {
@@ -7148,6 +7158,7 @@ mod tests {
             resume_fallback_candidates: std::collections::HashMap::new(),
             resumed_tab_runs: std::collections::HashSet::new(),
             conversations: dux_core::engine::ConversationRuntime::default(),
+            real_folders: std::collections::HashMap::new(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -7662,6 +7673,7 @@ mod tests {
             resume_fallback_candidates: std::collections::HashMap::new(),
             resumed_tab_runs: std::collections::HashSet::new(),
             conversations: dux_core::engine::ConversationRuntime::default(),
+            real_folders: std::collections::HashMap::new(),
             pending_deletions: std::collections::HashSet::new(),
             folder_repo_statuses: std::collections::HashMap::new(),
             no_branch_checked_out: std::collections::HashSet::new(),
@@ -9833,9 +9845,10 @@ mod tests {
         let mut app = test_app_with_sessions(vec![s1, s2], vec![project]);
         mark_active(&mut app, "s1");
 
+        let starting = app.engine.session_by_id("s2").cloned().unwrap();
         let label = app
             .engine
-            .detach_conflicting_worktree_session("/tmp/wt/a", "s2")
+            .detach_conflicting_worktree_session(&starting)
             .map(|d| d.label);
         assert!(label.is_some());
         assert!(!app.engine.providers.contains_key(TabIdRef::new("s1-slot")));
@@ -9849,9 +9862,10 @@ mod tests {
         let mut app = test_app_with_sessions(vec![s1, s2], vec![project]);
         mark_active(&mut app, "s1");
 
+        let starting = app.engine.session_by_id("s2").cloned().unwrap();
         let label = app
             .engine
-            .detach_conflicting_worktree_session("/tmp/wt/b", "s2")
+            .detach_conflicting_worktree_session(&starting)
             .map(|d| d.label);
         assert!(label.is_none());
         assert!(app.engine.providers.contains_key(TabIdRef::new("s1-slot")));
@@ -9864,9 +9878,10 @@ mod tests {
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
         mark_active(&mut app, "s1");
 
+        let starting = app.engine.session_by_id("s1").cloned().unwrap();
         let label = app
             .engine
-            .detach_conflicting_worktree_session("/tmp/wt/a", "s1")
+            .detach_conflicting_worktree_session(&starting)
             .map(|d| d.label);
         assert!(label.is_none());
         assert!(app.engine.providers.contains_key(TabIdRef::new("s1-slot")));
@@ -9880,9 +9895,10 @@ mod tests {
         let mut app = test_app_with_sessions(vec![s1, s2], vec![project]);
         mark_active(&mut app, "s1");
 
+        let starting = app.engine.session_by_id("s2").cloned().unwrap();
         let label = app
             .engine
-            .detach_conflicting_worktree_session("/tmp/wt/a", "s2")
+            .detach_conflicting_worktree_session(&starting)
             .map(|d| d.label);
         assert!(label.is_some());
         assert!(!app.engine.providers.contains_key(TabIdRef::new("s1-slot")));
@@ -9896,9 +9912,10 @@ mod tests {
         let project = make_project("project-1", "claude");
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
+        let starting = app.engine.session_by_id("s1").cloned().unwrap();
         let label = app
             .engine
-            .detach_conflicting_worktree_session("/tmp/wt/a", "s1")
+            .detach_conflicting_worktree_session(&starting)
             .map(|d| d.label);
         assert!(label.is_none());
     }
@@ -18857,14 +18874,17 @@ mod tests {
     }
 
     /// The typed path reaches the same engine plan the navigated one does, so
-    /// the shared refusals (an occupied folder here) answer both identically.
+    /// the shared refusals (a managed agent's working copy here) answer both
+    /// identically.
     #[test]
     fn a_typed_standalone_path_goes_through_the_shared_refusals() {
         let mut app = test_app(default_bindings());
         let folder = tempfile::tempdir().expect("folder");
-        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
-            dux_core::model::FolderWorkspace::chosen(folder.path().to_string_lossy().to_string()),
-        );
+        app.engine.sessions[0]
+            .workspace
+            .as_managed_mut()
+            .expect("a managed agent")
+            .worktree_path = folder.path().to_string_lossy().to_string();
 
         app.open_standalone_agent_browser();
         type_path_and_confirm(&mut app, folder.path());
@@ -18878,8 +18898,8 @@ mod tests {
             app.status.text()
         );
         assert!(
-            app.status.text().contains("already working in"),
-            "the refusal must be the shared occupied-folder one, got: {}",
+            app.status.text().contains("is the working copy of agent"),
+            "the refusal must be the shared working-copy one, got: {}",
             app.status.text()
         );
         assert!(
@@ -18970,17 +18990,18 @@ mod tests {
         );
     }
 
-    /// The one-agent-per-folder refusal still runs on submit, and it is the
-    /// engine's, shared with the web. The name step stays open on it with what
-    /// was typed, so nothing the user entered is lost to the refusal.
+    /// The working-copy refusal still runs on submit, and it is the engine's,
+    /// shared with the web. The name step stays open on it with what was
+    /// typed, so nothing the user entered is lost to the refusal.
     #[test]
-    fn confirming_a_folder_that_already_hosts_an_agent_is_refused() {
+    fn confirming_a_managed_agents_working_copy_is_refused() {
         let mut app = test_app(default_bindings());
         let folder = tempfile::tempdir().expect("folder");
-        let occupied = folder.path().to_string_lossy().to_string();
-        app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
-            dux_core::model::FolderWorkspace::chosen(occupied.clone()),
-        );
+        app.engine.sessions[0]
+            .workspace
+            .as_managed_mut()
+            .expect("a managed agent")
+            .worktree_path = folder.path().to_string_lossy().to_string();
 
         pick_standalone_folder(&mut app, folder.path());
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -18998,8 +19019,8 @@ mod tests {
             app.status.text()
         );
         assert!(
-            app.status.text().contains("already working in"),
-            "the refusal must be the shared occupied-folder one, got: {}",
+            app.status.text().contains("is the working copy of agent"),
+            "the refusal must be the shared working-copy one, got: {}",
             app.status.text()
         );
         assert!(

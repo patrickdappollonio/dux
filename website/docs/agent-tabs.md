@@ -68,9 +68,9 @@ it, or when the first tab closes and its place passes on.
 ## How resume works
 
 A provider's "continue where we left off" flag is tied to the *directory* **and to that
-provider**, not to a specific conversation. Claude, Grok (its `--continue` is per directory) and
-OpenCode each keep their own history scoped to the worktree, so a Claude tab and an
-OpenCode tab can both resume at once. Two tabs of the *same* provider would both reopen the
+provider**, not to a specific conversation. Grok (its `--continue` is per directory), OpenCode and
+agy each keep their own history scoped to the worktree, so a Grok tab and an OpenCode
+tab can both resume at once. Two tabs of the *same* provider would both reopen the
 identical conversation.
 
 So dux hands the resume slot to a tab **only when it is the sole tab of its provider
@@ -79,7 +79,12 @@ coming up**, meaning no other tab running that provider is already live or launc
 - **A different-provider sibling** never blocks it.
 - **Tab position** has nothing to do with it.
 - **Reopening a fully stopped agent:** each provider picks up where it left off.
-- **A second Claude tab** launched on top of a running one starts clean.
+- **A second OpenCode tab** launched on top of a running one starts clean.
+- **A folder shared by several standalone agents:** a provider continues there only
+  when no other agent in the folder has run it, or another provider that runs the same
+  command or the same CLI, because that flag would reach for the other agent's
+  conversation. Otherwise it starts fresh, and the status line or toast names the other
+  agent; a stopped tab's card says so, and names it, before you start it.
 
 > [!NOTE]
 > A tab you **create** always starts fresh, whatever else is running. The resume slot is
@@ -87,9 +92,9 @@ coming up**, meaning no other tab running that provider is already live or launc
 > tab never reaches for a previous conversation.
 
 > [!IMPORTANT]
-> A Copilot or Codex tab keeps **its own** conversation instead: dux records which
-> conversation each such tab has, follows you when you switch conversations inside it,
-> and reopens exactly that one. Two tabs cannot have one conversation open at once: the
+> A Claude, Codex or Copilot tab keeps **its own** conversation instead: dux records which
+> conversation each such tab has, follows you when you switch conversations inside it, and
+> reopens exactly that one. Two tabs cannot have one conversation open at once: the
 > second one's card names the agent whose tab has it, and starts nothing.
 
 ### "Resume" reopens the *newest* conversation, not a particular tab
@@ -100,12 +105,12 @@ resume slot, it passes the provider's own continue flag, and that flag grabs the
 
 Walk it through:
 
-1. You have a Claude tab mid-conversation, and you quit dux.
-2. Every tab comes back dormant, and you launch that Claude tab.
-3. It comes up alone for Claude, so dux passes `--continue`.
-4. Claude reopens the latest conversation in that folder, which is the one you were just in.
+1. You have an OpenCode tab mid-conversation, and you quit dux.
+2. Every tab comes back dormant, and you launch that OpenCode tab.
+3. It comes up alone for OpenCode, so dux passes `--continue`.
+4. OpenCode reopens the latest conversation in that folder, which is the one you were just in.
 
-It *looks* like dux resumed that exact tab. It did not: a different Claude tab, launched
+It *looks* like dux resumed that exact tab. It did not: a different OpenCode tab, launched
 first, would have taken the very same conversation.
 
 > [!TIP]
@@ -327,8 +332,8 @@ conversation that is already open somewhere else says so on its way out.
 
 ### When a tab's own conversation does not open
 
-For a tab that keeps its own conversation (Copilot and Codex today), a reopen that finds nothing
-never replaces the conversation and never starts anything by itself. The tab's card shows
+For a tab that keeps its own conversation (Claude, Codex and Copilot today), a reopen that finds
+nothing never replaces the conversation and never starts anything by itself. The tab's card shows
 the CLI's own last lines and says what dux knows: that the conversation could not be
 reopened, when the CLI said it does not exist or is open somewhere else, and otherwise only
 that the run ended before the conversation opened. Both cards offer two buttons: **Try

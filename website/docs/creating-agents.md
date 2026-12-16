@@ -1040,7 +1040,7 @@ With no projects there is no list, and the picker is the folder browser alone.
 In the browser the list is headed **Your projects**. Picking a row selects that folder,
 ready for **Create agent**.
 
-![The New standalone agent dialog: three projects listed over the folder explorer, one picked so the explorer shows its folder as the place the agent will run, and one greyed out with "already has a standalone agent" beside it.](/screens/standalone-project-shortcuts.png)
+![The New standalone agent dialog: three projects listed over the folder explorer, one picked so the explorer shows its folder as the place the agent will run, and one greyed out with the reason beside it.](/screens/standalone-project-shortcuts.png)
 
 In the terminal UI the project list sits on top and has the keys when the picker opens.
 It has its own search, and one key moves between the list and the folder browser; each
@@ -1048,7 +1048,7 @@ half's footer names the keys it takes, or just the one that reaches it. Picking 
 moves the folder browser there and hands it the keys, so you finish the way you would
 after browsing by hand.
 
-![The terminal UI standalone agent picker: a project list on top with one project greyed out and marked "already has a standalone agent", a line saying only the folder is used, and the folder browser underneath.](/screens/tui-standalone-project-shortcuts.png)
+![The terminal UI standalone agent picker: a project list on top with one project greyed out with the reason beside it, a line saying only the folder is used, and the folder browser underneath.](/screens/tui-standalone-project-shortcuts.png)
 
 > [!IMPORTANT]
 > A shortcut uses the project's **folder only**. What you get is an ordinary standalone
@@ -1065,8 +1065,6 @@ after browsing by hand.
 
 A project that cannot be picked stays in the list, greyed out, and says why:
 
-- **already has a standalone agent:** a standalone agent is running in that folder, and
-  there is [one per folder](#one-standalone-agent-per-folder).
 - **already has an agent:** the folder is the working copy of an agent dux manages, which
   happens when the project was added from a worktree an agent works in.
 - **folder missing:** the project's folder is not on disk.
@@ -1111,7 +1109,12 @@ deleting the agent may do with the folder.
 > [!WARNING]
 > **A folder dux created** goes with the agent unless you keep it. The delete dialog
 > offers **Also delete its folder**, ticked, naming the folder and, when it holds
-> files, saying how many: they are deleted with it. Untick it to keep the folder. Outside the dialogs it
+> files, saying how many: they are deleted with it. Untick it to keep the folder. While
+> another agent uses the folder, or a folder inside it, it stays: the dialog has no box,
+> names that agent, and keeps the folder even if that agent is gone by the time you
+> confirm,
+> and the agent left there counts the folder as one you chose, so dux never deletes it
+> later. Outside the dialogs it
 > goes too: `dux agents rm` deletes it unless you add `--keep-folder`, and a factory reset
 > deletes it. dux deletes it only once the agent and everything it started there have
 > stopped, and only while the folder at that path is still the one it created. If something
@@ -1200,13 +1203,24 @@ are not among them: they stay absent, as above.
 A folder that becomes a repository later is noticed on the next refresh (or the next time
 the panel opens).
 
-### One standalone agent per folder
+### Several standalone agents in one folder
 
-dux refuses a second standalone agent in a folder that already has one. Coding CLIs
-remember their conversation history per directory, so the second agent would silently
-pick up the first one's conversation. To put several agents on one directory, add it as a
-project instead: agents there each get their own worktree, and [tabs](/docs/agent-tabs)
-too.
+A folder can hold several standalone agents, and a symbolic link to it is the same
+folder. Starting, stopping or deleting one leaves the others running, and each tab of a
+provider whose conversations dux tracks keeps its own conversation. A provider dux does
+not track continues "the last conversation" per folder, so a tab of one in a shared
+folder continues only while no other agent there has run that provider, or another
+provider that runs the same command or CLI; otherwise it starts a new conversation, and
+dux says why when you start the agent or the tab again, and when it reopens at startup.
+
+The agents share the folder's files: their Changes panes show the same changes, and git
+run from one changes what the others see. Each agent's row is still driven from one
+device at a time, but nothing keeps one agent from writing where another works.
+
+A managed agent's worktree is the one folder a standalone agent cannot use, because a
+worktree goes with its agent. To give several agents their own copies of a repository,
+add it as a project instead: agents there each get their own worktree, and
+[tabs](/docs/agent-tabs) too.
 
 ## Choosing a provider at creation time
 

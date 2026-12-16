@@ -4068,12 +4068,12 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
     }
 }
 
-/// `request` with the arguments its CLI's launch worker adds before dux's
-/// others, for a tracked start.
-fn with_worker_args(mut request: AgentLaunchRequest) -> AgentLaunchRequest {
+/// `request` with dux's arguments settled on this worker for a tracked start,
+/// which may write dux's own files.
+fn with_settled_args(mut request: AgentLaunchRequest) -> AgentLaunchRequest {
     if let Some(cli) = request.plan.cli.filter(|_| request.plan.start.is_tracked()) {
-        let worker_args = cli.launch_worker_args(&request.provider_config);
-        request.plan.args.splice(0..0, worker_args);
+        let args = std::mem::take(&mut request.plan.args);
+        request.plan.args = cli.settle_args(&request.provider_config, args);
     }
     request
 }
@@ -4086,7 +4086,7 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let request = with_worker_args(request);
+    let request = with_settled_args(request);
     let launch_args = request.plan.launch_args(&request.provider_config);
     // dux's own variables come after every other, so the person's `[env]`
     // cannot take a launch's report secret.

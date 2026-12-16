@@ -103,10 +103,9 @@ and [The PR banner](/docs/web-git#the-pr-banner).
 ### Do agents step on each other?
 
 No. Each agent in a project gets its own git worktree on its own branch, so two agents
-on the same project run in complete isolation. A standalone agent runs in a folder you
-picked, and dux refuses to put a second agent in a directory one is already working in,
-because coding CLIs resume their conversation per directory. See
-[Creating agents](/docs/creating-agents).
+on the same project run in complete isolation. Standalone agents are different: several
+can share one folder, each tab with its own conversation, and they see and change the
+same files. See [Creating agents](/docs/creating-agents).
 
 ### Can I branch off a running agent?
 

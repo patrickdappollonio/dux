@@ -3938,6 +3938,7 @@ impl App {
             });
         let offers_new = verdict.as_ref().is_some_and(|(_, _, offers)| *offers);
         let tracked = tab_id.is_some_and(|id| self.tab_conversation_tracked(id));
+        let start_note = tab_id.and_then(|id| self.tab_start_note(id));
 
         let mut blocks: Vec<PaneCardBlock> = Vec::new();
         if let Some((sentence, excerpt, _)) = &verdict {
@@ -3960,13 +3961,18 @@ impl App {
         }
         blocks.push(PaneCardBlock::new(
             RANK_RESUME_RULE,
-            CardContent::Prose(if tracked {
-                "Starting it reopens this tab's conversation.".to_string()
+            if let Some(note) = start_note {
+                CardContent::Warning(note)
             } else {
-                "Launching picks up this provider's most recent conversation, unless another \
-                 tab of the same provider is already running or the provider can't resume."
-                    .to_string()
-            }),
+                CardContent::Prose(if tracked {
+                    "Starting it reopens this tab's conversation.".to_string()
+                } else {
+                    "Launching picks up this provider's most recent conversation, unless \
+                     another tab of the same provider is already running or the provider \
+                     can't resume."
+                        .to_string()
+                })
+            },
         ));
         if let Some(warning) = self.stopped_tab_warning() {
             blocks.push(PaneCardBlock::new(
@@ -3998,6 +4004,17 @@ impl App {
 
         let rects = self.render_pane_card_buttons(frame, area, " Tab not running ", 46, &blocks);
         self.publish_dormant_card_acts(rects, acts);
+    }
+
+    /// What starting the stopped agent tab `tab_id` does instead of continuing,
+    /// when another agent in its folder makes it start new.
+    pub(super) fn tab_start_note(&self, tab_id: &str) -> Option<dux_core::prose::Prose> {
+        let session = self
+            .engine
+            .owning_session_for_tab(tab_id)
+            .and_then(|id| self.engine.session_by_id(&id))?;
+        self.engine
+            .stopped_tab_start_note(session, dux_core::ids::TabIdRef::new(tab_id))
     }
 
     /// Whether dux keeps the conversation of the agent tab `tab_id`.
@@ -14073,6 +14090,35 @@ impl App {
         self.render_editor_prompt_family(frame);
     }
 
+    /// What the standalone delete dialog says of a folder that stays: one the
+    /// user chose, or one `shared_with` names another agent using.
+    fn folder_stays_lines(
+        &self,
+        folder_label: &str,
+        shared_with: Option<&str>,
+        inner_width: u16,
+    ) -> Vec<Line<'static>> {
+        let muted = Style::default().fg(self.theme.hint_desc_fg);
+        let mut lines = vec![Line::from(Span::styled(
+            " This removes dux's record of the agent only.",
+            muted,
+        ))];
+        match shared_with {
+            Some(agent) => lines.extend(self.hanging_prose_lines(
+                &dux_core::delete_agent_prose::folder_kept_for_agent_prose(folder_label, agent),
+                muted,
+                " ",
+                inner_width,
+            )),
+            None => lines.push(Line::from(vec![
+                Span::styled(" Its folder ", muted),
+                name_chip(folder_label, &self.theme),
+                Span::styled(" is left untouched.", muted),
+            ])),
+        }
+        lines
+    }
+
     fn render_standalone_delete_prompt(&mut self, frame: &mut Frame<'_>) -> bool {
         let PromptState::ConfirmDeleteAgent {
             agent_label,
@@ -14097,7 +14143,6 @@ impl App {
         let confirm_label = guarded_confirm_label("Delete", attached);
         let inner_width = confirm_inner_width(frame.area());
         let attached_lines = self.attached_section(attached, inner_width);
-        let muted = Style::default().fg(self.theme.hint_desc_fg);
         let mut body_lines = vec![
             Line::from(""),
             Line::from(vec![
@@ -14107,18 +14152,19 @@ impl App {
             ]),
             Line::from(""),
         ];
-        // A folder dux created is said by its box; one the user chose is said to
-        // stay, since the question reads as though disk changes too.
+        // A folder dux created is said by its box; one the user chose, or one
+        // another agent uses, is said to stay, since the question reads as
+        // though disk changes too.
+        let shared_with = created
+            .as_ref()
+            .and_then(|folder_box| folder_box.shared_with.clone());
+        let created = created.filter(|folder_box| folder_box.shared_with.is_none());
         if created.is_none() {
-            body_lines.push(Line::from(Span::styled(
-                " This removes dux's record of the agent only.",
-                muted,
-            )));
-            body_lines.push(Line::from(vec![
-                Span::styled(" Its folder ", muted),
-                name_chip(&folder_label, &self.theme),
-                Span::styled(" is left untouched.", muted),
-            ]));
+            body_lines.extend(self.folder_stays_lines(
+                &folder_label,
+                shared_with.as_deref(),
+                inner_width,
+            ));
         }
         body_lines.extend(attached_lines);
         let Some(folder_box) = created else {
@@ -20536,6 +20582,57 @@ mod tests {
         assert!(
             !rendered.contains("Last output"),
             "nothing ran, so there is no output block; got:\n{rendered}"
+        );
+    }
+
+    /// In a folder another agent has run the same untracked command in, the
+    /// card says the start goes new and names that agent, instead of promising
+    /// the folder's last conversation.
+    #[test]
+    fn dormant_tab_card_beside_a_folder_neighbour_says_it_starts_new() {
+        use dux_core::model::{AgentWorkspace, FolderWorkspace, ProviderKind, SessionStatus};
+        let folder = tempfile::tempdir().expect("folder");
+        let mut app = test_app(default_bindings());
+        app.engine.config.providers.commands.insert(
+            "mycli".to_string(),
+            dux_core::config::ProviderCommandConfig {
+                command: "mycli".to_string(),
+                resume_args: Some(vec!["--continue".to_string()]),
+                track_conversations: Some(false),
+                ..Default::default()
+            },
+        );
+        for id in ["neighbour", "mine"] {
+            let now = chrono::Utc::now();
+            app.engine.sessions.push(dux_core::model::AgentSession {
+                id: id.to_string(),
+                slot_tab_id: format!("{id}-slot"),
+                provider: ProviderKind::new("mycli"),
+                title: Some(format!("{id}-title")),
+                started_providers: vec!["mycli".to_string()],
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: AgentWorkspace::Folder(FolderWorkspace::chosen(
+                    folder.path().to_string_lossy().into_owned(),
+                )),
+            });
+        }
+        let rendered = card_prose(&dormant_card_rows(&mut app, Some("mine-slot"), 80, 24));
+        assert!(
+            rendered.contains("starts a new conversation"),
+            "says the start goes new; got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("neighbour-title"),
+            "and names the agent that is why; got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("most recent"),
+            "and promises no earlier conversation; got:\n{rendered}"
         );
     }
 

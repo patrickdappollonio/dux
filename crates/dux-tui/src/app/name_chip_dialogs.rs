@@ -846,6 +846,7 @@ fn the_delete_dialog_offers_the_folder_dux_created_and_its_file_count() {
                 created: Some(crate::app::CreatedFolderBox {
                     delete,
                     files: Some(dux_core::agent_folders::FolderFiles::Counted { count }),
+                    shared_with: None,
                 }),
             },
             dux_core::engine::WorktreeOnDelete::Keep,
@@ -874,6 +875,87 @@ fn the_delete_dialog_offers_the_folder_dux_created_and_its_file_count() {
     let text = dialog_text(&buf, "Delete Agent");
     assert!(text.contains("[ ] Also delete its folder"), "{text}");
     assert!(!text.contains("The folder holds"), "{text}");
+}
+
+/// A folder dux created that another agent uses has no box: the dialog says
+/// it stays and names that agent, and the delete asks to keep it.
+#[test]
+fn the_delete_dialog_says_a_folder_another_agent_uses_stays() {
+    let mut app = test_app(default_bindings());
+    let prompt = delete_agent_prompt(
+        DeleteAgentTarget::Folder {
+            folder_label: "~/dux/agents/talk-to-me".to_string(),
+            created: Some(crate::app::CreatedFolderBox {
+                delete: true,
+                files: Some(dux_core::agent_folders::FolderFiles::Counted { count: 7 }),
+                shared_with: Some("second-look".to_string()),
+            }),
+        },
+        dux_core::engine::WorktreeOnDelete::Keep,
+    );
+    let buf = open(&mut app, prompt);
+    let text = dialog_text(&buf, "Delete Agent");
+    assert!(!text.contains("Also delete its folder"), "{text}");
+    assert!(!text.contains("The folder holds"), "{text}");
+    assert!(text.contains("also uses it."), "{text}");
+    assert_chipped(&app, &buf, "~/dux/agents/talk-to-me");
+    assert_chipped(&app, &buf, "second-look");
+    assert!(matches!(
+        app.overlay_layout.active,
+        OverlayMouseLayout::ConfirmDeleteAgent { checkbox: None, .. }
+    ));
+    let PromptState::ConfirmDeleteAgent { target, .. } = &app.prompt else {
+        panic!("the delete dialog is open");
+    };
+    assert_eq!(target.folder_answer(), Some(false));
+}
+
+/// A dialog that said the folder stays because another agent uses it keeps
+/// the folder, even when that agent is gone by the time the delete is confirmed.
+#[test]
+fn a_folder_the_dialog_said_stays_stays_after_the_other_agent_is_gone() {
+    let mut app = test_app(default_bindings());
+    let root = tempfile::tempdir().expect("tempdir");
+    let created =
+        dux_core::agent_folders::create_agent_folder(root.path(), "talk-to-me").expect("create");
+    std::fs::write(created.path.join("notes.md"), "x").expect("seed");
+    let folder = created.path.to_string_lossy().into_owned();
+    let session = &mut app.engine.sessions[0];
+    session.workspace = dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+        folder_path: folder.clone(),
+        origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
+    });
+    let id = session.id.clone();
+    let mut other = app.engine.sessions[0].clone();
+    other.id = "second-look".to_string();
+    other.workspace =
+        dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace::chosen(folder));
+    app.engine.sessions.push(other);
+
+    app.confirm_delete_selected_session();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        app.drain_folder_files();
+        let PromptState::ConfirmDeleteAgent { target, .. } = &app.prompt else {
+            panic!("the delete dialog is open, got {:?}", app.prompt);
+        };
+        if !target.offers_folder_checkbox() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the dialog never learned of the other agent"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    app.engine.sessions.retain(|s| s.id != "second-look");
+    app.resolve_confirm_delete_agent(ConfirmAnswer::Confirm);
+    assert!(!app.engine.sessions.iter().any(|s| s.id == id));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        created.path.join("notes.md").exists(),
+        "the dialog said the folder stays"
+    );
 }
 
 /// Confirming the dialog with its folder box ticked deletes the folder dux

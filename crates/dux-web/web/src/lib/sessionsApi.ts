@@ -264,7 +264,8 @@ export interface BranchBoxAnswer {
 }
 
 // What the delete dialog says about a standalone agent's folder: whether dux
-// created it, and, when it did, how many files it holds.
+// created it, and, when it did, how many files it holds and which other agent
+// uses it, which keeps the folder.
 export interface FolderFilesReply {
   created_by_dux: boolean
   files:
@@ -272,6 +273,7 @@ export interface FolderFilesReply {
     | { state: "missing" }
     | { state: "unreadable" }
     | null
+  shared_with?: string | null
 }
 
 // Home-shortened destination for a new standalone agent and whether its

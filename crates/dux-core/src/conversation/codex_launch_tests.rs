@@ -183,6 +183,7 @@ fn launch_codex_for_every_start_and_hook() {
     let Some(home) = std::env::var_os(CHILD_ENV) else {
         return;
     };
+    super::launcher::test_home::choose(Path::new(&home));
     let launcher = super::launcher::launcher_path(Path::new(&home));
     let definition = super::codex::hook_definition(&launcher).expect("the definition");
     for start in [Start::New, Start::Reopen, Start::ContinueOnce] {

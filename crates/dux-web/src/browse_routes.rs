@@ -550,8 +550,9 @@ mod tests {
         engine.projects.push(project("gone", &gone));
         engine.projects.push(project("taken", &taken));
         engine.projects.push(project("worktree", &worktree));
-        // A standalone agent in one project's folder, and a managed agent
-        // whose working copy is another's (a project added from a worktree).
+        // A standalone agent in one project's folder, which takes another, and
+        // a managed agent whose working copy is another's (a project added
+        // from a worktree), which does not.
         let mut standalone = crate::test_support::sample_agent("standalone");
         standalone.workspace = dux_core::model::AgentWorkspace::Folder(
             dux_core::model::FolderWorkspace::chosen(taken.to_string_lossy().into_owned()),
@@ -588,8 +589,8 @@ mod tests {
         assert!(rows[0]["reason"].is_null());
         assert_eq!(rows[1]["state"], "folder_missing");
         assert_eq!(rows[1]["reason"], "folder missing");
-        assert_eq!(rows[2]["state"], "already_has_standalone_agent");
-        assert_eq!(rows[2]["reason"], "already has a standalone agent");
+        assert_eq!(rows[2]["state"], "available");
+        assert!(rows[2]["reason"].is_null());
         assert_eq!(rows[3]["state"], "already_has_agent");
         assert_eq!(rows[3]["reason"], "already has an agent");
     }

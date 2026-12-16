@@ -715,6 +715,58 @@ impl KnownCli {
         }
     }
 
+    /// Whether the last lines of a new conversation's run say that `id`, the
+    /// id dux chose, already has a conversation, which then opens by that id.
+    pub(crate) fn chosen_id_taken(self, id: &ConversationId, excerpt: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::chosen_id_taken(id, excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Whether a launch whose person's arguments are `args` starts again
+    /// without dux's own options when the CLI refuses them: none of the
+    /// person's would meet the same refusal, and this dux has not left them out
+    /// already.
+    pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::may_leave_out_plugin(args),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Whether the last lines of a run say that the CLI refused to start with
+    /// options of the kind dux adds.
+    pub(crate) fn refused_duxs_options(self, excerpt: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::sideload_refused(excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Leave dux's own options out of this CLI's launches while this dux runs.
+    pub(crate) fn leave_out_duxs_options(self) {
+        match self {
+            Self::Claude => claude::leave_out_plugin(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => {}
+        }
+    }
+
+    /// dux's arguments `args` for a tracked launch of `config`, settled on the
+    /// launch worker, which may write dux's own files: with what this CLI
+    /// needs from those files joined where it needs them.
+    pub(crate) fn settle_args(
+        self,
+        config: &crate::config::ProviderCommandConfig,
+        args: Vec<String>,
+    ) -> Vec<String> {
+        match self {
+            Self::Claude => claude::settle_args(args),
+            Self::Codex => codex::settle_args(config, args),
+            Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => args,
+        }
+    }
+
     /// The arguments a person types after the command to open `id` outside dux.
     pub fn resume_command_args(self, id: &ConversationId) -> Vec<String> {
         match self {
@@ -743,20 +795,9 @@ impl KnownCli {
     /// after the person's `args` and before the provider's `resume_args`.
     pub(crate) fn continue_args(self) -> Vec<String> {
         match self {
+            Self::Claude => claude::continue_args(),
             Self::Codex => codex::continue_args(),
-            Self::Claude | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
-        }
-    }
-
-    /// dux's arguments the launch worker adds before the others, from files it
-    /// may have to write: Codex's hook.
-    pub(crate) fn launch_worker_args(
-        self,
-        config: &crate::config::ProviderCommandConfig,
-    ) -> Vec<String> {
-        match self {
-            Self::Codex => codex::hook_args(config),
-            Self::Claude | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
+            Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
         }
     }
 
