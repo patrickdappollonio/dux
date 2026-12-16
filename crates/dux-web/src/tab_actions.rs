@@ -50,7 +50,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/v1/sessions/{id}/tabs/{tab}/stop", post(stop_tab))
         .route(
             "/api/v1/sessions/{id}/tabs/{tab}/new-conversation",
-            post(start_new_conversation),
+            post(new_conversation),
         )
         .route(
             "/api/v1/sessions/{id}/tabs/{tab}/make-first",
@@ -351,7 +351,7 @@ async fn stop_tab(
 
 /// `POST /api/v1/sessions/:id/tabs/:tab/new-conversation` - clear a stopped tab's
 /// conversation and start a new one in it.
-async fn start_new_conversation(
+async fn new_conversation(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
     DuxQuery(operation): DuxQuery<OperationQuery>,

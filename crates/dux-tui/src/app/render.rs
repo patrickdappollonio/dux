@@ -3856,17 +3856,7 @@ impl App {
 
         let mut blocks: Vec<PaneCardBlock> = Vec::new();
         if let Some((sentence, excerpt, _)) = &verdict {
-            // A sentence that names an agent draws it as a chip.
-            let ending = if sentence
-                .segments()
-                .iter()
-                .any(|segment| !matches!(segment, dux_core::prose::ProseSegment::Text(_)))
-            {
-                CardContent::Warning(sentence.clone())
-            } else {
-                CardContent::Prose(sentence.plain())
-            };
-            blocks.push(PaneCardBlock::new(RANK_ENDING, ending));
+            blocks.push(PaneCardBlock::new(RANK_ENDING, ending_content(sentence)));
             if !excerpt.is_empty() {
                 // "Last output" is part of the block rather than a heading so the two
                 // drop together: a title over nothing is worse than neither.
@@ -16472,6 +16462,20 @@ fn bare_repositories_kept_line(
         if one { "it holds" } else { "they hold" },
     )));
     Some(Line::from(spans))
+}
+
+/// How a dormant card draws the sentence on how the last run ended: one that
+/// names an agent draws the name as a chip.
+fn ending_content(sentence: &dux_core::prose::Prose) -> CardContent {
+    if sentence
+        .segments()
+        .iter()
+        .any(|segment| !matches!(segment, dux_core::prose::ProseSegment::Text(_)))
+    {
+        CardContent::Warning(sentence.clone())
+    } else {
+        CardContent::Prose(sentence.plain())
+    }
 }
 
 #[cfg(test)]

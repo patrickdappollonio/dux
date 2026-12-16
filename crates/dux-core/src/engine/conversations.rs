@@ -1288,7 +1288,10 @@ mod tests {
             reaction,
             super::super::EventReaction::DispatchAgentLaunchView(ref view) if view.launched
         ));
-        assert!(engine.tab_is_live(TabIdRef::new("s1-slot")), "it counts as launching");
+        assert!(
+            engine.tab_is_live(TabIdRef::new("s1-slot")),
+            "it counts as launching"
+        );
         assert_eq!(row(&engine, "s1-slot"), None, "nothing decided yet");
 
         let key = super::super::provider_commands::provider_cli_key(&config).expect("key");
