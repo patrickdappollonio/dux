@@ -181,6 +181,33 @@ fn deleting_the_agent_dux_made_the_folder_for_keeps_it_while_another_agent_uses_
     assert!(folder.join("a.md").exists());
 }
 
+/// An agent working in a folder inside the one dux created keeps it too, and
+/// the delete names that agent.
+#[test]
+fn an_agent_in_a_subfolder_keeps_the_folder_and_the_delete_names_it() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    let inside = folder.join("sub");
+    std::fs::create_dir(&inside).unwrap();
+    engine.sessions.push(sample_standalone_session(
+        "inner",
+        &inside.to_string_lossy(),
+    ));
+
+    let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    assert!(
+        folder_fate_is(
+            &outcome,
+            &FolderFate::KeptShared {
+                agent: "inner-title".to_string()
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(engine.pending_folder_removals.is_empty());
+    assert!(inside.exists());
+}
+
 #[test]
 fn keeping_the_folder_dux_created_leaves_it_with_everything_in_it() {
     let (mut engine, tmp) = test_engine();
@@ -389,22 +416,6 @@ fn a_folder_moved_away_is_not_called_gone() {
     assert!(tmp.path().join("moved/otter").exists());
 }
 
-/// Another agent now working in the folder keeps it.
-#[test]
-fn a_folder_another_agent_works_in_is_kept() {
-    let (mut engine, tmp) = test_engine();
-    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
-    let inside = folder.join("sub");
-    std::fs::create_dir(&inside).unwrap();
-    let other: AgentSession = sample_standalone_session("other", &inside.to_string_lossy());
-    engine.sessions.push(other);
-
-    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
-    let text = folder_final(&engine);
-    assert!(text.contains("runs in"), "{text}");
-    assert!(inside.exists());
-}
-
 /// The wire's `delete_folder` reaches the engine, and a request that claims
 /// a folder the record says the user chose is refused through the wire too.
 #[test]
@@ -486,6 +497,21 @@ fn a_folder_another_agent_reaches_through_a_link_is_kept() {
     std::fs::write(folder.join("theirs.txt"), "keep").unwrap();
     let other: AgentSession = sample_standalone_session("other", &link.to_string_lossy());
     engine.sessions.push(other);
+    // The folder probes are what learn that the link names the folder.
+    for id in ["otter", "other"] {
+        engine.spawn_folder_repo_probe(id);
+    }
+    let mut answered = 0;
+    while answered < 2 {
+        let event = engine
+            .worker_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the probe answers");
+        if matches!(event, WorkerEvent::FolderRepoStatusReady { .. }) {
+            answered += 1;
+        }
+        let _ = engine.process_worker_event(event);
+    }
 
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
     assert!(

@@ -201,6 +201,32 @@ impl UntrackedStart<'_> {
     }
 }
 
+/// Why `agent`, which has run `ran` in the same folder, makes `provider` start
+/// a new conversation there, as a clause opened by `lead`.
+fn folder_neighbour_reason(
+    lead: &str,
+    agent: &AgentSession,
+    ran: &ProviderKind,
+    provider: &ProviderKind,
+) -> crate::prose::Prose {
+    let clause = crate::prose::Prose::new()
+        .text(format!("{lead} "))
+        .quoted(agent.display_label())
+        .text(" in the same folder has run ");
+    if ran == provider {
+        clause
+            .name(provider.as_str())
+            .text(" too, and ")
+            .name(provider.as_str())
+            .text(" continues one conversation per folder")
+    } else {
+        clause
+            .name(ran.as_str())
+            .text(", which continues the same conversation per folder as ")
+            .name(provider.as_str())
+    }
+}
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -495,7 +521,11 @@ fn read_plain_folder_event_with(
                 );
             }
         }
-        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+        return WorkerEvent::FolderRepoStatusReady {
+            session_id,
+            status,
+            real_folder: None,
+        };
     }
     let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
         .map(|files| {
@@ -960,6 +990,10 @@ pub struct Engine {
     pub resumed_tab_runs: HashSet<TabId>,
     /// Each tracked tab's running launch and the launches waiting for their CLI.
     pub conversations: ConversationRuntime,
+    /// The real folder each agent's written folder names, as the folder probe
+    /// last resolved it, by the written spelling; read through
+    /// [`Engine::same_agent_folder`].
+    pub real_folders: HashMap<String, PathBuf>,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
@@ -3775,6 +3809,7 @@ fn report_missing_directory(
     let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
         session_id: session_id.to_string(),
         status: crate::git::FolderRepoStatus::Missing,
+        real_folder: None,
     });
 }
 
@@ -4321,7 +4356,8 @@ impl Engine {
             return;
         };
         let managed = session.workspace.as_managed().is_some();
-        let folder = PathBuf::from(session.directory());
+        let written = session.directory().to_string();
+        let folder = PathBuf::from(&written);
         let session_id = session_id.to_string();
         let key = InFlightKey::FolderRepoProbe(session_id.clone());
         if self.is_in_flight(&key) {
@@ -4347,9 +4383,14 @@ impl Engine {
                 } else {
                     crate::git::folder_repo_status(&folder)
                 };
+                let real_folder = folder
+                    .canonicalize()
+                    .ok()
+                    .map(|real| (written.clone(), real));
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
+                    real_folder,
                 });
                 // One-shot: the next question about the folder asks again, and
                 // the in-flight key above is what stops that becoming a loop.
@@ -7116,7 +7157,7 @@ impl Engine {
         }
         self.sessions.iter().find_map(|other| {
             if other.id == session.id
-                || !crate::project_browser::same_directory(other.directory(), session.directory())
+                || !self.same_agent_folder(other.directory(), session.directory())
             {
                 return None;
             }
@@ -7127,6 +7168,28 @@ impl Engine {
                 .find(|ran| self.providers_share_continue(ran, provider))
                 .map(|ran| (other, ran))
         })
+    }
+
+    /// Whether two agents' folders, as their records write them, are one
+    /// folder: compared by the real folder the folder probe resolved for each,
+    /// else as written. Reads nothing from disk.
+    pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
+        self.real_agent_folder(a) == self.real_agent_folder(b)
+    }
+
+    /// Whether the agent folder written `inner` is the folder written `outer`
+    /// or inside it, compared as [`Self::same_agent_folder`] compares.
+    pub(crate) fn agent_folder_holds(&self, outer: &str, inner: &str) -> bool {
+        self.real_agent_folder(inner)
+            .starts_with(self.real_agent_folder(outer))
+    }
+
+    /// The real folder the agent folder written `written` names, as the folder
+    /// probe resolved it, else the folder as written.
+    fn real_agent_folder<'a>(&'a self, written: &'a str) -> &'a Path {
+        self.real_folders
+            .get(written)
+            .map_or_else(|| Path::new(written), PathBuf::as_path)
     }
 
     /// Whether two providers continue the same conversation in a folder: they
@@ -7182,28 +7245,54 @@ impl Engine {
         else {
             return None;
         };
-        let provider = &resolved.provider;
-        Some(if ran == *provider {
-            crate::status_text![
-                " Agent ",
-                q(agent.display_label()),
-                " in the same folder has run ",
-                n(provider.as_str()),
-                " too, and ",
-                n(provider.as_str()),
-                " continues one conversation per folder, so this agent started a new one."
-            ]
-        } else {
-            crate::status_text![
-                " Agent ",
-                q(agent.display_label()),
-                " in the same folder has run ",
-                n(ran.as_str()),
-                ", which continues the same conversation per folder as ",
-                n(provider.as_str()),
-                ", so this agent started a new one."
-            ]
-        })
+        let sentence = crate::prose::Prose::new()
+            .text(" ")
+            .then(folder_neighbour_reason(
+                "Agent",
+                agent,
+                &ran,
+                &resolved.provider,
+            ))
+            .text(", so this agent started a new one.");
+        Some(StatusText::from_parts(
+            sentence.plain(),
+            Some(sentence.segments().to_vec()),
+        ))
+    }
+
+    /// What starting the stopped tab `tab_id` of `session` does, when another
+    /// agent in its folder makes an untracked provider start a new conversation
+    /// where it would otherwise continue the folder's last one.
+    pub fn stopped_tab_start_note(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+    ) -> Option<crate::prose::Prose> {
+        let provider = self.tab_running_provider(session, tab_id);
+        let resolved = crate::config::resolve_provider(&self.config, &provider);
+        if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
+            return None;
+        }
+        let UntrackedStart::FreshBesideNeighbour { agent, ran } = self.untracked_start(
+            session,
+            tab_id,
+            &provider,
+            crate::model::ConversationStart::Resume,
+            ResumeStart::Eligible,
+        ) else {
+            return None;
+        };
+        Some(
+            crate::prose::Prose::new()
+                .text("Starting it starts a new conversation, because ")
+                .then(folder_neighbour_reason(
+                    "agent",
+                    agent,
+                    &ran,
+                    &resolved.provider,
+                ))
+                .text("."),
+        )
     }
 
     /// The agent record for `session_id`, or `None`. A plain identity lookup by
@@ -9263,6 +9352,7 @@ mod tests {
         let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
             session_id: "s1".to_string(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            real_folder: None,
         });
         assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
         assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);

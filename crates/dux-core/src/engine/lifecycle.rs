@@ -350,6 +350,8 @@ struct ExitedAgentPty {
     verdict_excerpt: Vec<String>,
     run_duration: Option<Duration>,
     read_error: Option<String>,
+    /// The terminal's size when the run ended, as rows and columns.
+    grid_size: Option<(u16, u16)>,
 }
 
 /// What a clean exit that CLOSED a tab's row left the agent with, captured at the
@@ -893,7 +895,7 @@ impl Engine {
         let mut pruned: Vec<PrunedPty> = self
             .collect_exited_agents()
             .into_iter()
-            .map(|exited| self.prune_exited_agent(exited))
+            .filter_map(|exited| self.prune_exited_agent(exited))
             .collect();
         self.prune_exited_terminals(&mut pruned);
         pruned
@@ -930,6 +932,7 @@ impl Engine {
                         verdict_excerpt,
                         run_duration: client.run_duration(),
                         read_error: client.read_error().map(str::to_string),
+                        grid_size: client.grid_size(),
                     })
                 } else {
                     None
@@ -940,7 +943,9 @@ impl Engine {
 
     /// Tear down one exited agent tab and answer what the surfaces are told:
     /// whether its agent detached, whether its row closed, and why it ended.
-    fn prune_exited_agent(&mut self, exited: ExitedAgentPty) -> PrunedPty {
+    /// Nothing for a tab that started again at once, which the surfaces keep
+    /// showing as it was.
+    fn prune_exited_agent(&mut self, exited: ExitedAgentPty) -> Option<PrunedPty> {
         let ExitedAgentPty {
             tab_id,
             exit_success,
@@ -950,18 +955,9 @@ impl Engine {
             verdict_excerpt,
             run_duration,
             read_error,
+            grid_size,
         } = exited;
-        // `providers` is tab-keyed and a tab id names no session, so the owning
-        // session is resolved through the tab index.
-        let owning = self.owning_session_for_tab(tab_id.as_str());
-        let is_session_slot = owning
-            .as_deref()
-            .is_some_and(|sid| self.is_slot_tab_of(SessionIdRef::new(sid), &tab_id));
-        // An exit commonly follows a merge, so re-check the pull request now
-        // rather than leave the badge stale until the next background sync.
-        if is_session_slot && let Some(sid) = owning.clone() {
-            self.spawn_pr_check_for_session(&sid, crate::engine::PR_CHECK_MIN_INTERVAL);
-        }
+        let (owning, is_session_slot) = self.exited_tab_session(&tab_id);
         let (owner, label) = self.exited_tab_owner_and_label(owning.as_deref(), &tab_id);
         // The agent's name and this tab's provider, read before the teardown
         // below drops the provider pin and a promotion moves the session's mirror.
@@ -980,11 +976,18 @@ impl Engine {
         let was_resume = self.resumed_tab_runs.contains(&tab_id);
         // The last reports count before the launch is forgotten: a reopen that a
         // report confirmed did open its conversation.
-        self.take_conversation_reports_of(&tab_id);
-        let unconfirmed_reopen = self.tracked_reopen_unconfirmed(&tab_id);
+        let (unconfirmed_reopen, again) =
+            self.tracked_launch_ending(&tab_id, exit_success, &verdict_excerpt);
         // Clear every runtime map keyed by this tab through the single-source
         // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
+        // A run that starts again does so at once, before the agent could count
+        // as stopped.
+        let taken =
+            match self.reopen_taken_conversation(again, owning.as_deref(), &tab_id, grid_size) {
+                super::conversations::TakenReopen::Launched => return None,
+                other => other,
+            };
         // No tab is privileged: the agent detaches only once its last live tab is
         // gone, and the owner decides through one exhaustive match.
         let quit = if is_session_slot && exit_success == Some(true) {
@@ -1010,11 +1013,10 @@ impl Engine {
             &verdict_excerpt,
         );
         if ended_badly && owning.is_some() {
-            let failed_reopen = unconfirmed_reopen.filter(|_| exit_success == Some(false));
             self.record_bad_run_ending(
                 &tab_id,
                 (exit_success, exit_code),
-                failed_reopen,
+                (taken, unconfirmed_reopen),
                 verdict_excerpt,
             );
         }
@@ -1053,7 +1055,7 @@ impl Engine {
                 Some(closed)
             })
             .flatten();
-        PrunedPty {
+        Some(PrunedPty {
             kind: PrunedPtyKind::Agent,
             id: tab_id.as_str().to_string(),
             owner,
@@ -1066,7 +1068,24 @@ impl Engine {
             read_error,
             refused_resume_excerpt: refused_resume,
             closed_tab,
+        })
+    }
+
+    /// The agent an exited tab belonged to, and whether the tab holds its slot;
+    /// a slot tab's exit re-checks the agent's pull request.
+    fn exited_tab_session(&mut self, tab_id: &TabId) -> (Option<String>, bool) {
+        // `providers` is tab-keyed and a tab id names no session, so the owning
+        // session is resolved through the tab index.
+        let owning = self.owning_session_for_tab(tab_id.as_str());
+        let is_session_slot = owning
+            .as_deref()
+            .is_some_and(|sid| self.is_slot_tab_of(SessionIdRef::new(sid), tab_id));
+        // An exit commonly follows a merge, so re-check the pull request now
+        // rather than leave the badge stale until the next background sync.
+        if is_session_slot && let Some(sid) = owning.as_deref() {
+            self.spawn_pr_check_for_session(sid, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
+        (owning, is_session_slot)
     }
 
     /// Detach the agent an exited tab belonged to once nothing of it is live,
@@ -1142,15 +1161,24 @@ impl Engine {
     /// Record why a tab's run ended badly, in priority order: a reopen of the
     /// tab's conversation that failed before it opened keeps the record and says
     /// so, a non-zero status wins even over a blink, and an unknown status is its
-    /// own answer.
+    /// own answer. A blocked reopen's card already says why, so nothing is recorded.
     fn record_bad_run_ending(
         &mut self,
         tab_id: &TabId,
         (exit_success, exit_code): (Option<bool>, Option<u32>),
-        failed_reopen: Option<crate::conversation::KnownCli>,
+        (taken, unconfirmed_reopen): (
+            super::conversations::TakenReopen,
+            Option<crate::conversation::KnownCli>,
+        ),
         verdict_excerpt: Vec<String>,
     ) {
-        if let Some(cli) = failed_reopen {
+        use super::conversations::TakenReopen;
+        let failed_reopen = match taken {
+            TakenReopen::NotTaken => unconfirmed_reopen,
+            TakenReopen::Failed(cli) => Some(cli),
+            TakenReopen::Blocked | TakenReopen::Launched => return,
+        };
+        if let Some(cli) = failed_reopen.filter(|_| exit_success == Some(false)) {
             let wording = cli.missing_wording(&verdict_excerpt);
             self.mark_tab_run_failed(
                 tab_id,
@@ -2642,8 +2670,17 @@ impl Engine {
                     crate::engine::ResumeStart::Eligible,
                 )
                 .conversation_start();
-            let status_message =
+            let mut status_message =
                 self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
+            if let Some(note) = self.shared_folder_fresh_note(
+                &session,
+                session.slot_tab_id(),
+                &resolved.provider,
+                crate::model::ConversationStart::Resume,
+                crate::engine::ResumeStart::Eligible,
+            ) {
+                status_message.push(note);
+            }
             let request = self
                 .build_tab_launch_request(
                     session.slot_tab_id().to_owned(),

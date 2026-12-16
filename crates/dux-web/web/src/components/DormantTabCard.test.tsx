@@ -36,6 +36,29 @@ describe("DormantTabCard", () => {
     expect(body).not.toMatch(/most recent conversation/)
   })
 
+  it("says a start beside a folder neighbour goes new, naming that agent", () => {
+    render(
+      <DormantTabCard
+        sessionId="s1"
+        tabId="b2"
+        provider="mycli"
+        startNote={[
+            "Starting it starts a new conversation, because agent ",
+            { name: "first-title", quoted: true },
+            " in the same folder has run ",
+            { name: "mycli", quoted: false },
+            " too, and ",
+            { name: "mycli", quoted: false },
+            " continues one conversation per folder.",
+          ]}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Starting it starts a new conversation, because agent first-title/)
+    expect(body).not.toMatch(/most recent conversation/)
+    expect(screen.getByText("first-title").tagName).toBe("CODE")
+  })
+
   it("offers to try again or start a new conversation when the reopen found nothing", () => {
     render(
       <DormantTabCard

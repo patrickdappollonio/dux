@@ -735,6 +735,72 @@ impl KnownCli {
         }
     }
 
+    /// dux's arguments after the provider's own "continue", for a conversation
+    /// from before dux kept ids.
+    pub(crate) fn continue_args(self) -> Vec<String> {
+        match self {
+            Self::Claude => claude::continue_args(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
+        }
+    }
+
+    /// Whether the last lines of a new conversation's run say that `id`, the
+    /// id dux chose, already has a conversation, which then opens by that id.
+    pub(crate) fn chosen_id_taken(self, id: &ConversationId, excerpt: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::chosen_id_taken(id, excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Whether a launch whose arguments, the person's and dux's before the
+    /// launch worker settles them, are `args` starts again without dux's own
+    /// options when the CLI refuses them: none of the person's would meet the
+    /// same refusal, and this dux has not left them out already.
+    pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::may_leave_out_plugin(args),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Whether the last lines of a run say that the CLI refused to start with
+    /// options of the kind dux adds.
+    pub(crate) fn refused_duxs_options(self, excerpt: &[String]) -> bool {
+        match self {
+            Self::Claude => claude::sideload_refused(excerpt),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Leave dux's own options out of this CLI's launches while this dux runs.
+    pub(crate) fn leave_out_duxs_options(self) {
+        match self {
+            Self::Claude => claude::leave_out_plugin(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => {}
+        }
+    }
+
+    /// The work a tracked launch of this CLI needs before it starts, on the
+    /// launch's worker, which may write dux's own files and run the CLI: `args`
+    /// are the person's then dux's, settled here into the whole list the CLI
+    /// gets, and `launch_env` is the launch's own variables, set over what it
+    /// inherits.
+    pub(crate) fn prepare_launch(
+        self,
+        args: Vec<String>,
+        request: &crate::worker::AgentLaunchRequest,
+        launch_env: &[(String, String)],
+    ) -> LaunchPreparation {
+        match self {
+            Self::Claude => LaunchPreparation::with_args(claude::settle_args(args)),
+            Self::OpenCode => opencode::prepare_launch(args, request, launch_env),
+            Self::Codex | Self::Copilot | Self::Grok | Self::Agy => {
+                LaunchPreparation::with_args(args)
+            }
+        }
+    }
+
     /// The arguments a person types after the command to open `id` outside dux.
     pub fn resume_command_args(self, id: &ConversationId) -> Vec<String> {
         match self {
@@ -824,9 +890,11 @@ impl KnownCli {
     }
 }
 
-/// What a tracked launch's worker learned before the CLI starts.
-#[derive(Clone, Debug, Default)]
+/// What a launch's worker settled before the CLI starts.
+#[derive(Clone, Debug)]
 pub(crate) struct LaunchPreparation {
+    /// The whole argument list the CLI runs with.
+    pub args: Vec<String>,
     /// More of dux's variables, applied after every other.
     pub env: Vec<(String, String)>,
     /// Set when the CLI says the conversation the launch reopens does not
@@ -836,22 +904,30 @@ pub(crate) struct LaunchPreparation {
     pub warning: Option<crate::prose::Prose>,
 }
 
+impl LaunchPreparation {
+    /// A launch that runs with `args` and needs nothing else.
+    pub(crate) fn with_args(args: Vec<String>) -> Self {
+        Self {
+            args,
+            env: Vec::new(),
+            missing: None,
+            warning: None,
+        }
+    }
+}
+
 /// The work `request` needs before its CLI starts, done on the launch's worker
-/// because it reads files and may run the CLI. `launch_env` is the launch's own
-/// variables, set over what it inherits.
+/// because it reads and writes files and may run the CLI: its arguments, the
+/// person's then dux's, and for a tracked launch what its CLI adds.
+/// `launch_env` is the launch's own variables, set over what it inherits.
 pub(crate) fn prepare_launch(
     request: &crate::worker::AgentLaunchRequest,
     launch_env: &[(String, String)],
 ) -> LaunchPreparation {
-    if !request.plan.start.is_tracked() {
-        return LaunchPreparation::default();
-    }
-    match request.plan.cli {
-        Some(KnownCli::OpenCode) => opencode::prepare_launch(request, launch_env),
-        Some(
-            KnownCli::Claude | KnownCli::Codex | KnownCli::Copilot | KnownCli::Grok | KnownCli::Agy,
-        )
-        | None => LaunchPreparation::default(),
+    let args = request.plan.launch_args(&request.provider_config);
+    match request.plan.cli.filter(|_| request.plan.start.is_tracked()) {
+        Some(cli) => cli.prepare_launch(args, request, launch_env),
+        None => LaunchPreparation::with_args(args),
     }
 }
 

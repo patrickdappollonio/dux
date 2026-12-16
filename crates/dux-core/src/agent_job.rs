@@ -4068,15 +4068,16 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
     }
 }
 
-/// What a launch of a CLI dux knows needs before it starts, on its worker: the
-/// answer to which CLI it is, then that CLI's own setup, whose variables come
-/// after every other. `Err` with the reason when the launch must not start,
-/// because the conversation it reopens does not exist.
-fn ready_known_cli(
+/// What a launch needs before it starts, on its worker: the answer to which
+/// CLI it is, then that CLI's own setup, which settles the arguments it runs
+/// with and adds variables that come after every other. The arguments, or
+/// `Err` with the reason when the launch must not start, because the
+/// conversation it reopens does not exist.
+fn ready_launch(
     request: &mut AgentLaunchRequest,
     launch_env: &mut Vec<(String, String)>,
     worker_tx: &Sender<WorkerEvent>,
-) -> Result<(), crate::status_text::StatusText> {
+) -> Result<Vec<String>, crate::status_text::StatusText> {
     // Which known CLI this is decides the command line the launch will run, so
     // the launch waits for the answer. Once a file has answered, it is kept.
     if request.provider_config.tracks_conversations() {
@@ -4106,7 +4107,7 @@ fn ready_known_cli(
         return Err(crate::tab_verdict::ending_sentence(&ending, 0).into());
     }
     launch_env.extend(preparation.env);
-    Ok(())
+    Ok(preparation.args)
 }
 
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
@@ -4117,21 +4118,10 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let launch_args = request.plan.launch_args(&request.provider_config);
     // dux's own variables come after every other, so the person's `[env]`
     // cannot take a launch's report secret.
     let mut launch_env = request.env.clone();
     launch_env.extend(request.plan.env.iter().cloned());
-    let (rows, cols) = request.pty_size;
-    logger::debug(&format!(
-        "spawning PTY {:?} {:?} in {} ({}x{}, resume_supported={})",
-        request.provider_config.command,
-        launch_args,
-        request.session.directory(),
-        cols,
-        rows,
-        request.provider_config.supports_session_resume()
-    ));
 
     // Every failure ends the same way: take back what the create made, then
     // tell the engine the launch failed.
@@ -4152,10 +4142,23 @@ fn run_agent_launch_job_with(
     }
 
     let mut request = request;
-    if let Err(message) = ready_known_cli(&mut request, &mut launch_env, worker_tx) {
-        fail(request, message);
-        return;
-    }
+    let launch_args = match ready_launch(&mut request, &mut launch_env, worker_tx) {
+        Ok(args) => args,
+        Err(message) => {
+            fail(request, message);
+            return;
+        }
+    };
+    let (rows, cols) = request.pty_size;
+    logger::debug(&format!(
+        "spawning PTY {:?} {:?} in {} ({}x{}, resume_supported={})",
+        request.provider_config.command,
+        launch_args,
+        request.session.directory(),
+        cols,
+        rows,
+        request.provider_config.supports_session_resume()
+    ));
 
     // Announced before the last check and kept until the engine registers the session:
     // a removal claiming the folder either refuses this spawn or waits to see its session.

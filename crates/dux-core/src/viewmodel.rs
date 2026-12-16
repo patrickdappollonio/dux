@@ -947,6 +947,9 @@ pub struct AgentTabView {
     /// Whether dux keeps this tab's own conversation with its provider, so
     /// starting it reopens that conversation.
     pub conversation_tracked: bool,
+    /// What starting this tab does instead of continuing, when another agent in
+    /// its folder makes it start a new conversation; `None` otherwise.
+    pub start_note: Option<crate::prose::Prose>,
     /// What this tab's live process launched with, `None` when none is live. It
     /// rides the spine because a launch or termination refreshes the spine, and it
     /// is per tab because two tabs of one provider can differ.
@@ -1671,6 +1674,7 @@ impl Engine {
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
             conversation_tracked: self.provider_is_tracked(provider),
+            start_note: self.stopped_tab_start_note(s, id),
             // Both halves come from the one recorded launch entry, never topped up
             // from current config: an edit after the launch does not reach a running
             // process.

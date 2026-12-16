@@ -52,12 +52,15 @@ const CONFIG_VARIABLE: &str = "OPENCODE_CLI_CONFIG_CONTENT";
 /// The variable that moves `OpenCode`'s config folder.
 const CONFIG_DIR_VARIABLE: &str = "OPENCODE_CONFIG_DIR";
 
-/// The plugin's folder inside dux's reporters folder, and its file.
+/// The plugin's folder inside dux's reporters folder.
 const PLUGIN_FOLDER: &str = "opencode";
-const PLUGIN_FILE: &str = "tui.ts";
 
-/// The plugin's source. It runs inside `OpenCode`.
-const PLUGIN_SOURCE: &str = include_str!("opencode_tui.ts");
+/// The plugin, which runs inside `OpenCode`.
+const PLUGIN: super::launcher::ReporterFile<'static> = super::launcher::ReporterFile {
+    path: "tui.ts",
+    text: include_bytes!("opencode_tui.ts"),
+    mode: crate::file_modes::PRIVATE_FILE_MODE,
+};
 
 /// How long dux waits for `OpenCode` to say whether a conversation exists.
 const EXISTENCE_LIMIT: Duration = Duration::from_secs(5);
@@ -207,8 +210,9 @@ pub(super) fn helper_answer(
 /// The work a tracked launch needs before `OpenCode` starts, on the launch's
 /// worker: ask whether the conversation it reopens exists, and pass the plugin.
 /// Both read only the variables the launch gives `OpenCode`, `launch_env` set
-/// over what it inherits.
+/// over what it inherits. `args` stay as they are.
 pub(super) fn prepare_launch(
+    args: Vec<String>,
     request: &AgentLaunchRequest,
     launch_env: &[(String, String)],
 ) -> LaunchPreparation {
@@ -242,21 +246,14 @@ pub(super) fn prepare_launch(
         if existence == Existence::NotFound {
             return LaunchPreparation {
                 missing: Some(MissingWording::Gone),
-                ..LaunchPreparation::default()
+                ..LaunchPreparation::with_args(args)
             };
         }
     }
-    // Test builds write the plugin only into a home folder a test chose.
-    #[cfg(any(test, feature = "test-support"))]
-    let Some(home) = test_home::HOME.with_borrow(Clone::clone).map(Some) else {
-        return LaunchPreparation::default();
-    };
-    #[cfg(not(any(test, feature = "test-support")))]
-    let home = home::home_dir();
-    match plugin_variable(home, &lookup) {
+    match plugin_variable(super::launcher::launch_home(), &lookup) {
         Ok(value) => LaunchPreparation {
             env: vec![(CONFIG_VARIABLE.to_string(), value)],
-            ..LaunchPreparation::default()
+            ..LaunchPreparation::with_args(args)
         },
         Err(why) => {
             crate::logger::warn(&format!(
@@ -266,7 +263,7 @@ pub(super) fn prepare_launch(
             ));
             LaunchPreparation {
                 warning: Some(why),
-                ..LaunchPreparation::default()
+                ..LaunchPreparation::with_args(args)
             }
         }
     }
@@ -288,16 +285,15 @@ fn plugin_variable(
                 "dux could not find your home folder, so OpenCode starts without dux's plugin.",
             ))
         })?;
-    let plugin_dir =
-        super::launcher::ensure_reporter_file(&home, PLUGIN_FOLDER, PLUGIN_FILE, PLUGIN_SOURCE)
-            .map_err(|refused| {
-                not_followed(
-                    crate::prose::Prose::new()
-                        .text("OpenCode starts without dux's plugin, because ")
-                        .text(refused.to_string())
-                        .text("."),
-                )
-            })?;
+    let plugin_dir = super::launcher::ensure_reporter_folder(&home, PLUGIN_FOLDER, &[PLUGIN])
+        .map_err(|refused| {
+            not_followed(
+                crate::prose::Prose::new()
+                    .text("OpenCode starts without dux's plugin, because ")
+                    .text(refused.to_string())
+                    .text("."),
+            )
+        })?;
     let launch_home = lookup("HOME")
         .filter(|dir| !dir.is_empty())
         .map_or_else(|| home.clone(), PathBuf::from);
@@ -556,17 +552,6 @@ fn server_args(args: &[String]) -> Vec<String> {
     picked
 }
 
-/// The home folder a test gives the plugin, on its own thread.
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_home {
-    thread_local! {
-        /// Where the launches this thread prepares write the plugin; none
-        /// leaves the plugin out.
-        pub static HOME: std::cell::RefCell<Option<std::path::PathBuf>> =
-            const { std::cell::RefCell::new(None) };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,13 +799,14 @@ mod tests {
 
     #[test]
     fn the_plugin_imports_nothing_at_its_top_that_a_later_opencode_could_refuse() {
+        let source = std::str::from_utf8(PLUGIN.text).expect("text");
         assert!(
-            !PLUGIN_SOURCE
+            !source
                 .lines()
                 .any(|line| line.trim_start().starts_with("import ")),
             "a failed import shows a notice on the person's screen"
         );
-        assert!(!PLUGIN_SOURCE.contains("@opencode"));
+        assert!(!source.contains("@opencode"));
     }
 
     #[test]

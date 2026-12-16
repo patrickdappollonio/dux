@@ -1337,9 +1337,17 @@ impl Engine {
         // counting. A refusal leaves the verdict standing: nothing ran.
         self.clear_tab_run_failure(tab_id);
         if let Some(note) = startup_note {
-            let _ = self
-                .worker_tx
-                .send(WorkerEvent::PollerStatus(super::StatusUpdate::info(note)));
+            // Kept until a surface shows it: several reopens at startup each
+            // have their own, and no browser may be open yet.
+            let sentence = note
+                .prose()
+                .cloned()
+                .unwrap_or_else(|| crate::prose::Prose::from(note.message()));
+            self.say_once(
+                &format!("reopened_new:{tab_id}"),
+                super::conversations::SaidMark::Elsewhere,
+                sentence,
+            );
         }
         EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
             session_id,

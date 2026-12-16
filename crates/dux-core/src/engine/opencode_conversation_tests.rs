@@ -303,22 +303,19 @@ fn stand_in(dir: &Path, api: &str) -> String {
 }
 
 /// What the launch worker does with the tab's reopen when `OpenCode` answers
-/// `api` with `api`: `true` when it goes on to start `OpenCode`, which the test
-/// guard refuses, and `false` when it gives the card.
-fn reopen_launches(api: &str) -> bool {
+/// `api` with `api`, in a process whose launches' home is `home`: `true` when
+/// it goes on to start `OpenCode`, which the test guard refuses, and `false`
+/// when it gives the card.
+fn reopen_launches(api: &str, home: &Path) -> bool {
     let bin = tempfile::tempdir().expect("bin");
     let folder = tempfile::tempdir().expect("folder");
-    let home = tempfile::tempdir().expect("home");
     let command = stand_in(bin.path(), api);
     let (mut engine, _tmp) = opencode_engine(folder.path(), &command);
     record(&engine, Held::AMessage);
     let request = launch_request(&mut engine);
     assert!(matches!(request.plan.start, TabStart::Reopen(_)));
     let (tx, rx) = mpsc::channel();
-    crate::conversation::opencode::test_home::HOME
-        .with_borrow_mut(|chosen| *chosen = Some(home.path().to_path_buf()));
     crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
-    crate::conversation::opencode::test_home::HOME.with_borrow_mut(|chosen| *chosen = None);
     let failed = rx
         .try_iter()
         .find_map(|event| match event {
@@ -326,7 +323,7 @@ fn reopen_launches(api: &str) -> bool {
             _ => None,
         })
         .expect("the launch ended");
-    let plugin = crate::conversation::launcher::reporters_dir(home.path()).join("opencode/tui.ts");
+    let plugin = crate::conversation::launcher::reporters_dir(home).join("opencode/tui.ts");
     if failed.request.plan.conversation_missing.is_none() {
         assert!(
             failed.message.message().contains("test guard"),
@@ -355,18 +352,68 @@ fn reopen_launches(api: &str) -> bool {
     false
 }
 
+/// The variable that gives the process of its own the stand-in's `api` answer.
+const API_ENV: &str = "DUX_TEST_OPENCODE_API";
+
+/// The variable that tells the process of its own what the reopen leads to:
+/// [`LAUNCH`] or [`CARD`].
+const LEADS_TO_ENV: &str = "DUX_TEST_OPENCODE_LEADS_TO";
+
+/// The reopen goes on to start `OpenCode`.
+const LAUNCH: &str = "launch";
+
+/// The reopen gives the card and starts nothing.
+const CARD: &str = "card";
+
+/// Run only by [`reopen_in_a_home_of_its_own`], in a process of its own whose
+/// `HOME` it chose, which that process chooses as its launches' home.
+#[test]
+#[ignore = "helper process for the OpenCode reopen tests"]
+fn reopen_opencode_in_a_home_of_its_own() {
+    let (Some(api), Some(leads_to)) = (std::env::var_os(API_ENV), std::env::var_os(LEADS_TO_ENV))
+    else {
+        return;
+    };
+    let home = home::home_dir().expect("a home");
+    crate::conversation::launcher::test_home::choose(&home);
+    assert_eq!(
+        reopen_launches(api.to_str().expect("text"), &home),
+        leads_to == LAUNCH
+    );
+}
+
+/// That the reopen leads to `leads_to` when `OpenCode` answers `api` with
+/// `api`, asked in a process whose home is a scratch folder.
+fn reopen_in_a_home_of_its_own(api: &str, leads_to: &str) {
+    let home = tempfile::tempdir().expect("home");
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "engine::opencode_conversation_tests::reopen_opencode_in_a_home_of_its_own",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(API_ENV, api)
+        .env(LEADS_TO_ENV, leads_to)
+        .env("HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the child");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{api}\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn opencode_answering_found_not_found_an_error_and_silence_leads_to_launch_card_launch_launch() {
-    assert!(reopen_launches("echo '{\"id\":\"x\"}'"), "found");
-    assert!(
-        !reopen_launches("echo '{\"_tag\":\"SessionNotFoundError\"}'; exit 1"),
-        "not found"
-    );
-    assert!(
-        reopen_launches("echo 'connection refused' >&2; exit 1"),
-        "error"
-    );
-    assert!(reopen_launches("sleep 30"), "silence");
+    reopen_in_a_home_of_its_own("echo '{\"id\":\"x\"}'", LAUNCH);
+    reopen_in_a_home_of_its_own("echo '{\"_tag\":\"SessionNotFoundError\"}'; exit 1", CARD);
+    reopen_in_a_home_of_its_own("echo 'connection refused' >&2; exit 1", LAUNCH);
+    reopen_in_a_home_of_its_own("sleep 30", LAUNCH);
 }
 
 #[test]

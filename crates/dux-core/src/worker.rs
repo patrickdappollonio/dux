@@ -522,13 +522,15 @@ impl LaunchPlan {
     }
 
     /// The arguments the CLI runs with: the person's `args`, then the resume
-    /// arguments or dux's own as the decision says.
+    /// arguments, dux's own, or both, as the decision says.
     pub fn launch_args(&self, config: &ProviderCommandConfig) -> Vec<String> {
         use crate::conversation::TabStart;
         match &self.start {
             TabStart::AsToday(start) => config.interactive_args(*start),
             TabStart::ContinueOnce => {
-                config.interactive_args(crate::model::ConversationStart::Resume)
+                let mut args = config.interactive_args(crate::model::ConversationStart::Resume);
+                args.extend(self.args.iter().cloned());
+                args
             }
             TabStart::New(_) | TabStart::Reopen(_) | TabStart::Blocked(_) => {
                 let mut args = config.args.clone();
@@ -816,6 +818,9 @@ pub enum WorkerEvent {
         session_id: String,
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
+        /// The folder as the agent's record writes it, and the real folder that
+        /// spelling names, when this look resolved it.
+        real_folder: Option<(String, PathBuf)>,
     },
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.
