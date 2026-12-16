@@ -2270,7 +2270,8 @@ impl App {
         };
         let session_id = session.id.clone();
         let tab_id = self.focused_tab_id(&session_id);
-        if let Some(Err(error)) = self.row_start_new_conversation(&session_id, &tab_id) {
+        let pty_size = self.pty_size_for_launch();
+        if let Some(Err(error)) = self.row_start_new_conversation(&session_id, &tab_id, pty_size) {
             self.set_error(format!("{error:#}"));
         }
     }

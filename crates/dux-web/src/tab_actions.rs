@@ -365,6 +365,7 @@ async fn new_conversation(
     let command = WireCommand::StartNewConversation {
         session_id: id,
         tab_id: tab,
+        pty_size: (24, 80),
     };
     let result = match dispatch_guarded(
         &state,

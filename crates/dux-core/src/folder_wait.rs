@@ -997,30 +997,61 @@ impl GitHangs {
         Self { config, pipe, text }
     }
 
-    /// Open the pipe for reading and writing and hold it until what is written
-    /// has been read, so that every git waiting on it goes on and reads to the
-    /// end. Whether a git that wakes after the writer has gone goes on or waits
-    /// again depends on the system, so this is repeated for a git that is late.
-    fn let_git_go(pipe: &Path, text: &[u8]) -> bool {
+    /// Open the pipe for reading and writing and hold it, for at most `hold`,
+    /// until what is written has been read, so that every git waiting on it
+    /// goes on and reads to the end. Whether a git that wakes after the writer
+    /// has gone goes on or waits again depends on the system, so this is
+    /// repeated for a git that is late. Answers whether the text was taken, or
+    /// `None` when the pipe could not be opened.
+    fn let_git_go(pipe: &Path, text: &[u8], hold: Duration) -> Option<bool> {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let Ok(mut held) = std::fs::OpenOptions::new()
+        let held = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(pipe)
-        else {
-            return false;
-        };
-        if held.write_all(text).is_ok() {
-            let until = Instant::now() + Duration::from_millis(200);
-            while Instant::now() < until && rustix::io::ioctl_fionread(&held).is_ok_and(|n| n > 0) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            .ok()?;
+        let unread = || rustix::io::ioctl_fionread(&held).is_ok_and(|n| n > 0);
+        if (&held).write_all(text).is_err() {
+            return Some(false);
+        }
+        let until = Instant::now() + hold;
+        while Instant::now() < until && unread() {
+            std::thread::sleep(Duration::from_millis(5));
         }
         // Closing it ends the read of whoever has taken the text.
-        true
+        Some(!unread())
     }
+
+    /// Whether a reader has the pipe open or waits to open it, asked by
+    /// opening it to write without waiting: the open stays held while the
+    /// answer is used, so a reader it wakes is not left with an empty pipe.
+    fn reader_at(pipe: &Path) -> Reader {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(pipe)
+        {
+            Ok(held) => Reader::There(held),
+            Err(err) if err.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {
+                Reader::Nobody
+            }
+            Err(_) => Reader::PipeGone,
+        }
+    }
+}
+
+/// What [`GitHangs::reader_at`] found at the pipe.
+#[cfg(test)]
+enum Reader {
+    /// A reader, with the pipe held open to write.
+    There(std::fs::File),
+    /// No reader has it open.
+    Nobody,
+    /// The pipe cannot be opened any more.
+    PipeGone,
 }
 
 #[cfg(test)]
@@ -1029,17 +1060,30 @@ impl Drop for GitHangs {
         let aside = self.config.with_extension("kept");
         let _ = std::fs::write(&aside, &self.text);
         let _ = std::fs::rename(&aside, &self.config);
-        if !Self::let_git_go(&self.pipe, &self.text) {
+        if Self::let_git_go(&self.pipe, &self.text, Duration::from_millis(200)).is_none() {
             return;
         }
         let (pipe, text) = (self.pipe.clone(), std::mem::take(&mut self.text));
         // Detached: a git that never turns up must not hold the test back.
         std::thread::spawn(move || {
             let until = Instant::now() + Self::LATE_GIT;
+            // A git that has the text reads to the end only while nothing
+            // writes, so it gets nothing more until it has closed the pipe.
+            let mut served = true;
             while Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(50));
-                if !Self::let_git_go(&pipe, &text) {
-                    return;
+                match Self::reader_at(&pipe) {
+                    Reader::There(_held) if served => {}
+                    Reader::There(_held) => {
+                        // The open held here wakes the reader, so it has a
+                        // writer until it takes the text.
+                        match Self::let_git_go(&pipe, &text, Duration::from_secs(5)) {
+                            Some(taken) => served = taken,
+                            None => return,
+                        }
+                    }
+                    Reader::Nobody => served = false,
+                    Reader::PipeGone => return,
                 }
             }
             let _ = std::fs::remove_file(&pipe);
@@ -1233,7 +1277,8 @@ mod tests {
     }
 
     /// A git that looked the pipe up before the drop and opens it only after
-    /// goes on too, however late it runs.
+    /// goes on too, however late it runs, and reads the config once, however
+    /// slowly it reads.
     #[test]
     fn git_hangs_lets_a_reader_that_comes_late_go_on() {
         let root = ScratchDir::new();
@@ -1248,7 +1293,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let (sent, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sent.send(std::fs::read(&looked_up));
+            use std::io::Read as _;
+            let read = std::fs::File::open(&looked_up).and_then(|mut pipe| {
+                let mut first = [0_u8; 1];
+                pipe.read_exact(&mut first)?;
+                // A reader slowed down by a loaded machine.
+                std::thread::sleep(Duration::from_millis(300));
+                let mut rest = first.to_vec();
+                pipe.read_to_end(&mut rest)?;
+                Ok(rest)
+            });
+            let _ = sent.send(read);
         });
         let read = got
             .recv_timeout(Duration::from_secs(10))

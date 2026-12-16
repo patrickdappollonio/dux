@@ -71,11 +71,13 @@ impl App {
         &mut self,
         session_id: &str,
         tab_id: &str,
+        pty_size: (u16, u16),
     ) -> Option<Result<WireCommandOutcome>> {
         let session_id = self.permitted_row(session_id)?;
         Some(self.engine.apply_wire(WireCommand::StartNewConversation {
             session_id: session_id.to_string(),
             tab_id: tab_id.to_string(),
+            pty_size,
         }))
     }
 

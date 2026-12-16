@@ -598,6 +598,9 @@ pub enum WireCommand {
         session_id: String,
         /// The tab.
         tab_id: String,
+        /// The rows and columns the CLI starts at: the terminal UI's pane, or
+        /// `(24, 80)` for the browser, which sizes it when it subscribes.
+        pty_size: (u16, u16),
     },
     /// Retarget one tab's provider, effective on its next launch, validated server-side. The
     /// session-slot tab delegates to the session-level change; an extra tab updates alone.
@@ -2812,8 +2815,12 @@ impl Engine {
                     status, &outcome,
                 )))
             }
-            WireCommand::StartNewConversation { session_id, tab_id } => {
-                let reaction = self.start_new_conversation(&session_id, &tab_id, (24, 80))?;
+            WireCommand::StartNewConversation {
+                session_id,
+                tab_id,
+                pty_size,
+            } => {
+                let reaction = self.start_new_conversation(&session_id, &tab_id, pty_size)?;
                 if let crate::engine::EventReaction::DispatchAgentLaunchView(view) = &reaction
                     && !view.launched
                 {
