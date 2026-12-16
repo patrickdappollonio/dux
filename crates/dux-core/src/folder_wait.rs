@@ -471,19 +471,6 @@ pub fn place_now(path: &Path) -> Option<Place> {
     }
 }
 
-/// What a look finds at `path` within `limit`, or `None` when the folder is
-/// silent or has not answered by then. Waits for at most `limit`, so a thread
-/// that asks nothing may call it for a short one.
-pub fn place_within(path: &Path, limit: Duration) -> Option<Place> {
-    if silent_folder_holding(path).is_some() {
-        return None;
-    }
-    match look(path).wait_until(Instant::now() + limit) {
-        Late::Answered(place) => Some(place),
-        Late::Waiting | Late::Never => None,
-    }
-}
-
 /// The real folder `path` names now, or `None` when there is none to be had.
 /// Blocking, as [`place_now`] is.
 pub(crate) fn real_now(path: &Path) -> Option<PathBuf> {
