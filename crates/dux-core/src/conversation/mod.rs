@@ -585,6 +585,15 @@ pub(crate) fn new_secret() -> String {
         .collect()
 }
 
+/// Now, in milliseconds since the Unix epoch.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 /// Whether a run's last lines hold `sentence`, read joined and without spaces so a
 /// wrapped sentence counts.
 fn excerpt_says(excerpt: &[String], sentence: &str) -> bool {
