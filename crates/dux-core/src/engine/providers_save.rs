@@ -179,9 +179,8 @@ fn saved_cli(
     Ok(Some(known.as_str().to_string()))
 }
 
-/// The `track_conversations` a save writes. An unchanged value keeps the file
-/// as it was. A shipped provider carries the value written out; for another
-/// one an absent key already means true.
+/// The `track_conversations` a save writes: an unchanged value keeps the file as it was; a
+/// shipped provider carries the value written out, another leaves an absent key meaning true.
 fn saved_tracking(
     settings: &WireProviderSettings,
     existing: Option<&ProviderCommandConfig>,
@@ -208,9 +207,8 @@ fn saved_install_hint(settings: &WireProviderSettings) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The `approval_hook` a save writes. An unchanged value keeps the file as it
-/// was. The shipped Codex block carries the value written out; for another
-/// provider only false is written, since an absent key already means true.
+/// The `approval_hook` a save writes: an unchanged value keeps the file as it was; the shipped
+/// Codex block carries the value written out, another provider only false (absent means true).
 fn saved_approval_hook(
     settings: &WireProviderSettings,
     existing: Option<&ProviderCommandConfig>,

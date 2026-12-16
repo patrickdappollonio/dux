@@ -8,9 +8,8 @@ use dux_core::engine::EventReaction;
 use super::App;
 
 impl App {
-    /// Mark the one-time message on the status line as said, and put back on
-    /// the line every one still unsaid that left it before its turn, as when a
-    /// warning took the line from the infos waiting behind it.
+    /// Mark the one-time message on the status line as said, and put back every unsaid one that
+    /// left the line before its turn, as when a warning took it.
     pub(super) fn tell_unsaid_notices(&mut self) {
         if self.engine.unsaid_notices().is_empty() {
             return;

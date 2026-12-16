@@ -2876,10 +2876,10 @@ impl Engine {
         let enabled = self.config.ui.attention_indicator;
         let count_bell = self.config.ui.attention_on_bell;
 
-        // Collect first: iterating `providers` borrows it immutably, so the
-        // per-tab map mutations below must happen after the loop.
         // Conversation reports ride the same output and are taken on the same tick.
         self.poll_conversation_reports();
+        // Collect first: iterating `providers` borrows it immutably, so the
+        // per-tab map mutations below must happen after the loop.
         let mut progress_updates: Vec<(TabId, ProgressReport)> = Vec::new();
         let mut fired: Vec<TabId> = Vec::new();
         for (tab_id, provider) in &self.providers {
@@ -6364,9 +6364,8 @@ impl Engine {
                     )
             ));
         }
-        // A managed agent's working copy goes with its agent, so it takes no
-        // other. Any other folder takes several standalone agents. Paths are
-        // compared canonically.
+        // A managed agent's working copy goes with its agent, so it takes no other; any other
+        // folder takes several standalone agents. Paths are compared canonically.
         let working_copies: Vec<&AgentSession> = self
             .sessions
             .iter()
@@ -6700,10 +6699,9 @@ impl Engine {
         }
     }
 
-    /// The status message shown when an existing agent's provider becomes ready after a
-    /// reconnect, shared so both surfaces report the same completion message. `start` is
-    /// what the decision on a request to continue gave, and a new start says when another
-    /// agent in the folder is why.
+    /// The status message when an existing agent's provider becomes ready after a reconnect,
+    /// shared so every surface reports the same one. `start` is what the decision on a request to
+    /// continue gave; a new start says when another agent in the folder is why.
     pub fn agent_reconnect_status_message(
         &self,
         session: &AgentSession,
@@ -6807,7 +6805,7 @@ impl Engine {
             .map(|detached| detached.label);
 
         // The one resume decision, made by the request and worded by it, again
-        // when it is decided again. Force never resumes.
+        // when it is decided again.
         let requested = if force {
             crate::model::ConversationStart::Fresh
         } else {
@@ -7053,17 +7051,11 @@ impl Engine {
         crate::config::resolve_provider(&self.config, &running).provider
     }
 
-    /// The single source of truth for how a tab's launch starts its conversation.
-    ///
-    /// A provider whose CLI dux tracks follows the tab's own record: a new
-    /// conversation, the recorded one, or "continue" once for one from before
-    /// dux kept ids; and nothing starts while another tab runs that conversation.
-    ///
-    /// Any other provider resumes as it always did: only when requested, eligible
-    /// for this session, and no other tab owns that provider. A
-    /// [`ResumeStart::Required`] says the launch has to start in resume mode (a
-    /// create that adopts an existing worktree continues the conversation left
-    /// there), so a provider this session never started here does not make it fresh.
+    /// How a tab's launch starts its conversation. A tracked provider follows the tab's own
+    /// record (new, recorded, or "continue" once for one from before dux kept ids) and starts
+    /// nothing while another tab runs that conversation; any other provider resumes only when
+    /// requested, eligible and alone. [`ResumeStart::Required`] forces resume mode for a create
+    /// that adopts a worktree.
     pub fn tab_resume_decision(
         &self,
         session: &AgentSession,
@@ -7089,9 +7081,8 @@ impl Engine {
         )
     }
 
-    /// [`Self::tab_resume_decision`] for a provider whose conversations dux does
-    /// not track, with why it starts new when another agent in the folder is
-    /// the reason.
+    /// The decision for a provider whose conversations dux does not track, with why it starts new
+    /// when another agent in the folder is the reason.
     fn untracked_start(
         &self,
         session: &AgentSession,
@@ -7132,9 +7123,9 @@ impl Engine {
         }
     }
 
-    /// Another agent in `session`'s standalone folder that has run a provider
-    /// sharing `provider`'s "continue", with that provider: a "continue" there
-    /// may pick up its conversation instead of this agent's own.
+    /// Another agent in `session`'s standalone folder that has run a provider sharing
+    /// `provider`'s "continue", with that provider: its conversation may be picked up instead of
+    /// this agent's own.
     fn folder_neighbour_that_ran<'a>(
         &'a self,
         session: &AgentSession,
@@ -7191,9 +7182,8 @@ impl Engine {
             })
     }
 
-    /// Why an untracked provider asked to start as `requested` starts a new
-    /// conversation, when another agent in the folder is the reason: the
-    /// sentence a start appends to its own.
+    /// Why an untracked provider asked to start as `requested` starts new when another agent in
+    /// the folder is the reason: the sentence a start appends to its own.
     pub(crate) fn shared_folder_fresh_note(
         &self,
         session: &AgentSession,
@@ -7226,9 +7216,9 @@ impl Engine {
         ))
     }
 
-    /// What starting the stopped tab `tab_id` of `session` does, when another
-    /// agent in its folder makes an untracked provider start a new conversation
-    /// where it would otherwise continue the folder's last one.
+    /// What starting the stopped tab `tab_id` of `session` says when another agent in its folder
+    /// makes an untracked provider start new where it would continue the folder's last
+    /// conversation.
     pub fn stopped_tab_start_note(
         &self,
         session: &AgentSession,

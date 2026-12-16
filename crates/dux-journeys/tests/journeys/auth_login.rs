@@ -192,7 +192,7 @@ async fn journey_02_signed_in_person_adds_a_project_and_talks_to_an_agent() {
         let dux = Dux::start(
             DuxOptions::exposed()
                 .with_password(STRONG_PASSWORD)
-                .with_env("DUX_FAKE_FIXTURE", "quit-on-command"),
+                .with_agent_env("DUX_FAKE_FIXTURE", "quit-on-command"),
         )
         .await;
         let client = dux.client().await;

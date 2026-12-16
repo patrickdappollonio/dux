@@ -1,19 +1,18 @@
 //! How dux starts and follows Antigravity (`agy`) conversations.
 //!
-//! agy chooses a new conversation's id itself, so a new tab starts plain and a
-//! used one reopens with `--conversation`. Each launch gets one `--settings`
-//! value, the last on the command line, whose `title` is a command that runs
-//! `dux report-conversation agy`: agy runs it with the state on screen as JSON
-//! whenever it redraws, in its own environment, and the helper posts the
-//! conversation over the control socket. agy keeps only the last `--settings`,
-//! whole, so dux merges the person's own JSON `--settings` into its value, and
-//! hands the title command it replaces, theirs or the one of agy's settings
-//! file, to the helper, which becomes it and reports from a process of its own.
-//! A `--settings` that names a file or text that is not a JSON object
-//! turns tracking off for the provider, so dux never reads that file.
+//! agy chooses a new conversation's id itself, so a new tab starts plain and a used
+//! one reopens with `--conversation`. Each launch gets one `--settings` value, last
+//! on the command line, whose `title` is a command that runs `dux report-conversation
+//! agy`: agy runs it with the state on screen as JSON at each redraw, in its own
+//! environment, and the helper posts the conversation over the control socket. agy
+//! keeps only the last `--settings`, whole, so dux merges the person's JSON
+//! `--settings` into its value and hands the title command it replaces, theirs or
+//! agy's settings file's, to the helper, which becomes it. A `--settings` naming a
+//! file or text that is not a JSON object turns tracking off for the provider, so dux
+//! never reads that file.
 //!
-//! A conversation that does not exist opens empty with a warning, so a reopen
-//! counts as opened only once a report names the conversation dux asked for.
+//! A conversation that does not exist opens empty with a warning, so a reopen counts
+//! as opened only once a report names the conversation dux asked for.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +25,6 @@ use super::helper::{HelperAnswer, HookReport};
 use super::report::SocketEvent;
 use super::{ConversationId, LaunchPreparation, MissingWording};
 
-/// Whether dux keeps Antigravity's conversations.
 pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
@@ -141,9 +139,8 @@ pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
     variables
 }
 
-/// One word of agy's arguments read as an option: its name without the one or
-/// two dashes agy accepts, and its value when written after `=`. `None` for a
-/// word that is not an option.
+/// One word of agy's arguments read as an option: its name without the one or two
+/// dashes agy accepts, and its value after `=`; `None` for a word that is not one.
 fn option(word: &str) -> Option<(&str, Option<&str>)> {
     let name = word
         .strip_prefix("--")
@@ -248,10 +245,9 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
         })
 }
 
-/// The report for one input of agy's title command: the conversation on
-/// screen, `None` while agy signs in or asks whether to trust the folder,
-/// when the id it gives is not yet the one it opens, and for a state dux does
-/// not know. Every conversation agy shows reopens, so each id counts as used.
+/// The report for one input of agy's title command; `None` in agy's other states
+/// (sign-in, the trust question, an id that is not yet the one it opens). Every
+/// conversation agy shows reopens, so each id counts as used.
 fn report_of(input: &Value) -> Option<HookReport> {
     match input.get("agent_state")?.as_str()? {
         "idle" | "working" => {}
@@ -350,11 +346,8 @@ enum TitleTrouble {
     NotACommand(Option<PathBuf>),
 }
 
-/// Settle a launch whose person's arguments are `persons_args`: dux's title
-/// runs `dux`, and the person's own title comes from their last `--settings`
-/// when it has one, else from agy's settings file under `home`, read only
-/// then. `None` when their last `--settings` is not inline JSON, which dux
-/// leaves as it is.
+/// Settle a launch: dux's title runs `dux`; the person's own comes from their last
+/// `--settings`, else agy's settings file. `None` when that `--settings` is not inline JSON.
 fn settle(
     persons_args: &[String],
     dux: &Path,
@@ -445,9 +438,8 @@ fn home_title_command(home: &Path) -> (Option<TitleCommand>, Option<TitleTrouble
     }
 }
 
-/// What the person is told once about `trouble` with their title for
-/// `provider`'s tabs, and the name it is said under. It names the file and the
-/// reason, never the file's text.
+/// What the person is told once about `trouble` with their title for `provider`'s
+/// tabs, and the name it is said under; it names the file and the reason, never its text.
 fn title_notice(provider: &str, trouble: &TitleTrouble) -> (String, crate::prose::Prose) {
     let start = crate::prose::Prose::new()
         .text("Tabs of ")
@@ -490,11 +482,9 @@ fn title_notice(provider: &str, trouble: &TitleTrouble) -> (String, crate::prose
 /// settings because this dux does not know its own path.
 static SAID_NO_PATH: AtomicBool = AtomicBool::new(false);
 
-/// The work a tracked launch needs before agy starts, on the launch's worker:
-/// merge dux's title into the person's settings, and read agy's settings file
-/// in the launch's home when their `--settings` has no title of its own. dux's
-/// value joins dux's other arguments in `request`'s plan, and the person's
-/// arguments run without their `--settings`.
+/// Before agy starts, on the launch's worker: merges dux's title into the person's
+/// settings, reading agy's settings file when theirs has no title. The person's
+/// arguments then run without their `--settings`.
 pub(super) fn prepare_launch(
     request: &mut AgentLaunchRequest,
     launch_env: &[(String, String)],

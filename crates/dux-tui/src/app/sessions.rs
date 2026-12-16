@@ -2266,8 +2266,7 @@ impl App {
         }
     }
 
-    /// Start a new conversation in the selected agent's focused tab, which must
-    /// be stopped.
+    /// Start a new conversation in the selected agent's focused tab; a running tab is refused.
     pub(crate) fn start_new_conversation_in_focused_tab(&mut self) {
         let Some(session) = self.selected_session() else {
             return;
@@ -2279,9 +2278,8 @@ impl App {
         }
     }
 
-    /// Stop the selected agent's focused tab: one with no process is stopped at
-    /// once, so it does not come back when dux starts again and a start of it
-    /// that waits never runs; a running one is confirmed first.
+    /// Stop the selected agent's focused tab: one with no process stops at once, so it does not
+    /// return at startup and a start of it that waits never runs; a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {
         let Some(session) = self.selected_session() else {
             return;

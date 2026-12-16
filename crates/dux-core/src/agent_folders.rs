@@ -1435,9 +1435,8 @@ pub struct OtherAgent {
     pub directory: String,
 }
 
-/// The first of `others` that works in `folder` or a folder inside it, by its
-/// label: the agents that keep the folder from being removed. Compares every
-/// spelling of both paths, so it reads the filesystem: call it on a worker.
+/// The label of the first of `others` that works in `folder` or a folder inside it.
+/// Compares every spelling of both paths, so it reads the filesystem: call it on a worker.
 pub fn agent_sharing(folder: &str, others: &[OtherAgent]) -> Option<String> {
     others
         .iter()

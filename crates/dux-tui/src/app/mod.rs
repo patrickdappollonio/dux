@@ -1759,7 +1759,6 @@ pub(crate) enum AgentInfoTone {
 /// tagged with its [`AgentInfoTone`].
 #[derive(Clone, Debug)]
 pub(crate) struct AgentInfoPrompt {
-    /// The modal's title.
     pub(crate) title: &'static str,
     pub(crate) session_label: String,
     pub(crate) lines: Vec<(String, AgentInfoTone)>,
@@ -2809,10 +2808,9 @@ impl DeleteAgentTarget {
         }
     }
 
-    /// The folder answer as the delete sends it: the box's for a folder dux
-    /// created, and keep where the dialog says another agent uses it, so the
-    /// folder stays even if that agent is gone by the confirm. `None` for a
-    /// folder the user chose, which dux never removes.
+    /// The folder answer the delete sends: the box's for a folder dux created, keep where the
+    /// dialog says another agent uses it, `None` for a folder the user chose, which dux never
+    /// removes.
     pub(crate) fn folder_answer(&self) -> Option<bool> {
         match self {
             Self::Managed { .. } | Self::Folder { created: None, .. } => None,

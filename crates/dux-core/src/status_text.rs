@@ -21,9 +21,8 @@ pub struct StatusText {
     uncut: Option<Box<Prose>>,
 }
 
-/// A question a refusal puts to the surface that shows it, or a command a
-/// confirmation names, so the surface can offer the answer or the command where
-/// the user is. The sentence still says everything in words.
+/// A question a refusal puts to the surface, or a command a confirmation names, so it can offer
+/// the answer or the command in place; the sentence still says everything in words.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StatusAsk {

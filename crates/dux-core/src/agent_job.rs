@@ -4068,18 +4068,14 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
     }
 }
 
-/// What a launch needs before it starts, on its worker: the answer to which
-/// CLI it is, then that CLI's own setup, which settles the arguments it runs
-/// with and adds variables that come after every other. The arguments, or
-/// `Err` with the reason when the launch must not start, because the
-/// conversation it reopens does not exist.
+/// The CLI's own setup for a launch, on its worker: its arguments, and variables after every
+/// other. `Err` carries why it must not start: the conversation it reopens does not exist.
 fn ready_launch(
     request: &mut AgentLaunchRequest,
     launch_env: &mut Vec<(String, String)>,
     worker_tx: &Sender<WorkerEvent>,
 ) -> Result<Vec<String>, crate::status_text::StatusText> {
-    // Which known CLI this is decides the command line the launch will run, so
-    // the launch waits for the answer. Once a file has answered, it is kept.
+    // Which known CLI this is decides the command line, so the launch waits for the answer.
     if request.provider_config.tracks_conversations() {
         let recognition = crate::conversation::recognise::recognise(
             &request.provider_config.command,

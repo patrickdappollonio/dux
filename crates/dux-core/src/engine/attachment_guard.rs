@@ -106,8 +106,7 @@ impl Engine {
         scope
     }
 
-    /// What starting `session_id` would end: every other running agent that
-    /// [`Engine::start_would_stop`] names.
+    /// The other running agents that starting `session_id` would end.
     pub fn launch_conflict_scope(&self, session_id: &str) -> Scope {
         let mut scope = Scope::default();
         let Some(starting) = self.session_by_id(session_id) else {

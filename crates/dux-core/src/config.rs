@@ -1298,17 +1298,14 @@ pub struct ProviderCommandConfig {
     /// degrades instead of failing the config load. `None` (key absent) resolves
     /// to [`WebDragDropPaste::Bare`].
     pub web_dragdrop_paste: Option<String>,
-    /// The known CLI the command runs (`claude`, `codex`, `opencode`, `copilot`,
-    /// `grok` or `agy`), for a wrapper whose file name is not the CLI's. `None`
-    /// lets the command's file name decide; a value dux does not know means the
-    /// command is not a known CLI.
+    /// The known CLI a wrapper runs, when its file name is not the CLI's. `None` lets the
+    /// file name decide; a value dux does not know means no known CLI.
     pub cli: Option<String>,
     /// Whether dux keeps each tab's own conversation for a known CLI. `None`
     /// (key absent) means true; false runs the CLI as any other command.
     pub track_conversations: Option<bool>,
-    /// Codex only: whether dux passes its conversation hook, which Codex asks
-    /// the person to approve once. `None` (key absent) means true; dux writes
-    /// false when the person declines, and true makes Codex ask again.
+    /// Codex only: whether dux passes its conversation hook. `None` (key absent) means
+    /// true; dux writes false when the person declines, and true makes Codex ask again.
     pub approval_hook: Option<bool>,
 }
 
@@ -1856,8 +1853,7 @@ impl Default for CapabilitiesConfig {
 }
 
 /// The `[agent_environment]` table: which of dux's own environment variables an
-/// agent's CLI receives. The basics always pass; the groups below and the
-/// `passthrough` list add to them.
+/// agent's CLI receives, beyond the basics that always pass.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentEnvironmentConfig {
@@ -1883,9 +1879,8 @@ impl Default for AgentEnvironmentConfig {
 }
 
 impl AgentEnvironmentConfig {
-    /// What a config file without the table means: an install from before the
-    /// table existed, which keeps passing every variable. A file dux creates
-    /// holds the table, so this never reaches a new install.
+    /// What a config file without the table means: every variable keeps passing. A file
+    /// dux creates holds the table, so a new install never gets this.
     pub fn without_the_table() -> Self {
         Self {
             passthrough: vec!["*".to_string()],
@@ -2097,14 +2092,13 @@ impl ProviderCommandConfig {
             .unwrap_or_default()
     }
 
-    /// Whether dux keeps each tab's own conversation for this provider when its
-    /// CLI is one dux knows: the `track_conversations` setting, true when absent.
+    /// Whether dux keeps each tab's own conversation for a provider whose CLI it
+    /// knows; true when the setting is absent.
     pub fn tracks_conversations(&self) -> bool {
         self.track_conversations.unwrap_or(true)
     }
 
-    /// Whether dux passes Codex its conversation hook: the `approval_hook`
-    /// setting, true when absent.
+    /// Whether dux passes Codex its conversation hook; true when the setting is absent.
     pub fn approves_hook(&self) -> bool {
         self.approval_hook.unwrap_or(true)
     }
@@ -2306,8 +2300,8 @@ impl ProvidersConfig {
                 indexmap::map::Entry::Vacant(entry) => {
                     entry.insert(config);
                 }
-                // agy was not shipped before, so a block of that name is the
-                // person's own, and every value of it stays as they wrote it.
+                // An existing `agy` block is left as written; none of its unset settings is
+                // filled in.
                 indexmap::map::Entry::Occupied(_) if name == "agy" => {}
                 indexmap::map::Entry::Occupied(mut entry) => {
                     if entry.get().track_conversations.is_none() {
@@ -2409,9 +2403,8 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
             ProviderCommandConfig {
                 command: "copilot".to_string(),
                 args: Vec::new(),
-                // Copilot's --continue resumes the most recent session globally,
-                // with no flag to limit it to the CWD; dux reopens each tab's own
-                // conversation by its id instead.
+                // Copilot's --continue resumes the most recent session globally, with no
+                // flag to limit it to the CWD, so dux reopens each tab's conversation by id.
                 resume_args: None,
                 resume_wait_timeout_ms: None,
                 install_hint: Some("curl -fsSL https://gh.io/copilot-install | bash".to_string()),
@@ -5405,9 +5398,8 @@ fn recover_config_table(doc: toml::Table, raw: &str, report: Report) -> Config {
     }
 }
 
-/// The defaults for a file that cannot be read at all. It is still not a new
-/// install: its own `[agent_environment]` counts when that alone reads, else the
-/// file is read as one from before the table, which passes everything.
+/// The defaults for a file that cannot be read at all, keeping its own
+/// `[agent_environment]` when that alone reads and else passing every variable.
 fn defaults_keeping_the_environment_table(doc: &toml::Table) -> Config {
     let agent_environment = doc
         .get("agent_environment")

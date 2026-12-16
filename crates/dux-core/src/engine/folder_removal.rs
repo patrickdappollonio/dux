@@ -513,10 +513,9 @@ fn perform_created_folder_removal(
     result
 }
 
-/// The agent or project the session database now has in the folder the
-/// lease removes, other than `session_id`, as the reason a created folder
-/// stays; a database that cannot be read keeps it too. Sets `another_agent`
-/// when the reason is an agent.
+/// The agent or project the database now has in the folder the lease removes, besides
+/// `session_id`, as the reason a created folder stays (an unreadable database keeps it too); sets
+/// `another_agent` for an agent.
 fn created_folder_stored_occupant(
     lease: &crate::worktree_ops::RemovalLease,
     db_path: &Path,

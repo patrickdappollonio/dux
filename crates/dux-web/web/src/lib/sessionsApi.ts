@@ -263,9 +263,8 @@ export interface BranchBoxAnswer {
   offered?: string[]
 }
 
-// What the delete dialog says about a standalone agent's folder: whether dux
-// created it, and, when it did, how many files it holds and which other agent
-// uses it, which keeps the folder.
+// What the delete dialog says of a standalone agent's folder: whether dux created it and,
+// if so, how many files it holds and which other agent uses it, which keeps the folder.
 export interface FolderFilesReply {
   created_by_dux: boolean
   files:

@@ -846,9 +846,8 @@ impl Occupant {
         }
     }
 
-    /// Why a folder dux created for a deleted agent stays because of this,
-    /// as the end of a sentence about the folder `target`. Another agent that
-    /// works there is named, never offered up for deletion.
+    /// Why a folder dux created for a deleted agent stays because of this, as the end of a
+    /// sentence about `target`. Another agent there is named, never offered for deletion.
     pub(crate) fn created_folder_reason(&self, target: &std::path::Path) -> crate::prose::Prose {
         let Occupant::Agent {
             label, directory, ..
@@ -880,7 +879,6 @@ impl Occupant {
         }
     }
 
-    /// Whether this is another agent, which a kept folder stays for.
     pub(crate) fn is_another_agent(&self) -> bool {
         match self {
             Occupant::Agent { .. } => true,

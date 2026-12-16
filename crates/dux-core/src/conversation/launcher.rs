@@ -1,19 +1,17 @@
-//! The folder of dux's reporters: the launcher script a CLI's hook runs, and
-//! the folders of files a CLI loads dux's hooks from, whose text has to stay
-//! the same for every launch.
+//! The folder of dux's reporters: the launcher script a CLI's hook runs, and the
+//! folders of files a CLI loads dux's hooks from. Their text is the same for every
+//! version, install and launch.
 //!
-//! It is `reporters/` inside `~/.dux` on macOS and `~/.config/dux` elsewhere:
-//! `DUX_HOME` and `XDG_CONFIG_HOME` do not move it, so every install of one
-//! person uses one path. The launcher is `reporters/report`, and its text never
-//! depends on the version: it runs the dux the launch's `DUX_REPORT_BIN` names,
-//! and exits quietly outside dux.
+//! It is `reporters/` inside `~/.dux` on macOS and `~/.config/dux` elsewhere;
+//! `DUX_HOME` and `XDG_CONFIG_HOME` do not move it, so every install of one person
+//! uses one path. The launcher is `reporters/report`: it runs the dux the launch's
+//! `DUX_REPORT_BIN` names and exits quietly outside dux.
 //!
-//! Only its owner can write to anything in it. dux writes a file when it is
-//! missing or different, and never uses one somebody else could have changed.
-//! dux sets the reporters folder, the folders in it and their files
-//! owner-only, and never changes the mode of a folder above them. Nothing in
-//! it is ever removed, so a CLI that goes on with a conversation later, inside
-//! dux or not, still finds what it was started with.
+//! Only its owner can write to anything in it. dux writes a file when it is missing
+//! or different and never uses one somebody else could have changed. It sets the
+//! reporters folder, the folders in it and their files owner-only, and never changes
+//! the mode of a folder above them. Nothing in it is ever removed, so a CLI that goes
+//! on with a conversation later, inside dux or not, still finds what it started with.
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -79,18 +77,14 @@ impl std::fmt::Display for LauncherRefused {
 
 impl std::error::Error for LauncherRefused {}
 
-/// The launcher for the person whose home is `home`, written first when it is
-/// missing or different.
-///
-/// Everything inside the reporters folder is reached through the folder once
-/// it is open, so a link put in its place after the check is never followed.
-/// Another dux doing the same at the same moment is no failure: both end with
-/// the one launcher.
+/// The launcher for the person whose home is `home`, written first when missing or
+/// different. Everything inside the reporters folder is reached through the open
+/// folder, so a link put in its place after the check is never followed; another dux
+/// doing the same at once is no failure.
 ///
 /// # Errors
 ///
-/// Why dux does not use it: a link, another owner, a folder or file others can
-/// write to, or a failed read or write.
+/// A link, another owner, a folder or file others can write to, or a failed read or write.
 pub fn ensure_launcher(home: &Path) -> Result<PathBuf, LauncherRefused> {
     let folder_path = reporters_dir(home);
     let folder = open_folder(&folder_path)?;
@@ -104,10 +98,8 @@ pub fn ensure_launcher(home: &Path) -> Result<PathBuf, LauncherRefused> {
     Ok(script)
 }
 
-/// The home whose reporters folder this process's launches use: this user's.
-/// A test build uses only the home its process chose with
-/// [`test_home::choose`], and none until it chose one, so a test never writes
-/// in the home of the person who runs it.
+/// The home whose reporters folder this process's launches use: this user's. A test
+/// build uses only the home chosen with [`test_home::choose`], and none before.
 pub(crate) fn launch_home() -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     let home = test_home::chosen();
@@ -162,15 +154,13 @@ pub struct ReporterFile<'a> {
     pub mode: u32,
 }
 
-/// The folder `name` inside the reporters folder of the person whose home is
-/// `home`, holding `files`, each written first when it is missing or
-/// different. Checked and written as [`ensure_launcher`] does the launcher:
-/// through each open folder, never through a link.
+/// The folder `name` inside the reporters folder of the person whose home is `home`,
+/// holding `files`, each written first when missing or different, and checked and
+/// written as [`ensure_launcher`] does the launcher.
 ///
 /// # Errors
 ///
-/// Why dux does not use it: a link, another owner, a folder or file others can
-/// write to, or a failed read or write.
+/// A link, another owner, a folder or file others can write to, or a failed read or write.
 pub fn ensure_reporter_folder(
     home: &Path,
     name: &str,
@@ -222,7 +212,7 @@ fn open_child_folder(parent: &fs::File, path: &Path) -> Result<fs::File, Launche
     let open = || rustix::fs::openat(parent.as_fd(), name, folder_flags(), Mode::empty());
     let opened = match open() {
         Err(Errno::NOENT) => {
-            match rustix::fs::mkdirat(parent.as_fd(), name, Mode::from_raw_mode(PRIVATE_DIR_MODE)) {
+            match rustix::fs::mkdirat(parent.as_fd(), name, Mode::RWXU) {
                 Ok(()) | Err(Errno::EXIST) => {}
                 Err(errno) => return Err(LauncherRefused::Io(path.to_path_buf(), errno.into())),
             }
@@ -252,9 +242,8 @@ fn checked_folder(path: &Path, opened: OwnedFd) -> Result<fs::File, LauncherRefu
     Ok(folder)
 }
 
-/// Make the reporters folder, and the folders above it that are missing. A
-/// folder that exists is left as it is: another dux may have made it a moment
-/// ago, and the open that follows checks it.
+/// Make the reporters folder and the folders above it that are missing; one that
+/// exists is left as it is, and the open that follows checks it.
 fn create_folder(folder: &Path) -> Result<(), LauncherRefused> {
     let made = match folder.parent() {
         Some(root) => fs::DirBuilder::new()
