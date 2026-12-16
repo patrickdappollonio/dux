@@ -1399,4 +1399,65 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&read), "text\n");
     }
 
+    /// A git that waits on the pipe at the drop but is slow to read reads the
+    /// config once.
+    #[test]
+    fn git_hangs_gives_a_waiting_reader_that_reads_late_the_config_once() {
+        let root = ScratchDir::new();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("a repository");
+        std::fs::write(repo.join(".git").join("config"), "text\n").expect("a config");
+        let mut hangs = GitHangs::at(&repo);
+        let config = repo.join(".git").join("config");
+        let (sent, got) = std::sync::mpsc::channel();
+        let (dropped, told) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            use std::io::Read as _;
+            let read = std::fs::File::open(&config).and_then(|mut pipe| {
+                let _ = told.recv();
+                // A reader slowed down by a loaded machine.
+                std::thread::sleep(Duration::from_millis(400));
+                let mut all = Vec::new();
+                pipe.read_to_end(&mut all)?;
+                Ok(all)
+            });
+            let _ = sent.send(read);
+        });
+        hangs.wait_for_git();
+        drop(hangs);
+        dropped.send(()).expect("the reader");
+        let read = got
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the reader is still waiting on the pipe")
+            .expect("the pipe read");
+        assert_eq!(String::from_utf8_lossy(&read), "text\n");
+    }
+
+    /// A git that opens the pipe late, after the git waiting at the drop has
+    /// read it, reads the config too.
+    #[test]
+    fn git_hangs_gives_a_reader_after_the_waiting_one_the_config() {
+        let root = ScratchDir::new();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("a repository");
+        std::fs::write(repo.join(".git").join("config"), "text\n").expect("a config");
+        let mut hangs = GitHangs::at(&repo);
+        let looked_up = repo.join("looked-up");
+        std::fs::hard_link(repo.join(".git").join("config"), &looked_up).expect("a link");
+        let config = repo.join(".git").join("config");
+        let first = std::thread::spawn(move || std::fs::read(&config));
+        hangs.wait_for_git();
+        drop(hangs);
+        let first = first.join().expect("the first reader").expect("its read");
+        assert_eq!(String::from_utf8_lossy(&first), "text\n");
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(std::fs::read(&looked_up));
+        });
+        let read = got
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the late reader is still waiting on the pipe")
+            .expect("the pipe read");
+        assert_eq!(String::from_utf8_lossy(&read), "text\n");
+    }
 }
