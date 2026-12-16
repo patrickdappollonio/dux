@@ -1,6 +1,5 @@
-//! The two ways a CLI's hook or plugin tells the dux that started it which
-//! conversation its tab shows: a signed line in the terminal, and a report over
-//! the control socket.
+//! How a CLI's hook or plugin tells the dux that started it which conversation its
+//! tab shows: a signed line in the terminal, or a report over the control socket.
 //!
 //! **The signed line** is the text of an `OSC 0`, `1` or `2` (a title or icon
 //! name): `DUX1 <cli> <pid> <unix ms> <id or -> <used 0|1> <mac>`, where `<mac>`
@@ -84,9 +83,8 @@ impl std::fmt::Display for LineFault {
     }
 }
 
-/// Read and check one signed line, the text of a title that starts with
-/// [`SIGNED_LINE_PREFIX`], against the secret and CLI of the launch that runs in
-/// the tab.
+/// Read and check one signed line, a title starting with [`SIGNED_LINE_PREFIX`],
+/// against the secret and CLI of the launch in the tab.
 pub(crate) fn read_signed_line(
     line: &[u8],
     secret: &str,
@@ -165,9 +163,8 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
 /// The most characters of a report's own text that `dux.log` gets.
 const LOGGED_TEXT_CHARS: usize = 32;
 
-/// `text` as `dux.log` may carry it: control characters and the characters
-/// that reorder, hide or split text taken out, and cut to [`LOGGED_TEXT_CHARS`]
-/// characters with a mark where it was cut.
+/// `text` as `dux.log` may carry it: control and text-reordering characters taken
+/// out, cut to [`LOGGED_TEXT_CHARS`] characters with a mark where it was cut.
 pub(crate) fn loggable(text: &str) -> String {
     let mut clean = text
         .chars()
@@ -180,8 +177,7 @@ pub(crate) fn loggable(text: &str) -> String {
 }
 
 /// Whether `c` changes how the text around it reads without showing itself:
-/// direction marks and overrides, zero-width and invisible characters, line
-/// and paragraph separators, the soft hyphen and the tag characters.
+/// direction marks, invisible characters, line separators and tag characters.
 fn reorders_hides_or_splits(c: char) -> bool {
     matches!(
         c,

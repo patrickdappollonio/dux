@@ -19,13 +19,11 @@ use crate::worker::AgentLaunchRequest;
 
 use super::{ConversationId, LaunchPreparation, MissingWording, TabStart};
 
-/// Whether dux keeps `OpenCode`'s conversations.
 pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
-/// Whether dux chooses a new conversation's id.
 pub(super) const PICKS_ID: bool = true;
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
@@ -207,10 +205,8 @@ pub(super) fn helper_answer(
     super::helper::HelperAnswer::default()
 }
 
-/// The work a tracked launch needs before `OpenCode` starts, on the launch's
-/// worker: ask whether the conversation it reopens exists, and pass the plugin.
-/// Both read only the variables the launch gives `OpenCode`, `launch_env` set
-/// over what it inherits. `args` stay as they are.
+/// Before `OpenCode` starts, on the launch's worker: asks whether the conversation a reopen
+/// names exists and passes the plugin, with `launch_env` over what the launch inherits.
 pub(super) fn prepare_launch(
     args: Vec<String>,
     request: &AgentLaunchRequest,
@@ -269,9 +265,8 @@ pub(super) fn prepare_launch(
     }
 }
 
-/// [`CONFIG_VARIABLE`] for a launch, with dux's plugin written first into the
-/// reporters folder under `home`, dux's own home; or what a person is told when
-/// it cannot be passed. `lookup` answers the launch's variables.
+/// [`CONFIG_VARIABLE`] for a launch, after writing dux's plugin into the reporters
+/// folder under `home`; the error is what the person is told when it cannot be passed.
 fn plugin_variable(
     home: Option<PathBuf>,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -356,11 +351,8 @@ enum Unread {
     Folder,
 }
 
-/// The text of [`CONFIG_VARIABLE`] for one launch: the variable's own keys when
-/// it is already set, and a `plugins` list of the person's plugins, then dux's.
-/// The person's are the variable's own list when it has one, else `cli.json`'s
-/// with relative paths made absolute from `config_dir`, the folder `cli.json`
-/// is in.
+/// The text of [`CONFIG_VARIABLE`] for one launch: its own keys, and a `plugins` list of
+/// the person's (the variable's, else `cli.json`'s with relative paths made absolute), then dux's.
 fn cli_config_content(
     existing: Option<&str>,
     cli_json: Option<&str>,
@@ -394,9 +386,8 @@ fn cli_config_content(
     Ok(serde_json::Value::Object(settings).to_string())
 }
 
-/// A plugin entry of `cli.json` with a relative path made absolute from
-/// `config_dir`: a path written as `./…` or `../…`, alone or as the first
-/// element of a `[path, options]` pair. Any other entry is kept as written.
+/// A plugin entry with a path written as `./…` or `../…` made absolute from
+/// `config_dir`, alone or first in a `[path, options]` pair; any other is kept.
 fn absolute_plugin(entry: serde_json::Value, config_dir: &Path) -> serde_json::Value {
     let absolute = |path: &str| -> Option<String> {
         let relative = path
@@ -486,10 +477,8 @@ enum Existence {
     Unknown,
 }
 
-/// Ask `command` through its own `api` whether conversation `id` exists, on the
-/// server the person's `args` name if they name one, within `limit`. It runs
-/// with exactly `environment`, the variables of the launch, because they
-/// decide which `OpenCode` answers and where it keeps its conversations.
+/// Ask `command` through its own `api` whether `id` exists, on the server the person's `args`
+/// name, within `limit`; runs with exactly the launch's `environment`, which decides where it looks.
 fn conversation_exists(
     command: &str,
     person_args: &[String],

@@ -1,30 +1,27 @@
 //! How dux starts and follows Claude conversations.
 //!
-//! dux chooses a new conversation's id and passes it with `--session-id`, and
-//! reopens one with `--resume`. Each launch also gets `--plugin-dir` with a
-//! folder of dux's beside the report launcher, holding two hooks,
-//! `SessionStart` and `UserPromptSubmit`, that run the launcher, which runs
-//! `dux report-conversation claude`. The helper answers with a
-//! `terminalSequence`: Claude writes it to the tab's terminal itself, as an
-//! icon name holding a line signed with the launch's secret that names Claude's
-//! own process. A hook has no terminal of its own. A background copy of the
-//! conversation (`/fork`, `/background`) writes into its own terminal; when
-//! `claude attach` shows it in a tab, its line reaches that tab, and dux refuses
-//! it because the process it names is not in the tab's session. So only the
-//! tab's own Claude changes the tab's record. Claude ignores the
-//! `terminalSequence` of an `async` hook, so dux's hooks are synchronous.
+//! dux chooses a new conversation's id for `--session-id` and reopens with
+//! `--resume`. Each launch also gets `--plugin-dir`: a folder of dux's with
+//! `SessionStart` and `UserPromptSubmit` hooks that run the report launcher. The
+//! helper answers with a `terminalSequence`, which Claude writes to the tab's
+//! terminal as an icon name holding a line signed with the launch's secret that
+//! names Claude's own process. A hook has no terminal of its own, and Claude
+//! ignores the `terminalSequence` of an `async` hook, so the hooks are synchronous.
 //!
-//! `--plugin-dir` adds to the person's own plugins and settings, which dux
-//! passes as they wrote them. Claude keeps the folder's path, not its
-//! content, for a background copy, which loads it again at each of its starts,
-//! so the folder's path and text are the same for every version and install
-//! and dux never removes it: a copy that runs later, inside dux or not, still
-//! finds it, and outside dux its hooks end quietly.
+//! A background copy of a conversation (`/fork`, `/background`) writes into its
+//! own terminal. When `claude attach` shows it in a tab, dux refuses its line
+//! because the process it names is not in the tab's session, so only the tab's
+//! own Claude changes the tab's record.
 //!
-//! Managed settings that turn on `disableSideloadFlags` make Claude refuse to
-//! start with `--plugin-dir`. When none of the person's own arguments is one
-//! that setting refuses, the tab starts the same conversation again without
-//! the folder, and this dux leaves it out of Claude's launches from then on.
+//! Claude keeps the plugin folder's path, not its content, for a background copy
+//! and loads it at each of the copy's starts. So the folder's path and text are
+//! the same for every version and install, and dux never removes it; outside dux
+//! its hooks end quietly.
+//!
+//! Managed settings with `disableSideloadFlags` make Claude refuse `--plugin-dir`.
+//! When none of the person's arguments is an option that setting refuses, the tab
+//! starts the same conversation again without the folder, and this dux leaves it
+//! out of Claude's launches from then on.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,13 +31,11 @@ use serde_json::Value;
 use super::launcher::{LauncherRefused, ReporterFile};
 use super::{ConversationId, KnownCli, MissingWording, ReportEvent};
 
-/// Whether dux keeps Claude's conversations.
 pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
-/// Whether dux chooses a new conversation's id.
 pub(super) const PICKS_ID: bool = true;
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
@@ -63,8 +58,7 @@ const ID_TAKEN: (&str, &str) = ("Session ID ", " is already in use");
 const PLUGIN_DIR_OPTION: &str = "--plugin-dir";
 
 /// The options that load something from outside Claude's own settings, which
-/// an organisation's managed settings refuse at start-up with
-/// `disableSideloadFlags`.
+/// managed settings with `disableSideloadFlags` refuse at start-up.
 const SIDELOAD_OPTIONS: &[&str] = &[
     PLUGIN_DIR_OPTION,
     "--plugin-url",
@@ -132,9 +126,8 @@ pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
     vec!["--resume".to_string(), id.to_string()]
 }
 
-/// dux's arguments after the provider's own "continue": none here, and its
-/// `--plugin-dir` joins on the launch worker, so the first message names the
-/// conversation it continued.
+/// dux's arguments after the provider's own "continue": none; its `--plugin-dir`
+/// joins on the launch worker.
 pub(super) fn continue_args() -> Vec<String> {
     Vec::new()
 }
@@ -153,9 +146,8 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
     super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
 }
 
-/// Whether the run's last lines say that `id`, the id dux chose for a new
-/// conversation, already has one. The lines are read joined and without
-/// spaces, so a sentence the terminal wrapped still counts.
+/// Whether the run's last lines say that `id`, the id dux chose, already has a
+/// conversation; read joined and without spaces, so a wrapped sentence counts.
 pub(super) fn chosen_id_taken(id: &ConversationId, excerpt: &[String]) -> bool {
     let squeezed = |text: &str| text.split_whitespace().collect::<String>();
     let sentence = squeezed(&format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1));
@@ -174,9 +166,8 @@ pub(super) fn helper_answer(
     }
 }
 
-/// The `terminalSequence` answer for `input`, signed as process `claude_pid`;
-/// `None` for a subagent's hook, an event dux does not follow, an invalid id or
-/// a launch without a secret.
+/// The `terminalSequence` answer for `input`, signed as `claude_pid`; `None` for a
+/// subagent's hook, an unfollowed event, an invalid id or a launch without a secret.
 fn terminal_answer(
     input: &Value,
     env: &super::helper::HelperEnv,
@@ -248,12 +239,8 @@ fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The plugin folder for the person whose home is `home`, with the launcher
-/// its hooks run, each written first when it is missing or different.
-///
-/// # Errors
-///
-/// Why dux does not use the launcher or the folder.
+/// The plugin folder for the person whose home is `home`, with the launcher its
+/// hooks run, each written first when missing or different; the error says why not.
 pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
     let launcher = super::launcher::ensure_launcher(home)?;
     let hooks = plugin_hooks(&launcher);
@@ -300,17 +287,15 @@ fn plugin_for_user() -> Option<PathBuf> {
 /// the organisation's managed settings refuse `--plugin-dir`.
 static LEAVES_PLUGIN_OUT: AtomicBool = AtomicBool::new(false);
 
-/// Whether a launch with the arguments `args` starts again without dux's
-/// plugin folder when Claude refuses it: none of `args` is one the managed
-/// settings refuse, and this dux still passes the folder.
+/// Whether a launch with `args` may start again without the plugin folder after
+/// Claude refuses it; not when `args` hold an option the managed settings refuse.
 pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
     !LEAVES_PLUGIN_OUT.load(Ordering::Relaxed)
         && super::first_listed_arg(args, SIDELOAD_OPTIONS, &[]).is_none()
 }
 
-/// Whether the run's last lines say that the managed settings refused an
-/// option such as `--plugin-dir`, read joined and without spaces as
-/// [`chosen_id_taken`] reads them.
+/// Whether the run's last lines say that managed settings refused an option such
+/// as `--plugin-dir`; read like [`chosen_id_taken`].
 pub(super) fn sideload_refused(excerpt: &[String]) -> bool {
     let squeezed = |text: &str| text.split_whitespace().collect::<String>();
     squeezed(&excerpt.concat()).contains(&squeezed(SIDELOAD_REFUSED))
@@ -328,9 +313,8 @@ pub(super) fn leave_out_plugin() {
     }
 }
 
-/// dux's arguments `args` with its `--plugin-dir` last, or unchanged when the plugin folder
-/// cannot be used or this dux leaves it out; it may write the folder, so it
-/// runs on the launch worker.
+/// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
+/// be used or is left out; it may write the folder, so it runs on the launch worker.
 pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
     if LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
         return args;
