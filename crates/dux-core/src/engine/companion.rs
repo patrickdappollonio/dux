@@ -382,19 +382,23 @@ impl Engine {
         }
         self.terminal_counter += 1;
         let terminal_id = format!("term-{}", self.terminal_counter);
-        // Reuse the monotonic terminal counter so the default drag order
-        // equals creation order; reorders rewrite this later.
+        // The monotonic terminal counter: an agent's dock starts in creation
+        // order; reorders rewrite this later.
         let sort_order =
             u64::try_from(self.terminal_counter).expect("the terminal counter fits in u64");
         if owner.is_list_row() {
             if let Some(row) = join.and_then(|row_id| self.terminal_rows.get_mut(row_id)) {
                 row.tabs.push(terminal_id.clone());
+            } else if self.sorted_by_hand() {
+                // Sorted by hand, a new row lands where the person looks: first.
+                self.terminal_rows.open_first(owner.clone(), &terminal_id);
             } else {
-                // A new list row lands at the end of the list, after the last
-                // agent in the stored order.
+                // Under any other sort a new list row lands after the last
+                // agent in the stored order, behind the rows already there.
                 let list_after = self.sessions.last().map(|session| session.id.clone());
+                let row_order = self.terminal_rows.sort_order_after_all(sort_order);
                 self.terminal_rows
-                    .open(owner.clone(), &terminal_id, sort_order, list_after);
+                    .open(owner.clone(), &terminal_id, row_order, list_after);
             }
         }
 
@@ -427,6 +431,21 @@ impl Engine {
         let bound = u64::try_from(taken.len()).map_or(u64::MAX, |len| len.saturating_add(1));
         let number = (1..=bound).find(|n| !taken.contains(n)).unwrap_or(bound);
         format!("Terminal {number}")
+    }
+
+    /// Whether the agents list is in manual order, where a new row opens first.
+    fn sorted_by_hand(&self) -> bool {
+        crate::config_effective::effective_agent_sort(&self.config.ui.agent_sort)
+            == crate::flat_list::FlatSortMode::Manual
+    }
+
+    /// Put a created agent first in the stored order. Sorted by hand, that makes
+    /// it the first row, above the terminal rows that stood above every agent.
+    pub(crate) fn list_created_agent_first(&mut self, session: crate::model::AgentSession) {
+        if self.sorted_by_hand() {
+            self.terminal_rows.below_new_first_agent(&session.id);
+        }
+        self.sessions.insert(0, session);
     }
 
     /// Put the row of project or standalone terminal `terminal_id`, every tab
@@ -1976,5 +1995,170 @@ mod tests {
             .expect_err("an agent's row takes no tab")
             .to_string();
         assert!(refused.contains("belongs to an agent"), "{refused}");
+    }
+
+    /// The agents list in manual order, built the way every surface builds it:
+    /// from the spine's terminals, a row named by its first tab.
+    fn manual_list(engine: &crate::engine::Engine) -> Vec<String> {
+        let views: Vec<crate::viewmodel::TerminalView> = engine
+            .spine()
+            .terminals
+            .into_iter()
+            .filter(|view| view.row.as_ref().is_some_and(|row| row.tab_index == 0))
+            .collect();
+        let facts: Vec<crate::flat_list::TerminalRowFacts<'_>> = views
+            .iter()
+            .map(|view| crate::flat_list::TerminalRowFacts {
+                name: &view.label,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                busy: false,
+                after_agent: view.list_after.as_deref(),
+            })
+            .collect();
+        crate::flat_list::manual_rows(&engine.sessions, &facts)
+            .into_iter()
+            .map(|row| match row {
+                crate::flat_list::FlatRow::Agent(i) => engine.sessions[i].id.clone(),
+                crate::flat_list::FlatRow::Terminal(i) => views[i].id.clone(),
+            })
+            .collect()
+    }
+
+    /// Land a created agent the way its launch does.
+    fn launch_created_agent(engine: &mut crate::engine::Engine, id: &str, dir: &std::path::Path) {
+        let mut session = sample_session(id, "p1", id);
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = dir.to_string_lossy().into_owned();
+        let client = crate::pty::PtyClient::spawn_with_env("cat", &[], dir, 24, 80, 100, &[])
+            .expect("a pty running cat");
+        let _ = engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
+            spawn_ticket: None,
+            request: crate::worker::AgentLaunchRequest {
+                tab_id: session.slot_tab_id().to_owned(),
+                provider: session.provider.clone(),
+                replaced_missing_provider: None,
+                session,
+                provider_config: crate::config::ProviderCommandConfig::default(),
+                env: Vec::new(),
+                identity: crate::term_identity::TerminalIdentity::default(),
+                agent_environment: crate::agent_environment::AgentEnvironment::default(),
+                resume: false,
+                plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
+                pty_size: (24, 80),
+                scrollback_lines: 100,
+                kind: crate::worker::AgentLaunchKind::Create {
+                    birth_identity: None,
+                    status_message: crate::status_text::StatusText::default(),
+                    status_warns: false,
+                    status_notes: None,
+                    pull_request_pin: None,
+                    repo_path: dir.to_string_lossy().into_owned(),
+                    owns_worktree: false,
+                    startup_result: None,
+                    status_op_id: format!("create-{id}"),
+                },
+                wants_fullscreen: false,
+                status_quiet: crate::statusline::QuietSurfaces::LOUD,
+            },
+            client,
+        });
+    }
+
+    /// In manual order a new project or standalone terminal row is the first
+    /// row, the rows already there keep their order, and a tab that joins a
+    /// row stays a tab of it.
+    #[test]
+    fn in_manual_order_a_new_terminal_row_opens_first() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        engine.config.ui.agent_sort = "manual".to_string();
+        let (placed, _) = engine.create_project_terminal("p1", 24, 80).expect("first");
+        engine.place_terminal_in_list(&placed, Some("s1".to_string()));
+        let (older, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("second");
+        let (newer, _) = engine.create_standalone_terminal(24, 80).expect("third");
+        assert_eq!(manual_list(&engine), [&newer, &older, "s1", &placed, "s2"]);
+
+        let row = engine.terminal_row_id(&older).expect("a row").to_string();
+        let (tab, _) = engine.create_terminal_row_tab(&row, 24, 80).expect("tab");
+        assert_eq!(engine.terminal_row_id(&tab), Some(row.as_str()));
+        assert_eq!(manual_list(&engine), [&newer, &older, "s1", &placed, "s2"]);
+    }
+
+    /// Under any other sort a new terminal row lands after the last agent, as
+    /// the last of the rows there.
+    #[test]
+    fn under_another_sort_a_new_terminal_row_lands_after_the_last_agent() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        engine.config.ui.agent_sort = "active".to_string();
+        let (first, _) = engine.create_project_terminal("p1", 24, 80).expect("first");
+        let (second, _) = engine.create_standalone_terminal(24, 80).expect("second");
+        assert_eq!(manual_list(&engine), ["s1", "s2", &first, &second]);
+    }
+
+    /// In manual order a new agent is the first row, above the terminal rows
+    /// that stood above every agent, which keep their order; under another
+    /// sort a new agent leaves every terminal row where it is.
+    #[test]
+    fn in_manual_order_a_new_agent_opens_above_the_terminals_at_the_top() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        let own_folder = tempfile::tempdir().expect("s3's folder");
+        let other_folder = tempfile::tempdir().expect("s4's folder");
+        engine.config.ui.agent_sort = "manual".to_string();
+        let (top_a, _) = engine.create_project_terminal("p1", 24, 80).expect("a");
+        let (top_b, _) = engine.create_standalone_terminal(24, 80).expect("b");
+        let (after_s1, _) = engine.create_project_terminal("p1", 24, 80).expect("c");
+        engine.place_terminal_in_list(&after_s1, Some("s1".to_string()));
+
+        launch_created_agent(&mut engine, "s3", own_folder.path());
+        assert_eq!(
+            manual_list(&engine),
+            ["s3", &top_b, &top_a, "s1", &after_s1, "s2"]
+        );
+
+        engine.config.ui.agent_sort = "created".to_string();
+        launch_created_agent(&mut engine, "s4", other_folder.path());
+        assert_eq!(engine.terminal_list_after(&after_s1), Some("s1"));
+        assert_eq!(engine.terminal_list_after(&top_a), Some("s3"));
+    }
+
+    /// A terminal row keeps its place among the rows when the agent it sits
+    /// after goes: it moves under the agent above, after the rows already
+    /// there, or to the top when that agent was the first.
+    #[test]
+    fn a_terminal_row_keeps_its_place_when_the_agent_above_it_goes() {
+        let (mut engine, _tmp, dir) = engine_with_two_agents_and_a_project();
+        let mut third = sample_session("s3", "p1", "s3");
+        third
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = dir.path().to_string_lossy().into_owned();
+        engine.sessions.push(third);
+        // Opened before the row it ends up behind once s2 goes.
+        let (after_s2, _) = engine.create_project_terminal("p1", 24, 80).expect("a");
+        let (after_s1, _) = engine.create_project_terminal("p1", 24, 80).expect("b");
+        let (top, _) = engine.create_standalone_terminal(24, 80).expect("c");
+        engine.place_terminal_in_list(&after_s2, Some("s2".to_string()));
+        engine.place_terminal_in_list(&after_s1, Some("s1".to_string()));
+        engine.place_terminal_in_list(&top, None);
+        engine.config.ui.agent_sort = "manual".to_string();
+        assert_eq!(
+            manual_list(&engine),
+            [&top, "s1", &after_s1, "s2", &after_s2, "s3"]
+        );
+
+        engine.finish_delete_session_memory("s2");
+        assert_eq!(
+            manual_list(&engine),
+            [&top, "s1", &after_s1, &after_s2, "s3"]
+        );
+
+        engine.finish_delete_session_memory("s1");
+        assert_eq!(manual_list(&engine), [&top, &after_s1, &after_s2, "s3"]);
     }
 }
