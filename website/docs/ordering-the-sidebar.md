@@ -108,14 +108,16 @@ On the web, use the **Sort** dropdown above the agent list. In the terminal UI, 
   does not offer it, but shows it (checked) while the terminal UI has it set.
 - **Manual**: your exact hand-placed order, left untouched by dux. The terminal UI's cycle
   does not include it, since it is what you get by placing a row by hand. The web dropdown
-  lists it as **Manual order**. In manual order a new agent lands at the top of the list,
-  and a new project or standalone terminal at the end.
+  lists it as **Manual order**. In manual order whatever you open last is the first row:
+  a new agent, or a new project or standalone terminal, lands at the top of the list, and
+  the rows already there keep their order below it.
 
 Terminals follow the same choice, on both surfaces, sorting among the agents. By name, a
 terminal uses the name it was opened with (`Terminal 3`), never what is running in it, so a
 program starting does not move the row. By activity, a terminal running something counts as
 busy. By updated, its last output counts. In manual order it keeps the place you put it in
-among the agents until dux restarts.
+among the agents until dux restarts, and when the agent above it goes, it stays where it
+was, under the agent before that one.
 
 > [!NOTE]
 > The web's cog menu also has **Sort agents by** (Recently updated, Created, Name). That is
@@ -169,8 +171,10 @@ Your **agent** order is saved. Quit dux, reopen it, and your agents come back in
 order you left them. So is the order of each agent's [provider tabs](/docs/agent-tabs#reordering-tabs).
 
 Your **terminal** order is not, because terminals themselves do not survive a restart.
-A terminal is a live shell; when dux stops, it is gone. New terminals start in creation
-order until you rearrange them. The same goes for the order of an agent's terminal dock.
+A terminal is a live shell; when dux stops, it is gone. In manual order a new terminal row
+opens at the top of the list; under any other sort it opens after your agents, and the
+sort decides from there. An agent's terminal dock starts in creation order until you
+rearrange it.
 
 ## Terminals beside their agent
 
