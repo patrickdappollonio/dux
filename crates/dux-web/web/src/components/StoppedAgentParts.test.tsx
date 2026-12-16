@@ -1,20 +1,39 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen } from "@testing-library/react"
 
+const startStoppedAgent = vi.fn()
+const startNewConversation = vi.fn()
+const selectTab = vi.fn()
 vi.mock("@/lib/store", () => ({
-  startStoppedAgent: vi.fn(),
+  selectTab,
+  startStoppedAgent,
+  startNewConversation,
+  // Nothing drives the agent in these cases, so its Start is a live button.
   useDux: () => ({ spine: null, bootstrap: null }),
   useDuxSelector: () => false,
 }))
 
-const { StoppedAgentBand } = await import("./StoppedAgentParts")
+const { StoppedAgentBand, StoppedAgentShortCard } = await import("./StoppedAgentParts")
 const { noteServerClock, resetServerClockForTests } = await import("@/lib/serverClock")
 
 afterEach(() => {
   cleanup()
   resetServerClockForTests()
+  vi.clearAllMocks()
 })
+
+const TAB = {
+  id: "t1",
+  provider: "copilot",
+  order: 0,
+  working: false,
+  typing: false,
+  needs_attention: false,
+  has_output: false,
+  has_live_process: false,
+  conversation_tracked: true,
+}
 
 describe("StoppedAgentBand", () => {
   it("says why a blocked first tab started nothing, naming the agent in the way", () => {
@@ -51,5 +70,48 @@ describe("StoppedAgentBand", () => {
     expect(band).toMatch(/This conversation is open in a tab of other-agent\./)
     expect(band).not.toMatch(/non-zero exit/)
     expect(screen.getByText("other-agent").tagName).toBe("CODE")
+  })
+})
+
+describe("StoppedAgentShortCard", () => {
+  it("offers what the full card offers when the conversation is open in another tab", () => {
+    render(
+      <StoppedAgentShortCard
+        sessionId="s1"
+        tab={{
+          ...TAB,
+          last_run_failed: true,
+          last_run_verdict: {
+            ending: "conversation_blocked",
+            blocked: {
+              reason: "open_in_another_tab",
+              session_id: "s2",
+              tab_id: "t9",
+              agent_label: "other-agent",
+            },
+            ended_at: 1_000,
+            excerpt: [],
+          },
+        }}
+      />,
+    )
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Starting it reopens its conversation\./)
+    expect(body).not.toMatch(/picks up its last conversation/)
+    act(() => screen.getByText("Go to that tab").click())
+    expect(selectTab).toHaveBeenCalledWith("s2", "t9")
+    act(() => screen.getByText("Start a new conversation").click())
+    expect(startNewConversation).toHaveBeenCalledWith("s1", "t1")
+    act(() => screen.getByText("Try again").click())
+    expect(startStoppedAgent).toHaveBeenCalledWith("s1", "t1")
+  })
+
+  it("offers Start alone for an agent that is simply stopped", () => {
+    render(<StoppedAgentShortCard sessionId="s1" tab={{ ...TAB, conversation_tracked: false }} />)
+    const body = document.body.textContent ?? ""
+    expect(body).toMatch(/Start picks up its last conversation\./)
+    expect(screen.queryByText("Start a new conversation")).toBeNull()
+    expect(screen.queryByText("Go to that tab")).toBeNull()
+    expect(screen.getByText("Start")).toBeTruthy()
   })
 })

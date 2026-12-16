@@ -3934,20 +3934,13 @@ impl App {
                     ),
                     verdict.excerpt.clone(),
                     verdict.ending.offers_new_conversation(),
-                    match &verdict.ending {
-                        dux_core::tab_verdict::TabRunEnding::ConversationBlocked { blocked } => {
-                            Some((blocked.session_id.clone(), blocked.tab_id.clone()))
-                        }
-                        _ => None,
-                    },
                 )
             });
-        let offers_new = verdict.as_ref().is_some_and(|(_, _, offers, _)| *offers);
-        let in_the_way = verdict.as_ref().and_then(|(_, _, _, tab)| tab.clone());
+        let offers_new = verdict.as_ref().is_some_and(|(_, _, offers)| *offers);
         let tracked = tab_id.is_some_and(|id| self.tab_conversation_tracked(id));
 
         let mut blocks: Vec<PaneCardBlock> = Vec::new();
-        if let Some((sentence, excerpt, _, _)) = &verdict {
+        if let Some((sentence, excerpt, _)) = &verdict {
             blocks.push(PaneCardBlock::new(RANK_ENDING, ending_content(sentence)));
             if !excerpt.is_empty() {
                 // "Last output" is part of the block rather than a heading so the two
@@ -3997,23 +3990,10 @@ impl App {
                 },
             },
         ));
-        let mut acts = vec![super::dormant_card::DormantCardAct::Start];
-        let mut labels = vec![if offers_new {
-            "Try again"
-        } else {
-            "Start session"
-        }];
-        if offers_new {
-            acts.push(super::dormant_card::DormantCardAct::NewConversation);
-            labels.push("Start a new conversation");
-        }
-        if let Some((session_id, tab_id)) = in_the_way {
-            acts.push(super::dormant_card::DormantCardAct::GoToTab { session_id, tab_id });
-            labels.push("Go to that tab");
-        }
+        let acts = self.dormant_card_acts(tab_id);
         blocks.push(PaneCardBlock::new(
             RANK_ENDING,
-            CardContent::Buttons(self.dormant_card_buttons(&acts, &labels)),
+            CardContent::Buttons(self.dormant_card_buttons(tab_id, &acts)),
         ));
 
         let rects = self.render_pane_card_buttons(frame, area, " Tab not running ", 46, &blocks);
@@ -20444,17 +20424,59 @@ mod tests {
 
         // By focus: the focus keys move to it and the start key presses it.
         app.set_focused_tab(&session_id, "tab-x");
-        app.dormant_card_focus = 0;
         app.focus = FocusPane::Center;
         app.center_mode = CenterMode::Agent;
         let _ = dormant_card_rows(&mut app, Some("tab-x"), 100, 40);
         let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
         assert!(app.handle_dormant_card_key(right));
         assert!(app.handle_dormant_card_key(right));
-        assert_eq!(app.dormant_card_focus, 2);
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         assert!(app.handle_dormant_card_key(enter));
         assert_eq!(app.focused_tab_id(&session_id), "tab-there");
+    }
+
+    /// The focus moved on one tab's card stays with that card: another tab's
+    /// card starts on its first button, and a key pressed before that card is
+    /// drawn acts on it rather than on the card the last frame showed.
+    #[test]
+    fn dormant_card_focus_stays_with_its_own_card() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        for tab in ["tab-there", "tab-other", "tab-x", "tab-z"] {
+            crate::app::test_support::insert_extra_tab(&mut app, &session_id, tab);
+        }
+        for (tab, holder) in [("tab-x", "tab-there"), ("tab-z", "tab-other")] {
+            let blocked = blocked_by(&app, holder);
+            app.engine.mark_tab_run_failed(
+                dux_core::ids::TabIdRef::new(tab),
+                dux_core::tab_verdict::TabRunEnding::ConversationBlocked { blocked },
+                Vec::new(),
+            );
+        }
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
+        let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        for draw_the_new_card in [false, true] {
+            app.set_focused_tab(&session_id, "tab-x");
+            let _ = dormant_card_rows(&mut app, Some("tab-x"), 100, 40);
+            assert!(app.handle_dormant_card_key(right));
+            assert!(app.handle_dormant_card_key(right));
+            app.set_focused_tab(&session_id, "tab-z");
+            if draw_the_new_card {
+                let _ = dormant_card_rows(&mut app, Some("tab-z"), 100, 40);
+            }
+            // From tab-z's first button, one step back is its last: Go to that tab.
+            assert!(app.handle_dormant_card_key(left));
+            assert!(app.handle_dormant_card_key(enter));
+            assert_eq!(
+                app.focused_tab_id(&session_id),
+                "tab-other",
+                "drawn first: {draw_the_new_card}"
+            );
+        }
     }
 
     /// A recorded verdict turns the card into the diagnosis surface it exists to

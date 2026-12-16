@@ -34,7 +34,7 @@ pub(super) fn launch_variables(_secret: &str) -> Vec<(String, String)> {
     Vec::new()
 }
 
-pub(super) fn untracking_arg(_args: &[String]) -> Option<String> {
+pub(super) fn untracking_arg(_args: &[String]) -> Option<super::UntrackingArg> {
     None
 }
 

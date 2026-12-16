@@ -501,7 +501,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pressed_button: None,
         takeover_press: None,
         dormant_tab_press: None,
-        dormant_card_focus: 0,
+        dormant_card_focus: crate::app::dormant_card::DormantCardFocus::default(),
         interactive_patterns: crate::keybindings::InteractiveBytePatterns {
             bindings: Vec::new(),
         },

@@ -60,23 +60,28 @@ const HOOK_EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
 /// The most of the person's settings file dux reads.
 const SETTINGS_FILE_LIMIT: u64 = 1024 * 1024;
 
-/// The person's arguments that choose a conversation or a mode without a screen.
-const UNTRACKING_LONG: &[&str] = &[
-    "--continue",
-    "--resume",
-    "--session-id",
-    "--fork-session",
-    "--from-pr",
-    "--teleport",
-    "--cloud",
-    "--environment",
-    "--desktop",
-    "--bg",
-    "--background",
-    "--worktree",
-    "--print",
-];
-const UNTRACKING_SHORT: &[char] = &['c', 'r', 'w', 'p'];
+/// The person's arguments that choose which conversation Claude runs.
+const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+    long: &[
+        "--continue",
+        "--resume",
+        "--session-id",
+        "--fork-session",
+        "--from-pr",
+        "--teleport",
+        "--cloud",
+        "--environment",
+        "--desktop",
+        "--worktree",
+    ],
+    short: &['c', 'r', 'w'],
+};
+
+/// The person's arguments that run Claude without a screen.
+const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+    long: &["--bg", "--background", "--print"],
+    short: &['p'],
+};
 
 pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
     let mut args = Vec::new();
@@ -109,8 +114,8 @@ pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
     variables
 }
 
-pub(super) fn untracking_arg(args: &[String]) -> Option<String> {
-    super::first_listed_arg(args, UNTRACKING_LONG, UNTRACKING_SHORT)
+pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
+    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
 }
 
 /// Whether the run's last lines say the id dux chose for a new conversation
@@ -568,9 +573,18 @@ mod tests {
         let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         assert_eq!(
             untracking_arg(&args(&["--model", "x", "--resume=abc"])),
-            Some("--resume=abc".to_string())
+            Some(super::super::UntrackingArg {
+                arg: "--resume=abc".to_string(),
+                effect: super::super::UntrackingEffect::ChoosesConversation
+            })
         );
-        assert_eq!(untracking_arg(&args(&["-dp"])), Some("-dp".to_string()));
+        assert_eq!(
+            untracking_arg(&args(&["-dp"])),
+            Some(super::super::UntrackingArg {
+                arg: "-dp".to_string(),
+                effect: super::super::UntrackingEffect::RunsWithoutScreen
+            })
+        );
         assert_eq!(
             untracking_arg(&args(&["--model", "opus", "--settings", "s"])),
             None

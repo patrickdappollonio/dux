@@ -4368,19 +4368,24 @@ mod tests {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
         insert_extra_tab(&mut app, &session_id, "tab-1");
+        app.engine
+            .agent_tabs
+            .get_mut(TabIdRef::new("tab-1"))
+            .expect("the extra tab")
+            .provider = ProviderKind::new("copilot");
         app.engine.know_provider_cli_for_tests(
-            "codex",
+            "copilot",
             dux_core::conversation::KnownCli::Copilot,
             "1.0.127",
         );
         app.engine
-            .record_tab_conversation_for_tests("tab-1", "codex", "7890abcd");
+            .record_tab_conversation_for_tests("tab-1", "copilot", "7890abcd");
         app.set_focused_tab(&session_id, "tab-1");
         app.prompt = PromptState::ConfirmCloseTab {
             attached: Vec::new(),
             session_id: session_id.clone(),
             tab_id: "tab-1".to_string(),
-            provider_label: "Codex".to_string(),
+            provider_label: "Copilot".to_string(),
             promoted_label: None,
             focus: ConfirmFocus::Confirm,
         };

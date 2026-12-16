@@ -750,7 +750,7 @@ pub(crate) struct App {
     /// same reason as `takeover_press`.
     pub(crate) dormant_tab_press: Option<components::PressedButton>,
     /// Which of the stopped tab's card's buttons has focus, by its place.
-    pub(crate) dormant_card_focus: usize,
+    pub(crate) dormant_card_focus: dormant_card::DormantCardFocus,
     pub(crate) interactive_patterns: InteractiveBytePatterns,
     pub(crate) raw_input_parser: crate::raw_input::RawInputParser,
     /// What dux has read from its terminal and no reader has taken yet.
@@ -5037,6 +5037,7 @@ mod hint_lines;
 #[cfg(test)]
 mod name_chip_dialogs;
 mod no_branch_notice;
+mod once_notices;
 #[cfg(test)]
 mod picker_lists;
 #[cfg(test)]
@@ -5459,7 +5460,7 @@ impl App {
             pressed_button: None,
             takeover_press: None,
             dormant_tab_press: None,
-            dormant_card_focus: 0,
+            dormant_card_focus: dormant_card::DormantCardFocus::default(),
             interactive_patterns,
             raw_input_parser: crate::raw_input::RawInputParser::default(),
             terminal_input: crate::terminal_input::TerminalInput::default(),
@@ -5868,6 +5869,7 @@ impl App {
         }
         self.reopen_refused_standalone_name();
         self.status.tick(Instant::now(), BUSY_TIMEOUT);
+        self.tell_unsaid_notices();
         // The sidebar reflects these per-row flags, and nothing else reports them.
         if self.refresh_row_activity() {
             self.mark_frame_dirty();

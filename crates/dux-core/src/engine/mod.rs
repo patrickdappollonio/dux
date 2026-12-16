@@ -100,7 +100,7 @@ pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
-pub use conversations::{ConversationRuntime, create_plan};
+pub use conversations::{ConversationRuntime, ONCE_NOTICE_KEY_PREFIX, create_plan};
 pub use events::{
     AgentLaunchFailedOutcome, AgentLaunchReadyOutcome, AgentLaunchReadyView,
     BeginDeleteSessionOutcome, BeginDeleteSessionView, BranchDeleteInputs, DeleteAskedBy,

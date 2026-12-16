@@ -339,7 +339,8 @@ command, and the card's buttons take focus with the same keys a dialog's buttons
 
 When the conversation is open in another tab, nothing starts: the card names the agent
 whose tab has it and adds a third button, **Go to that tab**, on both surfaces. In the
-browser, a stopped agent's band says the same sentence.
+browser, a stopped agent's band says the same sentence, and the short card shown beside
+its running terminals offers the same buttons as the full card.
 
 Closing such a tab tells you where its conversation went: the message names the command
 and the folder that open it in the CLI itself, in the terminal UI's status line and in the

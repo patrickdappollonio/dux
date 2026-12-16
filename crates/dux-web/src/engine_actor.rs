@@ -3070,6 +3070,7 @@ impl EngineService {
             engine,
             dux_core::wire::wire_statuses_from_reaction(reaction),
         );
+        self.status.note_notices_seen(engine);
         for settle in dux_core::wire::settled_stop_programs(reaction) {
             self.status.announce_stop_programs_settled(settle);
         }
@@ -4128,6 +4129,56 @@ impl StatusEmitter {
             let _ = self.snapshot_tx.send(self.controller.snapshot());
         }
         taken
+    }
+
+    /// The keys of the statuses a page that opens now is handed in its snapshot.
+    fn open_keys(&self) -> std::collections::HashSet<Option<String>> {
+        self.controller
+            .snapshot()
+            .into_iter()
+            .map(|status| status.key)
+            .collect()
+    }
+
+    /// Mark the engine's one-time messages a connected page has been handed
+    /// as said; with nobody connected they wait for the next page to open.
+    fn note_notices_seen(&self, engine: &mut Engine) {
+        if self.watchers.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return;
+        }
+        let open = self.open_keys();
+        for notice in engine.unsaid_notices() {
+            if open.contains(&notice.key)
+                && let Some(key) = notice.key
+            {
+                engine.notice_shown(&key);
+            }
+        }
+    }
+
+    /// The late finals for a page that opens now, followed by every one-time
+    /// message of the engine its snapshot did not carry; each one-time message
+    /// is said once this page has it.
+    fn take_late_finals_with_notices(&mut self, engine: &mut Engine) -> Vec<KeyedWireStatus> {
+        let mut late = self.take_late_finals();
+        let open = self.open_keys();
+        for notice in engine.unsaid_notices() {
+            let Some(key) = notice.key.clone() else {
+                continue;
+            };
+            if !open.contains(&notice.key) {
+                late.push(KeyedWireStatus {
+                    key: notice.key,
+                    tone: notice.tone.as_wire().to_string(),
+                    message: notice.message,
+                    segments: notice.segments,
+                    scope: notice.scope,
+                    sticky: notice.sticky,
+                });
+            }
+            engine.notice_shown(&key);
+        }
+        late
     }
 
     fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
@@ -5237,7 +5288,9 @@ fn handle_request(
         EngineRequest::ClearStatus(key) => {
             status_tx.clear(key);
         }
-        EngineRequest::TakeLateStatusFinals(reply) => answer(reply, status_tx.take_late_finals()),
+        EngineRequest::TakeLateStatusFinals(reply) => {
+            answer(reply, status_tx.take_late_finals_with_notices(engine));
+        }
         EngineRequest::LateStatusFinalsWaiting(reply) => {
             answer(reply, status_tx.late_finals_waiting());
         }
@@ -6383,6 +6436,59 @@ mod tests {
             Some(dux_core::engine::MISSING_PROVIDERS_STATUS_KEY)
         );
         assert!(late[0].message.contains("ghost"), "{late:?}");
+    }
+
+    /// One-time messages said while no browser was connected, two at once,
+    /// reach the first page that opens after their replay window, and only then
+    /// are they said; one said while a page is open is said at once.
+    #[test]
+    fn one_time_messages_wait_for_a_page_and_are_said_once_one_has_them() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        while engine.worker_rx.try_recv().is_ok() {}
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        let drain = |engine: &mut Engine, svc: &mut EngineService| {
+            while let Ok(event) = engine.worker_rx.try_recv() {
+                let reaction = engine.process_worker_event(event);
+                svc.fanout_reaction(engine, &reaction, FollowupRouting::RunEverything);
+            }
+        };
+        engine.say_once_for_tests("first", "The first thing to know.".into());
+        engine.say_once_for_tests("second", "The second thing to know.".into());
+        drain(&mut engine, &mut svc);
+        assert!(
+            !engine.said_for_tests("first") && !engine.said_for_tests("second"),
+            "nobody was connected"
+        );
+
+        svc.status
+            .tick(Instant::now() + dux_core::statusline::FINAL_REPLAY_WINDOW);
+        let late: Vec<String> = svc
+            .status
+            .take_late_finals_with_notices(&mut engine)
+            .into_iter()
+            .map(|status| status.message)
+            .collect();
+        assert_eq!(
+            late,
+            vec![
+                "The first thing to know.".to_string(),
+                "The second thing to know.".to_string()
+            ]
+        );
+        assert!(engine.said_for_tests("first") && engine.said_for_tests("second"));
+        assert_eq!(
+            svc.status.take_late_finals_with_notices(&mut engine),
+            Vec::<KeyedWireStatus>::new()
+        );
+
+        handle
+            .events_watchers()
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        engine.say_once_for_tests("third", "The third thing to know.".into());
+        drain(&mut engine, &mut svc);
+        assert!(engine.said_for_tests("third"));
     }
 
     /// While the terminal UI drains, a project save it asked for is its own to
