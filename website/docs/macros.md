@@ -186,6 +186,8 @@ On a computer, the list sits on the left and the selected macro's editor on the 
 phone, the list comes first: tap a macro to open its editor, and the back arrow, or your
 phone's own Back, takes you to the list again.
 
+![The Macros dialog with a macro open for editing: the list on the left, the macro's fields on the right and Delete… at the left of the bottom bar, apart from Cancel and Save.](/screens/macros-dialog.png)
+
 - **Search** filters by name and text. **All**, **Agent** and **Terminal** narrow the list to
   the macros that pane would offer, with a count on each.
 - **New** adds a macro. Give it a name, choose where it is **Shown on** (`Agent`, `Terminal`

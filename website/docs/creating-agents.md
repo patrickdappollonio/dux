@@ -272,7 +272,11 @@ from a terminal on the agent when you want `origin`'s commits. The naming prompt
 before you create: with the copy box ticked, a warning under it (a pill in the browser)
 says the agent will start from the local branch and how far the two sides have moved
 apart. Untick the box and the warning goes, and the agent starts from `origin`'s latest
-with the changes left in the checkout. In the browser the warning also goes once dux has asked whether to attach to an existing branch of the name you typed, because an attach starts at that branch. The warning compares the branch with `origin`'s copy
+with the changes left in the checkout.
+
+![The browser's New agent dialog for a project whose main and origin have each moved on, with the copy box ticked and a warning pill saying the agent will start from the local main, behind origin, with how many commits each side has.](/screens/new-agent-drift-warning.png)
+
+In the browser the warning also goes once dux has asked whether to attach to an existing branch of the name you typed, because an attach starts at that branch. The warning compares the branch with `origin`'s copy
 as dux last fetched it, without contacting `origin`, so it can miss commits pushed since;
 the fetch when you press create decides, and the status message says where the agent
 really started.

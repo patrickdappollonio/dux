@@ -635,7 +635,11 @@ When it cannot finish cleanly:
   device lost its connection while driving it a moment ago, the dialog names it and
   **Stop and delete anyway** goes ahead over exactly the devices it named. **Keep the
   worktree** stops nothing and leaves it for the worktree manager, and says so when the
-  worktree has already gone. Answering on one screen, removing the worktree from the
+  worktree has already gone.
+
+  ![The question after deleting an agent whose worktree programs still stand in: a shell and the sleep it runs, each named with its process id and the project terminal it runs under, with Keep the worktree and Stop and delete at the bottom.](/screens/stop-programs-question.png)
+
+  Answering on one screen, removing the worktree from the
   manager, or its project leaving dux (removed, deleted, or dropped by a configuration
   reload) closes the question on every other screen that is open; a question asked after
   that, such as the one the manager asks when it finds programs while removing the
