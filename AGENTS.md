@@ -7,7 +7,7 @@ When a change conflicts with a rule here, the rule wins.
 
 - dux is a Rust terminal UI, with a web UI in server mode, that runs AI coding CLIs in pseudo-terminals, one git worktree per agent.
 - `crates/dux-core` is the engine and the model both surfaces render; `crates/dux-tui` is the terminal UI; `crates/dux-web` is the server, and `crates/dux-web/web/` its browser UI (a path written `lib/…` below is under `crates/dux-web/web/src/`); `crates/dux` is the command line; `website/` is the site and docs.
-- User state lives in `~/.dux/` on macOS and in `$XDG_CONFIG_HOME/dux/` (else `~/.config/dux/`) on Linux: `config.toml`, `sessions.sqlite3`, `dux.log`.
+- User state lives in `~/.dux/` on macOS and in `$XDG_CONFIG_HOME/dux/` (else `~/.config/dux/`) on Linux: `config.toml`, `sessions.sqlite3`, `dux.log`. The `reporters/` folder is in `~/.dux/` or `~/.config/dux/` whatever `XDG_CONFIG_HOME` and `DUX_HOME` say.
 - Targets are macOS and Linux only; Windows users run dux in WSL2, so the code assumes Unix throughout.
 - A provider is any CLI named by `command` in `config.toml` and run in a PTY: no protocol layer, no JSON-RPC. dux knows `claude`, `codex`, `opencode`, `copilot`, `grok` and `agy` and builds their command lines; any other command runs as configured.
 
@@ -40,7 +40,7 @@ When a change conflicts with a rule here, the rule wins.
 ## Work and status
 
 - Git, file I/O, network and anything periodic or possibly blocking run in background workers, never on the UI thread or an event loop; `git symbolic-ref` included.
-- The engine's thread and the surfaces' threads ask the disk nothing about where an agent's or a project's folder is: they compare through `dux_core::folder_wait`, which looks on threads of its own.
+- The engine's thread and the surfaces' threads ask the disk nothing about where an agent's or a project's folder is: they compare through `dux_core::folder_wait`, which looks on threads of its own. A person's own action may wait for that look for at most 200 ms, and a start or a config reload for at most 2 s in all.
 - Fail at once and say why with context; never wait silently.
 - `dux_core::statusline` is the one source of status for both surfaces: every async operation sets a keyed Busy when it starts and a final success or failure under the same key when it ends.
 - A path that emits a keyed Busy registers that key as live with the controller; never infer liveness by enumerating operation registries. A multi-step web operation never emits an unkeyed Busy.
@@ -88,7 +88,7 @@ When a change conflicts with a rule here, the rule wins.
 
 ## Command line
 
-- The command line reads and changes SQLite-backed state only through a running dux (the control socket, or a remote's HTTP listener); with no dux running it says so and stops.
+- The command line reads and changes SQLite-backed state only through a running dux (the control socket, or a remote's HTTP listener); with no dux running it says so and stops. The hidden `report-conversation` command, which a CLI's hook runs, reports only to the dux that started that CLI and says nothing when it cannot.
 - Resources kept in `config.toml` (macros, providers, keys, themes, env) and `server.log` are files; the command line edits them directly while dux is stopped.
 - The target is `--local`, else `--remote`, else `DUX_REMOTE`, else the saved default remote, else this machine; a target that does not answer stops the command and nothing falls back.
 - `dux config` edits this machine's file and refuses while a remote is selected unless `--local` is given; a destructive prompt names its target.
