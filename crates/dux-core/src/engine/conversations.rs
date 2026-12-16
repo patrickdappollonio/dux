@@ -633,7 +633,7 @@ impl Engine {
         let tabs_here: Vec<(TabId, &AgentSession)> = self
             .sessions
             .iter()
-            .filter(|other| crate::project_browser::same_directory(other.directory(), folder))
+            .filter(|other| self.same_agent_folder(other.directory(), folder))
             .flat_map(|other| {
                 self.tab_ids_for_session(&other.id)
                     .into_iter()
@@ -1668,6 +1668,24 @@ mod tests {
                     continue_once,
                 })
                 .expect("seed");
+        }
+        // The folder probes are what learn that the link names the folder.
+        for id in ["s1", "s2"] {
+            engine.spawn_folder_repo_probe(id);
+        }
+        let mut answered = 0;
+        while answered < 2 {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the probe answers");
+            if matches!(
+                event,
+                crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+            ) {
+                answered += 1;
+            }
+            let _ = engine.process_worker_event(event);
         }
         let session = engine.session_by_id("s1").cloned().expect("agent");
         let start = engine.tab_resume_decision(

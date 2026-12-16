@@ -812,6 +812,9 @@ pub enum WorkerEvent {
         session_id: String,
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
+        /// The folder as the agent's record writes it, and the real folder that
+        /// spelling names, when this look resolved it.
+        real_folder: Option<(String, PathBuf)>,
     },
     /// The repository an agent's checkout names as its `origin`, read without
     /// asking GitHub.

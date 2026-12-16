@@ -519,7 +519,11 @@ fn read_plain_folder_event_with(
                 );
             }
         }
-        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+        return WorkerEvent::FolderRepoStatusReady {
+            session_id,
+            status,
+            real_folder: None,
+        };
     }
     let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
         .map(|files| {
@@ -984,6 +988,10 @@ pub struct Engine {
     pub resumed_tab_runs: HashSet<TabId>,
     /// Each tracked tab's running launch and the launches waiting for their CLI.
     pub conversations: ConversationRuntime,
+    /// The real folder each agent's written folder names, as the folder probe
+    /// last resolved it, by the written spelling; read through
+    /// [`Engine::same_agent_folder`].
+    pub real_folders: HashMap<String, PathBuf>,
     /// Session ids whose worktree is currently being removed by a background worker;
     /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
@@ -3799,6 +3807,7 @@ fn report_missing_directory(
     let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
         session_id: session_id.to_string(),
         status: crate::git::FolderRepoStatus::Missing,
+        real_folder: None,
     });
 }
 
@@ -4345,7 +4354,8 @@ impl Engine {
             return;
         };
         let managed = session.workspace.as_managed().is_some();
-        let folder = PathBuf::from(session.directory());
+        let written = session.directory().to_string();
+        let folder = PathBuf::from(&written);
         let session_id = session_id.to_string();
         let key = InFlightKey::FolderRepoProbe(session_id.clone());
         if self.is_in_flight(&key) {
@@ -4371,9 +4381,14 @@ impl Engine {
                 } else {
                     crate::git::folder_repo_status(&folder)
                 };
+                let real_folder = folder
+                    .canonicalize()
+                    .ok()
+                    .map(|real| (written.clone(), real));
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
+                    real_folder,
                 });
                 // One-shot: the next question about the folder asks again, and
                 // the in-flight key above is what stops that becoming a loop.
@@ -7140,7 +7155,7 @@ impl Engine {
         }
         self.sessions.iter().find_map(|other| {
             if other.id == session.id
-                || !crate::project_browser::same_directory(other.directory(), session.directory())
+                || !self.same_agent_folder(other.directory(), session.directory())
             {
                 return None;
             }
@@ -7151,6 +7166,18 @@ impl Engine {
                 .find(|ran| self.providers_share_continue(ran, provider))
                 .map(|ran| (other, ran))
         })
+    }
+
+    /// Whether two agents' folders, as their records write them, are one
+    /// folder: compared by the real folder the folder probe resolved for each,
+    /// else as written. Reads nothing from disk.
+    pub(crate) fn same_agent_folder(&self, a: &str, b: &str) -> bool {
+        fn real<'a>(folders: &'a HashMap<String, PathBuf>, written: &'a str) -> &'a Path {
+            folders
+                .get(written)
+                .map_or_else(|| Path::new(written), PathBuf::as_path)
+        }
+        real(&self.real_folders, a) == real(&self.real_folders, b)
     }
 
     /// Whether two providers continue the same conversation in a folder: they
@@ -9313,6 +9340,7 @@ mod tests {
         let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
             session_id: "s1".to_string(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            real_folder: None,
         });
         assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
         assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);

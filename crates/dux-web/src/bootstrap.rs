@@ -288,6 +288,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         resume_fallback_candidates: HashMap::new(),
         resumed_tab_runs: HashSet::new(),
         conversations,
+        real_folders: std::collections::HashMap::new(),
         pending_deletions: HashSet::new(),
         folder_repo_statuses: HashMap::new(),
         no_branch_checked_out: std::collections::HashSet::new(),

@@ -354,3 +354,64 @@ fn a_stopped_tab_beside_a_folder_neighbour_says_on_its_card_that_it_starts_new()
     engine.sessions = vec![first, second.clone()];
     assert_eq!(card_note(&engine), None);
 }
+
+/// Answer the folder probe of each agent in `ids`, as the drain does.
+fn probe_folders(engine: &mut Engine, ids: &[&str]) {
+    for id in ids {
+        engine.spawn_folder_repo_probe(id);
+    }
+    let mut answered = 0;
+    while answered < ids.len() {
+        let event = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the probe answers");
+        if matches!(
+            event,
+            crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+        ) {
+            answered += 1;
+        }
+        let _ = engine.process_worker_event(event);
+    }
+}
+
+/// The question whether another agent shares the folder reads nothing from
+/// disk: a link is known as the folder it names once a worker has looked, and
+/// until then the folders are compared as written.
+#[test]
+fn a_link_to_the_folder_is_one_folder_once_a_worker_has_looked() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    let root = tempfile::tempdir().expect("root");
+    let folder = root.path().join("real");
+    std::fs::create_dir(&folder).expect("folder");
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&folder, &link).expect("link");
+    let mut first = agent_in(&mut engine, "first", &folder, "mycli");
+    let mut second = agent_in(&mut engine, "second", &link, "mycli");
+    first.started_providers = vec!["mycli".to_string()];
+    second.started_providers = vec!["mycli".to_string()];
+    engine.sessions = vec![first, second.clone()];
+    let decide = |engine: &Engine| {
+        engine.tab_resume_decision(
+            &second,
+            second.slot_tab_id(),
+            &ProviderKind::new("mycli"),
+            ConversationStart::Resume,
+            ResumeStart::Eligible,
+        )
+    };
+
+    assert_eq!(
+        decide(&engine),
+        TabStart::AsToday(ConversationStart::Resume),
+        "no worker has looked yet, so the folders are compared as written"
+    );
+    probe_folders(&mut engine, &["first", "second"]);
+    assert_eq!(
+        decide(&engine),
+        TabStart::AsToday(ConversationStart::Fresh),
+        "the link is the same folder"
+    );
+}

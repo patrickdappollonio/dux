@@ -5863,7 +5863,14 @@ impl Engine {
                 worktree,
                 read,
             } => self.process_changed_files_ready(outcome, &worktree, read),
-            WorkerEvent::FolderRepoStatusReady { session_id, status } => {
+            WorkerEvent::FolderRepoStatusReady {
+                session_id,
+                status,
+                real_folder,
+            } => {
+                if let Some((written, real)) = real_folder {
+                    self.real_folders.insert(written, real);
+                }
                 self.process_folder_repo_status_ready(&session_id, status)
             }
             WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {
@@ -9405,6 +9412,7 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
             session_id: "deleted".into(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            real_folder: None,
         });
 
         assert!(matches!(reaction, EventReaction::Nothing));
