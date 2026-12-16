@@ -175,7 +175,10 @@ fn saved_cli(
             q(name),
             " names a CLI dux does not know, ",
             q(raw),
-            format!(". Choose {} or {last}, or leave it empty.", choices.join(", "))
+            format!(
+                ". Choose {} or {last}, or leave it empty.",
+                choices.join(", ")
+            )
         ])
     })?;
     Ok(Some(known.as_str().to_string()))
