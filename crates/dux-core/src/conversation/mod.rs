@@ -823,9 +823,12 @@ impl KnownCli {
             Self::Codex => {
                 LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
             }
-            Self::Grok => LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
-                grok::settle_args(args)
-            })),
+            Self::Grok => {
+                let start = request.plan.start.clone();
+                LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
+                    grok::settle_args(&start, args)
+                }))
+            }
             Self::OpenCode => {
                 let args = request.plan.launch_args(&request.provider_config);
                 opencode::prepare_launch(args, request, launch_env)
@@ -932,8 +935,18 @@ impl KnownCli {
         }
     }
 
-    /// The person's own command the report helper runs beside its report,
-    /// with the same input, printing what it prints.
+    /// Whether the CLI waits for its hook's program to exit and for its output
+    /// to close, so the report helper reports from a process of its own and
+    /// becomes [`Self::command_beside_report`], or exits at once without one.
+    pub(crate) fn report_runs_apart(self) -> bool {
+        match self {
+            Self::Agy => true,
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => false,
+        }
+    }
+
+    /// The person's own command the report helper becomes, with the same
+    /// input, when [`Self::report_runs_apart`].
     pub(crate) fn command_beside_report(self) -> Option<String> {
         match self {
             Self::Agy => agy::command_beside_report(),

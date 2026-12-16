@@ -291,10 +291,12 @@ does for Claude Code.
   the tab's own Grok opened last; a Grok you start in another terminal never moves the
   tab. When a conversation closes and the one before it is last again, the tab moves to
   that one only if the list still says so at the next look, a quarter of a second later,
-  because Grok writes a fork or an exit in several steps. Each launch also gets
+  because Grok writes a fork or an exit in several steps. A new conversation also gets
   `--plugin-dir` with a folder of dux's, `reporters/grok` in `~/.config/dux` (`~/.dux` on
   macOS), whose `SessionStart` and `UserPromptSubmit` hooks tell dux which conversation
-  you are in. The folder's path and content are the same for
+  you are in; Grok shows a one-line notice about the folder when the conversation starts.
+  A reopened conversation keeps the folder it was made with, so dux does not pass it
+  again. The folder's path and content are the same for
   every version and install of dux, only you can write to it, and dux never removes it,
   because Grok keeps using the folder a conversation was made with. If dux cannot use it,
   Grok starts without it, and `dux.log` says why. dux writes nothing into Grok's own
@@ -366,8 +368,10 @@ Google's Antigravity CLI, started as `agy`.
   conversation on screen. agy keeps only the last `--settings` it is given, so dux takes
   your own JSON `--settings` into its value: every key you set still applies, and your
   title command, from your `--settings` or else from `~/.gemini/antigravity-cli/settings.json`
-  in the launch's home, starts beside dux's with the same input, keeps the title's other
-  settings such as its padding, and shows its title as before, without waiting for dux.
+  in the launch's home, runs with the same input through the `sh` on your `PATH`, as agy
+  runs it, keeps the title's other settings such as its padding, and shows its title as
+  before, without waiting for dux: agy sees its output, its exit status and its end, and
+  stops it as it would without dux.
   dux only reads that file, takes nothing from it but the title setting, and never writes
   it. If dux cannot read the file, or your title is not a command, the launch goes on
   without your title and dux says so once, with what to change. dux keeps nothing else of

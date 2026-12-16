@@ -8,8 +8,8 @@
 //! conversation over the control socket. agy keeps only the last `--settings`,
 //! whole, so dux merges the person's own JSON `--settings` into its value, and
 //! hands the title command it replaces, theirs or the one of agy's settings
-//! file, to the helper, which starts it beside its report and prints what it
-//! prints. A `--settings` that names a file or text that is not a JSON object
+//! file, to the helper, which becomes it and reports from a process of its own.
+//! A `--settings` that names a file or text that is not a JSON object
 //! turns tracking off for the provider, so dux never reads that file.
 //!
 //! A conversation that does not exist opens empty with a warning, so a reopen
@@ -288,7 +288,7 @@ pub(super) fn helper_answer(
     }
 }
 
-/// The person's title command the helper runs beside its report, from
+/// The person's title command the helper becomes, from
 /// [`TITLE_COMMAND_VARIABLE`].
 pub(super) fn command_beside_report() -> Option<String> {
     std::env::var(TITLE_COMMAND_VARIABLE)

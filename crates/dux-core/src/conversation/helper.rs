@@ -9,9 +9,12 @@
 //! delays the CLI: whatever happens, its own work ends within [`TIME_LIMIT`],
 //! it exits 0, and it loads no config, writes no log and resolves no remote.
 //! Where dux's hook takes the place of one of the person's own, the helper
-//! starts theirs at once, beside its own work, passes it the whole input as it
-//! arrives, as the CLI would have, and waits for it; neither waits for the
-//! other.
+//! leaves its report to a process of its own, which reads the input and
+//! passes the whole of it on, and becomes the person's command through the
+//! `sh` on `PATH`, as the CLI would have run it: the CLI has that command's
+//! output, exit status and end, and stops it as it stops its own. The report's
+//! process holds none of the CLI's output and ends within [`TIME_LIMIT`] by
+//! itself.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -24,6 +27,10 @@ use super::report::{REPORT_ROUTE, SOCKET_VARIABLE, SocketEvent, SocketReport, TO
 
 /// The hidden subcommand that runs the helper.
 pub const SUBCOMMAND: &str = "report-conversation";
+
+/// The word after the CLI's name that runs the helper as the report's process
+/// of its own, passing its input on to its output.
+const PASS_INPUT_ON: &str = "--pass-input-on";
 
 /// The most input the helper reads; a longer one is not read at all.
 const INPUT_LIMIT: u64 = 1024 * 1024;
@@ -60,7 +67,8 @@ pub(crate) struct HookReport {
     pub transcript_path: Option<String>,
 }
 
-/// Run the helper with the words after the subcommand, and exit 0.
+/// Run the helper with the words after the subcommand, and exit 0; for a CLI
+/// whose report runs apart, become the person's command or exit at once.
 pub fn run(args: &[OsString]) -> ! {
     // A panic must not print to the CLI's terminal or end with another code.
     std::panic::set_hook(Box::new(|_| {}));
@@ -69,18 +77,20 @@ pub fn run(args: &[OsString]) -> ! {
         .first()
         .and_then(|word| word.to_str())
         .and_then(KnownCli::parse);
+    let passes_input_on = args.get(1).is_some_and(|word| word == PASS_INPUT_ON);
+    if let Some(cli) = cli.filter(|cli| cli.report_runs_apart() && !passes_input_on) {
+        report_apart_and_become(cli, cli.command_beside_report());
+    }
     let env = HelperEnv {
         token: std::env::var(TOKEN_VARIABLE).ok(),
         time_ms: now_ms(),
     };
     let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
-    let mut beside = cli
-        .and_then(KnownCli::command_beside_report)
-        .and_then(|command| start_beside(&command));
-    let pass_on = beside
-        .as_mut()
-        .and_then(|child| child.stdin.take())
-        .map(pass_on_to);
+    let (pass_on, passed_on) = if passes_input_on {
+        output_for_passing_on().map(pass_on_to).unzip()
+    } else {
+        (None, None)
+    };
     let (sender, receiver) = std::sync::mpsc::channel::<Option<String>>();
     // The work runs beside the clock, so a stdin that never closes or a socket
     // that never answers is left behind at the deadline. The text goes back
@@ -107,42 +117,81 @@ pub fn run(args: &[OsString]) -> ! {
         let _ = stdout.write_all(output.as_bytes());
         let _ = stdout.flush();
     }
-    if let Some(mut child) = beside {
-        let _ = child.wait();
-        // What it printed is all the CLI reads, so its output ends now, while
-        // the report may still be on its way.
-        if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
-            let _ = rustix::stdio::dup2_stdout(&null);
-        }
-    }
-    // Answers at once when the thread has ended, else at the deadline.
+    // Each answers at once when its thread has ended, else at the deadline.
     let _ = receiver.recv_timeout(remaining());
+    if let Some(passed_on) = passed_on {
+        let _ = passed_on.recv_timeout(remaining());
+    }
     std::process::exit(0)
 }
 
-/// Start the person's `command` through the shell, its input to come through
-/// a pipe and its output this process's own.
-fn start_beside(command: &str) -> Option<std::process::Child> {
-    std::process::Command::new("/bin/sh")
-        .args(["-c", command])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .ok()
+/// Leave the report to a process of its own, which reads the CLI's input and
+/// passes it on, and become the person's `command` with that input, so the CLI
+/// has the command's own output, exit status and end; without a command, exit
+/// 0 at once. The report's process holds none of the CLI's output, so the CLI
+/// waits for neither it nor dux.
+fn report_apart_and_become(cli: KnownCli, command: Option<String>) -> ! {
+    let report = std::env::current_exe().ok().and_then(|dux| {
+        std::process::Command::new(dux)
+            .args([SUBCOMMAND, cli.as_str(), PASS_INPUT_ON])
+            .stdout(if command.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    });
+    let Some(command) = command else {
+        std::process::exit(0)
+    };
+    let mut title = std::process::Command::new("sh");
+    title.args(["-c", &command]);
+    // Without a report's process, the command reads the CLI's input itself.
+    if let Some(input) = report.and_then(|mut report| report.stdout.take()) {
+        title.stdin(input);
+    }
+    let _ = std::os::unix::process::CommandExt::exec(&mut title);
+    // The exit status of a shell that cannot run the command.
+    std::process::exit(127)
 }
 
-/// A sender whose pieces of input a thread of their own writes to `stdin`, so
-/// a command that reads slowly or not at all holds no reader up; its input
-/// ends once the sender is dropped.
-fn pass_on_to(mut stdin: std::process::ChildStdin) -> std::sync::mpsc::Sender<Vec<u8>> {
+/// The output the input is passed on to, taken from standard output, which
+/// then goes to `/dev/null`, so the person's command sees the end of its input
+/// once it is passed on, while the report may still be on its way.
+fn output_for_passing_on() -> Option<std::fs::File> {
+    use std::os::fd::AsFd as _;
+    let output = std::io::stdout().as_fd().try_clone_to_owned().ok()?;
+    let null = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .ok()?;
+    rustix::stdio::dup2_stdout(&null).ok()?;
+    Some(std::fs::File::from(output))
+}
+
+/// A sender whose pieces of input a thread of their own writes to `output`,
+/// so a command that reads slowly or not at all holds no reader up, and a
+/// receiver that answers once the thread has ended; the input ends once the
+/// sender is dropped.
+fn pass_on_to(
+    mut output: std::fs::File,
+) -> (
+    std::sync::mpsc::Sender<Vec<u8>>,
+    std::sync::mpsc::Receiver<()>,
+) {
     let (sender, pieces) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (ended, passed_on) = std::sync::mpsc::channel::<()>();
     let _ = std::thread::Builder::new().spawn(move || {
+        let _ended = ended;
         for piece in pieces {
-            if stdin.write_all(&piece).is_err() {
+            if output.write_all(&piece).is_err() {
                 return;
             }
         }
     });
-    sender
+    (sender, passed_on)
 }
 
 /// What `cli`'s code makes of the hook's `input`: the text to print, and the
