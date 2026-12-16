@@ -1061,6 +1061,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_variable_is_read_as_text_only_when_set_and_text() {
+        use std::os::unix::ffi::OsStringExt;
+        let environment = vec![
+            ("HOME".into(), "/home/me".into()),
+            ("BYTES".into(), std::ffi::OsString::from_vec(vec![0xff, 0xfe])),
+        ];
+        assert_eq!(
+            environment_text(&environment, "HOME").as_deref(),
+            Some("/home/me")
+        );
+        assert_eq!(environment_text(&environment, "BYTES"), None);
+        assert_eq!(environment_text(&environment, "ABSENT"), None);
+    }
+
+    #[test]
     fn versions_compare_by_number_and_not_by_text() {
         let v = |s: &str| Version::parse(s).unwrap();
         assert!(v("2.1.348") > v("2.1.99"));
