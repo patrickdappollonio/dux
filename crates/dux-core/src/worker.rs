@@ -962,15 +962,15 @@ pub enum WorkerEvent {
         /// Whether the person approved dux's hook, when this title asked.
         approved: Option<bool>,
     },
-    /// The last look, at a Codex launch's end, for a cut id its titles left
-    /// pending in tab `tab_id`.
-    CodexPendingRead {
+    /// What Codex's files said about tab `tab_id` once its launch ended, or
+    /// before its next start.
+    CodexSettled {
         /// The tab.
         tab_id: crate::ids::TabId,
         /// The provider the tab ran.
         provider: String,
-        /// The conversation the cut id names, if it is found now.
-        outcome: crate::conversation::codex::TitleOutcome,
+        /// What dux learned.
+        settled: crate::conversation::codex::Settled,
     },
     /// Pull-request answers for the agents a sync cycle asked about.
     PrStatusReady(Vec<PrStatusResult>),

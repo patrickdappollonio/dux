@@ -118,9 +118,7 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
     let args = match &start {
         TabStart::New(id) => cli.create_args(id.as_ref()),
         TabStart::Reopen(id) => cli.reopen_args(id),
-        // "Continue" is followed like a new conversation, so it gets the same
-        // arguments without an id.
-        TabStart::ContinueOnce => cli.create_args(None),
+        TabStart::ContinueOnce => cli.continue_args(),
         TabStart::AsToday(_) | TabStart::Blocked(_) => Vec::new(),
     };
     LaunchPlan {
@@ -158,6 +156,9 @@ fn untracking_argument_sentence(
         }
         crate::conversation::UntrackingEffect::RunsWithoutScreen => {
             " runs it without a screen. Remove it from "
+        }
+        crate::conversation::UntrackingEffect::OpensWithPrompt => {
+            " is an opening prompt, after which it cannot reopen a conversation. Remove it from "
         }
     };
     crate::prose::Prose::new()
@@ -228,6 +229,9 @@ pub struct ConversationRuntime {
     unsaid: indexmap::IndexMap<String, OnceNotice>,
     /// How many refused socket reports `dux.log` has had lately.
     refused_socket_reports: RefusalLog,
+    /// What dux is still learning from Codex's files about tabs whose launch
+    /// ended.
+    codex: codex::CodexTabs,
 }
 
 /// The prefix of every one-time message's status key.
@@ -345,7 +349,8 @@ impl std::fmt::Display for ReportRejection {
 pub(super) enum Prepared {
     /// Launch it.
     Go(Box<AgentLaunchRequest>),
-    /// It waits for dux to learn which CLI its provider runs.
+    /// It waits for dux to learn which CLI its provider runs, or for a look
+    /// at Codex's files.
     Parked,
     /// Nothing starts, for this reason.
     Blocked(Blocked),
@@ -682,6 +687,11 @@ impl Engine {
         mut request: Box<AgentLaunchRequest>,
     ) -> Prepared {
         if let Some((requested, resume_start)) = request.plan.awaiting_cli {
+            if self.codex_settling(&request.tab_id) {
+                self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
+                self.conversations.parked.push(*request);
+                return Prepared::Parked;
+            }
             if self.provider_tracking(&request.provider_config) == Tracking::Pending {
                 self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
                 self.conversations.parked.push(*request);
@@ -696,6 +706,11 @@ impl Engine {
                 resume_start,
             );
             request.resume = request.plan.start.is_resume();
+        }
+        if self.codex_start_waits(&mut request) {
+            self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
+            self.conversations.parked.push(*request);
+            return Prepared::Parked;
         }
         match self.begin_tracked_launch(&request) {
             Some(blocked) => Prepared::Blocked(blocked),
@@ -801,7 +816,9 @@ impl Engine {
         let parked = std::mem::take(&mut self.conversations.parked);
         let mut reactions = Vec::new();
         for request in parked {
-            if self.provider_tracking(&request.provider_config) == Tracking::Pending {
+            if self.provider_tracking(&request.provider_config) == Tracking::Pending
+                || self.codex_settling(&request.tab_id)
+            {
                 self.conversations.parked.push(request);
                 continue;
             }
@@ -823,7 +840,7 @@ impl Engine {
         if let Some(launch) = self.conversations.launches.remove(tab_id)
             && let Some(follow) = launch.codex
         {
-            self.look_for_pending_codex_id(tab_id, &launch.provider, follow);
+            self.settle_codex_launch(tab_id, &launch.provider, follow, launch.showing);
         }
         self.conversations
             .parked

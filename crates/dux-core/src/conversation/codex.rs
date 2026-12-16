@@ -11,8 +11,10 @@
 //! Codex asks the person once to approve the hook, and remembers the answer
 //! against a hash of the hook's definition. So the definition is the same text
 //! for every version and install, and dux never passes a trust value of its own.
-//! A person who declines has no `trusted_hash` for it in Codex's `config.toml`,
-//! which dux reads at the first title and answers by no longer passing the hook.
+//! A person who declines has no `trusted_hash` for it in Codex's `config.toml`.
+//! dux reads that file only once the launch's conversation has a history file
+//! beside it, so the file is the one the launch used, and answers a decline by
+//! no longer passing the hook.
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _};
@@ -74,9 +76,11 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
     short: &[],
 };
 
-/// Codex's subcommands. Any of them runs something other than a new interactive
+/// Codex's subcommands and their aliases, those of 0.177.4 and of the earlier
+/// versions dux tracks. Any of them runs something other than a new interactive
 /// conversation dux can follow.
 const SUBCOMMANDS: &[&str] = &[
+    "agents",
     "exec",
     "e",
     "review",
@@ -84,16 +88,27 @@ const SUBCOMMANDS: &[&str] = &[
     "logout",
     "mcp",
     "mcp-server",
+    "plugin",
     "app-server",
     "app",
+    "remote-control",
     "completion",
+    "update",
+    "doctor",
     "sandbox",
     "debug",
     "apply",
     "a",
     "resume",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
     "fork",
     "cloud",
+    "exec-server",
     "features",
     "help",
     "responses-api-proxy",
@@ -107,23 +122,27 @@ const CHOOSING_SUBCOMMANDS: &[&str] = &["resume", "fork"];
 const OPTIONS_WITH_VALUE: &[&str] = &[
     "-c",
     "--config",
+    "--enable",
+    "--disable",
+    "--remote",
+    "--remote-auth-token-env",
+    "--env",
     "-m",
     "--model",
+    "--local-provider",
     "-p",
     "--profile",
     "-s",
     "--sandbox",
-    "-a",
-    "--ask-for-approval",
-    "-i",
-    "--image",
     "-C",
     "--cd",
     "--add-dir",
-    "--enable",
-    "--disable",
-    "--local-provider",
+    "-a",
+    "--ask-for-approval",
 ];
+
+/// Options that take every argument up to the next option as their values.
+const OPTIONS_WITH_VALUES: &[&str] = &["-i", "--image"];
 
 pub(super) fn create_args(_id: Option<&ConversationId>) -> Vec<String> {
     BASE_ARGS.iter().map(|arg| (*arg).to_string()).collect()
@@ -133,6 +152,12 @@ pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
     let mut args = create_args(None);
     args.extend(resume_command_args(id));
     args
+}
+
+/// dux's arguments before the provider's `resume_args`, which for Codex are a
+/// subcommand, when an agent from before continues its conversation once.
+pub(super) fn continue_args() -> Vec<String> {
+    create_args(None)
 }
 
 pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
@@ -145,15 +170,24 @@ pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
 
 pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
     super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
-        .or_else(|| subcommand(args))
+        .or_else(|| first_plain_word(args))
 }
 
-/// The person's first word that is a Codex subcommand, with what it does.
-fn subcommand(args: &[String]) -> Option<super::UntrackingArg> {
-    let mut words = args.iter();
+/// The person's first word that is not an option or an option's value: a
+/// subcommand, or an opening prompt. Codex takes a subcommand only before a
+/// prompt, so a prompt leaves no place for dux's `resume`.
+fn first_plain_word(args: &[String]) -> Option<super::UntrackingArg> {
+    let mut words = args.iter().peekable();
     while let Some(word) = words.next() {
         if word == "--" {
-            return None;
+            return words.next().map(|prompt| super::UntrackingArg {
+                arg: prompt.clone(),
+                effect: super::UntrackingEffect::OpensWithPrompt,
+            });
+        }
+        if OPTIONS_WITH_VALUES.contains(&word.as_str()) {
+            while words.next_if(|value| !value.starts_with('-')).is_some() {}
+            continue;
         }
         if word.starts_with('-') {
             if OPTIONS_WITH_VALUE.contains(&word.as_str()) {
@@ -161,18 +195,17 @@ fn subcommand(args: &[String]) -> Option<super::UntrackingArg> {
             }
             continue;
         }
-        // The first plain word is a subcommand or the opening prompt.
         let effect = if CHOOSING_SUBCOMMANDS.contains(&word.as_str()) {
             super::UntrackingEffect::ChoosesConversation
-        } else {
+        } else if SUBCOMMANDS.contains(&word.as_str()) {
             super::UntrackingEffect::RunsWithoutScreen
+        } else {
+            super::UntrackingEffect::OpensWithPrompt
         };
-        return SUBCOMMANDS
-            .contains(&word.as_str())
-            .then(|| super::UntrackingArg {
-                arg: word.clone(),
-                effect,
-            });
+        return Some(super::UntrackingArg {
+            arg: word.clone(),
+            effect,
+        });
     }
     None
 }
@@ -269,6 +302,7 @@ fn sets_hooks(args: &[String]) -> bool {
             "-c" | "--config" => words.next().map(String::as_str),
             other => other
                 .strip_prefix("--config=")
+                .or_else(|| other.strip_prefix("-c="))
                 .or_else(|| other.strip_prefix("-c")),
         };
         let Some(value) = value else { continue };
@@ -461,15 +495,25 @@ pub(crate) fn history_is_subagent(path: &Path) -> bool {
     source.is_some_and(|source| source.get("subagent").is_some())
 }
 
-/// Whether the person approved dux's hook, from Codex's `config.toml` under
-/// `codex_home`: `Some(false)` when it holds no `trusted_hash` for it, `None`
-/// when the file cannot be read as TOML. Reads a file, so it runs on a worker.
-pub(crate) fn hook_approved(codex_home: &Path) -> Option<bool> {
-    let text = match std::fs::read_to_string(codex_home.join("config.toml")) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(false),
-        Err(_) => return None,
-    };
+/// The history file of conversation `id` under `codex_home`, if Codex wrote one.
+/// Reads folders, so it runs on a worker.
+pub(crate) fn history_file(codex_home: &Path, id: &ConversationId) -> Option<PathBuf> {
+    history_files(&codex_home.join("sessions"), id.as_str())
+        .into_iter()
+        .find(|(found, _)| found == id)
+        .map(|(_, path)| path)
+}
+
+/// Whether the person approved dux's hook in the launch that showed
+/// conversation `id`, from Codex's `config.toml` under `codex_home`:
+/// `Some(false)` when it holds no `trusted_hash` for it. `None` when `id` has no
+/// history file there, since then the launch may keep its files, and its
+/// approvals, elsewhere, as under a wrapper that sets its own `CODEX_HOME`; and
+/// `None` when the file is missing or is not TOML. Reads files, so it runs on a
+/// worker.
+pub(crate) fn approval_answer(codex_home: &Path, id: &ConversationId) -> Option<bool> {
+    history_file(codex_home, id)?;
+    let text = std::fs::read_to_string(codex_home.join("config.toml")).ok()?;
     let config: toml::Table = toml::from_str(&text).ok()?;
     let trusted = config
         .get("hooks")
@@ -494,8 +538,8 @@ pub(crate) struct TitleFollow {
     pub asked: u64,
     /// The number of the last title whose answer was applied.
     pub applied: u64,
-    /// Whether the launch passed the hook and the first title has not yet
-    /// asked whether the person approved it.
+    /// Whether the launch passed the hook, the hook has not reported, and dux
+    /// has not yet learned whether the person approved it.
     pub approval_unchecked: bool,
     /// A cut id no file completed yet.
     pub pending: Option<String>,
@@ -508,6 +552,68 @@ impl TitleFollow {
             self.seen.push(id.clone());
         }
     }
+}
+
+/// What a Codex launch that ended left for dux to learn from Codex's files.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Unsettled {
+    /// Where Codex keeps its files for the launch.
+    pub codex_home: Option<PathBuf>,
+    /// The whole ids the launch showed.
+    pub seen: Vec<ConversationId>,
+    /// A cut id no file completed yet.
+    pub pending: Option<String>,
+    /// The tab's recorded conversation, not known to hold a message.
+    pub unused: Option<ConversationId>,
+    /// The conversation the launch showed last, when it passed the hook and dux
+    /// has not learned whether the person approved it.
+    pub approval_of: Option<ConversationId>,
+}
+
+impl Unsettled {
+    /// Whether there is anything to learn.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_none() && self.unused.is_none() && self.approval_of.is_none()
+    }
+}
+
+/// What dux learned about a Codex launch that ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settled {
+    /// The conversation the tab keeps, now known to hold a message.
+    pub used: Option<ConversationId>,
+    /// Whether the person approved dux's hook, when that could be learned.
+    pub approved: Option<bool>,
+}
+
+/// Learn what `unsettled` asks: the conversation a pending cut id names, else
+/// whether the recorded one has a history file and so holds a message, and
+/// whether the person approved the hook. Reads files, so it runs on a worker.
+pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
+    let Some(home) = unsettled.codex_home.as_deref() else {
+        return Settled::default();
+    };
+    let completed = unsettled.pending.as_ref().and_then(|prefix| {
+        match look_up_title(
+            &TitleShows::Named(prefix.clone()),
+            &unsettled.seen,
+            Some(home),
+        ) {
+            TitleOutcome::Showing { id, .. } => Some(id),
+            TitleOutcome::Subagent(_) | TitleOutcome::Pending(_) => None,
+        }
+    });
+    let used = completed.or_else(|| {
+        unsettled
+            .unused
+            .clone()
+            .filter(|id| history_file(home, id).is_some_and(|path| !history_is_subagent(&path)))
+    });
+    let approved = unsettled.approval_of.as_ref().and_then(|id| {
+        approval_answer(home, id)
+            .or_else(|| used.as_ref().and_then(|used| approval_answer(home, used)))
+    });
+    Settled { used, approved }
 }
 
 #[cfg(test)]
@@ -787,6 +893,7 @@ mod tests {
         assert!(sets_hooks(&args(&["-c", "hooks.Stop=[]"])));
         assert!(sets_hooks(&args(&["--config=hooks.state={}"])));
         assert!(sets_hooks(&args(&["-chooks={}"])));
+        assert!(sets_hooks(&args(&["-c=hooks.Stop=[]"])));
         assert!(!sets_hooks(&args(&["-c", "model=\"o4\"", "--search"])));
         assert!(!sets_hooks(&args(&["-c", "hooksmith=1"])));
         let off = ProviderCommandConfig {
@@ -804,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn subcommands_and_folder_options_turn_tracking_off_and_a_prompt_does_not() {
+    fn subcommands_folder_options_and_an_opening_prompt_turn_tracking_off() {
         let found = |list: &[&str]| untracking_arg(&args(list)).map(|found| found.arg);
         assert_eq!(found(&["exec", "do it"]), Some("exec".into()));
         assert_eq!(found(&["-m", "o4", "resume"]), Some("resume".into()));
@@ -812,14 +919,46 @@ mod tests {
         assert_eq!(found(&["--cd=/elsewhere"]), Some("--cd=/elsewhere".into()));
         assert_eq!(found(&["--remote", "x"]), Some("--remote".into()));
         assert_eq!(found(&["-m", "exec"]), None, "a value is not a subcommand");
-        assert_eq!(found(&["fix the build"]), None, "an opening prompt");
         assert_eq!(found(&["--search", "-c", "model=\"o4\""]), None);
+        // Subcommands of 0.177.4, and one only an earlier Codex has.
+        for word in ["agents", "queue", "doctor", "remote-control", "apply"] {
+            let found = untracking_arg(&args(&[word])).expect("a subcommand");
+            assert_eq!(
+                (found.arg.as_str(), found.effect),
+                (word, super::super::UntrackingEffect::RunsWithoutScreen),
+                "a subcommand, not a prompt"
+            );
+        }
+        // Values of 0.177.4's options are neither a subcommand nor a prompt.
+        assert_eq!(
+            found(&["--remote-auth-token-env", "T", "--env", "e1", "--search"]),
+            None
+        );
+        assert_eq!(
+            found(&["-i", "a.png", "b.png", "--search"]),
+            None,
+            "-i takes every file up to the next option"
+        );
+        // Codex takes a subcommand only before a prompt, so a prompt leaves no
+        // room for dux's `resume`.
+        let prompt = untracking_arg(&args(&["-m", "o4", "fix the build"])).expect("a prompt");
+        assert_eq!(prompt.arg, "fix the build");
+        assert_eq!(
+            prompt.effect,
+            super::super::UntrackingEffect::OpensWithPrompt
+        );
+        assert_eq!(
+            found(&["--", "exec"]),
+            Some("exec".into()),
+            "a prompt after --"
+        );
     }
 
     #[test]
-    fn approval_is_read_from_the_trusted_hash_codex_writes() {
-        let home = tempfile::tempdir().expect("home");
-        assert_eq!(hook_approved(home.path()), Some(false), "no file");
+    fn approval_is_read_only_from_the_home_that_holds_the_conversation() {
+        let shown = id("01a27d29-da84-7be0-8a38-d6423fdd8039");
+        let home = codex_home_with(&[(shown.as_str(), "session-meta-cli.jsonl")]);
+        assert_eq!(approval_answer(home.path(), &shown), None, "no config file");
         for (fixture, approved) in [
             ("config-approved.toml", Some(true)),
             ("config-declined.toml", Some(false)),
@@ -829,10 +968,14 @@ mod tests {
                 home.path().join("config.toml"),
             )
             .expect("copy");
-            assert_eq!(hook_approved(home.path()), approved, "{fixture}");
+            assert_eq!(approval_answer(home.path(), &shown), approved, "{fixture}");
         }
+        // A wrapper that sets its own CODEX_HOME keeps the conversation, and its
+        // approvals, somewhere else.
+        let elsewhere = id("01a27d29-7f15-7692-8ceb-9263b96e1e2f");
+        assert_eq!(approval_answer(home.path(), &elsewhere), None);
         std::fs::write(home.path().join("config.toml"), "not = [toml").expect("write");
-        assert_eq!(hook_approved(home.path()), None);
+        assert_eq!(approval_answer(home.path(), &shown), None);
     }
 
     #[test]

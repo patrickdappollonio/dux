@@ -423,7 +423,7 @@ The confirmation spells out all three cases, and the message afterwards names th
 
 A few rules apply:
 
-- Only one tab per CLI can get its conversation back, so with two Codex tabs the second starts a fresh one.
+- A CLI whose tabs keep their own conversations, such as Codex, gets each tab's own back. For any other CLI only one tab can get its conversation back, so a second tab of it starts a fresh one.
 - Each tab comes back with the CLI it was running, even if you picked a different one for its next start, because the conversation belongs to that CLI.
 - Restarting stops tabs, so if another device is driving one of them, or lost its connection while driving it, the confirmation names it first, the same way stopping a tab does.
 - Nothing is restarted if the recreate fails, and nothing at all when the box is unticked.

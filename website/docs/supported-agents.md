@@ -107,16 +107,23 @@ The default provider.
   messages, and the hook wins when the two disagree. Codex asks you once to approve it;
   the hook's text is the same for every dux version and install, so it does not ask
   again. If you decline, dux stops passing it, says so once, writes
-  `approval_hook = false` to the provider's block, and the title works alone. Set it back
+  `approval_hook = false` to the provider's block, and the title works alone. dux reads
+  your answer from Codex's own `config.toml`, and only once Codex has saved the tab's
+  conversation beside it; with no such file, or with a wrapper that keeps Codex's files
+  elsewhere through its own `CODEX_HOME`, dux takes nothing for a no. Set it back
   to `true` (in the providers dialog in the browser, with
   `dux providers edit codex --approval-hook yes`, or in `config.toml`) and Codex asks
   again. Your own `hooks.` setting in the provider's `args` keeps dux's hook out.
 - **Reopening:** when Codex cannot find the tab's conversation, the tab keeps it and starts
   nothing by itself: its card shows Codex's words with **Try again** and **Start a new
   conversation**. A conversation you never sent a message in was never saved by Codex, so
-  such a tab starts a new one.
-- **Not followed:** a subcommand, `-C`/`--cd`, `--worktree`, `--remote` or `--cloud` in
-  the provider's `args` runs Codex as configured, and dux says which argument it was.
+  such a tab starts a new one. One Codex saved is kept even when Codex ended before its
+  name showed in the title: dux looks for Codex's file when the run ends and again before
+  the tab's next start, which waits for that look.
+- **Not followed:** a subcommand, an opening prompt, `-C`/`--cd`, `--worktree`, `--remote`
+  or `--cloud` in the provider's `args` runs Codex as configured, and dux says which
+  argument it was. Codex takes a subcommand only before a prompt, so a prompt leaves no
+  room to reopen a conversation.
 - **Agents from before this version:** the first start of a Codex agent that ran before
   continues its folder's last conversation once, and the tab keeps that one from then on.
 - **Needs-you indicator:** set `tui.notification_method` in Codex's config to any value

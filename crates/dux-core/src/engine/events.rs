@@ -5895,18 +5895,12 @@ impl Engine {
                 at_ms,
                 outcome,
                 approved,
-            } => {
-                self.process_codex_title_read(&tab_id, launch_id, seq, at_ms, outcome, approved);
-                EventReaction::Nothing
-            }
-            WorkerEvent::CodexPendingRead {
+            } => self.process_codex_title_read(&tab_id, launch_id, seq, at_ms, outcome, approved),
+            WorkerEvent::CodexSettled {
                 tab_id,
                 provider,
-                outcome,
-            } => {
-                self.process_codex_pending_read(&tab_id, &provider, outcome);
-                EventReaction::Nothing
-            }
+                settled,
+            } => self.process_codex_settled(&tab_id, &provider, settled),
             WorkerEvent::PrStatusReady(results) => self.process_pr_status_ready(results),
             WorkerEvent::PrCheckOwedDue(session_id) => {
                 self.retry_owed_branch_check(&session_id);

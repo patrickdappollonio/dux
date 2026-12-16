@@ -7,6 +7,8 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+#[cfg(test)]
+mod codex_launch_tests;
 pub mod copilot;
 pub mod grok;
 pub mod helper;
@@ -578,6 +580,8 @@ pub(crate) enum UntrackingEffect {
     ChoosesConversation,
     /// It runs the CLI without a screen.
     RunsWithoutScreen,
+    /// It is an opening prompt, after which the CLI takes no reopen of its own.
+    OpensWithPrompt,
 }
 
 /// One of the person's arguments that turns tracking off, and what it does.
@@ -732,6 +736,15 @@ impl KnownCli {
             Self::Copilot => copilot::launch_variables(secret),
             Self::Grok => grok::launch_variables(secret),
             Self::Agy => agy::launch_variables(secret),
+        }
+    }
+
+    /// dux's arguments for continuing an agent's conversation from before once:
+    /// after the person's `args` and before the provider's `resume_args`.
+    pub(crate) fn continue_args(self) -> Vec<String> {
+        match self {
+            Self::Codex => codex::continue_args(),
+            Self::Claude | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
         }
     }
 
