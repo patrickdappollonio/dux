@@ -14,6 +14,7 @@ use crate::conversation::{KnownCli, TabStart};
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
 use crate::model::{ConversationStart, ProviderKind};
+use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
 
 /// The stand-in: refuses `--plugin-dir` when `old` is beside it, else writes
@@ -205,6 +206,56 @@ fn check_new(dir: &Path, home: &Path) {
     );
 }
 
+/// A reopened conversation and a "continue once" get dux's plugin folder too:
+/// Grok loads the hooks of a conversation started with `/new` only from the
+/// folder given at that launch.
+fn check_reopen_and_continue(dir: &Path, home: &Path) {
+    let row = |conversation_id: Option<&str>, used, continue_once| TabConversation {
+        tab_id: "s1-slot".into(),
+        provider: "grok".into(),
+        cli: "grok".into(),
+        conversation_id: conversation_id.map(str::to_string),
+        used,
+        continue_once,
+    };
+    for seeded in [
+        row(Some("0f6d5c4b-3a29-4d18-9e07-6f5e4d3c2b1a"), true, false),
+        row(None, false, true),
+    ] {
+        forget_records(dir);
+        let (engine, _tmp) = engine_in(dir);
+        engine
+            .session_store
+            .put_tab_conversation(&seeded)
+            .expect("seed");
+        let request = request(&engine);
+        let start = request.plan.start.clone();
+        assert!(
+            matches!(start, TabStart::Reopen(_) | TabStart::ContinueOnce),
+            "{start:?}"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+        match rx.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+            WorkerEvent::AgentLaunchReady(ready) => {
+                let (args, _) = received(dir);
+                ready.client.terminate();
+                let plugin = crate::conversation::launcher::reporters_dir(home)
+                    .join(super::PLUGIN_FOLDER)
+                    .to_string_lossy()
+                    .into_owned();
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair[0] == "--plugin-dir" && pair[1] == plugin),
+                    "{start:?}: {args:?}"
+                );
+            }
+            WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// A Grok that does not know `--plugin-dir` refuses it: the tab starts the
 /// same conversation again without it, and later launches leave it out.
 fn check_old(dir: &Path) {
@@ -332,6 +383,7 @@ fn launch_grok_in_a_home_of_its_own() {
     };
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("new") => check_new(&dir, &home),
+        Ok("reopen") => check_reopen_and_continue(&dir, &home),
         Ok("old") => check_old(&dir),
         Ok("their-old") => check_their_old(&dir),
         other => panic!("no launch named: {other:?}"),
@@ -369,6 +421,11 @@ fn in_a_home_of_its_own(which: &str) {
 #[test]
 fn a_new_conversation_gets_its_id_duxs_plugin_and_no_trust_answer() {
     in_a_home_of_its_own("new");
+}
+
+#[test]
+fn a_reopen_and_a_continue_once_get_duxs_plugin_folder() {
+    in_a_home_of_its_own("reopen");
 }
 
 #[test]

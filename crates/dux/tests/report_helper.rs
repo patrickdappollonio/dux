@@ -1,7 +1,8 @@
 //! Runs the built `dux report-conversation` the way a CLI's hook runs it: it
 //! must exit 0 within its limit, whatever its input and whether or not a dux
-//! answers, print only its CLI's text, and touch no config folder. One journey
-//! goes the whole way, from the helper to the record of a running dux.
+//! answers, print only its CLI's text, and touch no config folder; agy's helper
+//! ends with the status of the person's title command, which it becomes. One
+//! journey goes the whole way, from the helper to the record of a running dux.
 
 use std::io::Write as _;
 use std::os::unix::net::UnixListener;
@@ -17,7 +18,7 @@ const AT_ONCE: Duration = Duration::from_millis(1500);
 /// What makes a `test-support` build's helper answer for one CLI.
 const TEST_ANSWER: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
 
-/// The person's own title command, which agy's helper runs beside its report.
+/// The person's own title command, which agy's helper becomes.
 const TITLE_COMMAND: &str = "DUX_REPORT_TITLE_COMMAND";
 
 struct Ran {
@@ -275,8 +276,55 @@ fn report_socket(
     })
 }
 
-/// End a socket [`report_socket`] serves, and answer what it saw.
-fn end_socket(path: &std::path::Path, server: std::thread::JoinHandle<Vec<Seen>>) -> Vec<Seen> {
+/// Whether a socket answers a report.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Taken,
+    Never,
+}
+
+/// A socket that reads each report, answers 204 when `answer` says so, and
+/// reads on until the helper closes its end; answers, once the test ends it,
+/// each report's body and when its sender closed.
+fn closing_socket(
+    path: &std::path::Path,
+    answer: Answer,
+) -> std::thread::JoinHandle<Vec<(String, Instant)>> {
+    use std::io::Read as _;
+    let listener = UnixListener::bind(path).expect("bind");
+    std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !String::from_utf8_lossy(&request).contains("\"time_ms\"") {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            if request.starts_with("GET /end") {
+                break;
+            }
+            if answer == Answer::Taken {
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+            }
+            while stream.read(&mut chunk).is_ok_and(|read| read > 0) {}
+            let body = request
+                .split_once("\r\n\r\n")
+                .map_or_else(String::new, |(_, body)| body.to_string());
+            seen.push((body, Instant::now()));
+        }
+        seen
+    })
+}
+
+/// End a socket [`report_socket`] or [`closing_socket`] serves, and answer
+/// what it saw.
+fn end_socket<T>(path: &std::path::Path, server: std::thread::JoinHandle<T>) -> T {
     let mut end = std::os::unix::net::UnixStream::connect(path).expect("connect");
     end.write_all(b"GET /end \"time_ms\"")
         .expect("end the socket");
@@ -296,7 +344,7 @@ fn agy_helper(home: &std::path::Path, script: &str, socket: &std::path::Path) ->
         .env("DUX_REPORT_SOCKET", socket)
         .env(
             TITLE_COMMAND,
-            format!("sh '{}' '{}'", title.display(), home.display()),
+            format!("exec sh '{}' '{}'", title.display(), home.display()),
         )
         .env_remove(TEST_ANSWER);
     command
@@ -311,8 +359,53 @@ fn agy_input() -> Vec<u8> {
     serde_json::to_vec(&fixture["whole_input"]).expect("the input")
 }
 
+/// What agy has of one run of its title command.
+struct AgySaw {
+    /// The exit status; `None` when agy stopped the run.
+    code: Option<i32>,
+    /// Everything the run printed.
+    output: String,
+    /// How long after the start both the exit and the end of the output came.
+    ended: Duration,
+}
+
+/// Run `command` as agy runs its title command: write it `input`, close it,
+/// and wait for the program to exit and for its output to close, stopping
+/// the program with a signal it cannot catch once `stop_after` passes.
+fn as_agy_runs(mut command: Command, input: &[u8], stop_after: Option<Duration>) -> AgySaw {
+    use std::io::Read as _;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let started = Instant::now();
+    let mut child = command.spawn().expect("spawn the helper");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let input = input.to_vec();
+    // A program that does not read its input holds no one up.
+    std::thread::spawn(move || drop(stdin.write_all(&input)));
+    let mut stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stdout.read_to_end(&mut output);
+        (output, started.elapsed())
+    });
+    if let Some(stop_after) = stop_after {
+        std::thread::sleep(stop_after);
+        child.kill().expect("stop the run");
+    }
+    let status = child.wait().expect("wait");
+    let exited = started.elapsed();
+    let (output, closed) = reader.join().expect("the output");
+    AgySaw {
+        code: status.code(),
+        output: String::from_utf8_lossy(&output).into_owned(),
+        ended: exited.max(closed),
+    }
+}
+
 #[test]
-fn agys_helper_starts_the_persons_title_command_beside_its_report_with_the_same_input() {
+fn agy_runs_the_persons_title_command_through_dux_as_it_runs_it_alone() {
     let home = tempfile::tempdir().expect("home");
     let input = agy_input();
     let got = home.path().join("got");
@@ -320,13 +413,14 @@ fn agys_helper_starts_the_persons_title_command_beside_its_report_with_the_same_
     let server = report_socket(&socket, got.clone(), Some(Duration::from_millis(1500)));
     let script = "cat > \"$1/got\"\nprintf 'T-FIRST'\nexit 3\n";
 
-    let ran = run(
-        agy_helper(home.path(), script, &socket),
-        &input,
-        Input::Ends,
+    let saw = as_agy_runs(agy_helper(home.path(), script, &socket), &input, None);
+    assert_eq!(saw.code, Some(3), "agy sees the command's own exit status");
+    assert_eq!(saw.output, "T-FIRST");
+    assert!(
+        saw.ended < AT_ONCE,
+        "the run ended {:?} in, while dux held its report",
+        saw.ended
     );
-    assert_eq!(ran.code, Some(0));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "T-FIRST");
     assert_eq!(std::fs::read(&got).expect("its input"), input);
 
     let seen = end_socket(&socket, server);
@@ -348,52 +442,86 @@ fn agys_helper_starts_the_persons_title_command_beside_its_report_with_the_same_
 }
 
 #[test]
-fn agys_title_is_not_held_up_by_a_dux_that_never_answers_nor_its_report_by_the_title() {
-    use std::io::Read as _;
+fn a_title_command_agy_stops_runs_no_further_and_the_report_still_arrives() {
     let home = tempfile::tempdir().expect("home");
-    let input = agy_input();
-    let done = home.path().join("done");
+    let ran_on = home.path().join("ran-on");
     let socket = home.path().join("dux.sock");
-    let server = report_socket(&socket, done.clone(), None);
-    // Slow to start and never reading its input.
-    let script = "sleep 0.5\nprintf 'T-SLOW'\ntouch \"$1/done\"\n";
+    let server = closing_socket(&socket, Answer::Taken);
+    let script = "sleep 1\ntouch \"$1/ran-on\"\n";
 
-    let mut command = agy_helper(home.path(), script, &socket);
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let started = Instant::now();
-    let mut child = command.spawn().expect("spawn the helper");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(&input)
-        .expect("write the input");
-    let mut title = String::new();
-    child
-        .stdout
-        .take()
-        .expect("stdout")
-        .read_to_string(&mut title)
-        .expect("read the title");
-    let title_took = started.elapsed();
-    let status = child.wait().expect("wait");
-    assert_eq!(status.code(), Some(0));
-    assert_eq!(title, "T-SLOW");
-    assert!(
-        title_took < AT_ONCE,
-        "the title ended {title_took:?} in, waiting for no answer from dux"
+    let saw = as_agy_runs(
+        agy_helper(home.path(), script, &socket),
+        &agy_input(),
+        Some(Duration::from_millis(300)),
     );
-    assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
+    assert_eq!(saw.code, None, "agy stopped it");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!ran_on.exists(), "the stopped title command ran on");
 
     let seen = end_socket(&socket, server);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
-        !seen[0].0,
-        "the report went before the title command was done"
+        seen[0].0.contains("4d22f7eb-e419-43a0-8ba7-2f38970ca8e2"),
+        "{}",
+        seen[0].0
     );
+}
+
+#[test]
+fn agys_title_waits_for_nothing_of_duxs_and_duxs_report_ends_within_its_limit() {
+    let home = tempfile::tempdir().expect("home");
+    // Slow to start and never reading its input.
+    let script = "sleep 0.3\nprintf 'T-SLOW'\n";
+    for persons in [true, false] {
+        let socket = home.path().join(format!("dux-{persons}.sock"));
+        let server = closing_socket(&socket, Answer::Never);
+        let mut command = agy_helper(home.path(), script, &socket);
+        if !persons {
+            command.env_remove(TITLE_COMMAND);
+        }
+        let started = Instant::now();
+        let saw = as_agy_runs(command, &agy_input(), None);
+        assert_eq!(saw.code, Some(0), "with a title command: {persons}");
+        assert_eq!(saw.output, if persons { "T-SLOW" } else { "" });
+        assert!(
+            saw.ended < AT_ONCE,
+            "with a title command ({persons}) the run ended {:?} in, waiting for dux",
+            saw.ended
+        );
+
+        std::thread::sleep(LIMIT);
+        let seen = end_socket(&socket, server);
+        assert_eq!(seen.len(), 1, "with a title command ({persons}): {seen:?}");
+        let gave_up = seen[0].1.duration_since(started);
+        assert!(
+            gave_up < LIMIT,
+            "with a title command ({persons}) dux's report gave up {gave_up:?} in"
+        );
+    }
+}
+
+#[test]
+fn the_persons_title_command_runs_through_the_sh_path_finds() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().expect("home");
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    let sh = bin.join("sh");
+    std::fs::write(&sh, "#!/bin/sh\ntouch \"$0.ran\"\nexec /bin/sh \"$@\"\n").expect("sh");
+    std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let socket = home.path().join("dux.sock");
+    let server = closing_socket(&socket, Answer::Taken);
+    let mut command = agy_helper(home.path(), "", &socket);
+    let path = std::env::var("PATH").unwrap_or_default();
+    command
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env(TITLE_COMMAND, "printf 'T-PATH'");
+
+    let saw = as_agy_runs(command, &agy_input(), None);
+    assert_eq!(saw.code, Some(0));
+    assert_eq!(saw.output, "T-PATH");
+    assert!(bin.join("sh.ran").exists(), "the sh on PATH ran it");
+    end_socket(&socket, server);
 }
 
 #[test]
@@ -407,19 +535,15 @@ fn an_input_too_large_for_dux_still_reaches_the_persons_title_command_whole() {
     let server = report_socket(&socket, got.clone(), Some(Duration::ZERO));
     let script = "cat > \"$1/got\"\nprintf 'T-BIG'\n";
 
-    let ran = run(
-        agy_helper(home.path(), script, &socket),
-        &input,
-        Input::Ends,
-    );
-    assert_eq!(ran.code, Some(0));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "T-BIG");
+    let saw = as_agy_runs(agy_helper(home.path(), script, &socket), &input, None);
+    assert_eq!(saw.code, Some(0));
+    assert_eq!(saw.output, "T-BIG");
     assert!(
         std::fs::read(&got).expect("its input") == input,
         "the title command got all {} bytes",
         input.len()
     );
-    assert!(ran.took < LIMIT, "{:?}", ran.took);
+    assert!(saw.ended < LIMIT, "{:?}", saw.ended);
     assert_eq!(
         end_socket(&socket, server),
         Vec::new(),
