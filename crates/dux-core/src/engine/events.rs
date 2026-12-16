@@ -10856,6 +10856,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_launch_of_a_command_that_is_not_claude_leaves_its_agent_stopped() {
+        let (mut engine, _tmp) = test_engine();
+        let mut session = sample_session("s1", "project-1", "feat/x");
+        session.provider = ProviderKind::new("my-tool");
+        session.status = SessionStatus::Active;
+        let _ = engine.session_store.upsert_session(&session);
+        engine.sessions.push(session);
+        engine.mark_in_flight(InFlightKey::AgentLaunch(TabId::new("s1-slot")));
+        let mut data = make_failed_data(
+            "s1",
+            "feat/x",
+            AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+            "my-tool: command not found",
+        );
+        data.request.provider = ProviderKind::new("my-tool");
+        data.request.session.provider = ProviderKind::new("my-tool");
+        let _ = engine.process_agent_launch_failed(data);
+        assert_eq!(engine.sessions[0].status, SessionStatus::Detached);
+    }
+
+    #[test]
     fn process_agent_launch_failed_resume_fallback_marks_detached() {
         let (mut engine, _tmp) = test_engine();
         let session = sample_session("s1", "project-1", "feat/x");

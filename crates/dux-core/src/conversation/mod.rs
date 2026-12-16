@@ -10,7 +10,6 @@ pub mod codex;
 pub mod copilot;
 pub mod grok;
 pub mod helper;
-pub(crate) mod launch_files;
 pub mod launcher;
 pub mod opencode;
 pub mod recognise;
@@ -731,32 +730,12 @@ impl KnownCli {
     }
 
     /// A tracked launch's whole argument list as the CLI gets it, settled on the
-    /// launch worker, where the person's files may be read: the person's `args`
-    /// then dux's, with what this CLI needs joined. Answers which of the
-    /// person's values left dux's part out, and why, when one did.
-    pub(crate) fn settle_args(
-        self,
-        args: Vec<String>,
-        folder: &std::path::Path,
-        plan: &crate::worker::LaunchPlan,
-    ) -> (Vec<String>, Option<claude::SettingsUnread>) {
+    /// launch worker, which may write dux's own files: the person's `args` then
+    /// dux's, with what this CLI needs joined.
+    pub(crate) fn settle_args(self, args: Vec<String>) -> Vec<String> {
         match self {
-            Self::Claude => claude::settle_args(
-                args,
-                folder,
-                plan.hook_binary.as_deref(),
-                plan.private_file.as_deref(),
-            ),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => (args, None),
-        }
-    }
-
-    /// Where launch `launch_id` may keep a file only it reads: Claude's merged
-    /// settings, when the person's own are a file.
-    pub(crate) fn private_file(self, launch_id: u64) -> Option<std::path::PathBuf> {
-        match self {
-            Self::Claude => launch_files::path_for(self, launch_id),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => None,
+            Self::Claude => claude::settle_args(args),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => args,
         }
     }
 

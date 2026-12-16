@@ -982,11 +982,11 @@ impl Engine {
         // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
         // A taken id reopens at once, before the agent could count as stopped.
-        let std::ops::ControlFlow::Continue(taken) =
-            self.reopen_taken_conversation(id_taken, owning.as_deref(), &tab_id, grid_size)
-        else {
-            return None;
-        };
+        let taken =
+            match self.reopen_taken_conversation(id_taken, owning.as_deref(), &tab_id, grid_size) {
+                super::conversations::TakenReopen::Launched => return None,
+                other => other,
+            };
         // No tab is privileged: the agent detaches only once its last live tab is
         // gone, and the owner decides through one exhaustive match.
         let quit = if is_session_slot && exit_success == Some(true) {
@@ -1015,7 +1015,7 @@ impl Engine {
             self.record_bad_run_ending(
                 &tab_id,
                 (exit_success, exit_code),
-                taken.or(unconfirmed_reopen),
+                (taken, unconfirmed_reopen),
                 verdict_excerpt,
             );
         }
@@ -1158,16 +1158,25 @@ impl Engine {
     }
 
     /// Record why a tab's run ended badly, in priority order: a reopen of the
-    /// tab's conversation by `failed_reopen`'s CLI that failed before it opened
-    /// keeps the record and says so, a non-zero status wins even over a blink,
-    /// and an unknown status is its own answer.
+    /// tab's conversation that failed before it opened keeps the record and says
+    /// so, a non-zero status wins even over a blink, and an unknown status is its
+    /// own answer. A blocked reopen's card already says why, so nothing is recorded.
     fn record_bad_run_ending(
         &mut self,
         tab_id: &TabId,
         (exit_success, exit_code): (Option<bool>, Option<u32>),
-        failed_reopen: Option<crate::conversation::KnownCli>,
+        (taken, unconfirmed_reopen): (
+            super::conversations::TakenReopen,
+            Option<crate::conversation::KnownCli>,
+        ),
         verdict_excerpt: Vec<String>,
     ) {
+        use super::conversations::TakenReopen;
+        let failed_reopen = match taken {
+            TakenReopen::NotTaken => unconfirmed_reopen,
+            TakenReopen::Failed(cli) => Some(cli),
+            TakenReopen::Blocked | TakenReopen::Launched => return,
+        };
         if let Some(cli) = failed_reopen.filter(|_| exit_success == Some(false)) {
             let wording = cli.missing_wording(&verdict_excerpt);
             self.mark_tab_run_failed(

@@ -201,11 +201,6 @@ impl SingleInstanceLock {
                 let _ = file.seek(SeekFrom::Start(0));
                 let _ = file.write_all(lock_file_text(std::process::id()).as_bytes());
                 let _ = file.flush();
-                // This process now holds the dux directory alone, so what an
-                // earlier dux left for its launches is nobody's any more.
-                if let Some(root) = path.parent() {
-                    crate::conversation::launch_files::take_folder(root);
-                }
                 Ok(Self {
                     file,
                     control_socket: ControlSocketState::NotOpened,

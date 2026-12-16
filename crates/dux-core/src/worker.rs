@@ -497,11 +497,6 @@ pub struct LaunchPlan {
     pub args: Vec<String>,
     /// dux's variables, applied after every other.
     pub env: Vec<(String, String)>,
-    /// The dux whose report helper the launch's hooks run; `None` leaves them out.
-    pub hook_binary: Option<std::path::PathBuf>,
-    /// Where the launch keeps a file only it reads, in dux's own owner-only
-    /// folder, removed when the launch is over; `None` when it may keep none.
-    pub private_file: Option<std::path::PathBuf>,
     /// Set while the decision waits for dux to learn which CLI the provider
     /// runs: what was asked for, decided again once it knows.
     pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
@@ -518,8 +513,6 @@ impl LaunchPlan {
             secret: String::new(),
             args: Vec::new(),
             env: Vec::new(),
-            hook_binary: None,
-            private_file: None,
             awaiting_cli: None,
         }
     }

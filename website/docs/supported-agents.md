@@ -95,22 +95,27 @@ The default provider.
 > `/fork` starts a copy elsewhere and the tab stays where it is. `/background` ends Claude
 > in the tab, and the conversation goes on in the background under a new id; the tab
 > keeps its own id, which still opens the conversation as it was. An agent that ran
-> Claude before this version continues its last conversation once, then reopens by id
-> from its first message on.
+> Claude before this version continues its last conversation once with the provider's
+> `resume_args`, then reopens by id from its first message on; until that first message,
+> each start continues again.
 
-- **How it follows:** each launch gets a `--settings` value with two hooks,
-  `SessionStart` and `UserPromptSubmit`, that run dux to tell it which conversation is on
-  screen. dux writes nothing into Claude's own settings files, and Claude's update prompt
-  is off inside dux (`DISABLE_AUTOUPDATER=1`).
-- **Your own `--settings`:** Claude keeps only the last `--settings` it is given, so dux
-  adds its two hooks to yours and passes one value; your own hooks keep running. JSON
-  stays on the command line, where you put it. A file (relative to the agent's folder;
-  dux does not read a leading `~` as your home folder) is merged into a file of dux's
-  that only you can read, in a folder of dux's that only you can enter, so nothing from
-  it reaches a command line other users of the machine can see; dux removes it when
-  that Claude ends. When dux cannot read yours, or the path is not a regular file, it
-  passes them untouched without its hooks, says so once for each provider and value,
-  and the tab keeps the conversation it started with.
+- **How it follows:** each launch gets `--plugin-dir` with a folder of dux's,
+  `reporters/claude` in `~/.config/dux` (`~/.dux` on macOS), whose two hooks,
+  `SessionStart` and `UserPromptSubmit`, tell dux which conversation is on screen. The
+  folder's path and content are the same for every version and install of dux, only you
+  can write to it, and dux never removes it. If dux cannot use it, for example because
+  others can write to it, Claude starts without dux's hooks, the tab keeps the
+  conversation it started with, and `dux.log` says why. dux writes nothing into Claude's
+  own settings files, and Claude's update prompt is off inside dux
+  (`DISABLE_AUTOUPDATER=1`).
+- **Your own settings:** your `--settings`, `--plugin-dir`, hooks and settings files reach
+  Claude exactly as you wrote them, a leading `~` included. dux does not read, merge or
+  copy them; Claude loads dux's folder beside yours.
+- **In the background:** a copy that `/background` or `/fork` starts loads dux's folder
+  again each time it starts, so `claude attach` and `claude respawn` keep working, in dux
+  or outside it. Its hooks write into its own terminal, so they never change which
+  conversation a tab keeps, not even in a tab where you run `claude attach`; outside dux
+  they do nothing.
 - **Not followed:** `--bare`, hooks turned off, or an organisation's
   `allowManagedHooksOnly` keep the hooks from running, so the tab keeps the conversation
   it started with. Arguments that choose a conversation or run without a screen
