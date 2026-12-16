@@ -19,6 +19,17 @@ pub const SILENT_AFTER: Duration = Duration::from_secs(10);
 /// How often work that may hang on a folder checks that the folder still answers.
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 
+/// How long the engine's or the interface's thread waits for a fresh look at a
+/// folder before it goes on without the answer. Tests wait longer, so a loaded
+/// machine does not make a healthy folder late.
+pub(crate) fn short_wait() -> Duration {
+    if cfg!(any(test, feature = "test-support")) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_millis(200)
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -768,23 +779,66 @@ pub(crate) fn kept_because_silent(kept: &Path, silent: &Path) -> crate::prose::P
         .text(". Check that the drive or network share it is on is connected, then try again.")
 }
 
+/// What dux was doing at a folder that stopped answering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    /// Deleting it.
+    Deleting,
+    /// Moving it.
+    Moving,
+    /// Discarding the changes to it.
+    Discarding,
+}
+
+impl Doing {
+    /// The operation under way, before the path it acts on.
+    pub(crate) fn ongoing(self) -> &'static str {
+        match self {
+            Self::Deleting => "deleting",
+            Self::Moving => "moving",
+            Self::Discarding => "discarding the changes to",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Deleting => "deletion",
+            Self::Moving => "move",
+            Self::Discarding => "discard",
+        }
+    }
+
+    fn maybe_done(self) -> &'static str {
+        match self {
+            Self::Deleting => "part of it may already be gone",
+            Self::Moving => "part of it may already have moved",
+            Self::Discarding => "part of the change may already be undone",
+        }
+    }
+}
+
 /// The sentence for a deletion at `removing` dux no longer waits for because
 /// `silent`, itself or the folder of its project, stopped answering.
 pub(crate) fn gave_up_removing(removing: &Path, silent: &Path) -> crate::prose::Prose {
-    gave_up("deleting", removing, silent)
+    gave_up(Doing::Deleting, removing, silent)
 }
 
-/// [`gave_up_removing`] for an operation `doing` ("deleting") at `removing`.
-pub(crate) fn gave_up(doing: &str, removing: &Path, silent: &Path) -> crate::prose::Prose {
+/// [`gave_up_removing`] for any operation `doing` at `at`.
+pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")
         .name(crate::home_path::shorten_home(silent))
-        .text(format!(" stopped answering while dux was {doing} "))
-        .name(crate::home_path::shorten_home(removing))
-        .text(
-            ", so part of it may already be gone. Check that the drive or network share it is \
-             on is connected; dux says here how the deletion ended once the folder answers.",
-        )
+        .text(format!(
+            " stopped answering while dux was {} ",
+            doing.ongoing()
+        ))
+        .name(crate::home_path::shorten_home(at))
+        .text(format!(
+            ", so {}. Check that the drive or network share it is on is connected; dux says \
+             here how the {} ended once the folder answers.",
+            doing.maybe_done(),
+            doing.noun()
+        ))
 }
 
 fn check_every() -> Duration {

@@ -1191,7 +1191,7 @@ fn a_changes_pane_delete_whose_drive_dies_ends_and_says_later_how() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let ended = check.unless_silent("deleting", move || {
+        let ended = check.unless_silent(crate::folder_wait::Doing::Deleting, None, move || {
             // Stands in for a delete stuck on the drive.
             let _ = release_rx.recv();
             Ok::<(), String>(())

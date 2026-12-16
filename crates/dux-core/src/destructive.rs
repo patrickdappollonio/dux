@@ -96,8 +96,9 @@ impl DestructiveCheck {
     /// Run `work`, the operation this check guards, as
     /// [`crate::folder_wait::unless_silent`] runs it: what it answered, or, when a
     /// target's folder stopped answering meanwhile, the sentence that says so. The
-    /// surfaces hear how it ended once the folder answers. `doing` names the
-    /// operation ("deleting"). Blocking: call it off the engine thread.
+    /// surfaces hear how it ended once the folder answers, under `key`, the key of
+    /// the final that sentence went out as, so it is replaced. Blocking: call it
+    /// off the engine thread.
     ///
     /// # Errors
     ///
@@ -108,7 +109,8 @@ impl DestructiveCheck {
     /// When `work` does.
     pub fn unless_silent<T, E>(
         &self,
-        doing: &'static str,
+        doing: crate::folder_wait::Doing,
+        key: Option<String>,
         work: impl FnOnce() -> Result<T, E> + Send + 'static,
     ) -> Result<Result<T, E>, crate::prose::Prose>
     where
@@ -125,19 +127,23 @@ impl DestructiveCheck {
             let status = match ended {
                 Ok(_) => crate::engine::StatusUpdate::info(
                     crate::prose::Prose::new()
-                        .text(format!("dux finished {doing} "))
+                        .text(format!("dux finished {} ", doing.ongoing()))
                         .name(shown)
                         .text(" once its folder answered again."),
                 ),
                 Err(why) => crate::engine::StatusUpdate::warning(
                     crate::prose::Prose::new()
-                        .text(format!("dux did not finish {doing} "))
+                        .text(format!("dux did not finish {} ", doing.ongoing()))
                         .name(shown)
                         .text(format!(
                             " once its folder answered again: {why}. Look at the changes again \
                              to see what is left."
                         )),
                 ),
+            };
+            let status = match key {
+                Some(key) => status.with_key(key),
+                None => status,
             };
             match told {
                 Some(told) => {
@@ -249,8 +255,9 @@ impl DestructiveCheck {
                     ),
                 ));
             }
-            // What the engine asked of memory alone is asked of the disk here.
-            if crate::folder_wait::place_now(&target.path).is_none() {
+            // Asked of the disk here; an error from a link's target says nothing of the link.
+            let place = crate::folder_wait::place_now(&target.path);
+            if place.is_none_or(|place| place.is_unheard() && !place.link) {
                 return Err(refused(
                     Blocker::Unreadable,
                     crate::prose::Prose::from("it did not answer").text(crate::engine::RECONNECT),
@@ -502,6 +509,38 @@ mod tests {
             1,
             "same-folder project occupant must name the folder once: {refused}"
         );
+    }
+
+    /// The folder being deleted answers with an error (EACCES here, as a
+    /// failing network share answers EIO): dux could not hear it, so nothing
+    /// is deleted and the person gets the sentence about the drive.
+    #[test]
+    fn a_folder_that_answers_with_an_error_is_not_deleted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sessions.sqlite3");
+        crate::storage::SessionStore::open(&db).unwrap();
+        let share = tmp.path().join("share");
+        let target = share.join("scratch");
+        std::fs::create_dir_all(&target).unwrap();
+        let ops = crate::worktree_ops::WorktreeOps::new();
+        let claim = ops.claim_for_destructive(&target).unwrap();
+        std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = crate::folder_wait::place_now(&target).is_some_and(|p| p.is_unheard());
+        let cleared = check(&target, None, &db).clear_prose(&[&claim], "delete");
+        let stored = crate::engine::stored_occupant(&db, &ops, &target, None);
+        std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !unreadable {
+            // Running as root, the folder answers whatever its mode.
+            return;
+        }
+        let refused = cleared
+            .expect_err("an unheard folder is not cleared")
+            .plain();
+        assert!(refused.contains("did not answer"), "{refused}");
+        assert!(refused.contains("network share"), "{refused}");
+        assert_eq!(stored, Ok(Some(crate::engine::Occupant::NoAnswer)));
+        assert!(target.exists());
     }
 
     #[test]

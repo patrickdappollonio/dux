@@ -399,10 +399,10 @@ impl Engine {
             .ops
             .announce_removal(&row.managed.worktree_path);
         let wait = self.removal_wait();
-        let tx = self.worker_tx.clone();
+        let (tx, key) = (self.worker_tx.clone(), Some(op.key().to_string()));
         let reaction = self.spawn_status_op(op, move || {
             let (managed, project_path) = (row.managed.clone(), row.project_path.clone());
-            super::events::removal_unless_silent(&managed, &project_path, tx, move || {
+            super::events::removal_unless_silent(&managed, &project_path, tx, key, move || {
                 let result = perform_deferred_removal_in(
                     &row.session_id,
                     &row.project_path,
@@ -800,7 +800,8 @@ pub(crate) fn stored_occupant(
         ptys: Vec::new(),
         silent: silent_among(&agents, &projects),
     };
-    if crate::folder_wait::place_now(folder).is_none() {
+    // An error from a link's target says nothing of the link itself.
+    if crate::folder_wait::place_now(folder).is_none_or(|place| place.is_unheard() && !place.link) {
         return Ok(Some(Occupant::NoAnswer));
     }
     // A link is judged at its own path; anything else by containment.

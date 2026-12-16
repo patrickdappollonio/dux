@@ -759,13 +759,14 @@ async fn discard(
         turn,
         move |refused_prose| {
             let guarded = check.clone();
-            let bounded = guarded.unless_silent("discarding the changes to", move || {
-                let mut refused = None;
-                dux_core::git::discard_confirmed(&wt, &path, tracking, confirmed, || {
-                    clear_discard_target(&check, claim.as_ref(), &target, &mut refused)
-                })
-                .map_err(|error| DiscardFailed { error, refused })
-            });
+            let bounded =
+                guarded.unless_silent(dux_core::folder_wait::Doing::Discarding, None, move || {
+                    let mut refused = None;
+                    dux_core::git::discard_confirmed(&wt, &path, tracking, confirmed, || {
+                        clear_discard_target(&check, claim.as_ref(), &target, &mut refused)
+                    })
+                    .map_err(|error| DiscardFailed { error, refused })
+                });
             match bounded {
                 Ok(Ok(files)) => Ok(files),
                 Ok(Err(failed)) => {

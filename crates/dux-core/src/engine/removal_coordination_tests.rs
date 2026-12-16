@@ -314,6 +314,7 @@ fn a_standalone_agent_created_in_a_folder_being_removed_does_not_lose_its_folder
                 folder: worktree.clone(),
                 title: "mine".into(),
                 provider: crate::model::ProviderKind::new("claude"),
+                working_copies: Vec::new(),
             }),
             busy_message: "Creating\u{2026}".to_string().into(),
             term_size: (80, 24),

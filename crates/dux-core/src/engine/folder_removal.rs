@@ -290,7 +290,8 @@ impl Engine {
         let (unstarted, unstarted_path) = (session_id.clone(), path.clone());
         let unstarted_label = label.clone();
         let spawned = super::spawn_worker::spawn_engine_thread("dux-folder-remove", move || {
-            let result = folder_removal_unless_silent(&path, tx.clone(), &label, {
+            let late_key = op.status_key().to_string();
+            let result = folder_removal_unless_silent(&path, tx.clone(), late_key, &label, {
                 let path = path.clone();
                 move || {
                     let db_path = inputs.db_path.clone();
@@ -454,10 +455,12 @@ struct FolderRemovalInputs {
 }
 
 /// What `work`, the deletion of `path`, answers, or that the folder went silent
-/// meanwhile: it then goes on once the folder answers, and says how it ended.
+/// meanwhile: it then goes on once the folder answers, and says how it ended
+/// through `tx`, under `key`, so that replaces the deletion's final.
 fn folder_removal_unless_silent(
     path: &Path,
     tx: std::sync::mpsc::Sender<WorkerEvent>,
+    key: String,
     label: &str,
     work: impl FnOnce() -> Result<crate::agent_folders::RemovedFolder, FolderKept> + Send + 'static,
 ) -> Result<crate::agent_folders::RemovedFolder, FolderKept> {
@@ -476,7 +479,7 @@ fn folder_removal_unless_silent(
                 crate::engine::StatusUpdate::warning(kept_message(&late_label, &late_path, &kept))
             }
         };
-        let _ = tx.send(WorkerEvent::PollerStatus(status));
+        let _ = tx.send(WorkerEvent::PollerStatus(status.with_key(key)));
     })
     .unwrap_or_else(|_| {
         Err(FolderKept::untouched_then(

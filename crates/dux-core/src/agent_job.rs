@@ -2932,6 +2932,7 @@ fn run_create_standalone_agent_job(
     folder: &Path,
     title: &str,
     provider: &crate::model::ProviderKind,
+    working_copies: &[(String, String)],
     _paths: DuxPaths,
     config: &Config,
     worker_tx: &Sender<WorkerEvent>,
@@ -2952,6 +2953,25 @@ fn run_create_standalone_agent_job(
                  exist, or is not a directory dux can read. Pick a folder that is already there, \
                  or start a standalone agent with only a name and dux creates a folder for it."
             ],
+        );
+        return;
+    }
+    // Where the folder leads is learned here, so the working copies compare by it.
+    let _ = crate::folder_wait::place_now(folder);
+    let occupant = {
+        let _quiet = crate::folder_wait::ask_nothing();
+        crate::standalone_shortcuts::directory_occupant(
+            folder,
+            working_copies
+                .iter()
+                .map(|(directory, _)| directory.as_str()),
+        )
+    };
+    if let Some((_, label)) = occupant.and_then(|index| working_copies.get(index)) {
+        send_create_failed(
+            worker_tx,
+            &create_key,
+            working_copy_refusal(folder, label).into(),
         );
         return;
     }
@@ -2990,6 +3010,19 @@ fn run_create_standalone_agent_job(
         identity,
         gate,
     );
+}
+
+/// The refusal of a standalone agent at `folder`, the working copy of agent `label`.
+pub(crate) fn working_copy_refusal(folder: &Path, label: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("The folder ")
+        .quoted(crate::home_path::shorten_home(folder))
+        .text(" is the working copy of agent ")
+        .quoted(label.to_string())
+        .text(
+            ", and a working copy goes with its agent, so a standalone agent cannot use it. \
+             Pick another folder, or open a tab in that agent instead.",
+        )
 }
 
 /// Whether nothing works in the folder at `path` and no operation holds it but the
@@ -3979,11 +4012,21 @@ pub fn run_create_agent_job(
         folder,
         title,
         provider,
+        working_copies,
     } = request
     {
         let gate = crate::process_sessions::SpawnGate::new(registry.clone(), worktrees.clone());
         run_create_standalone_agent_job(
-            &folder, &title, &provider, paths, config, worker_tx, term_size, create_key, identity,
+            &folder,
+            &title,
+            &provider,
+            &working_copies,
+            paths,
+            config,
+            worker_tx,
+            term_size,
+            create_key,
+            identity,
             &gate,
         );
         return;
@@ -4949,6 +4992,7 @@ mod tests {
                 folder: folder.to_path_buf(),
                 title: "notes".to_string(),
                 provider: ProviderKind::new("ghost"),
+                working_copies: Vec::new(),
             },
             config,
         )

@@ -6431,16 +6431,7 @@ impl Engine {
         .and_then(|index| working_copies.get(index))
         {
             anyhow::bail!(crate::answer::Refused::prose(
-                crate::prose::Prose::new()
-                    .text("The folder ")
-                    .quoted(crate::home_path::shorten_home(&folder))
-                    .text(" is the working copy of agent ")
-                    .quoted(existing.display_label())
-                    .text(
-                        ", and a working copy goes with its agent, so a standalone agent \
-                         cannot use it. Pick another folder, or open a tab in that agent \
-                         instead."
-                    )
+                crate::agent_job::working_copy_refusal(&folder, &existing.display_label())
             ));
         }
         // No branch is created here, but the name follows every agent's rules, and
@@ -6465,6 +6456,12 @@ impl Engine {
                 folder,
                 title,
                 provider,
+                // The create asks again once it has learned where `folder` leads,
+                // which this thread cannot ask.
+                working_copies: working_copies
+                    .iter()
+                    .map(|session| (session.directory().to_string(), session.display_label()))
+                    .collect(),
             },
             busy_message,
         ))
@@ -9511,6 +9508,42 @@ mod tests {
         let refused = refused.expect_err("the linked working copy is refused");
         assert!(refused.to_string().contains("on-alive-title"), "{refused}");
         assert_eq!(lookup.recorded_agent, None);
+    }
+
+    /// dux's folder for standalone agents is written through a link, as /home
+    /// leads to /var/home, and an agent's folder in it is recorded where it
+    /// really is. After a restart, a new agent with that name in a new folder
+    /// is refused on the surfaces' thread as that agent's folder.
+    #[test]
+    fn a_new_folder_reached_through_a_linked_root_is_known_after_a_restart() {
+        let (mut engine, tmp) = test_engine();
+        let real_home = tmp.path().join("var-home");
+        std::fs::create_dir_all(real_home.join("standalone").join("otter")).expect("folder");
+        let home = tmp.path().join("home");
+        std::os::unix::fs::symlink(&real_home, &home).expect("link");
+        engine.config.defaults.standalone_agents_directory =
+            Some(home.join("standalone").to_string_lossy().into_owned());
+        let recorded = real_home.join("standalone").join("otter");
+        engine.sessions.push(sample_standalone_session(
+            "sa1",
+            &recorded.to_string_lossy(),
+        ));
+
+        engine.normalize_restored_sessions();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let refused = loop {
+            let quiet = crate::folder_wait::ask_nothing();
+            let planned = engine.plan_standalone_agent_in_new_folder("otter", None);
+            drop(quiet);
+            match planned {
+                Err(err) => break err.to_string(),
+                Ok(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Ok(_) => panic!("a new folder over agent sa1's was planned"),
+            }
+        };
+        assert!(refused.contains("already has that folder"), "{refused}");
     }
 
     /// "Nobody has looked yet" reads as a wait, not as a fault on the user's

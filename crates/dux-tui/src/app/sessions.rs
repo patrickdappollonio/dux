@@ -17423,6 +17423,7 @@ mod tests {
                 folder: folder.clone(),
                 title: "feature".to_string(),
                 provider: provider.clone(),
+                working_copies: Vec::new(),
             },
             CreateAgentRequest::StandaloneInNewFolder {
                 root: folder.clone(),

@@ -385,33 +385,39 @@ impl Engine {
                     crate::engine::Final::error(crate::git::failure_reason_chain(error))
                 }
             });
+        let key = op.key().to_string();
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
             if let Some(refused) = driven.refusal_deleting(&target) {
                 return Err(GitOpError::Prose(refused.prose()));
             }
-            let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
-            // The discard refuses anything no longer what was confirmed, so a
-            // success is the kind the user confirmed.
-            let mut refused_prose = None;
-            let went = crate::git::discard_confirmed(
-                &worktree_path,
-                &path,
-                tracking,
-                Some(confirmed),
-                || {
-                    check.clear_prose(&[&claim], "delete").map_err(|prose| {
-                        let plain = prose.plain();
-                        refused_prose = Some(prose);
-                        crate::destructive::Refused(plain)
-                    })
-                },
-            )
-            .map_err(|err| match refused_prose {
-                Some(prose) => GitOpError::Prose(prose),
-                None => GitOpError::from(err),
-            })?;
-            Ok(discard_message(&path, tracking, confirmed)(went))
+            let watch = check.clone();
+            watch
+                .unless_silent(crate::folder_wait::Doing::Deleting, Some(key), move || {
+                    let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
+                    // The discard refuses anything no longer what was confirmed, so a
+                    // success is the kind the user confirmed.
+                    let mut refused_prose = None;
+                    let went = crate::git::discard_confirmed(
+                        &worktree_path,
+                        &path,
+                        tracking,
+                        Some(confirmed),
+                        || {
+                            check.clear_prose(&[&claim], "delete").map_err(|prose| {
+                                let plain = prose.plain();
+                                refused_prose = Some(prose);
+                                crate::destructive::Refused(plain)
+                            })
+                        },
+                    )
+                    .map_err(|err| match refused_prose {
+                        Some(prose) => GitOpError::Prose(prose),
+                        None => GitOpError::from(err),
+                    })?;
+                    Ok(discard_message(&path, tracking, confirmed)(went))
+                })
+                .unwrap_or_else(|silent| Err(GitOpError::Prose(silent)))
         }))
     }
 
@@ -441,50 +447,60 @@ impl Engine {
                 crate::engine::Final::error(crate::git::failure_status("Discard failed", error))
             }
         });
+        let key = op.key().to_string();
         self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
             if let Some(refused) = driven.refusal_deleting(&target) {
                 return Err(GitOpError::Prose(refused.prose()));
             }
-            let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
-            let mut refused_prose = None;
-            let claim = std::cell::OnceCell::new();
-            let res = crate::git::discard_confirmed(
-                &worktree_path,
-                &path,
-                tracking,
-                Some(confirmed),
-                || {
-                    let cleared = if crate::engine::is_symlink(&target) {
-                        ops.claim_for_destructive_as(
-                            &target,
-                            std::time::Duration::ZERO,
-                            "a changes-pane delete",
-                        )
-                        .map_err(|reason| reason.prose("delete", &target))
-                        .and_then(|taken| {
-                            check.clear_prose(&[claim.get_or_init(|| taken)], "delete")
-                        })
-                    } else {
-                        Err(crate::prose::Prose::new()
-                            .text("dux did not delete ")
-                            .name(crate::home_path::shorten_home(&target))
-                            .text(": it was confirmed as a file."))
-                    };
-                    cleared.map_err(|prose| {
-                        let plain = prose.plain();
-                        refused_prose = Some(prose);
-                        crate::destructive::Refused(plain)
-                    })
-                },
-            );
-            if let Err(err) = res {
-                return Err(match refused_prose {
-                    Some(prose) => GitOpError::Prose(prose),
-                    None => GitOpError::from(err),
-                });
-            }
-            Ok(discard_message(&path, tracking, confirmed)(0))
+            let watch = check.clone();
+            watch
+                .unless_silent(
+                    crate::folder_wait::Doing::Discarding,
+                    Some(key),
+                    move || {
+                        let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
+                        let mut refused_prose = None;
+                        let claim = std::cell::OnceCell::new();
+                        let res = crate::git::discard_confirmed(
+                            &worktree_path,
+                            &path,
+                            tracking,
+                            Some(confirmed),
+                            || {
+                                let cleared = if crate::engine::is_symlink(&target) {
+                                    ops.claim_for_destructive_as(
+                                        &target,
+                                        std::time::Duration::ZERO,
+                                        "a changes-pane delete",
+                                    )
+                                    .map_err(|reason| reason.prose("delete", &target))
+                                    .and_then(|taken| {
+                                        check.clear_prose(&[claim.get_or_init(|| taken)], "delete")
+                                    })
+                                } else {
+                                    Err(crate::prose::Prose::new()
+                                        .text("dux did not delete ")
+                                        .name(crate::home_path::shorten_home(&target))
+                                        .text(": it was confirmed as a file."))
+                                };
+                                cleared.map_err(|prose| {
+                                    let plain = prose.plain();
+                                    refused_prose = Some(prose);
+                                    crate::destructive::Refused(plain)
+                                })
+                            },
+                        );
+                        if let Err(err) = res {
+                            return Err(match refused_prose {
+                                Some(prose) => GitOpError::Prose(prose),
+                                None => GitOpError::from(err),
+                            });
+                        }
+                        Ok(discard_message(&path, tracking, confirmed)(0))
+                    },
+                )
+                .unwrap_or_else(|silent| Err(GitOpError::Prose(silent)))
         })
     }
 }
@@ -2826,6 +2842,15 @@ enum GitOpError {
     Plain(anyhow::Error),
 }
 
+impl std::fmt::Display for GitOpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Prose(prose) => f.write_str(&prose.plain()),
+            Self::Plain(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
 fn classify_discard_tracking(
     worktree_path: &std::path::Path,
     path: &str,
@@ -5070,6 +5095,73 @@ mod tests {
             engine.process_worker_event(next),
             EventReaction::ReloadChangedFiles
         ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
+    }
+
+    /// The person discards a file's changes in the terminal UI's Changes pane,
+    /// and the drive dies while git runs: the discard ends with the sentence
+    /// about the drive, and once the drive answers again how it ended replaces
+    /// that sentence under the same key.
+    #[test]
+    fn a_discard_whose_drive_dies_while_git_runs_ends_with_an_answer() {
+        let repo = discard_test_repo();
+        let file = repo.path().join("a.txt");
+        std::fs::write(&file, "edited\n").expect("edit");
+        let (mut engine, _tmp) = test_engine();
+        let hangs = crate::folder_wait::GitHangs::at(repo.path());
+        let reaction = engine
+            .apply(Command::DiscardFileLive {
+                worktree_path: repo.path().to_path_buf(),
+                path: "a.txt".to_string(),
+            })
+            .expect("apply");
+        let EventReaction::Status(busy) = &reaction else {
+            panic!("expected a busy status");
+        };
+        let key = busy.key.clone().expect("keyed");
+        // Let the discard reach git, which hangs, before the drive goes silent.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let dead = crate::folder_wait::silence(repo.path());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let ended = loop {
+            dead.pass_the_wait();
+            if let Ok(WorkerEvent::StatusOpCompleted { resolved }) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
+                break resolved;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the discard stayed busy"
+            );
+        };
+        drop((dead, hangs));
+        assert_eq!(ended.key, key);
+        let EventReaction::Status(said) = ended.into_reaction() else {
+            panic!("a final with a sentence");
+        };
+        assert!(
+            said.message
+                .contains("stopped answering while dux was discarding the changes to"),
+            "{}",
+            said.message
+        );
+        let late = loop {
+            if let WorkerEvent::PollerStatus(status) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("the discard says how it ended")
+            {
+                break status;
+            }
+        };
+        assert_eq!(late.key.as_deref(), Some(key.as_str()), "{}", late.message);
+        assert!(
+            late.message.contains("dux finished discarding"),
+            "{}",
+            late.message
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
     }
 

@@ -103,6 +103,52 @@ fn the_manager_kills_nothing_for_a_folder_it_then_refuses_as_not_managed() {
     );
 }
 
+/// A job a closed terminal left running was started through a link into a
+/// free worktree, a link dux had not learned when the removal was admitted:
+/// the manager looks again before it ends anything, ends that job, and
+/// removes the worktree.
+#[test]
+fn the_manager_ends_a_job_started_through_a_link_it_learns_when_it_looks_again() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.shutdown_timeout_seconds = 1;
+    let repo = repo(tmp.path());
+    let project = sample_project("p1", repo.to_str().unwrap());
+    let free = engine.paths.worktrees_root.join(&project.name).join("free");
+    engine.projects.push(project);
+    std::fs::create_dir_all(free.parent().unwrap()).unwrap();
+    git(
+        &repo,
+        &["worktree", "add", "-b", "free", free.to_str().unwrap()],
+    );
+    let free = free.canonicalize().unwrap();
+    let link = tmp.path().join("into-free");
+    std::os::unix::fs::symlink(&free, &link).unwrap();
+    let (session, job) = leaderless_job_in(&link, &tmp.path().join("job.pid"));
+    register_leaderless(&engine, UNOWNED_PTYS, session, &link);
+
+    let admission = {
+        let _quiet = crate::folder_wait::ask_nothing();
+        engine
+            .admit_manager_removal("p1", &free, crate::worktree_manager::BranchRemoval::Keep)
+            .expect("known project")
+    };
+    let outcome = match admission {
+        RemovalAdmission::Refused(outcome) => Ok(outcome),
+        RemovalAdmission::Admitted(removal) => removal.run(),
+    };
+    let still_running = alive(job);
+    kill(job);
+    assert!(
+        matches!(outcome, Ok(RemovalOutcome::Removed { .. })),
+        "{outcome:?}"
+    );
+    assert!(
+        !still_running,
+        "the job left running through the link was not ended"
+    );
+    assert!(!free.exists());
+}
+
 /// A standalone agent's processes are never ended. A standalone agent ran in a
 /// folder inside another agent's worktree and left a job running there; the
 /// user deleted the standalone agent (its record only, which never touches its

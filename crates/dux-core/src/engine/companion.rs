@@ -30,10 +30,6 @@ impl TerminalOwner {
     }
 }
 
-/// How long opening a terminal waits for a fresh look at its folder, enough
-/// for a folder on a healthy disk; a slower one opens and enters it later.
-const TERMINAL_LOOK_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
-
 /// What a terminal about to open in a folder knows of it now.
 #[derive(Debug, PartialEq, Eq)]
 enum FolderNow {
@@ -47,16 +43,16 @@ enum FolderNow {
     NotYet,
 }
 
-/// What a fresh look at `folder` finds within [`TERMINAL_LOOK_WAIT`]; the wait
-/// is that short, so the engine's thread may ask it.
+/// What a fresh look at `folder` finds before it is [`crate::folder_wait::short_wait`]
+/// old, so the engine's thread may ask it; asked again meanwhile, it waits no longer.
 fn folder_for_a_terminal(folder: &Path) -> FolderNow {
     if let Some(silent) = crate::folder_wait::silent_folder_holding(folder) {
         return FolderNow::Silent(silent);
     }
-    match crate::folder_wait::place_within(folder, TERMINAL_LOOK_WAIT) {
-        Some(place) if place.is_gone() => FolderNow::Gone,
-        Some(_) => FolderNow::Answers,
-        None => FolderNow::NotYet,
+    match crate::folder_wait::look(folder).wait_within(crate::folder_wait::short_wait()) {
+        crate::folder_wait::Late::Answered(place) if place.is_gone() => FolderNow::Gone,
+        crate::folder_wait::Late::Answered(_) => FolderNow::Answers,
+        crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => FolderNow::NotYet,
     }
 }
 

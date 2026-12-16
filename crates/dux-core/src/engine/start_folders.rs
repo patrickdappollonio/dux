@@ -120,8 +120,10 @@ impl Engine {
     /// within what is left of the start's wait; the tick takes what comes later.
     pub(super) fn look_at_start_folders(&mut self) -> bool {
         self.save_project_folders();
-        // Every managed worktree is inside it, so its links are learned once here.
+        // Every managed worktree is inside the one, and every folder dux creates for a
+        // standalone agent inside the other, so their links are learned once here.
         let _ = crate::folder_wait::look(&self.paths.worktrees_root);
+        let _ = crate::folder_wait::look(&self.standalone_agents_root());
         let looks: Vec<(String, String, Look<Place>)> = self
             .sessions
             .iter()

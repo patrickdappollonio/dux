@@ -345,7 +345,7 @@ async fn discard_plain_folder_entry(
     };
     let outcome = tokio::task::spawn_blocking(move || {
         let guarded = check.clone();
-        guarded.unless_silent("deleting", move || {
+        guarded.unless_silent(dux_core::folder_wait::Doing::Deleting, None, move || {
             let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> =
                 guard.claims.iter().collect();
             prepared.delete(|| check.clear_prose(&claims, "delete"))

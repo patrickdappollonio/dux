@@ -44,6 +44,8 @@ pub struct RemovalCoordination {
     pub(crate) labels: HashMap<String, String>,
     /// Deletes waiting for the look for a mount in their worktree, by session id.
     pub(crate) mount_checks: HashMap<String, crate::engine::mount_check::PendingAgentDelete>,
+    /// The key of each delete's final by session id, until its removal starts.
+    pub(crate) final_keys: HashMap<String, String>,
 }
 
 impl std::fmt::Debug for RemovalCoordination {
@@ -229,6 +231,14 @@ pub(crate) fn removal_wait_expired_message(
 }
 
 impl Engine {
+    /// Note that the delete of agent `session_id` ends on the final keyed `key`,
+    /// so a removal that outlives its silent folder says how it ended there too.
+    pub fn note_delete_final_key(&mut self, session_id: &str, key: &str) {
+        self.removal_coordination
+            .final_keys
+            .insert(session_id.to_string(), key.to_string());
+    }
+
     /// The per-worktree registry, for surfaces and workers that hold paths.
     pub fn worktree_ops(&self) -> &WorktreeOps {
         &self.removal_coordination.ops
@@ -1008,6 +1018,7 @@ impl Engine {
             },
             registry: self.process_registry.clone(),
             told: self.worker_tx.clone(),
+            late_key: None,
         })))
     }
 }
@@ -1071,6 +1082,7 @@ impl Engine {
                 wait: self.removal_wait(),
                 registry: self.process_registry.clone(),
                 told: self.worker_tx.clone(),
+                late_key: None,
             },
         )))
     }
@@ -1448,12 +1460,13 @@ mod tests {
     /// git hangs on a worktree that is being removed, as when its drive dies
     /// half way, and the drive then stays silent: the delete ends with an answer
     /// that names the folder, not a busy status that stays, and once git answers
-    /// the removal goes on and says so.
+    /// the removal goes on and says so under the delete's key, replacing it.
     #[test]
     fn a_removal_whose_drive_dies_half_way_ends_with_an_answer() {
         let (mut engine, tmp) = test_engine();
         let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
         let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        engine.note_delete_final_key("s-agent", "op-the-delete");
         let hangs = crate::folder_wait::GitHangs::at(&repo);
         let _ = engine.dispatch_deferred_worktree_removal(crate::engine::DeferredWorktreeRemoval {
             session_id: "s-agent".to_string(),
@@ -1490,6 +1503,7 @@ mod tests {
                 engine.worker_rx.recv_timeout(Duration::from_millis(100))
             {
                 assert!(status.message.contains("Finished removing"), "{status:?}");
+                assert_eq!(status.key.as_deref(), Some("op-the-delete"));
                 break;
             }
             assert!(
@@ -1498,6 +1512,61 @@ mod tests {
             );
         }
         assert!(!worktrees[0].exists());
+    }
+
+    /// Another agent's folder is on a drive that went silent before dux ever
+    /// heard where it leads, so it may lead into the worktree being removed:
+    /// the delete keeps the worktree, and says which folder did not answer and
+    /// what to do.
+    #[test]
+    fn a_removal_beside_a_folder_dux_never_heard_keeps_the_worktree_and_says_why() {
+        let (mut engine, tmp) = test_engine();
+        let (_repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let far = tmp.path().join("far");
+        std::fs::create_dir_all(&far).unwrap();
+        let mut other = sample_session("s-other", "p1", "other");
+        if let Some(managed) = other.workspace.as_managed_mut() {
+            managed.worktree_path = far.to_string_lossy().into_owned();
+        }
+        engine.sessions.push(other);
+        let dead = crate::folder_wait::silence(&far);
+        let _waiting = crate::folder_wait::look(&far);
+        dead.pass_the_wait();
+        let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        let _ = engine.dispatch_deferred_worktree_removal(crate::engine::DeferredWorktreeRemoval {
+            session_id: "s-agent".to_string(),
+            project_path: engine.projects[0].path.clone(),
+            branches: crate::branch_history::BranchPlan::legacy(&managed, None, None),
+            managed,
+            busy_message: "Removing\u{2026}".into(),
+            processes: crate::engine::RemovalProcesses::none(),
+        });
+        let ended = loop {
+            if let crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(15))
+                .expect("the removal ends")
+            {
+                break result;
+            }
+        };
+        drop(dead);
+        let said = ended
+            .expect_err("the worktree is kept")
+            .message()
+            .to_string();
+        let shown = crate::home_path::shorten_home(&worktrees[0]);
+        assert!(
+            said.starts_with(&format!("Kept the worktree at {shown}: the folder ")),
+            "{said}"
+        );
+        assert!(
+            said.contains("did not answer, and dux has never learned where it leads"),
+            "{said}"
+        );
+        assert!(said.contains("s-other"), "{said}");
+        assert!(said.contains("network share"), "{said}");
+        assert!(worktrees[0].exists());
     }
 
     /// Deleting an agent while dux cannot tell whether a mount is inside its

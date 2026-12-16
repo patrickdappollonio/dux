@@ -391,7 +391,8 @@ impl<T, E> std::fmt::Debug for StatusOp<T, E> {
 }
 
 impl<T, E> StatusOp<T, E> {
-    pub(crate) fn key(&self) -> &str {
+    /// The op's key, which its busy and final share.
+    pub fn key(&self) -> &str {
         &self.key
     }
 

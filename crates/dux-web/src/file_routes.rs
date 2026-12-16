@@ -1858,9 +1858,13 @@ fn cleared_editor_op(
             refused: refused_prose,
         })
     };
-    let ongoing = if what == "move" { "moving" } else { "deleting" };
+    let doing = if what == "move" {
+        dux_core::folder_wait::Doing::Moving
+    } else {
+        dux_core::folder_wait::Doing::Deleting
+    };
     let bounded = match guarded {
-        Some(guarded) => guarded.unless_silent(ongoing, work),
+        Some(guarded) => guarded.unless_silent(doing, None, work),
         None => Ok(work()),
     };
     bounded.map(|ended| match ended {

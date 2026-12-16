@@ -75,6 +75,7 @@ impl Engine {
             .on_failure(move |failure: &StopAndRemoveFailure| {
                 failed_final(&failure_folder, failure)
             });
+        let ticket = ticket.ending_under(op.key());
         let reaction = self.spawn_status_op(op, move || {
             crate::folder_programs::stop_named(&target, grace, &registry)
                 .map_err(StopAndRemoveFailure::Stop)?;

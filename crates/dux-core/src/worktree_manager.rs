@@ -505,8 +505,6 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
     }
 }
 
-/// The sentence when operations in `worktree` outlasted `waited`, carrying the
-/// folder and config names as chips.
 /// Wait at most `wait` for the operations holding `worktree`; the sentence
 /// naming those still there.
 fn holders_still_there(
@@ -522,6 +520,8 @@ fn holders_still_there(
     ))
 }
 
+/// The sentence when operations in `worktree` outlasted `waited`, carrying the
+/// folder and config names as chips.
 fn wait_expired_prose(
     worktree: &Path,
     waited: std::time::Duration,
@@ -661,9 +661,19 @@ pub struct AdmittedRemoval {
     /// Where the removal says how it ended when a folder stopped answering
     /// meanwhile and answered again later.
     pub(crate) told: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    /// The key of the final that said so, which what `told` hears replaces.
+    pub(crate) late_key: Option<String>,
 }
 
 impl AdmittedRemoval {
+    /// Say under `key`, the key of the final this removal ends on, how it
+    /// ended when it outlived a folder that stopped answering.
+    #[must_use]
+    pub fn ending_under(mut self, key: &str) -> Self {
+        self.late_key = Some(key.to_string());
+        self
+    }
+
     /// What the removal will wait for before it runs, if anything: the busy
     /// sentence names it.
     pub fn waiting_for(&self) -> Option<String> {
@@ -692,11 +702,16 @@ impl AdmittedRemoval {
             return Err(silent(folder));
         }
         let (told, late_worktree) = (self.told.clone(), worktree.clone());
+        let late_key = self.late_key.clone();
         crate::folder_wait::unless_silent(
             &folders,
             move || self.run_while_it_answers(),
             move |outcome| {
                 let status = late_removal_status(&late_worktree, outcome);
+                let status = match late_key {
+                    Some(key) => status.with_key(key),
+                    None => status,
+                };
                 let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
             },
         )

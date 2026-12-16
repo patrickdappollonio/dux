@@ -752,6 +752,9 @@ pub enum CreateAgentRequest {
         /// The provider to launch. Resolved at dispatch, from the request's
         /// optional override or the global default.
         provider: ProviderKind,
+        /// The managed agents' working copies, by folder and agent label, which
+        /// the create refuses `folder` to once it has asked where `folder` leads.
+        working_copies: Vec<(String, String)>,
     },
     /// A standalone agent in a new folder dux creates inside `root`, named after
     /// the agent; a launch that fails removes the folder while it is still empty.

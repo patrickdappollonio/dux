@@ -525,6 +525,8 @@ pub struct AdmittedLeftoverRemoval {
     /// Where the deletion says how it ended when a folder stopped answering
     /// meanwhile and answered again later.
     pub(crate) told: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    /// The key of the final that said so, which what `told` hears replaces.
+    pub(crate) late_key: Option<String>,
 }
 
 /// Whether `path` is strictly inside `root` and no component from `root` down
@@ -585,6 +587,14 @@ fn repository_inside(folder: &Path) -> Option<LeftoverRemovalOutcome> {
 }
 
 impl AdmittedLeftoverRemoval {
+    /// Say under `key`, the key of the final this deletion ends on, how it
+    /// ended when it outlived a folder that stopped answering.
+    #[must_use]
+    pub fn ending_under(mut self, key: &str) -> Self {
+        self.late_key = Some(key.to_string());
+        self
+    }
+
     /// Every check that guards deleting a folder that is there, against the
     /// disk and git as they are now. `None` when it may go.
     fn refusal(&self, record: &LeftoverFolderRecord) -> Option<LeftoverRemovalOutcome> {
@@ -674,8 +684,9 @@ impl AdmittedLeftoverRemoval {
                 prose: crate::folder_wait::kept_because_silent(&requested, folder),
             });
         }
-        let (told, shown) = (
+        let (told, late_key, shown) = (
             self.told.clone(),
+            self.late_key.clone(),
             crate::home_path::shorten_home(&requested),
         );
         crate::folder_wait::unless_silent(
@@ -699,6 +710,10 @@ impl AdmittedLeftoverRemoval {
                             .text(why)
                             .text(". Open the worktree manager to see what is left."),
                     ),
+                };
+                let status = match late_key {
+                    Some(key) => status.with_key(key),
+                    None => status,
                 };
                 let _ = told.send(crate::worker::WorkerEvent::PollerStatus(status));
             },
@@ -1410,6 +1425,59 @@ mod tests {
         assert!(said.contains("did not answer"), "{said}");
         assert!(said.contains("network share"), "{said}");
         assert!(fx.folder.join(".astro").exists());
+    }
+
+    /// git hangs on the project's repository while a left-over folder is
+    /// deleted, as when its drive dies half way, and the drive then stays
+    /// silent: the delete ends with the sentence about the drive, and once the
+    /// drive answers again how it ended replaces that under the delete's key.
+    #[test]
+    fn a_leftover_delete_whose_drive_dies_half_way_says_later_how_it_ended() {
+        let fx = fixture();
+        let hangs = crate::folder_wait::GitHangs::at(&fx.repo);
+        let LeftoverAdmission::Admitted(ticket) = fx
+            .engine
+            .admit_leftover_removal("p1", &fx.folder, vec!["feat".to_string()])
+            .expect("a known project")
+        else {
+            panic!("the delete is admitted");
+        };
+        let ticket = ticket.ending_under("op-leftover");
+        let run = std::thread::spawn(move || ticket.run());
+        // Let the delete reach git, which hangs, before the drive goes silent.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let dead = crate::folder_wait::silence(&fx.repo);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !run.is_finished() {
+            dead.pass_the_wait();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the delete stayed busy"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let outcome = run.join().expect("the delete ends").expect("it answers");
+        drop((dead, hangs));
+        let LeftoverRemovalOutcome::NoAnswer { prose } = outcome else {
+            panic!("{outcome:?}");
+        };
+        let said = prose.plain();
+        assert!(
+            said.contains("stopped answering while dux was deleting"),
+            "{said}"
+        );
+        let late = loop {
+            if let crate::worker::WorkerEvent::PollerStatus(status) = fx
+                .engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("the delete says how it ended")
+            {
+                break status;
+            }
+        };
+        assert_eq!(late.key.as_deref(), Some("op-leftover"), "{}", late.message);
+        assert!(!fx.folder.exists(), "{}", late.message);
     }
 
     fn listed(fx: &Fixture) -> Vec<LeftoverFolder> {

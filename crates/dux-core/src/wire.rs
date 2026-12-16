@@ -5051,6 +5051,7 @@ impl Engine {
         let op = op.with_scope(self.current_origin.clone());
         let pending = WireStatus::from_update(&self.begin_status_op(&op));
         let op_key = op.id().to_string();
+        self.note_delete_final_key(session_id, &op_key);
         self.pending_delete_ops_web
             .insert(session_id.to_string(), op);
         // Snapshot the agent before it is vanished below: the completion authors the report from
@@ -6509,6 +6510,61 @@ mod tests {
             "the refusal must name who is already there, got {message:?}"
         );
         assert!(message.contains("working copy"), "and why, got {message:?}");
+    }
+
+    /// A link the person typed, which dux never looked at, leads to a managed
+    /// agent's working copy: asked on the surfaces' thread, which compares by
+    /// what dux learned, the create still refuses it with the plan's sentence
+    /// and starts no agent there.
+    #[test]
+    fn a_standalone_create_through_a_link_dux_never_looked_at_is_refused() {
+        let (mut engine, tmp) = test_engine();
+        let worktree = tmp.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut managed = sample_session("s1", "p1", "feat");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .worktree_path = worktree.to_string_lossy().to_string();
+        engine.sessions.push(managed);
+        assert!(crate::folder_wait::place_now(&worktree).is_some());
+        let link = tmp.path().join("never-looked-at");
+        std::os::unix::fs::symlink(&worktree, &link).unwrap();
+
+        let quiet = crate::folder_wait::ask_nothing();
+        let started = engine.apply_wire(WireCommand::CreateStandaloneAgent {
+            folder: link.to_string_lossy().to_string(),
+            name: String::new(),
+            provider: None,
+        });
+        drop(quiet);
+        let refusal = match started {
+            Err(err) => err.to_string(),
+            Ok(_) => loop {
+                let event = engine
+                    .worker_rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the create ends");
+                match &event {
+                    crate::worker::WorkerEvent::CreateAgentFailed { message, .. } => {
+                        break message.message().to_string();
+                    }
+                    crate::worker::WorkerEvent::AgentLaunchReady(_)
+                    | crate::worker::WorkerEvent::AgentLaunchFailed(_) => {
+                        break "the create went on to launch the agent".to_string();
+                    }
+                    _ => {}
+                }
+                engine.process_worker_event(event);
+            },
+        };
+        assert!(
+            refusal.contains("is the working copy of agent"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("s1-title"), "{refusal}");
+        assert_eq!(engine.sessions.len(), 1, "no standalone agent was made");
     }
 
     /// Two creates for the same folder cannot both be in flight: the

@@ -67,16 +67,16 @@ pub fn browser_entries(dir: &Path) -> Vec<BrowserEntry> {
 }
 
 /// Resolve the directory the add-project browser should open at, from config:
-/// `[defaults] start_directory` when set and a directory (with a leading `~` read
-/// as the home directory), then `$HOME`, then the process's working directory,
-/// then `.`.
+/// `[defaults] start_directory` when set and a usable directory that answers
+/// at once (with a leading `~` read as the home directory), then `$HOME`, then
+/// the process's working directory, then `.`.
 pub fn resolve_start_dir(config: &Config) -> PathBuf {
     config
         .defaults
         .start_directory
         .as_deref()
         .map(expand_home_prefix)
-        .filter(|p| p.is_dir())
+        .filter(|p| crate::home_path::dir_is_usable(p))
         .unwrap_or_else(|| {
             std::env::var("HOME").map_or_else(
                 |_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -1280,6 +1280,28 @@ mod tests {
             None => std::env::current_dir().expect("current dir"),
         };
         assert_eq!(resolve_start_dir(&config), expected);
+    }
+
+    /// The configured start folder is on a drive that stopped answering: the
+    /// folder picker opens at home at once, on a thread that asks no folder
+    /// anything, instead of waiting for the drive.
+    #[test]
+    fn a_start_directory_on_a_dead_drive_opens_the_picker_at_home_at_once() {
+        let dir = tempdir().expect("start tempdir");
+        let start = dir.path().join("far");
+        std::fs::create_dir_all(&start).expect("start");
+        let mut config = Config::default();
+        config.defaults.start_directory = Some(start.to_string_lossy().to_string());
+        let dead = crate::folder_wait::silence(&start);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _quiet = crate::folder_wait::ask_nothing();
+            let _ = tx.send(resolve_start_dir(&config));
+        });
+        let opened = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(dead);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        assert_eq!(opened.ok(), home);
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {

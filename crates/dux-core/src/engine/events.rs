@@ -1010,11 +1010,13 @@ fn removal_folders_silent(
 }
 
 /// What `work`, a removal, answers, or that its worktree or project went silent
-/// meanwhile: it then goes on once the folder answers, and says how it ended.
+/// meanwhile: it then goes on once the folder answers, and says how it ended
+/// through `tx`, under `key` when one final it replaces is known.
 pub(crate) fn removal_unless_silent(
     managed: &crate::model::ManagedWorkspace,
     project_path: &str,
     tx: std::sync::mpsc::Sender<crate::worker::WorkerEvent>,
+    key: Option<String>,
     work: impl FnOnce() -> Result<RemovedBranches, KeptReason> + Send + 'static,
 ) -> Result<RemovedBranches, KeptReason> {
     let worktree = std::path::PathBuf::from(&managed.worktree_path);
@@ -1029,6 +1031,10 @@ pub(crate) fn removal_unless_silent(
                     .text(", whose folder answers again."),
             ),
             Err(reason) => StatusUpdate::warning(reason.into_prose()),
+        };
+        let status = match key {
+            Some(key) => status.with_key(key),
+            None => status,
         };
         let _ = tx.send(crate::worker::WorkerEvent::PollerStatus(status));
     };
@@ -3865,6 +3871,7 @@ impl Engine {
             busy_message,
             processes,
         } = req;
+        let late_key = self.removal_coordination.final_keys.remove(&session_id);
         let worktree_path = managed.worktree_path.clone();
         let place = if self
             .removal_coordination
@@ -3928,7 +3935,7 @@ impl Engine {
         let db_path = self.paths.sessions_db_path.clone();
         let unstarted = (session_id.clone(), db_path.clone());
         let spawned = super::spawn_worker::spawn_engine_thread("dux-worktree-remove", move || {
-            let outcome = removal_unless_silent(&managed, &project_path, tx.clone(), {
+            let outcome = removal_unless_silent(&managed, &project_path, tx.clone(), late_key, {
                 let (session_id, project_path) = (session_id.clone(), project_path.clone());
                 let (managed, branches, tx) = (managed.clone(), branches.clone(), tx.clone());
                 move || {

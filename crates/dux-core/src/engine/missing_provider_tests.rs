@@ -423,6 +423,7 @@ fn creating_a_standalone_agent_with_a_missing_provider_launches_fallback_and_war
             folder,
             title: "notes".to_string(),
             provider: ProviderKind::new("echo"),
+            working_copies: Vec::new(),
         },
         paths,
         &config,
