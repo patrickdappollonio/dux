@@ -28,7 +28,7 @@
 //! on.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -256,9 +256,11 @@ fn first_word(args: &[String]) -> Option<&String> {
     })
 }
 
-/// The hook's report: the conversation its input names, used. A subagent's
-/// prompt runs the hook too, under the subagent's own id, and reports nothing.
-/// The hook prints nothing.
+/// The hook's report: the conversation its input names, which Grok holds. A
+/// conversation Grok loaded, or one the person sent a message in, is the
+/// person's choice; a new one may be one Grok opened by itself, in place of a
+/// conversation it did not find. A subagent's prompt runs the hook too, under
+/// the subagent's own id, and reports nothing. The hook prints nothing.
 pub(super) fn helper_answer(
     input: &Value,
     _env: &super::helper::HelperEnv,
@@ -273,23 +275,25 @@ fn hook_report(input: &Value) -> Option<super::helper::HookReport> {
     if input.get("subagentType").is_some() {
         return None;
     }
-    let event = input
+    let event = match input
         .get("hook_event_name")
         .or_else(|| input.get("hookEventName"))?
-        .as_str()?;
-    if !matches!(
-        event,
-        "SessionStart" | "session_start" | "UserPromptSubmit" | "user_prompt_submit"
-    ) {
-        return None;
-    }
+        .as_str()?
+    {
+        "SessionStart" | "session_start" => match input.get("source").and_then(Value::as_str) {
+            Some("load" | "resume") => SocketEvent::Chosen,
+            _ => SocketEvent::Used,
+        },
+        "UserPromptSubmit" | "user_prompt_submit" => SocketEvent::Chosen,
+        _ => return None,
+    };
     let id = input
         .get("sessionId")
         .or_else(|| input.get("session_id"))?
         .as_str()?;
     let id = ConversationId::parse(id)?;
     Some(super::helper::HookReport {
-        event: SocketEvent::Used,
+        event,
         id: Some(id.to_string()),
         transcript_path: None,
     })
@@ -449,10 +453,19 @@ pub(crate) fn list_rows(text: &str) -> Option<Vec<ListRow>> {
     )
 }
 
+/// What a launch's worker shares with the engine: the newest list it read,
+/// until the engine takes it, with the number of the look that read it, and
+/// how many looks it has made.
+#[derive(Default)]
+struct ListShared {
+    latest: Mutex<Option<(ListSnapshot, u64)>>,
+    looks: AtomicU64,
+}
+
 /// The newest list a launch's worker read, until the engine takes it.
 #[derive(Clone)]
 pub(crate) struct ListWatch {
-    latest: Arc<Mutex<Option<ListSnapshot>>>,
+    shared: Arc<ListShared>,
 }
 
 impl std::fmt::Debug for ListWatch {
@@ -464,13 +477,21 @@ impl std::fmt::Debug for ListWatch {
 impl ListWatch {
     fn empty() -> Self {
         Self {
-            latest: Arc::new(Mutex::new(None)),
+            shared: Arc::default(),
         }
     }
 
-    /// The list read since the last take, if any.
-    fn take(&self) -> Option<ListSnapshot> {
-        self.latest
+    /// How many looks the worker has made. Read before [`Self::take`]: a look
+    /// counts only once the list it read can be taken.
+    fn looks(&self) -> u64 {
+        self.shared.looks.load(Ordering::Acquire)
+    }
+
+    /// The list read since the last take, if any, with the number of the look
+    /// that read it.
+    fn take(&self) -> Option<(ListSnapshot, u64)> {
+        self.shared
+            .latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
@@ -479,7 +500,13 @@ impl ListWatch {
     /// Hand the engine `snapshot` as if the worker had read it.
     #[cfg(test)]
     pub(crate) fn offer(&self, snapshot: ListSnapshot) {
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
+        record_look(&self.shared, Some(snapshot));
+    }
+
+    /// Count a look of the worker that found the list unchanged.
+    #[cfg(test)]
+    pub(crate) fn look_again(&self) {
+        record_look(&self.shared, None);
     }
 
     /// A watch no worker feeds, for tests that offer the lists themselves.
@@ -489,6 +516,19 @@ impl ListWatch {
     }
 }
 
+/// Count one look of the worker, which read `snapshot` when the list changed.
+fn record_look(shared: &ListShared, snapshot: Option<ListSnapshot>) {
+    let look = shared.looks.load(Ordering::Acquire) + 1;
+    if let Some(snapshot) = snapshot {
+        *shared.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((snapshot, look));
+    }
+    shared.looks.store(look, Ordering::Release);
+}
+
+/// Whether `dux.log` has said that Grok's list cannot be read, since it last
+/// could be, while this dux runs.
+static SAID_UNREADABLE: AtomicBool = AtomicBool::new(false);
+
 /// Start the worker that reads the list at the path `path_of` answers for the
 /// launch of tab `tab`. It ends once every handle of the answer is dropped.
 fn watch_list(
@@ -496,10 +536,10 @@ fn watch_list(
     tab: String,
 ) -> ListWatch {
     let watch = ListWatch::empty();
-    let latest = Arc::downgrade(&watch.latest);
+    let shared = Arc::downgrade(&watch.shared);
     let started = std::thread::Builder::new()
         .name("grok-list".to_string())
-        .spawn(move || watch_loop(path_of, &latest, &tab));
+        .spawn(move || watch_loop(path_of, &shared, &tab));
     if let Err(err) = started {
         crate::logger::warn(&format!(
             "dux could not start reading Grok's list of open conversations: {err}"
@@ -508,11 +548,7 @@ fn watch_list(
     watch
 }
 
-fn watch_loop(
-    path_of: impl FnOnce() -> Option<PathBuf>,
-    latest: &Weak<Mutex<Option<ListSnapshot>>>,
-    tab: &str,
-) {
+fn watch_loop(path_of: impl FnOnce() -> Option<PathBuf>, shared: &Weak<ListShared>, tab: &str) {
     let Some(path) = path_of() else {
         crate::logger::info(&format!(
             "tab {tab} does not read Grok's list of open conversations: its launch has neither \
@@ -521,41 +557,64 @@ fn watch_loop(
         return;
     };
     let mut seen = None;
-    let mut said = false;
     loop {
-        let Some(latest) = latest.upgrade() else {
+        let Some(shared) = shared.upgrade() else {
             return;
         };
-        match read_list(&path, &mut seen) {
-            Ok(Some(snapshot)) => {
-                *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
-            }
-            Ok(None) => {}
-            Err(why) => {
-                if !std::mem::replace(&mut said, true) {
-                    crate::logger::info(&format!(
-                        "tab {tab} cannot read Grok's list of open conversations at {}: {why}",
-                        path.display()
-                    ));
-                }
-            }
-        }
-        drop(latest);
+        let snapshot = look_at_list(&path, &mut seen, &SAID_UNREADABLE, tab);
+        record_look(&shared, snapshot);
+        drop(shared);
         std::thread::sleep(LIST_INTERVAL);
     }
 }
 
+/// One look at the list at `path` for tab `tab`: the list when it changed
+/// since `seen`. A list that cannot be read is said in `dux.log` unless
+/// `said` holds, which it then does until a list is read; a list that does not
+/// exist yet is neither.
+fn look_at_list(
+    path: &Path,
+    seen: &mut Option<SystemTime>,
+    said: &AtomicBool,
+    tab: &str,
+) -> Option<ListSnapshot> {
+    match read_list(path, seen) {
+        Ok(snapshot) => {
+            if snapshot.is_some() {
+                said.store(false, Ordering::Relaxed);
+            }
+            snapshot
+        }
+        Err(why) => {
+            if !said.swap(true, Ordering::Relaxed) {
+                crate::logger::info(&format!(
+                    "tab {tab} cannot read Grok's list of open conversations at {}: {why}",
+                    path.display()
+                ));
+            }
+            None
+        }
+    }
+}
+
 /// The list at `path` when its modification time differs from `seen`, which
-/// then becomes it; `Ok(None)` when it is unchanged.
+/// then becomes it; `Ok(None)` when it is unchanged or does not exist.
 fn read_list(path: &Path, seen: &mut Option<SystemTime>) -> Result<Option<ListSnapshot>, String> {
-    let modified = std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .map_err(|err| err.to_string())?;
+    let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let modified = match std::fs::metadata(path).and_then(|meta| meta.modified()) {
+        Ok(modified) => modified,
+        Err(err) if absent(&err) => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
     if *seen == Some(modified) {
         return Ok(None);
     }
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if absent(&err) => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
     *seen = Some(modified);
-    let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
     let rows = list_rows(&text).ok_or_else(|| "it is not a list".to_string())?;
     let mtime_ms = modified
         .duration_since(UNIX_EPOCH)
@@ -582,6 +641,17 @@ pub(crate) struct ListFollow {
     watch: ListWatch,
     rows: Vec<ConversationId>,
     last: Option<ConversationId>,
+    /// A row that became the last one by a row leaving, held until the next
+    /// look finds the list as it was.
+    held: Option<HeldRow>,
+}
+
+/// A row [`ListFollow`] holds: the row, the list's time and the look that read it.
+#[derive(Clone, Debug)]
+struct HeldRow {
+    row: ListRow,
+    time_ms: u64,
+    look: u64,
 }
 
 impl ListFollow {
@@ -591,45 +661,78 @@ impl ListFollow {
             watch,
             rows: Vec::new(),
             last: None,
+            held: None,
         }
     }
 
     /// Take the list read since the last take: the report it makes when the
-    /// last of its rows whose process `in_tab` holds changed.
+    /// last of its rows whose process `in_tab` holds changed. With no newer
+    /// list, a held row whose process the tab still holds is reported once the
+    /// worker has looked again.
     pub(crate) fn take_report(&mut self, in_tab: &dyn Fn(u32) -> bool) -> Option<Report> {
-        let snapshot = self.watch.take()?;
-        self.follow(&snapshot, in_tab)
-    }
-
-    /// Learn from `snapshot`: the report it makes when the last of its rows
-    /// whose process `in_tab` holds changed. An empty list, as after a clean
-    /// exit, makes none.
-    fn follow(&mut self, snapshot: &ListSnapshot, in_tab: &dyn Fn(u32) -> bool) -> Option<Report> {
-        self.rows = snapshot
-            .rows
-            .iter()
-            .filter(|row| in_tab(row.pid))
-            .map(|row| row.id.clone())
-            .collect();
-        let last = self.rows.last().cloned();
-        if last == self.last {
+        let looks = self.watch.looks();
+        if let Some((snapshot, look)) = self.watch.take() {
+            return self.follow(&snapshot, look, in_tab);
+        }
+        let held = self.held.take_if(|held| held.look < looks)?;
+        if !in_tab(held.row.pid) {
             return None;
         }
-        self.last.clone_from(&last);
-        Some(Report {
-            origin: ReportOrigin::Feature,
-            time_ms: snapshot.mtime_ms,
-            pid: None,
-            event: ReportEvent::Showing {
-                id: last?,
-                used: true,
-            },
-        })
+        self.last = Some(held.row.id.clone());
+        Some(list_report(held.row.id, held.time_ms))
+    }
+
+    /// Learn from `snapshot`, read by look `look`: the report it makes when
+    /// the last of its rows whose process `in_tab` holds changed. An empty
+    /// list, as after a clean exit, makes none. A last row that was in the
+    /// list before, when a row left, is held: a fork leaves its conversation
+    /// before the fork arrives, and an exit leaves its rows one by one.
+    fn follow(
+        &mut self,
+        snapshot: &ListSnapshot,
+        look: u64,
+        in_tab: &dyn Fn(u32) -> bool,
+    ) -> Option<Report> {
+        let rows: Vec<&ListRow> = snapshot.rows.iter().filter(|row| in_tab(row.pid)).collect();
+        let before = std::mem::replace(
+            &mut self.rows,
+            rows.iter().map(|row| row.id.clone()).collect(),
+        );
+        self.held = None;
+        let last = rows.last().copied();
+        if last.map(|row| &row.id) == self.last.as_ref() {
+            return None;
+        }
+        let Some(last) = last else {
+            self.last = None;
+            return None;
+        };
+        let a_row_left = before.iter().any(|id| !self.rows.contains(id));
+        if a_row_left && before.contains(&last.id) {
+            self.held = Some(HeldRow {
+                row: last.clone(),
+                time_ms: snapshot.mtime_ms,
+                look,
+            });
+            return None;
+        }
+        self.last = Some(last.id.clone());
+        Some(list_report(last.id.clone(), snapshot.mtime_ms))
     }
 
     /// Whether the last list taken names `id` in the tab's process session.
     pub(crate) fn names(&self, id: &ConversationId) -> bool {
         self.rows.contains(id)
+    }
+}
+
+/// The report the list makes of `id` at the list's time `time_ms`.
+fn list_report(id: ConversationId, time_ms: u64) -> Report {
+    Report {
+        origin: ReportOrigin::Feature,
+        time_ms,
+        pid: None,
+        event: ReportEvent::Showing { id, used: true },
     }
 }
 
@@ -688,7 +791,8 @@ mod tests {
     }
 
     #[test]
-    fn each_recorded_hook_reports_its_conversation_used_and_a_subagents_reports_nothing() {
+    fn each_recorded_hook_reports_its_conversation_a_load_or_message_as_chosen_and_a_subagents_nothing()
+     {
         let reported = |name: &str| {
             let answer = helper_answer(&hook(name), &env());
             assert_eq!(answer.output, None, "{name} prints nothing");
@@ -696,8 +800,11 @@ mod tests {
         };
         let parent = Some("583e913f-ac4e-45f5-a372-1f718ea61663".to_string());
         assert_eq!(reported("start"), Some((SocketEvent::Used, parent.clone())));
-        assert_eq!(reported("load"), Some((SocketEvent::Used, parent.clone())));
-        assert_eq!(reported("prompt"), Some((SocketEvent::Used, parent)));
+        assert_eq!(
+            reported("load"),
+            Some((SocketEvent::Chosen, parent.clone()))
+        );
+        assert_eq!(reported("prompt"), Some((SocketEvent::Chosen, parent)));
         assert_eq!(reported("subagent_prompt"), None);
         assert_eq!(reported("stop"), None);
         let mut forged = hook("start");
@@ -876,8 +983,9 @@ mod tests {
         let in_tab = |pid: u32| pid == RECORDED_PID;
         let reported: Vec<(String, Option<String>)> = recorded_list()
             .into_iter()
-            .map(|(step, snapshot)| {
-                let report = follow.follow(&snapshot, &in_tab).map(|report| {
+            .zip(1..)
+            .map(|((step, snapshot), look)| {
+                let report = follow.follow(&snapshot, look, &in_tab).map(|report| {
                     assert_eq!(report.time_ms, snapshot.mtime_ms, "{step}");
                     match report.event {
                         ReportEvent::Showing { id, used } => {
@@ -916,14 +1024,14 @@ mod tests {
         let mut steps = recorded_list().into_iter();
         let (_, before) = steps.next().expect("before");
         let (_, start) = steps.next().expect("start");
-        follow.follow(&before, &|_| true);
+        follow.follow(&before, 1, &|_| true);
         let mut theirs = start.clone();
         theirs.rows.push(ListRow {
             id: ConversationId::parse("5d54b0df-16bd-4222-b934-d42c6f9ddbdf").expect("id"),
             pid: 4242,
         });
         let report = follow
-            .follow(&theirs, &|pid| pid == RECORDED_PID)
+            .follow(&theirs, 2, &|pid| pid == RECORDED_PID)
             .expect("a report");
         assert!(matches!(
             report.event,
@@ -955,7 +1063,7 @@ mod tests {
         let next = |what: &str| {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
-                if let Some(snapshot) = watch.take() {
+                if let Some((snapshot, _)) = watch.take() {
                     return snapshot;
                 }
                 assert!(std::time::Instant::now() < deadline, "{what} never came");
@@ -965,11 +1073,13 @@ mod tests {
         let first = next("the first read");
         assert_eq!(first.mtime_ms, 1_000_000);
         assert_eq!(first.rows.len(), 1);
+        let looks = watch.looks();
         std::thread::sleep(LIST_INTERVAL * 3);
         assert_eq!(watch.take(), None, "unchanged, so not read again");
+        assert!(watch.looks() > looks, "each look counts");
         write("[]", 2_000);
         assert_eq!(next("the change").rows, Vec::new());
-        let latest = Arc::downgrade(&watch.latest);
+        let latest = Arc::downgrade(&watch.shared);
         drop(watch);
         let deadline = std::time::Instant::now() + LIST_INTERVAL * 4;
         while latest.upgrade().is_some() {
@@ -979,5 +1089,43 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_said_once_until_it_could_be_read_and_a_missing_one_is_never_said()
+     {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join(LIST_FILE);
+        let said = AtomicBool::new(false);
+        let mut seen = None;
+        let mut second = 0;
+        let mut look = |text: Option<&str>| {
+            match text {
+                Some(text) => {
+                    std::fs::write(&path, text).expect("write");
+                    second += 1;
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&path)
+                        .and_then(|file| {
+                            file.set_modified(UNIX_EPOCH + Duration::from_secs(second))
+                        })
+                        .expect("a time of its own");
+                }
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            crate::logger::capture_for_test(|| look_at_list(&path, &mut seen, &said, "t1"))
+                .1
+                .len()
+        };
+        assert_eq!(look(None), 0, "no list yet");
+        assert_eq!(look(Some("{")), 1);
+        assert_eq!(look(Some("not a list")), 0, "said already");
+        assert_eq!(look(None), 0, "gone");
+        assert_eq!(look(Some("{")), 0, "a missing list is no read");
+        assert_eq!(look(Some("[]")), 0);
+        assert_eq!(look(Some("{")), 1, "read in between");
     }
 }

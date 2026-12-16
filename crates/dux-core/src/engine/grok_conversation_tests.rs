@@ -365,3 +365,189 @@ fn after_somebody_typed_a_reopen_keeps_its_record_past_groks_own_new_conversatio
     assert_eq!(recorded_id(&engine).as_deref(), Some(B));
     stop(&mut engine);
 }
+
+/// The report the helper posts for the recorded hook input `name`, naming
+/// `id`, at `time_ms`.
+fn recorded_hook(name: &str, id: &str, time_ms: u64) -> SocketReport {
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("the fixture");
+    let mut input = fixture["hooks"][name].clone();
+    input["sessionId"] = serde_json::Value::from(id);
+    input["session_id"] = serde_json::Value::from(id);
+    let answer = KnownCli::Grok.helper_answer(
+        &input,
+        &crate::conversation::helper::HelperEnv {
+            token: Some(SECRET.to_string()),
+            time_ms,
+        },
+    );
+    let report = answer.report.expect("the hook reports");
+    SocketReport {
+        event: report.event,
+        id: report.id,
+        ..hook(id, time_ms)
+    }
+}
+
+/// A reopen of `A`, which Grok does not find, in a tab somebody typed in.
+fn missing_reopen_after_typing(engine: &mut Engine, folder: &Path) -> (ListWatch, u32) {
+    record(engine, A);
+    let (start, watch, pid) = running_tab(engine, folder);
+    assert_eq!(
+        start,
+        TabStart::Reopen(ConversationId::parse(A).expect("id"))
+    );
+    engine.note_pty_input(TAB);
+    (watch, pid)
+}
+
+#[test]
+fn after_somebody_typed_groks_own_conversation_never_takes_the_record_until_a_message_is_sent_in_it()
+ {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = grok_engine(folder.path());
+    let (watch, pid) = missing_reopen_after_typing(&mut engine, folder.path());
+    // The list names Grok's own conversation first, then its hook does, twice.
+    offer(&mut engine, &watch, list(&[(OTHER, pid)], 100));
+    assert_eq!(recorded_id(&engine).as_deref(), Some(A));
+    let _ = engine.judge_socket_report(&recorded_hook("start", OTHER, 200));
+    let _ = engine.judge_socket_report(&recorded_hook("start", OTHER, 300));
+    assert_eq!(
+        recorded_id(&engine).as_deref(),
+        Some(A),
+        "the hook of the conversation Grok opened by itself"
+    );
+    engine
+        .judge_socket_report(&recorded_hook("prompt", OTHER, 400))
+        .expect("a message is accepted");
+    assert_eq!(
+        recorded_id(&engine).as_deref(),
+        Some(OTHER),
+        "a message sent in it is the person's choice"
+    );
+    assert!(engine.providers.contains_key(TabIdRef::new(TAB)));
+    stop(&mut engine);
+}
+
+#[test]
+fn after_somebody_typed_groks_own_conversation_named_by_its_hook_first_never_takes_the_record_and_the_next_list_row_does()
+ {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = grok_engine(folder.path());
+    let (watch, pid) = missing_reopen_after_typing(&mut engine, folder.path());
+    // The hook arrives while the list that names its conversation is read but
+    // not yet taken, and is older than that list.
+    watch.offer(list(&[(OTHER, pid)], 300));
+    let _ = engine.judge_socket_report(&recorded_hook("start", OTHER, 200));
+    offer(&mut engine, &watch, list(&[(OTHER, pid)], 350));
+    let _ = engine.judge_socket_report(&recorded_hook("start", OTHER, 400));
+    assert_eq!(recorded_id(&engine).as_deref(), Some(A));
+    offer(&mut engine, &watch, list(&[(OTHER, pid), (B, pid)], 500));
+    assert_eq!(
+        recorded_id(&engine).as_deref(),
+        Some(B),
+        "a conversation the list names after Grok's own"
+    );
+    stop(&mut engine);
+}
+
+#[test]
+fn after_somebody_typed_a_conversation_the_hook_reports_loaded_is_followed_in_either_order_with_the_list()
+ {
+    for hook_first in [false, true] {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = grok_engine(folder.path());
+        let (watch, pid) = missing_reopen_after_typing(&mut engine, folder.path());
+        if hook_first {
+            // The list that names the pick is read but not taken yet, and
+            // the hook ran after it was written.
+            watch.offer(list(&[(B, pid)], 100));
+            engine
+                .judge_socket_report(&recorded_hook("load", B, 150))
+                .expect("the load is accepted");
+        } else {
+            // The list is taken first, and the hook ran before it was written.
+            offer(&mut engine, &watch, list(&[(B, pid)], 100));
+            engine
+                .judge_socket_report(&recorded_hook("load", B, 50))
+                .expect("the load is accepted");
+        }
+        assert_eq!(
+            recorded_id(&engine).as_deref(),
+            Some(B),
+            "hook first: {hook_first}"
+        );
+        stop(&mut engine);
+    }
+}
+
+#[test]
+fn a_hook_for_a_conversation_the_newest_list_names_is_accepted_before_the_engine_took_that_list() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = grok_engine(folder.path());
+    let (_, watch, pid) = running_tab(&mut engine, folder.path());
+    offer(&mut engine, &watch, list(&[(A, pid)], 100));
+    watch.offer(list(&[(A, pid), (B, pid)], 200));
+    engine
+        .judge_socket_report(&recorded_hook("start", B, 300))
+        .expect("the newest list names it");
+    assert_eq!(recorded_id(&engine).as_deref(), Some(B));
+    stop(&mut engine);
+}
+
+#[test]
+fn a_fork_grok_writes_in_two_steps_ends_on_the_fork_without_passing_through_the_one_before() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = grok_engine(folder.path());
+    let (_, watch, pid) = running_tab(&mut engine, folder.path());
+    offer(&mut engine, &watch, list(&[(A, pid), (B, pid)], 100));
+    assert_eq!(recorded_id(&engine).as_deref(), Some(B));
+    // B, the conversation forked, leaves first.
+    offer(&mut engine, &watch, list(&[(A, pid)], 200));
+    assert_eq!(
+        recorded_id(&engine).as_deref(),
+        Some(B),
+        "A was there before"
+    );
+    offer(&mut engine, &watch, list(&[(A, pid), (C, pid)], 210));
+    assert_eq!(recorded_id(&engine).as_deref(), Some(C));
+    stop(&mut engine);
+}
+
+#[test]
+fn an_exit_in_either_order_of_its_rows_leaves_the_record_and_a_row_left_for_good_counts_at_the_next_look()
+ {
+    for (step, expected_after_look) in [(&[(A, 0)][..], Some(A)), (&[(B, 0)][..], Some(B))] {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = grok_engine(folder.path());
+        let (_, watch, pid) = running_tab(&mut engine, folder.path());
+        offer(&mut engine, &watch, list(&[(A, pid), (B, pid)], 100));
+        let one_left: Vec<(&str, u32)> = step.iter().map(|(id, _)| (*id, pid)).collect();
+        offer(&mut engine, &watch, list(&one_left, 200));
+        assert_eq!(recorded_id(&engine).as_deref(), Some(B), "{one_left:?}");
+        offer(&mut engine, &watch, list(&[], 210));
+        engine.poll_conversation_reports();
+        assert_eq!(
+            recorded_id(&engine).as_deref(),
+            Some(B),
+            "an exit after {one_left:?}"
+        );
+
+        // The same row left for good: the next look finds the list as it was.
+        offer(&mut engine, &watch, list(&[(A, pid), (B, pid)], 300));
+        offer(&mut engine, &watch, list(&one_left, 400));
+        engine.poll_conversation_reports();
+        assert_eq!(
+            recorded_id(&engine).as_deref(),
+            Some(B),
+            "before the next look"
+        );
+        watch.look_again();
+        engine.poll_conversation_reports();
+        assert_eq!(
+            recorded_id(&engine).as_deref(),
+            expected_after_look,
+            "the next look after {one_left:?}"
+        );
+        stop(&mut engine);
+    }
+}

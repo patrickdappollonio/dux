@@ -207,6 +207,9 @@ pub enum SocketEvent {
     Showing,
     /// The conversation `id` is on screen and holds a message.
     Used,
+    /// The person chose the conversation `id`: loaded it, or sent a message in
+    /// it. It holds a message.
+    Chosen,
     /// No conversation is on screen. It changes nothing.
     Nothing,
 }
@@ -220,7 +223,7 @@ pub struct SocketReport {
     pub cli: String,
     /// What is on screen.
     pub event: SocketEvent,
-    /// The conversation, for [`SocketEvent::Showing`] and [`SocketEvent::Used`].
+    /// The conversation, for every event but [`SocketEvent::Nothing`].
     #[serde(default)]
     pub id: Option<String>,
     /// When the hook ran, in milliseconds since the Unix epoch.
@@ -235,6 +238,7 @@ impl std::fmt::Display for SocketEvent {
         f.write_str(match self {
             Self::Showing => "showing",
             Self::Used => "used",
+            Self::Chosen => "chosen",
             Self::Nothing => "nothing",
         })
     }
@@ -258,7 +262,7 @@ impl SocketReport {
                 id: id()?,
                 used: false,
             },
-            SocketEvent::Used => ReportEvent::Showing {
+            SocketEvent::Used | SocketEvent::Chosen => ReportEvent::Showing {
                 id: id()?,
                 used: true,
             },

@@ -344,6 +344,16 @@ enum Opening {
     DidNotOpen,
 }
 
+/// Whether a report says that the person chose its conversation: loaded it,
+/// or sent a message in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chosen {
+    /// The report does not say.
+    Unsaid,
+    /// The person chose it.
+    ByThePerson,
+}
+
 /// One running tracked launch.
 #[derive(Clone, Debug)]
 struct TrackedLaunch {
@@ -369,6 +379,9 @@ struct TrackedLaunch {
     reopens_after: Option<Vec<String>>,
     /// The CLI's own list of open conversations, for a CLI that keeps one.
     list: Option<crate::conversation::grok::ListFollow>,
+    /// The conversation the CLI opened by itself in place of a reopened one it
+    /// did not find, once a report named it after somebody typed.
+    opened_by_itself: Option<ConversationId>,
 }
 
 impl TrackedLaunch {
@@ -897,6 +910,7 @@ impl Engine {
                     .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
                 list: cli.follow_list(request),
+                opened_by_itself: None,
             },
         );
         None
@@ -1360,8 +1374,21 @@ impl Engine {
             return Err(ReportRejection::NoLaunch);
         };
         let (tab_id, launch_id) = (tab_id.clone(), launch.launch_id);
-        // Such a CLI's hooks run without a terminal of the tab, so its list says
-        // whether the hook's conversation is the tab's: a nested run's is not.
+        // Such a CLI's hooks run without a terminal of the tab, so its newest
+        // list says whether the hook's conversation is the tab's: a nested
+        // run's is not.
+        self.take_list_report_of(&tab_id);
+        let launch = self
+            .conversations
+            .launches
+            .get(&tab_id)
+            .filter(|launch| launch.launch_id == launch_id)
+            .ok_or(ReportRejection::NoLaunch)?;
+        let chosen = if body.event == crate::conversation::report::SocketEvent::Chosen {
+            Chosen::ByThePerson
+        } else {
+            Chosen::Unsaid
+        };
         let accepted = body
             .read(launch.cli)
             .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))
@@ -1371,7 +1398,7 @@ impl Engine {
                 }
                 _ => Ok(report),
             })
-            .and_then(|report| self.accept_conversation_report(&tab_id, launch_id, report));
+            .and_then(|report| self.accept_report_of(&tab_id, launch_id, report, chosen));
         if let Err(rejection) = &accepted {
             self.log_refused_report(&format!(
                 "a conversation report for tab {tab_id} over the control socket changed nothing: {rejection}"
@@ -1407,6 +1434,18 @@ impl Engine {
         launch_id: u64,
         report: Report,
     ) -> Result<(), ReportRejection> {
+        self.accept_report_of(tab_id, launch_id, report, Chosen::Unsaid)
+    }
+
+    /// [`Self::accept_conversation_report`], with what the report says of
+    /// whether the person chose its conversation.
+    fn accept_report_of(
+        &mut self,
+        tab_id: &TabIdRef,
+        launch_id: u64,
+        report: Report,
+        chosen: Chosen,
+    ) -> Result<(), ReportRejection> {
         let typed = self.pty_input.contains_key(tab_id.as_str());
         let launch = self
             .conversations
@@ -1430,12 +1469,11 @@ impl Engine {
                     ReportEvent::Showing { id, .. } => Some(id.clone()),
                     ReportEvent::NothingOpen => None,
                 });
-        launch.last.insert(report.origin, report.clone());
         // A reopen of a CLI that opens a missing conversation without failing is
         // confirmed by its first report. One that shows anything else before
         // anybody typed did not open: the record stays and the run is stopped.
-        // Once somebody typed, the next report that names a conversation is
-        // followed, as a pick or a first message.
+        // Once somebody typed, a report that names a conversation is followed,
+        // as a pick or a first message.
         if launch.reopened()
             && !launch.confirmed
             && launch.cli.first_report_confirms_reopen()
@@ -1447,14 +1485,17 @@ impl Engine {
                 return Ok(());
             }
             // The conversation the CLI opened by itself in place of the missing
-            // one is not the person's pick: the record stays, later reports count.
+            // one is not the person's choice, however often a report names it,
+            // and its reports do not make a later one late.
             if launch.cli.missing_reopen_opens_another()
-                && matches!(report.event, ReportEvent::Showing { .. })
+                && chosen == Chosen::Unsaid
+                && let ReportEvent::Showing { id, .. } = &report.event
+                && launch.opened_by_itself.get_or_insert_with(|| id.clone()) == id
             {
-                launch.confirmed = true;
                 return Ok(());
             }
         }
+        launch.last.insert(report.origin, report.clone());
         let ReportEvent::Showing { id, used } = report.event else {
             // An ending, or nothing on screen, never changes the record.
             return Ok(());

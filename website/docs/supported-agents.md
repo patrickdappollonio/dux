@@ -289,7 +289,9 @@ does for Claude Code.
   have open, `active_sessions.json` in `GROK_HOME` (`~/.grok` unless you set it). While a
   Grok tab runs, dux looks at that list four times a second and follows the conversation
   the tab's own Grok opened last; a Grok you start in another terminal never moves the
-  tab. Each launch also gets `--plugin-dir` with a folder of dux's, `reporters/grok` in
+  tab. When a conversation closes and the one before it is last again, the tab moves to
+  that one only if the list still says so at the next look, so a fork never passes
+  through another conversation and an exit leaves the tab where it was. Each launch also gets `--plugin-dir` with a folder of dux's, `reporters/grok` in
   `~/.config/dux` (`~/.dux` on macOS), whose `SessionStart` and `UserPromptSubmit` hooks
   tell dux which conversation you are in. The folder's path and content are the same for
   every version and install of dux, only you can write to it, and dux never removes it,
@@ -312,7 +314,11 @@ does for Claude Code.
   over a new conversation of its own. If that new conversation shows up before you type
   anything, dux stops Grok, the tab keeps its conversation, and its card offers **Try
   again** and **Start a new conversation**. If you typed first, the tab keeps its
-  conversation until you pick one in Grok's picker, which then becomes the tab's. A
+  conversation for as long as Grok shows only the one it opened by itself. In any folder,
+  a conversation you pick in Grok's picker, or one you open after that, becomes the
+  tab's. In a folder you trusted, a message you send in the conversation Grok opened
+  makes that one the tab's too; in a folder you did not trust dux cannot see that
+  message, so the tab keeps its conversation until you pick or open another one. A
   conversation open in one tab cannot be opened in a second one.
 - **Not followed:** Grok's subagents never change the tab's conversation. An agent you
   start from Grok's dashboard becomes the tab's conversation; in a trusted folder your next
