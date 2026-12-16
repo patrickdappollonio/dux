@@ -19,6 +19,7 @@ export function NotRunningCard({
   output,
   details,
   start,
+  also,
   testId,
 }: {
   /** The duck: large on a card with the pane to itself, small beside the
@@ -39,6 +40,12 @@ export function NotRunningCard({
     sessionId: string
     tabId: string
     onStart: () => Promise<unknown> | void
+    label: string
+  }
+  /** A second, outlined action beside Start, such as starting a new
+   * conversation in place of the one that did not open. */
+  also?: {
+    onPress: () => Promise<unknown> | void
     label: string
   }
   testId?: string
@@ -93,15 +100,29 @@ export function NotRunningCard({
             </a>
           </div>
         </div>
-        {/* Matches the take-over card's touch height. */}
-        <StartAgentButton
-          sessionId={start.sessionId}
-          tabId={start.tabId}
-          onStart={start.onStart}
-          place="card"
-        >
-          {start.label}
-        </StartAgentButton>
+        {/* Matches the take-over card's touch height; gap-3 keeps the two
+            actions apart so a loose press cannot land on the wrong one. */}
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <StartAgentButton
+            sessionId={start.sessionId}
+            tabId={start.tabId}
+            onStart={start.onStart}
+            place="card"
+          >
+            {start.label}
+          </StartAgentButton>
+          {also ? (
+            <StartAgentButton
+              sessionId={start.sessionId}
+              tabId={start.tabId}
+              onStart={also.onPress}
+              place="card"
+              look="standard"
+            >
+              {also.label}
+            </StartAgentButton>
+          ) : null}
+        </div>
       </div>
     </div>
   )

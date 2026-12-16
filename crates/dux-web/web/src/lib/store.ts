@@ -5258,6 +5258,21 @@ export function startDormantTab(sessionId: string, tabId: string): Promise<void>
   )
 }
 
+/** Clears a stopped tab's conversation and starts a new one in it. */
+export function startNewConversation(sessionId: string, tabId: string): Promise<void> {
+  selectTab(sessionId, tabId)
+  return tabsApi.newConversation(sessionId, tabId).then(
+    (accepted) => {
+      tellAccepted(accepted)
+      markTabStarted(tabId)
+    },
+    (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorNotice(e, "Could not start a new conversation."))
+    },
+  )
+}
+
 function markTabStarted(tabId: string): void {
   if (state.startedDormantTabs.includes(tabId)) return
   setState({ startedDormantTabs: [...state.startedDormantTabs, tabId] })

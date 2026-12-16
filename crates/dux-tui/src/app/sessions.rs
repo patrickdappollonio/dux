@@ -2266,6 +2266,19 @@ impl App {
         }
     }
 
+    /// Start a new conversation in the selected agent's focused tab, which must
+    /// be stopped.
+    pub(crate) fn start_new_conversation_in_focused_tab(&mut self) {
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let tab_id = self.focused_tab_id(&session_id);
+        if let Some(Err(error)) = self.row_start_new_conversation(&session_id, &tab_id) {
+            self.set_error(format!("{error:#}"));
+        }
+    }
+
     /// Stop the selected agent's focused tab: one with nothing running gets only
     /// a line saying so, a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {

@@ -73,6 +73,11 @@ export const tabsApi = {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}` +
         forceConnectedQuery(accepted, true),
     ),
+  // Clears the tab's conversation and starts a new one in it.
+  newConversation: (sessionId: string, tabId: string) =>
+    takenAction(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}/new-conversation`,
+    ),
   // Clears any recorded launch-failure verdict (which opening the PTY socket
   // alone refuses) and starts the dormant tab.
   start: (sessionId: string, tabId: string) =>

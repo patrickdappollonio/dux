@@ -6,6 +6,7 @@ import {
   Pin,
   Plus,
   Replace,
+  SquarePen,
   X,
 } from "lucide-react"
 
@@ -59,6 +60,7 @@ import {
   openStopTab,
   reorderTabs,
   retargetTab,
+  startNewConversation,
   useDux,
 } from "@/lib/store"
 import { DEFAULT_AGENT_TABS_MAX } from "@/lib/bootstrapApi"
@@ -356,6 +358,16 @@ function AgentTabPill({
                 Make first tab
               </DropdownMenuItem>
             )}
+            {!tab.has_live_process && tab.conversation_tracked === true ? (
+              <DropdownMenuItem
+                disabled={changesBlocked}
+                aria-describedby={changeReason.describedBy}
+                onClick={() => void startNewConversation(session.id, tab.id)}
+              >
+                <SquarePen />
+                Start a new conversation
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuSeparator />
             {/* Unlike Close below, the sole tab can still stop because the tab stays. */}
             {tab.has_live_process ? (

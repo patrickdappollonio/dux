@@ -12,12 +12,15 @@ export function DormantTabSurface({
   provider,
   lastRunFailed,
   lastRunVerdict,
+  conversationTracked = false,
 }: {
   sessionId: string
   tabId: string
   provider: string
   lastRunFailed?: boolean
   lastRunVerdict?: TabRunVerdict | null
+  /** Whether dux keeps this tab's own conversation. */
+  conversationTracked?: boolean
 }) {
   if (lastRunFailed) {
     return (
@@ -26,6 +29,7 @@ export function DormantTabSurface({
         tabId={tabId}
         provider={provider}
         lastRunVerdict={lastRunVerdict}
+        conversationTracked={conversationTracked}
       />
     )
   }
@@ -43,11 +47,15 @@ export function DormantTabSurface({
               </>
             }
             details={
-              <>
-                Starting it picks up this provider&rsquo;s most recent
-                conversation in this worktree, unless another tab of the same
-                provider is already running.
-              </>
+              conversationTracked ? (
+                <>Starting it reopens this tab&rsquo;s conversation.</>
+              ) : (
+                <>
+                  Starting it picks up this provider&rsquo;s most recent
+                  conversation in this worktree, unless another tab of the same
+                  provider is already running.
+                </>
+              )
             }
             start={{
               sessionId,

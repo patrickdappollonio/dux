@@ -6999,6 +6999,10 @@ impl App {
                 self.stop_focused_tab_prompt();
                 Ok(())
             }
+            "start-new-conversation" => {
+                self.start_new_conversation_in_focused_tab();
+                Ok(())
+            }
             "make-first-tab" if self.selected_row_first_tab().is_some() => {
                 self.refuse_make_row_tab_first();
                 Ok(())

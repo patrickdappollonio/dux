@@ -1,3 +1,4 @@
+import { chip, prose, type Prose } from "@/lib/prose"
 import { runClockAgeSeconds } from "@/lib/serverClock"
 import type { TabRunVerdict } from "@/lib/types"
 
@@ -48,12 +49,42 @@ export function endingSentence(verdict: TabRunVerdict, ageSeconds: number): stri
         : `Its last run exited with status ${verdict.status} ${age}, so dux didn\u2019t start it again on its own.`
     case "exited_unknown":
       return `Its last run exited with an unknown status ${age}, so dux didn\u2019t start it again on its own.`
+    case "conversation_missing":
+      return `This tab\u2019s conversation could not be reopened ${age}: ${missingWhy(verdict.wording)}. dux kept it and started nothing; try again, or start a new conversation.`
+    case "conversation_blocked":
+      // Worded with the agent's name as a chip by `blockedProse`.
+      return genericEndingSentence()
     case "rapid_clean_exit":
       // Matches RAPID_EXIT_WINDOW in crates/dux-core/src/engine/lifecycle.rs (not sent on wire).
       return `Its last run ended ${age} in under five seconds with status 0, which dux treats as a run that never came up.`
     default:
       return genericEndingSentence()
   }
+}
+
+/** Why a reopen failed, as `dux_core::tab_verdict::ending_sentence` words it. */
+function missingWhy(wording: string | null | undefined): string {
+  switch (wording) {
+    case "gone":
+      return "the CLI says it does not exist"
+    case "open_elsewhere":
+      return "the CLI says it is open somewhere else"
+    default:
+      return "it did not open"
+  }
+}
+
+/** Why nothing started, as `dux_core::conversation::Blocked::sentence` words it. */
+export function blockedProse(blocked: NonNullable<TabRunVerdict["blocked"]>): Prose {
+  return blocked.reason === "folder_has_another"
+    ? prose`Continuing here would pick the conversation a tab of ${chip(blocked.agent_label)} has in this folder. Start a new conversation here instead.`
+    : prose`This conversation is open in a tab of ${chip(blocked.agent_label)}. Close it there first, or start a new conversation here.`
+}
+
+/** Whether the card offers to start a new conversation: the tab's own one did
+ * not open, or another tab has it. */
+export function offersNewConversation(verdict: TabRunVerdict | null | undefined): boolean {
+  return verdict?.ending === "conversation_missing" || verdict?.ending === "conversation_blocked"
 }
 
 /** Fallback wording when a verdict is missing, unknown, or lacks an exit status. */

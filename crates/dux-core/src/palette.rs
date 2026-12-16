@@ -98,6 +98,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         // Per-tab: the web has it as "Stop tab…" in each running tab's menu.
     },
     PaletteCommand {
+        action: Action::StartNewConversation,
+        name: "start-new-conversation",
+        description: "Replace the stopped conversation in focus with a new one",
+        // Per-tab: the web has it on the stopped tab's card and as "Start a new
+        // conversation" in that tab's menu; the command line does not.
+    },
+    PaletteCommand {
         action: Action::MakeTabFirst,
         name: "make-first-tab",
         description: "Make the focused tab the selected agent's first tab, the one that starts and resumes it",

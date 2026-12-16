@@ -938,6 +938,9 @@ pub struct AgentTabView {
     /// `None` exactly when `last_run_failed` is false. Ended at a run-clock reading
     /// so an aging verdict does not churn the document.
     pub(crate) last_run_verdict: Option<TabRunVerdictView>,
+    /// Whether dux keeps this tab's own conversation with its provider, so
+    /// starting it reopens that conversation.
+    pub conversation_tracked: bool,
     /// What this tab's live process launched with, `None` when none is live. It
     /// rides the spine because a launch or termination refreshes the spine, and it
     /// is per tab because two tabs of one provider can differ.
@@ -1652,6 +1655,7 @@ impl Engine {
             has_live_process: self.providers.contains_key(id),
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
+            conversation_tracked: self.provider_is_tracked(provider),
             // Both halves come from the one recorded launch entry, never topped up
             // from current config: an edit after the launch does not reach a running
             // process.

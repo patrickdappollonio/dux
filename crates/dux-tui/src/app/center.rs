@@ -121,6 +121,7 @@ impl App {
             Action::NewTab => self.open_new_tab_provider_prompt()?,
             Action::CloseTab => self.close_focused_tab_prompt(),
             Action::StopTab => self.stop_focused_tab_prompt(),
+            Action::StartNewConversation => self.start_new_conversation_in_focused_tab(),
             Action::MakeTabFirst => self.make_focused_tab_first(),
             Action::MoveTabLeft => self.move_focused_tab(super::reorder::MoveDir::Up),
             Action::MoveTabRight => self.move_focused_tab(super::reorder::MoveDir::Down),

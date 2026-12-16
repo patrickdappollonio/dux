@@ -3843,20 +3843,30 @@ impl App {
             .and_then(|id| self.engine.tab_run_verdict(id))
             .map(|verdict| {
                 (
-                    dux_core::tab_verdict::ending_sentence(
+                    dux_core::tab_verdict::ending_prose(
                         &verdict.ending,
                         verdict.ended_seconds_ago(),
                     ),
                     verdict.excerpt.clone(),
+                    verdict.ending.offers_new_conversation(),
                 )
             });
+        let offers_new = verdict.as_ref().is_some_and(|(_, _, offers)| *offers);
+        let tracked = tab_id.is_some_and(|id| self.tab_conversation_tracked(id));
 
         let mut blocks: Vec<PaneCardBlock> = Vec::new();
-        if let Some((sentence, excerpt)) = &verdict {
-            blocks.push(PaneCardBlock::new(
-                RANK_ENDING,
-                CardContent::Prose(sentence.clone()),
-            ));
+        if let Some((sentence, excerpt, _)) = &verdict {
+            // A sentence that names an agent draws it as a chip.
+            let ending = if sentence
+                .segments()
+                .iter()
+                .any(|segment| !matches!(segment, dux_core::prose::ProseSegment::Text(_)))
+            {
+                CardContent::Warning(sentence.clone())
+            } else {
+                CardContent::Prose(sentence.plain())
+            };
+            blocks.push(PaneCardBlock::new(RANK_ENDING, ending));
             if !excerpt.is_empty() {
                 // "Last output" is part of the block rather than a heading so the two
                 // drop together: a title over nothing is worse than neither.
@@ -3875,12 +3885,24 @@ impl App {
         }
         blocks.push(PaneCardBlock::new(
             RANK_RESUME_RULE,
-            CardContent::Prose(
+            CardContent::Prose(if tracked {
+                "Starting it reopens this tab's conversation.".to_string()
+            } else {
                 "Launching picks up this provider's most recent conversation, unless another \
                  tab of the same provider is already running or the provider can't resume."
-                    .to_string(),
-            ),
+                    .to_string()
+            }),
         ));
+        if offers_new {
+            blocks.push(PaneCardBlock::new(
+                RANK_KEY_HINT,
+                CardContent::Prose(
+                    "To start a new conversation in its place, run start-new-conversation from \
+                     the command palette."
+                        .to_string(),
+                ),
+            ));
+        }
         if let Some(warning) = self.stopped_tab_warning() {
             blocks.push(PaneCardBlock::new(
                 RANK_WARNING,
@@ -3899,7 +3921,12 @@ impl App {
         blocks.push(PaneCardBlock::new(
             RANK_ENDING,
             CardContent::Button {
-                label: "Start session".to_string(),
+                label: if offers_new {
+                    "Try again"
+                } else {
+                    "Start session"
+                }
+                .to_string(),
                 state: button_state_for(
                     ButtonPressedTarget::DormantTabCard,
                     self.dormant_tab_press,
@@ -3914,6 +3941,21 @@ impl App {
 
         self.mouse_layout.dormant_tab_button =
             self.render_pane_card(frame, area, " Tab not running ", 46, &blocks);
+    }
+
+    /// Whether dux keeps the conversation of the agent tab `tab_id`.
+    fn tab_conversation_tracked(&self, tab_id: &str) -> bool {
+        let Some(session) = self
+            .engine
+            .owning_session_for_tab(tab_id)
+            .and_then(|id| self.engine.session_by_id(&id))
+        else {
+            return false;
+        };
+        let provider = self
+            .engine
+            .tab_running_provider(session, dux_core::ids::TabIdRef::new(tab_id));
+        self.engine.provider_is_tracked(&provider)
     }
 
     /// Render the ASCII "dux" logo centered in `area`, with an optional feature tip
@@ -20181,6 +20223,34 @@ mod tests {
         assert!(
             app.mouse_layout.dormant_tab_button.is_some(),
             "the button publishes its rect so a click can land on it"
+        );
+    }
+
+    /// A reopen that found nothing offers to try again and to start a new
+    /// conversation, and keeps the CLI's words.
+    #[test]
+    fn dormant_tab_card_offers_try_again_and_a_new_conversation_after_a_failed_reopen() {
+        let mut app = test_app(default_bindings());
+        app.engine.mark_tab_run_failed(
+            dux_core::ids::TabIdRef::new("tab-x"),
+            dux_core::tab_verdict::TabRunEnding::ConversationMissing {
+                wording: dux_core::conversation::MissingWording::Gone,
+            },
+            vec!["Error: No session, task, or name matched 'x'.".to_string()],
+        );
+        let rows = dormant_card_rows(&mut app, Some("tab-x"), 100, 40);
+        let rendered = card_prose(&rows);
+        assert!(
+            rendered.contains("the CLI says it does not exist"),
+            "the card says why; got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("start-new-conversation"),
+            "and how to start a new conversation; got:\n{rendered}"
+        );
+        assert!(
+            rows.join("\n").contains("Try again"),
+            "its button tries again; got:\n{rendered}"
         );
     }
 
