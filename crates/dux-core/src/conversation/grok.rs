@@ -729,6 +729,56 @@ mod tests {
     }
 
     #[test]
+    fn the_plugin_files_hold_the_same_text_for_every_version() {
+        let home = tempfile::tempdir().expect("home");
+        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
+        let launcher = super::super::launcher::launcher_path(home.path());
+        let hooks = r#"{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "args": [
+              "grok"
+            ],
+            "command": "LAUNCHER",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "args": [
+              "grok"
+            ],
+            "command": "LAUNCHER",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+"#
+        .replace("LAUNCHER", &launcher.to_string_lossy());
+        assert_eq!(
+            std::fs::read_to_string(folder.join(PLUGIN_HOOKS_PATH)).expect("the hooks"),
+            hooks
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("plugin.json")).expect("manifest"),
+            "{\"name\":\"dux\",\"version\":\"1\",\"description\":\"Tells dux which conversation \
+             this tab shows\"}\n"
+        );
+    }
+
+    #[test]
     fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
         let args = words(&["--model", "grok-4"]);
         assert_eq!(settle_args(args.clone()), args);

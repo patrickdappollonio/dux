@@ -870,7 +870,8 @@ impl Engine {
     ) -> LaunchPlan {
         let resolved = crate::config::resolve_provider(&self.config, provider);
         let asked = (requested, resume_start);
-        if self.provider_tracking(&resolved.config) == Tracking::Pending
+        let tracking = self.provider_tracking(&resolved.config);
+        if tracking == Tracking::Pending
             || !self
                 .folders_a_start_waits_for(session, tab_id, provider, requested, resume_start)
                 .is_empty()
@@ -883,7 +884,7 @@ impl Engine {
         }
         let start =
             self.tab_resume_decision(session, tab_id, &resolved.provider, requested, resume_start);
-        let plan = match (&start, self.provider_tracking(&resolved.config)) {
+        let plan = match (&start, tracking) {
             (TabStart::AsToday(start), _) => LaunchPlan::as_today(*start),
             (_, Tracking::Tracked(cli)) => plan_for(cli, start, next_launch_id()),
             (_, Tracking::Untracked | Tracking::Pending) => {
@@ -1299,14 +1300,7 @@ impl Engine {
                 )
             }
         };
-        let kind = if self.is_slot_tab(&session, tab_id) {
-            crate::worker::AgentLaunchKind::Reconnect { status_message }
-        } else {
-            crate::worker::AgentLaunchKind::Tab {
-                is_fresh: false,
-                status_message,
-            }
-        };
+        let kind = self.start_again_kind(&session, tab_id, status_message);
         let request = self
             .build_tab_launch_request(
                 tab_id.to_owned(),
@@ -1338,6 +1332,24 @@ impl Engine {
             Err(err) => {
                 crate::logger::error(&format!("could not start tab {tab_id} again: {err:#}"));
                 not_started
+            }
+        }
+    }
+
+    /// How a stopped tab of `session` starts again: as the agent's reconnect for its first tab,
+    /// else as a tab's launch.
+    fn start_again_kind(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+        status_message: crate::status_text::StatusText,
+    ) -> AgentLaunchKind {
+        if self.is_slot_tab(session, tab_id) {
+            AgentLaunchKind::Reconnect { status_message }
+        } else {
+            AgentLaunchKind::Tab {
+                is_fresh: false,
+                status_message,
             }
         }
     }
@@ -1847,16 +1859,7 @@ impl Engine {
             .text("Started a new ")
             .name(provider.as_str())
             .text(" conversation in this tab.");
-        let kind = if self.is_slot_tab(&session, tab) {
-            crate::worker::AgentLaunchKind::Reconnect {
-                status_message: status_message.into(),
-            }
-        } else {
-            crate::worker::AgentLaunchKind::Tab {
-                is_fresh: false,
-                status_message: status_message.into(),
-            }
-        };
+        let kind = self.start_again_kind(&session, tab, status_message.into());
         // A fresh start is decided as a new conversation, and its record replaces
         // the old one only once the launch is admitted, at its dispatch.
         let request = self.build_tab_launch_request(

@@ -16,16 +16,13 @@ use crate::conversation::recognise::{CHECK_LIMIT, Recognition};
 use crate::prose::Prose;
 use crate::worker::WorkerEvent;
 
-/// What dux has to tell a person about a provider whose command was not found.
+/// A provider whose command was not found when dux last looked for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProviderCommandWarning {
-    /// The command was not found when dux last looked for it.
-    NotFound {
-        /// The program the provider runs, as `config.toml` names it.
-        command: String,
-        /// The provider's `install_hint`, when it has a non-blank one.
-        install_hint: Option<String>,
-    },
+pub struct ProviderCommandWarning {
+    /// The program the provider runs, as `config.toml` names it.
+    pub command: String,
+    /// The provider's `install_hint`, when it has a non-blank one.
+    pub install_hint: Option<String>,
 }
 
 impl ProviderCommandWarning {
@@ -33,45 +30,30 @@ impl ProviderCommandWarning {
     /// is not installed or was not detected, and how to install it when the
     /// provider says.
     pub fn sentence(&self) -> Prose {
-        match self {
-            Self::NotFound {
-                command,
-                install_hint,
-            } => {
-                let mut sentence = Prose::new()
-                    .text("The command ")
-                    .name(command)
-                    .text(" is not installed or was not detected.");
-                if let Some(hint) = install_hint {
-                    sentence.push_text(" Install it with: ");
-                    sentence.push_name(hint);
-                    sentence.push_text(".");
-                }
-                sentence
-            }
+        let mut sentence = Prose::new()
+            .text("The command ")
+            .name(&self.command)
+            .text(" is not installed or was not detected.");
+        if let Some(hint) = &self.install_hint {
+            sentence.push_text(" Install it with: ");
+            sentence.push_name(hint);
+            sentence.push_text(".");
         }
+        sentence
     }
 
     /// The short note a row carries where there is no room for the sentence.
     pub fn note(&self) -> Prose {
-        match self {
-            Self::NotFound { command, .. } => Prose::new().name(command).text(" not found"),
-        }
+        Prose::new().name(&self.command).text(" not found")
     }
 
     /// The note with the provider's install hint after it, for a row with room
     /// for both; just the note when there is no hint.
     pub fn note_with_hint(&self) -> Prose {
         let mut note = self.note();
-        match self {
-            Self::NotFound {
-                install_hint: Some(hint),
-                ..
-            } => {
-                note.push_text(". Install it with: ");
-                note.push_name(hint);
-            }
-            Self::NotFound { .. } => {}
+        if let Some(hint) = &self.install_hint {
+            note.push_text(". Install it with: ");
+            note.push_name(hint);
         }
         note
     }
@@ -135,6 +117,9 @@ pub struct ProviderCommandProbe {
 /// A look that runs this long without the interval being longer is stuck.
 const STUCK_LOOK_FLOOR: Duration = Duration::from_secs(60);
 
+/// A look that runs this many intervals is stuck, unless that is under the floor.
+const STUCK_LOOK_INTERVALS: u32 = 4;
+
 impl ProviderCommandProbe {
     /// What the latest look learned about the CLI behind `key`, or `None`
     /// before a look has covered it.
@@ -162,7 +147,7 @@ impl Engine {
     pub fn provider_command_warning(&self, provider: &str) -> Option<ProviderCommandWarning> {
         let config = self.config.providers.commands.get(provider)?;
         (self.provider_commands.found.get(&config.command) == Some(&false)).then(|| {
-            ProviderCommandWarning::NotFound {
+            ProviderCommandWarning {
                 command: config.command.clone(),
                 install_hint: config
                     .install_hint
@@ -232,9 +217,9 @@ impl Engine {
         }
     }
 
-    /// Write one line to `dux.log` once the running look outlasts a multiple of the interval and
-    /// the floor of a minute plus the version-check limit per provider asked; a later tick is
-    /// silent.
+    /// Write one line to `dux.log` once the running look outlasts [`STUCK_LOOK_INTERVALS`]
+    /// intervals and the floor of a minute plus the version-check limit per provider asked; a
+    /// later tick is silent.
     fn log_stuck_provider_command_check(&mut self, interval: Duration) {
         if self.provider_commands.stuck_logged
             || !self.is_in_flight(&InFlightKey::ProviderCommandCheck)
@@ -246,7 +231,7 @@ impl Engine {
         };
         let checks = u32::try_from(self.provider_commands.covered_clis.len()).unwrap_or(u32::MAX);
         let floor = STUCK_LOOK_FLOOR.saturating_add(CHECK_LIMIT.saturating_mul(checks));
-        let limit = (interval * 4).max(floor);
+        let limit = (interval * STUCK_LOOK_INTERVALS).max(floor);
         if started.elapsed() < limit {
             return;
         }
@@ -535,7 +520,7 @@ mod tests {
         let gone = engine.provider_command_warning("gone").expect("warned");
         assert_eq!(
             gone,
-            ProviderCommandWarning::NotFound {
+            ProviderCommandWarning {
                 command: absent.to_string_lossy().into_owned(),
                 install_hint: Some("brew install gone".to_string()),
             }
@@ -557,7 +542,7 @@ mod tests {
         let bare = engine.provider_command_warning("bare").expect("warned");
         assert!(matches!(
             bare,
-            ProviderCommandWarning::NotFound {
+            ProviderCommandWarning {
                 install_hint: None,
                 ..
             }
