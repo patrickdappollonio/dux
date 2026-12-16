@@ -627,6 +627,37 @@ pub(crate) fn first_untracking_arg(
     })
 }
 
+/// [`first_untracking_arg`], else the first word of `args` that is neither an
+/// option nor the value of one of `options_with_value`, when it is one of
+/// `subcommands`: a command that runs without a screen.
+pub(crate) fn first_untracking_arg_or_subcommand(
+    args: &[String],
+    chooses: &ArgNames,
+    no_screen: &ArgNames,
+    options_with_value: &[&str],
+    subcommands: &[&str],
+) -> Option<UntrackingArg> {
+    first_untracking_arg(args, chooses, no_screen).or_else(|| {
+        let mut takes_value = false;
+        args.iter()
+            .find(|arg| {
+                if std::mem::take(&mut takes_value) {
+                    return false;
+                }
+                if arg.starts_with('-') {
+                    takes_value = options_with_value.contains(&arg.as_str());
+                    return false;
+                }
+                true
+            })
+            .filter(|word| subcommands.contains(&word.as_str()))
+            .map(|word| UntrackingArg {
+                arg: word.clone(),
+                effect: UntrackingEffect::RunsWithoutScreen,
+            })
+    })
+}
+
 /// The first of `args` named by `long` (`--flag`, `--flag=value`) or `short`
 /// (`-f`, alone or joined with other one-letter flags).
 pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {

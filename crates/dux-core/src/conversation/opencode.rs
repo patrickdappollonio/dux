@@ -170,29 +170,13 @@ pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
 }
 
 pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN).or_else(|| {
-        first_word(args)
-            .filter(|word| SUBCOMMANDS.contains(&word.as_str()))
-            .map(|word| super::UntrackingArg {
-                arg: word.clone(),
-                effect: super::UntrackingEffect::RunsWithoutScreen,
-            })
-    })
-}
-
-/// The first of `args` that is neither an option nor an option's value.
-fn first_word(args: &[String]) -> Option<&String> {
-    let mut takes_value = false;
-    args.iter().find(|arg| {
-        if std::mem::take(&mut takes_value) {
-            return false;
-        }
-        if arg.starts_with('-') {
-            takes_value = OPTIONS_WITH_VALUE.contains(&arg.as_str());
-            return false;
-        }
-        true
-    })
+    super::first_untracking_arg_or_subcommand(
+        args,
+        &CHOOSES_CONVERSATION,
+        &RUNS_WITHOUT_SCREEN,
+        OPTIONS_WITH_VALUE,
+        SUBCOMMANDS,
+    )
 }
 
 /// The plugin reports by itself, so no hook runs the helper.
