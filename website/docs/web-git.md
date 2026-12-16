@@ -152,6 +152,8 @@ The changes pane's header carries two controls: an **Editor** button that takes 
 
 **The header stays in every state the pane can be in:** while the changes load, when they fail to, when the pane lists files in a dux-created standalone folder with no git repository, and when the pane is quiet because a chosen standalone folder has no repository or an agent's directory is gone.
 
+![The Changes pane of a standalone agent in a folder dux created: one Files group listing two files and two folded subfolders, with the pane's Editor button and menu above it.](/screens/changes-files-folder.png)
+
 - **In a standalone folder dux created with no git repository**, both the browser and the terminal UI list the folder's files and folders under one **Files** group, drawn like new files, with folders folded until opened, symbolic links shown as one row and never followed, and `.dux-agent-folder` hidden. **Discard** asks first and then permanently deletes the file, folder, or link from disk; git-only actions (stage, unstage, commit, push, pull) are absent rather than disabled. In the browser, the pane header keeps **Editor**, **Refresh files**, and **Hide Changes pane**.
 - **In a quiet pane** (a folder you chose with no git repository, a folder sitting inside another repository, or a gone directory), the browser keeps **Commit…** and **Refresh changes** in the menu greyed out with a line above them saying why. They come back on their own once the folder holds a repository again; there is nothing to press, because dux looks at the folder again within about ten seconds while the agent is selected.
 - **Push** and **Pull** are greyed out the same way when a managed agent's working copy is gone. A [standalone agent](/docs/creating-agents) never has them, so they are absent from its menu rather than greyed out.
@@ -185,7 +187,7 @@ The right end of the strip holds its controls, which are not part of the link:
   **Refresh pull request information** beside them asks GitHub about this agent's pull
   requests right now; see [Refreshing pull requests](#refreshing-pull-requests).
 
-![The banner's ⋯ list open over the terminal: three pull requests, the open one on fix-login-redirect, a draft attached from acme/infra and a merged one on an earlier branch, with Pull requests… underneath.](/screens/pr-banner-list.png)
+![The banner's ⋯ list open over the terminal: three pull requests, the open one on fix-login-redirect, a draft attached from acme/infra and a merged one on an earlier branch, with Pull requests…, Hide finished pull requests and Refresh pull request information underneath.](/screens/pr-banner-list.png)
 
 On a phone the terminal screen's top bar carries a chip, such as **#123 +2**: the pull
 request the banner shows, and how many more the agent has. A tap on the chip opens the

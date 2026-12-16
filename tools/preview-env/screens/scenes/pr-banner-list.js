@@ -1,5 +1,5 @@
-// The banner's list: every pull request the agent shows, each a link, and the
-// way into the Pull requests dialog.
+// The banner's list: every pull request the agent shows, each a link, the way
+// into the Pull requests dialog and Refresh pull request information.
 const {
   pinBannerTop,
   agents,
@@ -31,6 +31,7 @@ module.exports = {
     await expectMenuOpen(page, "acme/infra#77")
     await expectMenuOpen(page, "#118")
     await expectMenuOpen(page, "Pull requests…")
+    await expectMenuOpen(page, "Refresh pull request information")
     return await boxOf(page, ['[data-testid="pr-banner"]', '[role="menu"]'], 12)
   },
 }
