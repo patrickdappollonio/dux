@@ -646,7 +646,7 @@ pub(crate) fn first_untracking_arg(
 /// [`first_untracking_arg`], else the first word of `args` that is neither an
 /// option nor the value of one of `options_with_value`, when it is one of
 /// `subcommands`: a command that runs without a screen.
-pub(crate) fn first_untracking_arg_or_subcommand(
+fn first_untracking_arg_or_subcommand(
     args: &[String],
     chooses: &ArgNames,
     no_screen: &ArgNames,
@@ -676,7 +676,7 @@ pub(crate) fn first_untracking_arg_or_subcommand(
 
 /// The text of the variable `name` in a launch's `environment`; none when it is
 /// unset or not text.
-pub(crate) fn environment_text(
+fn environment_text(
     environment: &[(std::ffi::OsString, std::ffi::OsString)],
     name: &str,
 ) -> Option<String> {
