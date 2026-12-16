@@ -882,12 +882,14 @@ fn a_folder_that_never_answers_lets_the_start_go_with_the_kept_answer_and_is_nam
     let mut engine = crate::engine::test_support::test_engine_at(tmp.path());
     let root = tempfile::tempdir().expect("root");
     let (first, second) = link_pair(&mut engine, root.path());
-    // An earlier run learned that the link leads to the folder.
+    // An earlier run learned that the link leads to the folder, which it
+    // keeps resolved.
+    let real = std::fs::canonicalize(first.directory()).expect("the folder");
     engine
         .session_store
         .set_app_state(
             &format!("real_folder:{}", second.directory()),
-            first.directory(),
+            &real.to_string_lossy(),
         )
         .expect("kept");
     engine.real_folders = crate::engine::RealFolders::restored(&engine.session_store);

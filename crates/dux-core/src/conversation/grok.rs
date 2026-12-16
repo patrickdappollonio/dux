@@ -32,11 +32,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::launcher::{LauncherRefused, ReporterFile};
+use super::launcher::ReporterFile;
+use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder};
 use super::report::SocketEvent;
 use super::{ConversationId, KnownCli, MissingWording, Report, ReportEvent, ReportOrigin};
-
-pub(super) const TRACKED: bool = true;
 
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
@@ -64,9 +63,6 @@ pub(super) const FIRST_REPORT_CONFIRMS_REOPEN: bool = true;
 /// conversation of its own, which the list names about 3.5 s after the launch.
 pub(super) const MISSING_REOPEN_OPENS_ANOTHER: bool = true;
 
-/// The option that loads a plugin from a folder for one launch.
-const PLUGIN_DIR_OPTION: &str = "--plugin-dir";
-
 /// What Grok says when it does not know [`PLUGIN_DIR_OPTION`].
 const PLUGIN_DIR_REFUSED: &str = "error: unexpected argument '--plugin-dir'";
 
@@ -80,17 +76,8 @@ const PLUGIN_MANIFEST: ReporterFile<'static> = ReporterFile {
     mode: crate::file_modes::PRIVATE_FILE_MODE,
 };
 
-/// Where Grok looks for a plugin's hooks in its folder.
-const PLUGIN_HOOKS_PATH: &str = "hooks/hooks.json";
-
-/// How long Grok waits for dux's hook, in seconds.
-const HOOK_TIMEOUT_SECONDS: u64 = 5;
-
-/// The hook events dux adds a hook to.
-const HOOK_EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
-
 /// The update switch: Grok does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
+pub(super) const NO_UPDATE: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
 
 /// The variable that moves Grok's home folder, which holds its list.
 const HOME_VARIABLE: &str = "GROK_HOME";
@@ -221,35 +208,17 @@ pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
 }
 
 pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    let mut variables = vec![(NO_UPDATE.0.to_string(), NO_UPDATE.1.to_string())];
-    variables.extend(super::report::report_variables(secret));
-    variables
+    super::report::launch_variables(NO_UPDATE, secret)
 }
 
 pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN).or_else(|| {
-        first_word(args)
-            .filter(|word| SUBCOMMANDS.contains(&word.as_str()))
-            .map(|word| super::UntrackingArg {
-                arg: word.clone(),
-                effect: super::UntrackingEffect::RunsWithoutScreen,
-            })
-    })
-}
-
-/// The first of `args` that is neither an option nor an option's value.
-fn first_word(args: &[String]) -> Option<&String> {
-    let mut takes_value = false;
-    args.iter().find(|arg| {
-        if std::mem::take(&mut takes_value) {
-            return false;
-        }
-        if arg.starts_with('-') {
-            takes_value = OPTIONS_WITH_VALUE.contains(&arg.as_str());
-            return false;
-        }
-        true
-    })
+    super::first_untracking_arg_or_subcommand(
+        args,
+        &CHOOSES_CONVERSATION,
+        &RUNS_WITHOUT_SCREEN,
+        OPTIONS_WITH_VALUE,
+        SUBCOMMANDS,
+    )
 }
 
 /// The hook's report of the conversation its input names, chosen when Grok loaded
@@ -295,111 +264,44 @@ fn hook_report(input: &Value) -> Option<super::helper::HookReport> {
 /// The plugin's hooks, each running the launcher at `launcher` with the argument
 /// `grok`; Grok runs a hook's command as a program, not through a shell.
 fn plugin_hooks(launcher: &Path) -> String {
-    let hook = serde_json::json!({
+    super::plugin_folder::hooks_text(serde_json::json!({
         "type": "command",
         "command": launcher.to_string_lossy(),
         "args": [KnownCli::Grok.as_str()],
-        "timeout": HOOK_TIMEOUT_SECONDS,
-    });
-    let hooks: serde_json::Map<String, Value> = HOOK_EVENTS
-        .iter()
-        .map(|event| {
-            let group = serde_json::json!({ "hooks": [hook.clone()] });
-            (event.to_string(), Value::Array(vec![group]))
-        })
-        .collect();
-    let mut text =
-        serde_json::to_string_pretty(&serde_json::json!({ "hooks": hooks })).unwrap_or_default();
-    text.push('\n');
-    text
+    }))
 }
 
-/// The plugin folder for the person whose home is `home`, with the launcher its
-/// hooks run, each written first when missing or different; the error says why not.
-pub(crate) fn ensure_plugin(home: &Path) -> Result<PathBuf, LauncherRefused> {
-    let launcher = super::launcher::ensure_launcher(home)?;
-    let hooks = plugin_hooks(&launcher);
-    super::launcher::ensure_reporter_folder(
-        home,
-        PLUGIN_FOLDER,
-        &[
-            PLUGIN_MANIFEST,
-            ReporterFile {
-                path: PLUGIN_HOOKS_PATH,
-                text: hooks.as_bytes(),
-                mode: crate::file_modes::PRIVATE_FILE_MODE,
-            },
-        ],
-    )
-}
-
-/// Whether this process has said in `dux.log` that Grok starts without dux's
-/// hooks.
-static SAID_UNUSABLE: AtomicBool = AtomicBool::new(false);
-
-/// [`ensure_plugin`] in the launches' home; the first time it cannot be used,
-/// `dux.log` says why.
-fn plugin_for_user() -> Option<PathBuf> {
-    let found = super::launcher::launch_home()
-        .ok_or_else(|| "this user has no home folder".to_string())
-        .and_then(|home| {
-            ensure_plugin(&home)
-                .map_err(|refused| format!("{refused}; remove it so dux can write it again"))
-        });
-    found
-        .inspect_err(|why| {
-            if !SAID_UNUSABLE.swap(true, Ordering::Relaxed) {
-                crate::logger::warn(&format!(
-                    "Grok starts without dux's hooks, so its tabs follow only Grok's list of \
-                     open conversations: {why}."
-                ));
-            }
-        })
-        .ok()
-}
-
-/// Whether this dux leaves its plugin folder out of Grok's launches, because
-/// Grok refused `--plugin-dir`.
-static LEAVES_PLUGIN_OUT: AtomicBool = AtomicBool::new(false);
+/// Grok's plugin folder, which a Grok that does not know `--plugin-dir` refuses.
+static PLUGIN: PluginFolder = PluginFolder::new(
+    PLUGIN_FOLDER,
+    PLUGIN_MANIFEST,
+    plugin_hooks,
+    &[PLUGIN_DIR_OPTION],
+    "Grok starts without dux's hooks, so its tabs follow only Grok's list of open conversations",
+    "Grok starts without dux's hooks while this dux runs, so its tabs follow only Grok's \
+     list of open conversations: this Grok does not know --plugin-dir.",
+);
 
 /// Whether a launch with `args` may start again without the plugin folder after Grok
 /// refuses it; not when `args` hold the person's own `--plugin-dir`.
 pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
-    !LEAVES_PLUGIN_OUT.load(Ordering::Relaxed)
-        && super::first_listed_arg(args, &[PLUGIN_DIR_OPTION], &[]).is_none()
+    PLUGIN.may_leave_out(args)
 }
 
-/// Whether the run's last lines say that Grok does not know `--plugin-dir`; read
-/// joined and without spaces, so a wrapped sentence counts.
+/// Whether the run's last lines say that Grok does not know `--plugin-dir`.
 pub(super) fn plugin_refused(excerpt: &[String]) -> bool {
-    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
-    squeezed(&excerpt.concat()).contains(&squeezed(PLUGIN_DIR_REFUSED))
+    super::excerpt_says(excerpt, PLUGIN_DIR_REFUSED)
 }
 
-/// Leave dux's plugin folder out of Grok's launches while this dux runs; the
-/// first time, `dux.log` says so.
+/// Leave dux's plugin folder out of Grok's launches while this dux runs.
 pub(super) fn leave_out_plugin() {
-    if !LEAVES_PLUGIN_OUT.swap(true, Ordering::Relaxed) {
-        crate::logger::warn(
-            "Grok starts without dux's hooks while this dux runs, so its tabs follow only Grok's \
-             list of open conversations: this Grok does not know --plugin-dir.",
-        );
-    }
+    PLUGIN.leave_out();
 }
 
 /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
 /// be used or is left out; it may write the folder, so it runs on the launch worker.
-pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {
-    if LEAVES_PLUGIN_OUT.load(Ordering::Relaxed) {
-        return args;
-    }
-    if let Some(folder) = plugin_for_user() {
-        args.extend([
-            PLUGIN_DIR_OPTION.to_string(),
-            folder.to_string_lossy().into_owned(),
-        ]);
-    }
-    args
+pub(super) fn settle_args(args: Vec<String>) -> Vec<String> {
+    PLUGIN.settle_args(args)
 }
 
 /// One row of Grok's list: a conversation and the process that has it open.
@@ -726,13 +628,7 @@ pub(crate) fn follow_list(request: &crate::worker::AgentLaunchRequest) -> ListFo
         move || {
             let environment =
                 crate::pty::launch_environment(&cwd, &env, &identity, Some(&agent_environment));
-            list_path(&|name: &str| {
-                environment
-                    .iter()
-                    .find(|(set, _)| set == name)
-                    .and_then(|(_, value)| value.to_str())
-                    .map(str::to_string)
-            })
+            list_path(&|name: &str| super::environment_text(&environment, name))
         },
         request.tab_id.to_string(),
     ))
@@ -746,6 +642,7 @@ mod launch_tests;
 mod tests {
     use super::*;
     use crate::conversation::helper::HelperEnv;
+    use crate::conversation::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/grok_conversations.json");
 
@@ -795,7 +692,7 @@ mod tests {
      {
         use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().expect("home");
-        let folder = ensure_plugin(home.path()).expect("the plugin");
+        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
         assert_eq!(
             folder,
             super::super::launcher::reporters_dir(home.path()).join(PLUGIN_FOLDER)

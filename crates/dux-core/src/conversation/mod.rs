@@ -12,6 +12,7 @@ pub mod grok;
 pub mod helper;
 pub mod launcher;
 pub mod opencode;
+mod plugin_folder;
 pub mod recognise;
 pub mod report;
 
@@ -93,8 +94,8 @@ impl KnownCli {
     /// The CLIs whose switch is a variable return none; see [`UPDATE_SWITCH_VARIABLES`].
     pub(crate) const fn update_switch_args(self) -> &'static [&'static str] {
         match self {
-            Self::Codex => &["-c", "check_for_update_on_startup=false"],
-            Self::Copilot => &["--no-auto-update"],
+            Self::Codex => &["-c", codex::NO_UPDATE_CHECK],
+            Self::Copilot => &[copilot::NO_UPDATE],
             Self::Claude | Self::OpenCode | Self::Grok | Self::Agy => &[],
         }
     }
@@ -109,10 +110,10 @@ impl fmt::Display for KnownCli {
 /// The variables that keep Claude, `OpenCode`, Grok and agy from updating
 /// themselves. Each is read by one CLI only, so a check sets them all.
 pub(crate) const UPDATE_SWITCH_VARIABLES: &[(&str, &str)] = &[
-    ("DISABLE_AUTOUPDATER", "1"),
-    ("OPENCODE_DISABLE_AUTOUPDATE", "true"),
-    ("GROK_DISABLE_AUTOUPDATER", "1"),
-    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+    claude::NO_UPDATE,
+    opencode::NO_UPDATE,
+    grok::NO_UPDATE,
+    agy::NO_UPDATE,
 ];
 
 /// A version number as a CLI prints it: dot-separated numbers, compared part
@@ -527,9 +528,24 @@ pub(crate) struct ArrivedReport {
 }
 
 impl ArrivedReport {
-    /// `payload` as it arrives now, with the session of the process it names.
-    pub(crate) fn now(payload: Vec<u8>) -> Self {
-        let sender = reporting_pid(&payload).map(|pid| (pid, process_session_of(pid)));
+    /// `payload` as it arrives now, with the session of the process it names;
+    /// `leader` is the terminal's child while it is not reaped.
+    pub(crate) fn now(payload: Vec<u8>, leader: Option<u32>) -> Self {
+        Self::placed(payload, leader, &process_session_of)
+    }
+
+    /// [`Self::now`] with `session_of` answering a process's session.
+    fn placed(
+        payload: Vec<u8>,
+        leader: Option<u32>,
+        session_of: &dyn Fn(u32) -> Option<u32>,
+    ) -> Self {
+        // macOS gives no session for an exited process even before the reap;
+        // until the reap the pid is still the child's, and it leads session `pid`.
+        let sender = reporting_pid(&payload).map(|pid| {
+            let session = session_of(pid).or_else(|| (leader == Some(pid)).then_some(pid));
+            (pid, session)
+        });
         Self { payload, sender }
     }
 }
@@ -567,6 +583,13 @@ pub(crate) fn new_secret() -> String {
     raw.iter()
         .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
         .collect()
+}
+
+/// Whether a run's last lines hold `sentence`, read joined and without spaces so a
+/// wrapped sentence counts.
+fn excerpt_says(excerpt: &[String], sentence: &str) -> bool {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    squeezed(&excerpt.concat()).contains(&squeezed(sentence))
 }
 
 /// What one of the person's arguments does that turns tracking off.
@@ -620,6 +643,50 @@ pub(crate) fn first_untracking_arg(
     })
 }
 
+/// [`first_untracking_arg`], else the first word of `args` that is neither an
+/// option nor the value of one of `options_with_value`, when it is one of
+/// `subcommands`: a command that runs without a screen.
+pub(crate) fn first_untracking_arg_or_subcommand(
+    args: &[String],
+    chooses: &ArgNames,
+    no_screen: &ArgNames,
+    options_with_value: &[&str],
+    subcommands: &[&str],
+) -> Option<UntrackingArg> {
+    first_untracking_arg(args, chooses, no_screen).or_else(|| {
+        let mut takes_value = false;
+        args.iter()
+            .find(|arg| {
+                if std::mem::take(&mut takes_value) {
+                    return false;
+                }
+                if arg.starts_with('-') {
+                    takes_value = options_with_value.contains(&arg.as_str());
+                    return false;
+                }
+                true
+            })
+            .filter(|word| subcommands.contains(&word.as_str()))
+            .map(|word| UntrackingArg {
+                arg: word.clone(),
+                effect: UntrackingEffect::RunsWithoutScreen,
+            })
+    })
+}
+
+/// The text of the variable `name` in a launch's `environment`; none when it is
+/// unset or not text.
+pub(crate) fn environment_text(
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+    name: &str,
+) -> Option<String> {
+    environment
+        .iter()
+        .find(|(set, _)| set == name)
+        .and_then(|(_, value)| value.to_str())
+        .map(str::to_string)
+}
+
 /// The first of `args` named by `long` (`--flag`, `--flag=value`) or `short`
 /// (`-f`, alone or joined with other one-letter flags).
 pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -> Option<String> {
@@ -641,19 +708,6 @@ pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -
 }
 
 impl KnownCli {
-    /// Whether dux tracks this CLI's conversations; one that does not runs as an
-    /// untracked command.
-    pub const fn tracked_yet(self) -> bool {
-        match self {
-            Self::Claude => claude::TRACKED,
-            Self::Codex => codex::TRACKED,
-            Self::OpenCode => opencode::TRACKED,
-            Self::Copilot => copilot::TRACKED,
-            Self::Grok => grok::TRACKED,
-            Self::Agy => agy::TRACKED,
-        }
-    }
-
     /// Whether an agent that ran this CLI before dux kept ids continues its
     /// earlier conversation once.
     pub(crate) fn continues_from_before(self) -> bool {
@@ -920,7 +974,7 @@ impl KnownCli {
     }
 
     /// Whether the CLI waits for its hook's program to exit and its output to close, so the
-    /// helper reports from its own process and becomes [`Self::command_beside_report`].
+    /// helper reports from its own process and becomes [`Self::command_to_become`].
     pub(crate) fn report_runs_apart(self) -> bool {
         match self {
             Self::Agy => true,
@@ -930,9 +984,9 @@ impl KnownCli {
 
     /// The person's own command the report helper becomes, with the same
     /// input, when [`Self::report_runs_apart`].
-    pub(crate) fn command_beside_report(self) -> Option<String> {
+    pub(crate) fn command_to_become(self) -> Option<String> {
         match self {
-            Self::Agy => agy::command_beside_report(),
+            Self::Agy => agy::command_to_become(),
             Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => None,
         }
     }
@@ -1023,6 +1077,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_variable_is_read_as_text_only_when_set_and_text() {
+        use std::os::unix::ffi::OsStringExt;
+        let environment = vec![
+            ("HOME".into(), "/home/me".into()),
+            (
+                "BYTES".into(),
+                std::ffi::OsString::from_vec(vec![0xff, 0xfe]),
+            ),
+        ];
+        assert_eq!(
+            environment_text(&environment, "HOME").as_deref(),
+            Some("/home/me")
+        );
+        assert_eq!(environment_text(&environment, "BYTES"), None);
+        assert_eq!(environment_text(&environment, "ABSENT"), None);
+    }
+
+    #[test]
     fn versions_compare_by_number_and_not_by_text() {
         let v = |s: &str| Version::parse(s).unwrap();
         assert!(v("2.1.348") > v("2.1.99"));
@@ -1033,6 +1105,19 @@ mod tests {
         assert_eq!(v("1.2.3-beta.1").to_string(), "1.2.3");
         assert_eq!(Version::parse("12"), None);
         assert_eq!(Version::parse("(Claude"), None);
+    }
+
+    /// macOS answers no session for a process that has exited, reaped or not, so
+    /// the terminal's own child that has exited but is not reaped is placed in the
+    /// session it leads, and every other process stays unplaced.
+    #[test]
+    fn an_exited_child_not_yet_reaped_is_placed_in_the_session_it_leads() {
+        let gone = |_: u32| None;
+        let sender =
+            |payload: &[u8], leader| ArrivedReport::placed(payload.to_vec(), leader, &gone).sender;
+        assert_eq!(sender(b"pid=40:argv=x", Some(40)), Some((40, Some(40))));
+        assert_eq!(sender(b"pid=41:argv=x", Some(40)), Some((41, None)));
+        assert_eq!(sender(b"pid=40:argv=x", None), Some((40, None)));
     }
 
     #[test]

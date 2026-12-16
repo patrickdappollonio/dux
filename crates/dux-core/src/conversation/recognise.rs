@@ -94,15 +94,13 @@ fn recognise_at(
     now: Instant,
     retry_after: Duration,
 ) -> Recognition {
-    let forced = match cli.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => match KnownCli::parse(value) {
-            Some(cli) => Some(cli),
-            None => return Recognition::NotKnown,
-        },
-        None => None,
-    };
-    let Some(expected) = forced.or_else(|| cli_named(command.trim())) else {
+    let Some(expected) = named_cli(command, cli) else {
         return Recognition::NotKnown;
+    };
+    let named_by = if cli.is_some_and(|value| !value.trim().is_empty()) {
+        NamedBy::Setting
+    } else {
+        NamedBy::FileName
     };
     let Some(path) = crate::config::find_executable(command.trim()) else {
         return Recognition::Unanswered;
@@ -115,11 +113,7 @@ fn recognise_at(
         len: metadata.len(),
         modified: metadata.modified().ok(),
         expected,
-        named_by: if forced.is_some() {
-            NamedBy::Setting
-        } else {
-            NamedBy::FileName
-        },
+        named_by,
     };
     match answer_for(&key, now, retry_after) {
         Some(identity) => Recognition::Known(identity),
@@ -228,9 +222,8 @@ impl Drop for RunningCheck<'_> {
 
 /// Run the file with `--version` and read its answer.
 fn ask(key: &CheckKey) -> Asked {
-    // Test builds run only stand-ins a test wrote, never a developer's real CLI.
     #[cfg(any(test, feature = "test-support"))]
-    if !key.path.starts_with(std::env::temp_dir()) {
+    if !crate::test_provider::is_test_stand_in(&key.path) {
         crate::logger::warn(&format!(
             "test guard: did not ask {} for its version, which is outside the temporary folder",
             key.path.display()
@@ -483,6 +476,28 @@ mod tests {
         );
         assert_eq!(read("Usage: thing [options]\n", KnownCli::Codex), None);
         assert_eq!(read("", KnownCli::Agy), None);
+    }
+
+    #[test]
+    fn a_check_runs_with_every_update_switch_variable_and_codexs_update_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seen = dir.path().join("seen");
+        let path = dir.path().join("codex");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "echo \"$*|$DISABLE_AUTOUPDATER|$OPENCODE_DISABLE_AUTOUPDATE|$GROK_DISABLE_AUTOUPDATER|$AGY_CLI_DISABLE_AUTO_UPDATE\" >> '{}'\necho 'codex-cli 0.177.4'\n",
+                seen.display()
+            ),
+        );
+        assert_eq!(
+            recognise(path.to_str().unwrap(), None),
+            identity(KnownCli::Codex, "0.177.4")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&seen).expect("seen"),
+            "-c check_for_update_on_startup=false --version|1|true|1|true\n"
+        );
     }
 
     #[test]

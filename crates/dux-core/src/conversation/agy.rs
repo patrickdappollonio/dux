@@ -25,8 +25,6 @@ use super::helper::{HelperAnswer, HookReport};
 use super::report::SocketEvent;
 use super::{ConversationId, LaunchPreparation, MissingWording};
 
-pub(super) const TRACKED: bool = true;
-
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
@@ -58,7 +56,7 @@ const SETTINGS_OPTION: &str = "settings";
 const TITLE_KEY: &str = "title";
 
 /// The update switch: agy does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+pub(super) const NO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// agy's own settings file, under the launch's home folder; no other variable
 /// moves it.
@@ -134,9 +132,7 @@ pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
 }
 
 pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    let mut variables = vec![(NO_UPDATE.0.to_string(), NO_UPDATE.1.to_string())];
-    variables.extend(super::report::report_variables(secret));
-    variables
+    super::report::launch_variables(NO_UPDATE, secret)
 }
 
 /// One word of agy's arguments read as an option: its name without the one or two
@@ -257,18 +253,15 @@ fn report_of(input: &Value) -> Option<HookReport> {
         .get("conversation_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    Some(if id.is_empty() {
-        HookReport {
-            event: SocketEvent::Nothing,
-            id: None,
-            transcript_path: None,
-        }
+    let (event, id) = if id.is_empty() {
+        (SocketEvent::Nothing, None)
     } else {
-        HookReport {
-            event: SocketEvent::Used,
-            id: Some(id.to_string()),
-            transcript_path: None,
-        }
+        (SocketEvent::Used, Some(id.to_string()))
+    };
+    Some(HookReport {
+        event,
+        id,
+        transcript_path: None,
     })
 }
 
@@ -286,7 +279,7 @@ pub(super) fn helper_answer(
 
 /// The person's title command the helper becomes, from
 /// [`TITLE_COMMAND_VARIABLE`].
-pub(super) fn command_beside_report() -> Option<String> {
+pub(super) fn command_to_become() -> Option<String> {
     std::env::var(TITLE_COMMAND_VARIABLE)
         .ok()
         .filter(|command| !command.trim().is_empty())

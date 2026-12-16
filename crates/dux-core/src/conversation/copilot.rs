@@ -14,8 +14,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::{ConversationId, MissingWording, Report, ReportEvent, ReportOrigin};
 
-pub(super) const TRACKED: bool = true;
-
 /// Whether an agent that ran it before continues once: Copilot's shipped `resume_args`
 /// are empty, so there is no earlier conversation to continue.
 pub(super) const CONTINUES_FROM_BEFORE: bool = false;
@@ -37,7 +35,7 @@ pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
 const SECRET_VARIABLE: &str = "OSC7577_TOKEN";
 
 /// The update switch: Copilot does not update itself inside dux.
-const NO_UPDATE: &str = "--no-auto-update";
+pub(super) const NO_UPDATE: &str = "--no-auto-update";
 
 /// The person's arguments that choose the conversation.
 const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
@@ -119,7 +117,7 @@ pub(crate) fn read_report(payload: &[u8], secret: &str) -> Result<Report, Report
     let (body, mac) = text
         .rsplit_once(":mac=")
         .ok_or(ReportFault::Malformed("mac"))?;
-    if !same_text(&signature(body, secret), &mac.to_ascii_lowercase()) {
+    if !super::report::same_text(&signature(body, secret), &mac.to_ascii_lowercase()) {
         return Err(ReportFault::Signature);
     }
     let mut pid = None;
@@ -186,15 +184,6 @@ fn signature(body: &str, secret: &str) -> String {
     hasher.update(b":");
     hasher.update(secret.as_bytes());
     crate::text::hex_lower(&hasher.finalize())
-}
-
-/// Compare two strings without stopping at the first difference.
-fn same_text(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
 }
 
 /// A report signed with `secret`, as Copilot writes it, for tests elsewhere.

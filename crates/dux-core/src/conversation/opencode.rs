@@ -19,8 +19,6 @@ use crate::worker::AgentLaunchRequest;
 
 use super::{ConversationId, LaunchPreparation, MissingWording, TabStart};
 
-pub(super) const TRACKED: bool = true;
-
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
@@ -41,7 +39,7 @@ pub(super) const FIRST_REPORT_CONFIRMS_REOPEN: bool = true;
 const SESSION_OPTION: &str = "--session";
 
 /// The update switch: `OpenCode` does not update itself inside dux.
-const NO_UPDATE: (&str, &str) = ("OPENCODE_DISABLE_AUTOUPDATE", "true");
+pub(super) const NO_UPDATE: (&str, &str) = ("OPENCODE_DISABLE_AUTOUPDATE", "true");
 
 /// The variable that carries the person's `cli.json` settings for one process.
 /// A `plugins` list in it replaces the one in `cli.json`.
@@ -172,29 +170,13 @@ pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
 }
 
 pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN).or_else(|| {
-        first_word(args)
-            .filter(|word| SUBCOMMANDS.contains(&word.as_str()))
-            .map(|word| super::UntrackingArg {
-                arg: word.clone(),
-                effect: super::UntrackingEffect::RunsWithoutScreen,
-            })
-    })
-}
-
-/// The first of `args` that is neither an option nor an option's value.
-fn first_word(args: &[String]) -> Option<&String> {
-    let mut takes_value = false;
-    args.iter().find(|arg| {
-        if std::mem::take(&mut takes_value) {
-            return false;
-        }
-        if arg.starts_with('-') {
-            takes_value = OPTIONS_WITH_VALUE.contains(&arg.as_str());
-            return false;
-        }
-        true
-    })
+    super::first_untracking_arg_or_subcommand(
+        args,
+        &CHOOSES_CONVERSATION,
+        &RUNS_WITHOUT_SCREEN,
+        OPTIONS_WITH_VALUE,
+        SUBCOMMANDS,
+    )
 }
 
 /// The plugin reports by itself, so no hook runs the helper.
@@ -219,13 +201,7 @@ pub(super) fn prepare_launch(
         &request.identity,
         Some(&request.agent_environment),
     );
-    let lookup = |name: &str| {
-        environment
-            .iter()
-            .find(|(set, _)| set == name)
-            .and_then(|(_, value)| value.to_str())
-            .map(str::to_string)
-    };
+    let lookup = |name: &str| super::environment_text(&environment, name);
     if let TabStart::Reopen(id) = &request.plan.start {
         let existence = conversation_exists(
             &request.provider_config.command,
@@ -487,9 +463,8 @@ fn conversation_exists(
     environment: &[(std::ffi::OsString, std::ffi::OsString)],
     limit: Duration,
 ) -> Existence {
-    // Test builds run only stand-ins a test wrote, never a developer's real CLI.
     #[cfg(any(test, feature = "test-support"))]
-    if !Path::new(command).starts_with(std::env::temp_dir()) {
+    if !crate::test_provider::is_test_stand_in(Path::new(command)) {
         return Existence::Unknown;
     }
     let mut asking = std::process::Command::new(command);
