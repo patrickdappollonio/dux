@@ -75,6 +75,27 @@ impl Prose {
         self
     }
 
+    /// This sentence or clause as a sentence of its own: its first word upper
+    /// case, unless that is a name or dux's own, and a full stop at its end
+    /// unless it has one.
+    #[must_use]
+    pub fn into_sentence(mut self) -> Self {
+        if let Some(ProseSegment::Text(first)) = self.segments.first_mut()
+            && !(first.starts_with("dux ") || first.starts_with("dux'"))
+            && let Some(letter) = first.chars().next()
+        {
+            *first = letter.to_uppercase().chain(first.chars().skip(1)).collect();
+        }
+        let ended = match self.segments.last() {
+            Some(ProseSegment::Text(last)) => last.trim_end().ends_with(['.', '!', '?']),
+            Some(ProseSegment::Name { .. }) | None => false,
+        };
+        if !ended && !self.segments.is_empty() {
+            self.push_text(".");
+        }
+        self
+    }
+
     /// Appends constant words, merging them into the text before.
     pub fn push_text(&mut self, text: impl AsRef<str>) {
         let text = text.as_ref();

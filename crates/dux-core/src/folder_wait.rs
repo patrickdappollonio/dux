@@ -632,18 +632,23 @@ pub fn silent_folder_holding(path: &Path) -> Option<PathBuf> {
 
 /// Run `work`, which may hang in `folders`, on a thread of its own and answer
 /// what it answered, or the folder that went silent meanwhile, which leaves
-/// `work` waiting on it and hands `late` its answer when it comes. Work that
+/// `work` waiting on it and hands `late` how it ended when it does. Work that
 /// hears the silence itself has [`HEARD_SILENCE_GRACE`] to answer first, so
 /// only work stuck on the drive is given up on. Blocking.
 ///
+/// # Errors
+///
+/// The folder that went silent, or that `work` never ran because its thread
+/// could not start.
+///
 /// # Panics
 ///
-/// When `work` does.
+/// When `work` does before dux gives up on it.
 pub(crate) fn unless_silent<T: Send + 'static>(
     folders: &[PathBuf],
     work: impl FnOnce() -> T + Send + 'static,
-    late: impl FnOnce(T) + Send + 'static,
-) -> Result<T, PathBuf> {
+    late: impl FnOnce(Result<T, Panicked>) + Send + 'static,
+) -> Result<T, NoAnswer> {
     let hand_off = Arc::new(HandOff::<T> {
         slot: Mutex::new(Handed::Waiting),
         changed: Condvar::new(),
@@ -656,11 +661,10 @@ pub(crate) fn unless_silent<T: Send + 'static>(
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
                 let mut slot = lock(&hand_off.slot);
                 match (&*slot, answer) {
-                    (Handed::GaveUp, Ok(answer)) => {
+                    (Handed::GaveUp, answer) => {
                         drop(slot);
-                        late(answer);
+                        late(answer.map_err(|_| Panicked));
                     }
-                    (Handed::GaveUp, Err(_)) => {}
                     (_, answer) => {
                         *slot = Handed::Answered(answer);
                         hand_off.changed.notify_all();
@@ -670,7 +674,7 @@ pub(crate) fn unless_silent<T: Send + 'static>(
         });
     if let Err(err) = worker {
         crate::logger::error(&format!("could not start work on a folder: {err}"));
-        return Err(folders.first().cloned().unwrap_or_default());
+        return Err(NoAnswer::NotStarted(err.to_string()));
     }
     let mut checks: Vec<(Instant, Option<Look<Place>>)> =
         folders.iter().map(|_| (Instant::now(), None)).collect();
@@ -702,11 +706,24 @@ pub(crate) fn unless_silent<T: Send + 'static>(
             return match std::mem::replace(&mut *slot, Handed::GaveUp) {
                 Handed::Answered(Ok(answer)) => Ok(answer),
                 Handed::Answered(Err(panic)) => std::panic::resume_unwind(panic),
-                Handed::Waiting | Handed::GaveUp => Err(silent.clone()),
+                Handed::Waiting | Handed::GaveUp => Err(NoAnswer::Silent(silent.clone())),
             };
         }
     }
 }
+
+/// Why [`unless_silent`] answered in the place of its work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// This folder stopped answering while the work ran; the work goes on.
+    Silent(PathBuf),
+    /// The work's thread could not start, for the reason given: nothing ran.
+    NotStarted(String),
+}
+
+/// Work [`unless_silent`] stopped waiting for panicked later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Panicked;
 
 /// Where the work of [`unless_silent`] leaves its answer, or learns that
 /// nobody waits for it any more.
@@ -809,6 +826,14 @@ impl Doing {
         }
     }
 
+    fn nothing_done(self) -> &'static str {
+        match self {
+            Self::Deleting => "nothing was deleted",
+            Self::Moving => "nothing was moved",
+            Self::Discarding => "nothing was discarded",
+        }
+    }
+
     fn maybe_done(self) -> &'static str {
         match self {
             Self::Deleting => "part of it may already be gone",
@@ -818,9 +843,25 @@ impl Doing {
     }
 }
 
+/// The sentence for the operation `doing` at `at` that dux does not wait for,
+/// for the reason `why`.
+pub(crate) fn gave_up(doing: Doing, at: &Path, why: &NoAnswer) -> crate::prose::Prose {
+    match why {
+        NoAnswer::Silent(silent) => stopped_answering(doing, at, silent),
+        NoAnswer::NotStarted(err) => crate::prose::Prose::new()
+            .text(format!("dux could not start {} ", doing.ongoing()))
+            .name(crate::home_path::shorten_home(at))
+            .text(format!(
+                " because the system refused it a thread ({err}), so {}. Close programs you \
+                 do not need to free memory, then try again.",
+                doing.nothing_done()
+            )),
+    }
+}
+
 /// The sentence for the operation `doing` at `at` dux no longer waits for
 /// because `silent`, itself or the folder of its project, stopped answering.
-pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
+fn stopped_answering(doing: Doing, at: &Path, silent: &Path) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .text("The folder ")
         .name(crate::home_path::shorten_home(silent))
@@ -835,6 +876,21 @@ pub(crate) fn gave_up(doing: Doing, at: &Path, silent: &Path) -> crate::prose::P
             doing.maybe_done(),
             doing.noun()
         ))
+}
+
+/// The sentence for the operation `doing` at `at` that dux stopped waiting for
+/// and that then panicked.
+pub(crate) fn panicked_after_giving_up(doing: Doing, at: &Path) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(format!("The {} of ", doing.noun()))
+        .name(crate::home_path::shorten_home(at))
+        .text(format!(
+            ", which dux stopped waiting for, failed inside dux, so {}. Look at what is there \
+             now; ",
+            doing.maybe_done()
+        ))
+        .name("dux.log")
+        .text(" says what went wrong.")
 }
 
 fn check_every() -> Duration {

@@ -1033,15 +1033,22 @@ pub(crate) fn removal_unless_silent(
     let worktree = std::path::PathBuf::from(&managed.worktree_path);
     let asked_for = worktree.clone();
     let late_shown = crate::home_path::shorten_home(&worktree);
-    let late = move |outcome: Result<RemovedBranches, KeptReason>| {
+    let late_worktree = worktree.clone();
+    let late = move |outcome: Result<Result<RemovedBranches, KeptReason>, _>| {
         let status = match outcome {
-            Ok(_) => StatusUpdate::info(
+            Err(crate::folder_wait::Panicked) => {
+                StatusUpdate::warning(crate::folder_wait::panicked_after_giving_up(
+                    crate::folder_wait::Doing::Deleting,
+                    &late_worktree,
+                ))
+            }
+            Ok(Ok(_)) => StatusUpdate::info(
                 crate::prose::Prose::new()
                     .text("Finished removing the worktree at ")
                     .name(late_shown)
                     .text(", whose folder answers again."),
             ),
-            Err(reason) => StatusUpdate::warning(reason.into_prose()),
+            Ok(Err(reason)) => StatusUpdate::warning(reason.into_prose()),
         };
         crate::folder_wait::say_how_it_ended(&tx, key, status);
     };
@@ -1050,11 +1057,11 @@ pub(crate) fn removal_unless_silent(
         work,
         late,
     )
-    .unwrap_or_else(|silent| {
+    .unwrap_or_else(|why| {
         Err(KeptReason::AlreadyInstructs(crate::folder_wait::gave_up(
             crate::folder_wait::Doing::Deleting,
             &asked_for,
-            &silent,
+            &why,
         )))
     })
 }

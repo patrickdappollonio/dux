@@ -1227,6 +1227,52 @@ fn a_changes_pane_delete_whose_drive_dies_ends_and_says_later_how() {
     }
 }
 
+/// A delete dux stopped waiting for that then panics is said too, since dux
+/// said it would tell how the delete ended.
+#[test]
+fn a_changes_pane_delete_that_panics_after_dux_gave_up_says_so() {
+    let (engine, tmp) = test_engine();
+    let folder = tmp.path().join("work");
+    std::fs::create_dir_all(folder.join("scratch")).unwrap();
+    let check = engine.destructive_check(&folder.join("scratch"));
+    let silenced = crate::folder_wait::silence(&folder);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ended = check.unless_silent(
+            crate::folder_wait::Doing::Deleting,
+            None,
+            move || -> Result<(), String> {
+                let _ = release_rx.recv();
+                panic!("the delete broke inside dux")
+            },
+        );
+        let _ = done_tx.send(ended);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::folder_wait::looks_waiting_at(&folder) == 0 {
+        assert!(Instant::now() < deadline, "the delete never looked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    silenced.pass_the_wait();
+    let ended = done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the delete ended");
+    assert!(ended.is_err(), "the drive died");
+    drop(silenced);
+    let _ = release_tx.send(());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let said = loop {
+        assert!(Instant::now() < deadline, "how it ended was never said");
+        if let Ok(WorkerEvent::PollerStatus(status)) =
+            engine.worker_rx.recv_timeout(Duration::from_millis(50))
+        {
+            break status.message;
+        }
+    };
+    assert!(said.contains("failed inside dux"), "{said}");
+}
+
 /// A program working in a folder on a drive that stopped answering does not
 /// hold up deleting a folder elsewhere: dux compares the folder each program
 /// works in as the system reports it, without looking at the drive. The drive
