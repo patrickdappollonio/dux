@@ -1,0 +1,6 @@
+model = "gpt-6-luna"
+
+[hooks.state]
+
+[hooks.state."/<session-flags>/config.toml:session_start:0:0"]
+trusted_hash = "sha256:70d06c28d63674b9207cb8be0ace6391c3dc216a3079d3c12eaf75632c92882f"

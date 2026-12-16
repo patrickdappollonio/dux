@@ -318,14 +318,14 @@ fn expected_variables(
 }
 
 /// The arguments the stand-in should have got for `start` and `theirs`, with
-/// dux's plugin folder `plugin` last when given.
+/// dux's plugin folder `plugin` after dux's other arguments when given.
 fn expected(start: &TabStart, theirs: Theirs, plugin: Option<&Path>) -> Vec<String> {
     let mut args = vec!["--model".to_string(), "opus".to_string()];
     args.extend(theirs.args());
     match start {
         TabStart::New(Some(id)) => args.extend(["--session-id".to_string(), id.to_string()]),
         TabStart::Reopen(id) => args.extend(["--resume".to_string(), id.to_string()]),
-        TabStart::ContinueOnce => args.push("--continue".to_string()),
+        TabStart::ContinueOnce => {}
         other => panic!("not a tracked start: {other:?}"),
     }
     if let Some(plugin) = plugin {
@@ -333,6 +333,9 @@ fn expected(start: &TabStart, theirs: Theirs, plugin: Option<&Path>) -> Vec<Stri
             "--plugin-dir".to_string(),
             plugin.to_string_lossy().into_owned(),
         ]);
+    }
+    if let TabStart::ContinueOnce = start {
+        args.push("--continue".to_string());
     }
     args
 }

@@ -397,7 +397,7 @@ pub(super) fn leave_out_plugin() {
     }
 }
 
-/// `args` with dux's `--plugin-dir` last, or unchanged when the plugin folder
+/// dux's arguments `args` with its `--plugin-dir` last, or unchanged when the plugin folder
 /// cannot be used or this dux leaves it out; it may write the folder, so it
 /// runs on the launch worker.
 pub(super) fn settle_args(mut args: Vec<String>) -> Vec<String> {

@@ -457,3 +457,47 @@ fn every_reopen_at_startup_keeps_its_sentence_until_a_surface_shows_it() {
         );
     }
 }
+
+/// A tab's start that waited to learn its provider's CLI, and then went new
+/// because of another agent in the folder, says that agent is why.
+#[test]
+fn a_start_decided_again_after_waiting_names_the_folder_neighbour() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.providers.commands.insert(
+        "mine".to_string(),
+        crate::config::ProviderCommandConfig {
+            command: "copilot".to_string(),
+            resume_args: Some(vec!["--continue".to_string()]),
+            ..Default::default()
+        },
+    );
+    let folder = tempfile::tempdir().expect("folder");
+    two_in_one_folder(&mut engine, folder.path(), "mine", "mine");
+    let tab = crate::engine::test_support::sample_tab("t2", "second", "mine", 1);
+    engine.agent_tabs.insert(crate::ids::TabId::new("t2"), tab);
+
+    let request = engine
+        .dormant_tab_launch_request("t2", (24, 80))
+        .expect("a launch");
+    assert!(request.plan.awaiting_cli.is_some(), "the decision waits");
+    let config = engine.config.providers.commands["mine"].clone();
+    engine.provider_commands.learn(
+        super::provider_commands::provider_cli_key(&config).expect("a key"),
+        Recognition::Unanswered,
+    );
+
+    let super::conversations::Prepared::Go(request) =
+        engine.prepare_conversation(Box::new(request))
+    else {
+        panic!("the launch goes ahead");
+    };
+    assert!(!request.resume, "it starts new");
+    let crate::worker::AgentLaunchKind::Tab { status_message, .. } = &request.kind else {
+        panic!("expected a tab's launch, got {:?}", request.kind);
+    };
+    let status = status_message.message();
+    assert!(
+        status.contains("same folder") && status.contains("first-title"),
+        "{status}"
+    );
+}

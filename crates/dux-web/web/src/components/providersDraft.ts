@@ -1,5 +1,10 @@
 import { pastePayload } from "@/lib/fileDrop"
-import { formatArgLine, splitArgLine, type SplitArgLineResult } from "@/lib/providerArgs"
+import {
+  commandFileName,
+  formatArgLine,
+  splitArgLine,
+  type SplitArgLineResult,
+} from "@/lib/providerArgs"
 import {
   isKnownCli,
   type ProviderEntry,
@@ -26,6 +31,7 @@ export type ShippedField =
   | "web_dragdrop_paste"
   | "cli"
   | "track_conversations"
+  | "approval_hook"
 
 export type EditableProviderField =
   | "name"
@@ -56,6 +62,8 @@ export interface DraftProvider {
    * picks another, and offered in the select so they can come back to it. */
   savedUnknownCli: string | null
   trackConversations: boolean
+  /** Codex only: whether dux passes Codex its conversation hook. */
+  approvalHook: boolean
 }
 
 export type DraftProviderPatch = Partial<
@@ -71,6 +79,7 @@ export type DraftProviderPatch = Partial<
     | "webDragDropPaste"
     | "cli"
     | "trackConversations"
+    | "approvalHook"
   >
 >
 
@@ -161,6 +170,17 @@ export function trackingLabel(track: boolean): string {
   return track ? "Each tab keeps its own" : "As configured"
 }
 
+export function approvalHookLabel(passed: boolean): string {
+  return passed ? "Passed to Codex" : "Not passed"
+}
+
+/** Whether a draft provider runs Codex: its `cli` names it, or with none named, its
+ * command's file name is `codex`. Only Codex reads the hook setting. */
+export function runsCodex(item: Pick<DraftProvider, "cli" | "command">): boolean {
+  if (item.cli !== null) return item.cli === "codex"
+  return commandFileName(item.command) === "codex"
+}
+
 export const PASTE_MODE_OPTIONS: readonly {
   value: WebDragDropPaste
   label: string
@@ -228,6 +248,7 @@ function entryToDraft(entry: ProviderEntry, key: number): DraftProvider {
     savedUnknownCli:
       entry.settings.cli !== null && !isKnownCli(entry.settings.cli) ? entry.settings.cli : null,
     trackConversations: entry.settings.track_conversations,
+    approvalHook: entry.settings.approval_hook,
   }
 }
 
@@ -299,6 +320,7 @@ export function addProvider(
     cli: null,
     savedUnknownCli: null,
     trackConversations: true,
+    approvalHook: true,
   }
   return { items: [...items, created], key }
 }
@@ -381,6 +403,7 @@ export function resetToShipped(
       webDragDropPaste: item.shipped.web_dragdrop_paste,
       cli: item.shipped.cli,
       trackConversations: item.shipped.track_conversations,
+      approvalHook: item.shipped.approval_hook,
     }
   })
 }
@@ -467,6 +490,8 @@ function fieldDiffersFromSettings(
       return item.cli !== ref.cli
     case "track_conversations":
       return item.trackConversations !== ref.track_conversations
+    case "approval_hook":
+      return item.approvalHook !== ref.approval_hook
   }
 }
 
@@ -480,6 +505,7 @@ const ALL_SHIPPED_FIELDS: readonly ShippedField[] = [
   "web_dragdrop_paste",
   "cli",
   "track_conversations",
+  "approval_hook",
 ]
 
 export function fieldDiffersFromShipped(item: DraftProvider, field: ShippedField): boolean {
@@ -524,6 +550,8 @@ export function shippedFieldNote(item: DraftProvider, field: ShippedField): Pros
         : prose`dux ships ${cliLabel(s.cli)} for this provider.`
     case "track_conversations":
       return prose`dux ships ${trackingLabel(s.track_conversations)} for this provider.`
+    case "approval_hook":
+      return prose`dux ships ${approvalHookLabel(s.approval_hook)} for this provider.`
   }
 }
 
@@ -704,7 +732,8 @@ export function isBlankNewProvider(item: DraftProvider): boolean {
     item.forwardScroll === null &&
     item.webDragDropPaste === "bare" &&
     item.cli === null &&
-    item.trackConversations
+    item.trackConversations &&
+    item.approvalHook
   )
 }
 
@@ -758,6 +787,7 @@ export function buildSaveRequest(edit: ProvidersEdit): SaveProvidersRequest {
         web_dragdrop_paste: item.webDragDropPaste,
         cli: item.cli,
         track_conversations: item.trackConversations,
+        approval_hook: item.approvalHook,
       },
     }
     if (item.originName === null) {

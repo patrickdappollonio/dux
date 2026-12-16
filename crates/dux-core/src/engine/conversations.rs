@@ -21,6 +21,8 @@ use crate::worker::{AgentLaunchRequest, LaunchPlan};
 
 use super::{Engine, ResumeStart};
 
+mod codex;
+
 /// Whether dux keeps a provider's conversations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tracking {
@@ -121,12 +123,14 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
     };
     LaunchPlan {
         env: cli.launch_variables(&secret),
-        start,
         cli: Some(cli),
         launch_id,
         secret,
         args,
+        asked: (start.conversation_start(), ResumeStart::Eligible),
+        start,
         awaiting_cli: None,
+        words_start: None,
         conversation_missing: None,
     }
 }
@@ -155,6 +159,9 @@ fn untracking_argument_sentence(
         }
         crate::conversation::UntrackingEffect::RunsWithoutScreen => {
             " runs it without a screen. Remove it from "
+        }
+        crate::conversation::UntrackingEffect::OpensWithPrompt => {
+            " is an opening prompt, after which it cannot reopen a conversation. Remove it from "
         }
     };
     crate::prose::Prose::new()
@@ -226,6 +233,9 @@ pub struct ConversationRuntime {
     /// How many refused reports `dux.log` has had lately, from the terminal
     /// and the socket together.
     refused_reports: RefusalLog,
+    /// What dux is still learning from Codex's files about tabs whose launch
+    /// ended.
+    codex: codex::CodexTabs,
 }
 
 impl ConversationRuntime {
@@ -349,6 +359,8 @@ struct TrackedLaunch {
     confirmed: bool,
     /// The last accepted report of each origin.
     last: HashMap<ReportOrigin, Report>,
+    /// What dux keeps about a Codex launch's titles.
+    codex: Option<crate::conversation::codex::TitleFollow>,
     /// Whether a refusal of dux's own options starts it again without them:
     /// the person's arguments hold none that the same refusal would stop.
     may_leave_out_duxs_options: bool,
@@ -433,7 +445,8 @@ impl std::fmt::Display for ReportRejection {
 pub(super) enum Prepared {
     /// Launch it.
     Go(Box<AgentLaunchRequest>),
-    /// It waits for dux to learn which CLI its provider runs.
+    /// It waits for dux to learn which CLI its provider runs, or for a look
+    /// at Codex's files.
     Parked,
     /// Nothing starts, for this reason.
     Blocked(Blocked),
@@ -761,31 +774,40 @@ impl Engine {
         resume_start: ResumeStart,
     ) -> LaunchPlan {
         let resolved = crate::config::resolve_provider(&self.config, provider);
+        let asked = (requested, resume_start);
         if self.provider_tracking(&resolved.config) == Tracking::Pending {
             return LaunchPlan {
-                awaiting_cli: Some((requested, resume_start)),
+                asked,
+                awaiting_cli: Some(asked),
                 ..LaunchPlan::as_today(crate::model::ConversationStart::Fresh)
             };
         }
         let start =
             self.tab_resume_decision(session, tab_id, &resolved.provider, requested, resume_start);
-        match (&start, self.provider_tracking(&resolved.config)) {
+        let plan = match (&start, self.provider_tracking(&resolved.config)) {
             (TabStart::AsToday(start), _) => LaunchPlan::as_today(*start),
             (_, Tracking::Tracked(cli)) => plan_for(cli, start, next_launch_id()),
             (_, Tracking::Untracked | Tracking::Pending) => {
                 LaunchPlan::as_today(start.conversation_start())
             }
-        }
+        };
+        LaunchPlan { asked, ..plan }
     }
 
     /// Ready a launch at its dispatch: decide again one that waited for its CLI,
-    /// refuse a blocked one, and save the record and remember the launch before
-    /// the CLI starts.
+    /// and word it again when its sentence follows its start, refuse a blocked
+    /// one, and save the record and remember the launch before the CLI starts.
     pub(super) fn prepare_conversation(
         &mut self,
         mut request: Box<AgentLaunchRequest>,
     ) -> Prepared {
         if let Some((requested, resume_start)) = request.plan.awaiting_cli {
+            let words_start = request.plan.words_start.clone();
+            if self.codex_settling(&request.tab_id) {
+                self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
+                self.conversations.parked.push(*request);
+                return Prepared::Parked;
+            }
             if self.provider_tracking(&request.provider_config) == Tracking::Pending {
                 self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
                 self.conversations.parked.push(*request);
@@ -800,6 +822,14 @@ impl Engine {
                 resume_start,
             );
             request.resume = request.plan.start.is_resume();
+            if let Some(wording) = words_start {
+                self.word_launch_by_its_start(&mut request, wording);
+            }
+        }
+        if self.codex_start_waits(&mut request) {
+            self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
+            self.conversations.parked.push(*request);
+            return Prepared::Parked;
         }
         match self.begin_tracked_launch(&request) {
             Some(blocked) => Prepared::Blocked(blocked),
@@ -844,6 +874,9 @@ impl Engine {
             TabStart::Reopen(id) => Some(id.clone()),
             TabStart::ContinueOnce => None,
         };
+        if cli == KnownCli::Codex {
+            self.codex_launch_begun(&request.tab_id);
+        }
         self.conversations.launches.insert(
             request.tab_id.clone(),
             TrackedLaunch {
@@ -859,9 +892,9 @@ impl Engine {
                 showing,
                 confirmed: false,
                 last: HashMap::new(),
-                may_leave_out_duxs_options: cli.may_leave_out_duxs_options(
-                    &request.plan.launch_args(&request.provider_config),
-                ),
+                codex: (cli == KnownCli::Codex).then(|| Self::codex_follow_for(request)),
+                may_leave_out_duxs_options: cli
+                    .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
                 list: cli.follow_list(request),
             },
@@ -908,34 +941,49 @@ impl Engine {
         self.say_once(&name, SaidMark::Elsewhere, sentence);
     }
 
-    /// The parked launches whose CLI is now known, dispatched again.
+    /// The parked launches whose CLI is now known, dispatched again; a restart
+    /// waiting on one that does not start learns why.
     pub(super) fn dispatch_parked_launches(&mut self) -> Vec<super::EventReaction> {
         let parked = std::mem::take(&mut self.conversations.parked);
         let mut reactions = Vec::new();
         for request in parked {
-            if self.provider_tracking(&request.provider_config) == Tracking::Pending {
+            if self.provider_tracking(&request.provider_config) == Tracking::Pending
+                || self.codex_settling(&request.tab_id)
+            {
                 self.conversations.parked.push(request);
                 continue;
             }
             self.clear_in_flight(&super::InFlightKey::AgentLaunch(request.tab_id.clone()));
-            match self.apply(super::Command::DispatchAgentLaunch {
+            let tab_id = request.tab_id.clone();
+            let reaction = match self.apply(super::Command::DispatchAgentLaunch {
                 request: Box::new(request),
             }) {
-                Ok(reaction) => reactions.push(reaction),
-                Err(err) => reactions.push(super::EventReaction::Status(
-                    super::StatusUpdate::error(format!("{err:#}")),
-                )),
-            }
+                Ok(reaction) => reaction,
+                Err(err) => {
+                    super::EventReaction::Status(super::StatusUpdate::error(format!("{err:#}")))
+                }
+            };
+            self.note_restart_dispatch_answer(&tab_id, &reaction);
+            reactions.push(reaction);
         }
         reactions
     }
 
-    /// Forget the tracked launch of `tab_id`, with its secret.
+    /// Forget the tracked launch of `tab_id`, with its secret, and drop a start
+    /// of it still parked, which a restart waiting on it learns.
     pub(super) fn forget_tracked_launch(&mut self, tab_id: &TabIdRef) {
-        self.conversations.launches.remove(tab_id);
+        if let Some(launch) = self.conversations.launches.remove(tab_id)
+            && let Some(follow) = launch.codex
+        {
+            self.settle_codex_launch(tab_id, &launch.provider, follow, launch.showing);
+        }
+        let parked = self.conversations.parked.len();
         self.conversations
             .parked
             .retain(|request| request.tab_id.as_ref_id() != tab_id);
+        if self.conversations.parked.len() != parked {
+            self.note_restart_launch_dropped(tab_id);
+        }
     }
 
     /// Whether the tracked launch of `tab_id` reopened a conversation that no
@@ -986,20 +1034,34 @@ impl Engine {
         .then_some(launch.cli)
     }
 
-    /// The card of tab `tab_id` when its launch could not start and it was the
-    /// reopen of a taken id: the conversation did not open, in the words of the
-    /// run before it.
-    pub(super) fn failed_reopen_card(
+    /// The card of tab `tab_id` when its launch `launch_id` could not start,
+    /// with `error`. The reopen of a taken id did not open the conversation,
+    /// in the words of the run before it; any other launch shows the error
+    /// and no excerpt, since nothing ran.
+    pub(super) fn failed_launch_card(
         &self,
         tab_id: &TabIdRef,
-    ) -> Option<(crate::tab_verdict::TabRunEnding, Vec<String>)> {
-        let launch = self.conversations.launches.get(tab_id)?;
-        let excerpt = launch.reopens_after.clone()?;
-        let wording = launch.cli.missing_wording(&excerpt);
-        Some((
-            crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
-            excerpt,
-        ))
+        launch_id: u64,
+        error: String,
+    ) -> (crate::tab_verdict::TabRunEnding, Vec<String>) {
+        let reopened = self
+            .conversations
+            .launches
+            .get(tab_id)
+            .filter(|launch| launch.launch_id == launch_id)
+            .and_then(|launch| Some((launch.cli, launch.reopens_after.clone()?)));
+        match reopened {
+            Some((cli, excerpt)) => (
+                crate::tab_verdict::TabRunEnding::ConversationMissing {
+                    wording: cli.missing_wording(&excerpt),
+                },
+                excerpt,
+            ),
+            None => (
+                crate::tab_verdict::TabRunEnding::LaunchFailed { error },
+                Vec::new(),
+            ),
+        }
     }
 
     /// The CLI of the tracked launch of `tab_id` when it started a new
@@ -1252,11 +1314,8 @@ impl Engine {
             }
             KnownCli::Copilot => crate::conversation::copilot::read_report(payload, &launch.secret)
                 .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?,
-            KnownCli::Claude
-            | KnownCli::Codex
-            | KnownCli::OpenCode
-            | KnownCli::Grok
-            | KnownCli::Agy => {
+            KnownCli::Codex => return self.follow_codex_title(tab_id, payload),
+            KnownCli::Claude | KnownCli::OpenCode | KnownCli::Grok | KnownCli::Agy => {
                 return Err(ReportRejection::Unreadable(format!(
                     "{} sends no terminal report dux reads",
                     launch.cli.display_name()
@@ -1363,6 +1422,14 @@ impl Engine {
                 return Err(ReportRejection::Late);
             }
         }
+        let output_showed =
+            launch
+                .last
+                .get(&ReportOrigin::Output)
+                .and_then(|last| match &last.event {
+                    ReportEvent::Showing { id, .. } => Some(id.clone()),
+                    ReportEvent::NothingOpen => None,
+                });
         launch.last.insert(report.origin, report.clone());
         // A reopen of a CLI that opens a missing conversation without failing is
         // confirmed by its first report. One that shows anything else before
@@ -1392,6 +1459,33 @@ impl Engine {
             // An ending, or nothing on screen, never changes the record.
             return Ok(());
         };
+        let output_repeats = output_showed.as_ref() == Some(&id);
+        match report.origin {
+            // Output that shows the conversation it showed last moves nothing, so
+            // a feature's report that named another one keeps the record.
+            ReportOrigin::Output if output_repeats => {
+                if used {
+                    self.mark_used_if_showing(tab_id, &id);
+                }
+                return Ok(());
+            }
+            ReportOrigin::Output => {}
+            ReportOrigin::Feature => {
+                if let Some(shown) = output_showed.filter(|_| !output_repeats) {
+                    crate::logger::info(&format!(
+                        "the {} hook in tab {tab_id} names conversation {id} where its output \
+                         showed {shown}; the hook wins",
+                        launch.cli.display_name()
+                    ));
+                }
+                if launch.cli == KnownCli::Codex {
+                    self.codex_feature_report(tab_id, &id);
+                }
+            }
+        }
+        let Some(launch) = self.conversations.launches.get_mut(tab_id) else {
+            return Err(ReportRejection::NoLaunch);
+        };
         launch.confirmed = true;
         launch.showing = Some(id.clone());
         let (cli, provider) = (launch.cli, launch.provider.clone());
@@ -1419,6 +1513,33 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// Mark the record of `tab_id` used, when it names `id`.
+    fn mark_used_if_showing(&self, tab_id: &TabIdRef, id: &ConversationId) {
+        let Some(provider) = self
+            .conversations
+            .launches
+            .get(tab_id)
+            .map(|launch| launch.provider.clone())
+        else {
+            return;
+        };
+        let Ok(Some(row)) = self
+            .session_store
+            .tab_conversation(tab_id.as_str(), &provider)
+        else {
+            return;
+        };
+        if row.used || row.conversation_id.as_deref() != Some(id.as_str()) {
+            return;
+        }
+        let next = TabConversation { used: true, ..row };
+        if let Err(err) = self.session_store.put_tab_conversation(&next) {
+            crate::logger::error(&format!(
+                "could not save the conversation tab {tab_id} shows: {err:#}"
+            ));
+        }
     }
 
     /// The conversation tab `tab_id` of agent `session_id` leaves behind when it
@@ -3701,6 +3822,44 @@ mod tests {
             ("s1", "t2"),
             "the card's button goes to the tab that has it"
         );
+    }
+
+    #[test]
+    fn a_launch_that_cannot_spawn_never_shows_the_words_of_an_earlier_launch() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        ready_claude_launch(&mut engine);
+        engine
+            .conversations
+            .launches
+            .get_mut(TabIdRef::new("s1-slot"))
+            .expect("the launch")
+            .reopens_after = Some(vec!["Claude's words about its own run".to_string()]);
+        // A later launch of the tab, of a provider dux does not track.
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.build_tab_launch_request(
+            TabId::new("s1-slot"),
+            Some(ProviderKind::new("claude")),
+            session,
+            ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        request.plan = LaunchPlan::as_today(ConversationStart::Fresh);
+        let _ = engine.process_agent_launch_failed(crate::worker::AgentLaunchFailedData {
+            request,
+            message: "it could not start".into(),
+        });
+        let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
+        assert!(
+            matches!(
+                verdict.ending,
+                crate::tab_verdict::TabRunEnding::LaunchFailed { .. }
+            ),
+            "{:?}",
+            verdict.ending
+        );
+        assert!(verdict.excerpt.is_empty(), "{:?}", verdict.excerpt);
     }
 
     #[test]

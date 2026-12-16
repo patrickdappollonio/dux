@@ -43,6 +43,14 @@ const DIR_ENV: &str = "DUX_TEST_GROK_DIR";
 /// An engine whose `grok` provider runs the stand-in written in `dir` with the
 /// person's `args` being `--model grok-4`, and its agent `s1` in `dir/agent`.
 fn engine_in(dir: &Path) -> (crate::engine::Engine, crate::test_scratch::ScratchDir) {
+    engine_with(dir, &[])
+}
+
+/// [`engine_in`] with `theirs` after the person's other arguments.
+fn engine_with(
+    dir: &Path,
+    theirs: &[&str],
+) -> (crate::engine::Engine, crate::test_scratch::ScratchDir) {
     let agent = dir.join("agent");
     std::fs::create_dir_all(&agent).expect("agent folder");
     let stand_in = dir.join("grok");
@@ -55,6 +63,9 @@ fn engine_in(dir: &Path) -> (crate::engine::Engine, crate::test_scratch::Scratch
         "--model".into(),
         "grok-4".into(),
     ];
+    config
+        .args
+        .extend(theirs.iter().map(|arg| (*arg).to_string()));
     config.cli = Some("grok".to_string());
     engine
         .config
@@ -260,6 +271,50 @@ fn check_old(dir: &Path) {
     }
 }
 
+/// A Grok that does not know `--plugin-dir` refuses the person's own: the run
+/// ends with Grok's words on its card, nothing starts again, and dux still
+/// passes its folder.
+fn check_their_old(dir: &Path) {
+    std::fs::write(dir.join("old"), "").expect("an old Grok");
+    let (mut engine, _tmp) = engine_with(dir, &["--plugin-dir=/their/plugins"]);
+    engine
+        .apply(crate::engine::Command::DispatchAgentLaunch {
+            request: Box::new(request(&engine)),
+        })
+        .expect("dispatched");
+    let ready = next_launch(&engine).expect("the first run starts");
+    let _ = engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+    let tab = TabId::new("s1-slot");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine
+        .providers
+        .get_mut(&tab)
+        .is_some_and(|client| client.is_exited() && client.try_wait().is_some())
+    {
+        assert!(Instant::now() < deadline, "the run never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pruned = engine
+        .prune_exited_ptys()
+        .into_iter()
+        .find(|pruned| pruned.id == "s1-slot");
+    assert!(pruned.is_some(), "the surfaces are told the run ended");
+    assert!(next_launch(&engine).is_none(), "nothing starts again");
+    let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
+    assert!(
+        verdict
+            .excerpt
+            .iter()
+            .any(|line| line.contains("unexpected argument '--plugin-dir'")),
+        "Grok's words: {:?}",
+        verdict.excerpt
+    );
+    assert!(
+        super::may_leave_out_plugin(&[]),
+        "dux still passes its folder"
+    );
+}
+
 /// The scratch folder and home of the process of its own; `None` outside it.
 fn child_dir() -> Option<(PathBuf, PathBuf)> {
     let dir = PathBuf::from(std::env::var_os(DIR_ENV)?);
@@ -278,6 +333,7 @@ fn launch_grok_in_a_home_of_its_own() {
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("new") => check_new(&dir, &home),
         Ok("old") => check_old(&dir),
+        Ok("their-old") => check_their_old(&dir),
         other => panic!("no launch named: {other:?}"),
     }
 }
@@ -319,4 +375,9 @@ fn a_new_conversation_gets_its_id_duxs_plugin_and_no_trust_answer() {
 fn a_grok_that_refuses_the_plugin_folder_starts_again_without_it_and_the_next_launch_leaves_it_out()
 {
     in_a_home_of_its_own("old");
+}
+
+#[test]
+fn a_refusal_of_the_persons_own_plugin_folder_ends_with_groks_words_and_starts_nothing_again() {
+    in_a_home_of_its_own("their-old");
 }

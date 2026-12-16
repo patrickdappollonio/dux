@@ -40,7 +40,7 @@ how they read a pasted path. That is what the table and notes below cover.
 | Agent | Command | Resumes its conversation | Attention signal |
 |---|---|---|---|
 | Claude Code | `claude` | Yes, each tab its own | Yes, out of the box |
-| Codex | `codex` | Yes, per worktree | After a one-line setting |
+| Codex | `codex` | Yes, each tab its own | After a one-line setting |
 | OpenCode | `opencode` | Yes, each tab its own | No signal today |
 | Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
 | Grok | `grok` | Yes, each tab its own | Not verified yet |
@@ -137,7 +137,42 @@ The default provider.
 
 ## Codex
 
-- **Resume:** per worktree, on a recent enough Codex build.
+> [!IMPORTANT]
+> Each Codex tab keeps its own conversation. dux asks Codex to put the conversation's id
+> in its window title, so when you switch conversations inside Codex (`/new`, `/clear`,
+> `/resume`, `/fork`) the tab follows at once, and reopens that one conversation by its id
+> next time. Looking at a subagent leaves the tab where it is.
+
+- **The hook:** dux also passes Codex a hook that reports the conversation at each of your
+  messages, and the hook wins when the two disagree. Codex asks you once to approve it;
+  the hook's text is the same for every dux version and install, so it does not ask
+  again. If you decline, dux stops passing it, says so once, writes
+  `approval_hook = false` to the provider's block, and the title works alone. dux reads
+  your answer from Codex's own `config.toml`, and only once Codex has saved the tab's
+  conversation beside it; with no such file, or with a wrapper that keeps Codex's files
+  elsewhere through its own `CODEX_HOME`, dux takes nothing for a no. Nor does it when
+  Codex could not ask: its hooks feature off, under its name `hooks` or its older name
+  `codex_hooks` (`--disable hooks`, `-c features.hooks=false` or
+  `-c 'features={hooks=false}'` in the provider's `args`, or `hooks = false` under
+  `[features]` in Codex's `config.toml` or in the file of the profile the `args` name
+  with `-p`), or `--dangerously-bypass-hook-trust` in the `args`. When dux cannot read
+  that profile's file, it takes nothing for a no either. Set it back
+  to `true` (in the providers dialog in the browser, with
+  `dux providers edit codex --approval-hook yes`, or in `config.toml`) and Codex asks
+  again. Your own `hooks.` setting in the provider's `args` keeps dux's hook out.
+- **Reopening:** when Codex cannot find the tab's conversation, the tab keeps it and starts
+  nothing by itself: its card shows Codex's words with **Try again** and **Start a new
+  conversation**. A conversation you never sent a message in was never saved by Codex, so
+  such a tab starts a new one. One Codex saved is kept even when Codex ended before its
+  name showed in the title: dux looks for Codex's file once the run has finished shutting
+  down, and again before the tab's next start, which waits for that look, so a
+  conversation Codex saves as it shuts down is found.
+- **Not followed:** a subcommand, an opening prompt, `-C`/`--cd`, `--worktree`, `--remote`
+  or `--cloud` in the provider's `args` runs Codex as configured, and dux says which
+  argument it was. Codex takes a subcommand only before a prompt, so a prompt leaves no
+  room to reopen a conversation.
+- **Agents from before this version:** the first start of a Codex agent that ran before
+  continues its folder's last conversation once, and the tab keeps that one from then on.
 - **Needs-you indicator:** set `tui.notification_method` in Codex's config to any value
   to light up dux's attention indicators.
 - **Pasted paths:** single-quoted, because Codex reads its input like a shell and takes

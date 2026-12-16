@@ -440,6 +440,35 @@ pub enum AgentLaunchKind {
     },
 }
 
+impl AgentLaunchKind {
+    /// Say `status_message` when the launch is done, in a kind that has one.
+    pub(crate) fn replace_status_message(
+        &mut self,
+        status_message: crate::status_text::StatusText,
+    ) {
+        match self {
+            Self::Reconnect {
+                status_message: said,
+            }
+            | Self::ForceReconnect {
+                status_message: said,
+            }
+            | Self::ResumeFallback {
+                status_message: said,
+            }
+            | Self::Tab {
+                status_message: said,
+                ..
+            }
+            | Self::Create {
+                status_message: said,
+                ..
+            } => *said = status_message,
+            Self::StartupAutoReopen => {}
+        }
+    }
+}
+
 /// Everything a launch worker needs to spawn one tab's provider.
 #[derive(Clone, Debug)]
 pub struct AgentLaunchRequest {
@@ -497,12 +526,39 @@ pub struct LaunchPlan {
     pub args: Vec<String>,
     /// dux's variables, applied after every other.
     pub env: Vec<(String, String)>,
+    /// What the launch was asked to start as, which a start decided again
+    /// is decided from.
+    pub asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
     /// Set while the decision waits for dux to learn which CLI the provider
     /// runs: what was asked for, decided again once it knows.
     pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
+    /// Set when the launch's status sentence is worded from its start, so a
+    /// start decided again is worded again.
+    pub words_start: Option<StartWording>,
     /// Set by the launch's worker when the CLI says the conversation the launch
     /// was to reopen does not exist, so nothing started.
     pub conversation_missing: Option<crate::conversation::MissingWording>,
+}
+
+/// Whose sentence a launch worded from its start says.
+#[derive(Clone, Debug)]
+pub enum StartWording {
+    /// The agent's, for its first tab, with the sentences said after it.
+    Agent {
+        /// What the launch says after its start's sentence.
+        after: crate::status_text::StatusText,
+    },
+    /// The tab's, for an extra tab.
+    Tab,
+}
+
+impl StartWording {
+    /// The agent's sentence, with nothing after it.
+    pub fn agent() -> Self {
+        Self::Agent {
+            after: crate::status_text::StatusText::default(),
+        }
+    }
 }
 
 impl LaunchPlan {
@@ -516,7 +572,9 @@ impl LaunchPlan {
             secret: String::new(),
             args: Vec::new(),
             env: Vec::new(),
+            asked: (start, crate::engine::ResumeStart::Eligible),
             awaiting_cli: None,
+            words_start: None,
             conversation_missing: None,
         }
     }
@@ -528,8 +586,11 @@ impl LaunchPlan {
         match &self.start {
             TabStart::AsToday(start) => config.interactive_args(*start),
             TabStart::ContinueOnce => {
-                let mut args = config.interactive_args(crate::model::ConversationStart::Resume);
+                // dux's arguments come before the "continue", which may be a
+                // subcommand such as Codex's `resume --last`.
+                let mut args = config.args.clone();
                 args.extend(self.args.iter().cloned());
+                args.extend(config.resume_args.iter().flatten().cloned());
                 args
             }
             TabStart::New(_) | TabStart::Reopen(_) | TabStart::Blocked(_) => {
@@ -949,6 +1010,34 @@ pub enum WorkerEvent {
             crate::engine::ProviderCliKey,
             crate::conversation::recognise::Recognition,
         >,
+    },
+    /// What one Codex title in tab `tab_id` showed, once Codex's files were read.
+    CodexTitleRead {
+        /// The tab whose terminal showed the title.
+        tab_id: crate::ids::TabId,
+        /// The launch that showed it.
+        launch_id: u64,
+        /// The title's number in its launch, so an older answer arriving late
+        /// is dropped.
+        seq: u64,
+        /// When the title arrived, in milliseconds since the Unix epoch.
+        at_ms: u64,
+        /// The conversation it shows.
+        outcome: crate::conversation::codex::TitleOutcome,
+        /// Whether the person approved dux's hook, when this title asked.
+        approved: Option<bool>,
+    },
+    /// What Codex's files said about tab `tab_id` once its launch ended, or
+    /// before its next start.
+    CodexSettled {
+        /// The tab.
+        tab_id: crate::ids::TabId,
+        /// The provider the tab ran.
+        provider: String,
+        /// The look's number: a newer look of the same tab has a higher one.
+        look: u64,
+        /// What dux learned.
+        settled: crate::conversation::codex::Settled,
     },
     /// Pull-request answers for the agents a sync cycle asked about.
     PrStatusReady(Vec<PrStatusResult>),

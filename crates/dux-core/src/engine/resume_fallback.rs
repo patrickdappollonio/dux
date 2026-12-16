@@ -182,64 +182,19 @@ impl Engine {
             .iter()
             .find(|s| s.id == tab.session_id)?
             .clone();
-        let resolved = crate::config::resolve_provider(&self.config, provider);
-        let resume = self.tab_resume_decision(
-            &session,
-            tab_id,
-            &resolved.provider,
+        let mut request = self.build_tab_launch_request(
+            tab_id.to_owned(),
+            Some(provider.clone()),
+            session,
             crate::model::ConversationStart::Resume,
-            crate::engine::ResumeStart::Eligible,
+            pty_size,
+            AgentLaunchKind::Tab {
+                is_fresh: false,
+                status_message: crate::status_text::StatusText::default(),
+            },
         );
-        let status_message = if resume.is_tracked() && resume.is_resume() {
-            format!(
-                "Reopened this tab's {} conversation.",
-                resolved.provider.as_str()
-            )
-        } else if resume.is_tracked() {
-            format!(
-                "Started a new {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        } else if resume.is_resume() {
-            format!(
-                "Resumed the {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        } else {
-            format!(
-                "Started a fresh {} conversation in this tab.",
-                resolved.provider.as_str()
-            )
-        };
-        let mut status_message = crate::status_text::StatusText::from(status_message);
-        if let Some(note) = self.shared_folder_fresh_note(
-            &session,
-            tab_id,
-            &resolved.provider,
-            crate::model::ConversationStart::Resume,
-            crate::engine::ResumeStart::Eligible,
-        ) {
-            status_message.push(note);
-        }
-        // A resumed tab already paints the prior conversation, so its status stays quiet.
-        Some(
-            self.build_tab_launch_request(
-                tab_id.to_owned(),
-                Some(provider.clone()),
-                session,
-                crate::model::ConversationStart::Resume,
-                pty_size,
-                AgentLaunchKind::Tab {
-                    is_fresh: false,
-                    status_message,
-                },
-            )
-            .quiet_status_on(if resume.is_resume() {
-                crate::statusline::QuietSurfaces::BOTH
-            } else {
-                crate::statusline::QuietSurfaces::LOUD
-            }),
-        )
+        self.word_launch_by_its_start(&mut request, crate::worker::StartWording::Tab);
+        Some(request)
     }
 
     /// The provider a resume fallback starts fresh in `tab_id`: the agent's own
