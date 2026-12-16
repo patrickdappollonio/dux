@@ -33,8 +33,6 @@ use serde_json::Value;
 use super::launcher::{LauncherRefused, ReporterFile};
 use super::{ConversationId, KnownCli, MissingWording, ReportEvent};
 
-pub(super) const TRACKED: bool = true;
-
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 

@@ -44,7 +44,7 @@ pub(crate) fn tracking_from(
     let Some(recognition) = recognition else {
         let may_be_tracked =
             crate::conversation::recognise::named_cli(&config.command, config.cli_setting())
-                .is_some_and(KnownCli::tracked_yet);
+                .is_some();
         return if may_be_tracked {
             Tracking::Pending
         } else {
@@ -55,7 +55,7 @@ pub(crate) fn tracking_from(
         return Tracking::Untracked;
     };
     let cli = identity.cli;
-    if !identity.is_tracked_version() || !cli.tracked_yet() {
+    if !identity.is_tracked_version() {
         return Tracking::Untracked;
     }
     if cli.untracking_arg(&config.args).is_some() || !resume_args_are_plain(config, cli) {
@@ -499,10 +499,7 @@ impl Engine {
                 continue;
             };
             let cli = identity.cli;
-            if !config.tracks_conversations()
-                || !identity.is_tracked_version()
-                || !cli.tracked_yet()
-            {
+            if !config.tracks_conversations() || !identity.is_tracked_version() {
                 continue;
             }
             if let Some(found) = cli.untracking_arg(&config.args) {

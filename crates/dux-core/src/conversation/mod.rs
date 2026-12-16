@@ -641,19 +641,6 @@ pub(crate) fn first_listed_arg(args: &[String], long: &[&str], short: &[char]) -
 }
 
 impl KnownCli {
-    /// Whether dux tracks this CLI's conversations; one that does not runs as an
-    /// untracked command.
-    pub const fn tracked_yet(self) -> bool {
-        match self {
-            Self::Claude => claude::TRACKED,
-            Self::Codex => codex::TRACKED,
-            Self::OpenCode => opencode::TRACKED,
-            Self::Copilot => copilot::TRACKED,
-            Self::Grok => grok::TRACKED,
-            Self::Agy => agy::TRACKED,
-        }
-    }
-
     /// Whether an agent that ran this CLI before dux kept ids continues its
     /// earlier conversation once.
     pub(crate) fn continues_from_before(self) -> bool {

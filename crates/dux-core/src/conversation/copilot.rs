@@ -14,8 +14,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::{ConversationId, MissingWording, Report, ReportEvent, ReportOrigin};
 
-pub(super) const TRACKED: bool = true;
-
 /// Whether an agent that ran it before continues once: Copilot's shipped `resume_args`
 /// are empty, so there is no earlier conversation to continue.
 pub(super) const CONTINUES_FROM_BEFORE: bool = false;

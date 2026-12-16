@@ -21,8 +21,6 @@ use std::path::{Path, PathBuf};
 use super::{ConversationId, MissingWording};
 use crate::config::ProviderCommandConfig;
 
-pub(super) const TRACKED: bool = true;
-
 /// Whether an agent that ran it before continues its earlier conversation once.
 pub(super) const CONTINUES_FROM_BEFORE: bool = true;
 
