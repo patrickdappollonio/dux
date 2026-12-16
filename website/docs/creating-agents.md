@@ -1118,12 +1118,10 @@ deleting the agent may do with the folder.
 > files, saying how many: they are deleted with it. Untick it to keep the folder. While
 > another agent uses the folder, or a folder inside it, it stays: the dialog has no box,
 > names that agent, and keeps the folder even if that agent is gone by the time you
-> confirm,
-> and the agent left there counts the folder as one you chose, so dux never deletes it
-> later. Outside the dialogs it
-> goes too: `dux agents rm` deletes it unless you add `--keep-folder` (its question names
-> the agent that keeps it, and says so when it could not learn who uses it), and a factory reset
-> deletes it. dux deletes it only once the agent and everything it started there have
+> confirm, and the agent left there counts the folder as one you chose, so dux never
+> deletes it later. Outside the dialogs it goes too: `dux agents rm` deletes it unless you
+> add `--keep-folder` (its question names the agent that keeps it, and says so when it
+> could not learn who uses it), and a factory reset deletes it. dux deletes it only once the agent and everything it started there have
 > stopped, and only while the folder at that path is still the one it created. If something
 > else has been put there since, if another agent or a project has moved in, if a program
 > is still working in it, or if dux cannot tell, it is kept and dux says why. If dux quits
@@ -1219,15 +1217,12 @@ not track continues "the last conversation" per folder, so a tab of one in a sha
 folder continues only while no other agent there has run that provider, or another
 provider that runs the same command or CLI; otherwise it starts a new conversation, and
 dux says why when you start the agent or the tab again, and when it reopens at startup.
-dux learns where each agent's folder leads in the background: a start that would continue
-a conversation waits until it knows where its own folder and the folders of the agents
-that ran the same provider lead, so a link to the folder counts from the first start
-after dux opens, and a link that now leads elsewhere stops counting once dux has looked.
-A folder that does not answer within five seconds holds the start no longer: it goes
-ahead with what dux last learned of that folder. dux names the folder once if it stays
-silent for ten seconds, or at once if dux could not look at all. A folder that cannot be read keeps
-what dux last learned of it; only a folder that is gone drops it. Stopping, closing or
-deleting the tab or the agent while its start waits cancels the start.
+
+A start that would continue a conversation may wait up to five seconds for a slow
+folder, such as one on a network drive, then goes ahead with what dux last knew of it.
+If that folder stays silent for ten seconds, or dux could not look at it at all, dux
+names it and says what to check. Stopping, closing or deleting the tab or the agent
+while its start waits cancels the start.
 
 The agents share the folder's files: their Changes panes show the same changes, and git
 run from one changes what the others see. Each agent's row is still driven from one
@@ -1275,12 +1270,12 @@ takes effect the next time that tab launches.
 ## Auto-reopening agents on startup
 
 Agents are persistent. Quit dux and reopen it, or start it again after a crash, and every
-tab that was running comes back by itself if `auto_reopen_agents` is on. A tab whose
-provider dux tracks (Copilot today) reopens its own conversation; any other provider comes
-back only in an agent's first tab, and only when it has `resume_args`. A tab you stopped,
-or whose program exited cleanly, stays stopped. The tabs start one at a time, every
-agent's first tab before the others, and a tab whose conversation another tab already
-has shows its card instead of starting. The setting lives at two levels:
+tab that was running comes back by itself if `auto_reopen_agents` is on. A tab of a CLI
+whose conversations dux tracks ([supported agents](/docs/supported-agents) lists them)
+reopens its own conversation; any other provider comes back only in an agent's first tab,
+and only when it has `resume_args`. A tab you stopped, or whose program exited cleanly,
+stays stopped, and a tab whose conversation another tab already has shows its card
+instead of starting. The setting lives at two levels:
 
 ```toml
 # Global default: applies to all projects unless overridden
@@ -1306,11 +1301,10 @@ If an agent's provider command is not found at reopen time, the worktree is left
 and the error is reported. The agent still appears in the list, and you can reconnect it
 once the CLI is available.
 
-When it starts, and when it reloads its config, dux waits about two seconds in all for the
-folders of your agents and projects, git's answers included. What comes later does not
-hold it up: the agent stays in the list, stopped, its project shows no branch yet, and as
-soon as the folder answers, the tabs that would have reopened start at the size a start
-gives them and the project reads its branch, without restarting dux. A cold disk or a large
+A slow folder holds up dux's start, or a config reload, for about two seconds at most.
+An agent whose folder has not answered by then stays in the list, stopped, and its project
+shows no branch yet; as soon as the folder answers, the tabs that would have reopened
+start and the project shows its branch, without restarting dux. A cold disk or a large
 repository is only that: slow.
 
 After ten seconds without any answer, as on a network drive that stopped responding, a
@@ -1324,11 +1318,10 @@ answers. A terminal opened in a silent folder is refused and says which folder t
 reconnect; one whose folder is slow to answer opens, says so after ten seconds, and enters
 the folder once it answers. A terminal never starts in another folder instead.
 
-Before dux deletes a folder, it looks again at where every agent and project works. When one
-of their folders does not answer, what dux last knew of it decides: the deletion goes on if
-that folder led elsewhere, and the files stay if it led into the folder being deleted, or if
-dux has never learned where it leads. Deleting something on the silent drive itself ends
-with the files kept; when the drive stops answering halfway through a deletion, dux says so
-and, once the drive answers, says how the deletion ended. Each time, dux says which folder
-to reconnect. The factory reset of the command line goes by what dux last learned too, and
-deletes nothing while a folder it has never learned about does not answer.
+dux never deletes files another agent or project may be working in. When one of their
+folders does not answer while dux deletes a folder, the files stay unless what dux last
+knew of that folder shows it is somewhere else. Deleting something on the silent drive
+itself ends with the files kept; when the drive stops answering halfway through a
+deletion, dux says so and, once the drive answers, says how the deletion ended. Each
+time, dux says which folder to reconnect. The command line's factory reset deletes
+nothing while a folder dux has never learned about does not answer.
