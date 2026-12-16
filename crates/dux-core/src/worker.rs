@@ -441,6 +441,15 @@ pub enum AgentLaunchKind {
 }
 
 impl AgentLaunchKind {
+    /// Whether the launch brings an agent back to a folder it ran in before,
+    /// rather than starting a new agent or one more tab.
+    pub(crate) fn comes_back(&self) -> bool {
+        match self {
+            Self::Reconnect { .. } | Self::ForceReconnect { .. } | Self::StartupAutoReopen => true,
+            Self::Create { .. } | Self::ResumeFallback { .. } | Self::Tab { .. } => false,
+        }
+    }
+
     /// Say `status_message` when the launch is done, in a kind that has one.
     pub(crate) fn replace_status_message(
         &mut self,
@@ -653,6 +662,16 @@ pub struct AgentAtWorktree {
     pub(crate) worktree_path: PathBuf,
 }
 
+/// A managed agent's working copy, as a standalone create compares its folder
+/// with it.
+#[derive(Clone, Debug)]
+pub struct WorkingCopy {
+    /// The folder, as the agent writes it.
+    pub directory: String,
+    /// The agent's name, which a refusal names.
+    pub agent_label: String,
+}
+
 /// A request to create an agent, by where its working copy comes from.
 #[derive(Clone, Debug)]
 pub enum CreateAgentRequest {
@@ -752,9 +771,9 @@ pub enum CreateAgentRequest {
         /// The provider to launch. Resolved at dispatch, from the request's
         /// optional override or the global default.
         provider: ProviderKind,
-        /// The managed agents' working copies, by folder and agent label, which
-        /// the create refuses `folder` to once it has asked where `folder` leads.
-        working_copies: Vec<(String, String)>,
+        /// The managed agents' working copies, which the create refuses `folder`
+        /// to once it has asked where `folder` leads.
+        working_copies: Vec<WorkingCopy>,
     },
     /// A standalone agent in a new folder dux creates inside `root`, named after
     /// the agent; a launch that fails removes the folder while it is still empty.

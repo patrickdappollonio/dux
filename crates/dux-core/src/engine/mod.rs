@@ -6463,7 +6463,10 @@ impl Engine {
                 // which this thread cannot ask.
                 working_copies: working_copies
                     .iter()
-                    .map(|session| (session.directory().to_string(), session.display_label()))
+                    .map(|session| crate::worker::WorkingCopy {
+                        directory: session.directory().to_string(),
+                        agent_label: session.display_label(),
+                    })
                     .collect(),
             },
             busy_message,

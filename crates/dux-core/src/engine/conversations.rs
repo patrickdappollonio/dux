@@ -1251,7 +1251,7 @@ impl Engine {
     ) -> (Option<KnownCli>, Option<StartAgain>) {
         self.take_conversation_reports_of(tab_id);
         let again = self
-            .chosen_id_was_taken(tab_id, exit_success, excerpt)
+            .note_chosen_id_taken(tab_id, exit_success, excerpt)
             .map(|cli| StartAgain::IdTaken(cli, excerpt.to_vec()))
             .or_else(|| {
                 self.duxs_options_refused(tab_id, exit_success, excerpt)
@@ -1304,9 +1304,10 @@ impl Engine {
         }
     }
 
-    /// The CLI of `tab_id`'s launch whose new conversation failed since `excerpt` says the CLI
-    /// already has one under that id; marks the record used so the next start reopens it.
-    fn chosen_id_was_taken(
+    /// Mark the record of `tab_id` used when its launch's new conversation failed since
+    /// `excerpt` says the CLI already has one under that id, so the next start reopens it;
+    /// answers the launch's CLI when it did.
+    fn note_chosen_id_taken(
         &self,
         tab_id: &TabIdRef,
         exit_success: Option<bool>,

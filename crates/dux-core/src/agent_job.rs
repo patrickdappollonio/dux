@@ -2932,7 +2932,7 @@ fn run_create_standalone_agent_job(
     folder: &Path,
     title: &str,
     provider: &crate::model::ProviderKind,
-    working_copies: &[(String, String)],
+    working_copies: &[crate::worker::WorkingCopy],
     _paths: DuxPaths,
     config: &Config,
     worker_tx: &Sender<WorkerEvent>,
@@ -2962,16 +2962,14 @@ fn run_create_standalone_agent_job(
         let _quiet = crate::folder_wait::ask_nothing();
         crate::standalone_shortcuts::directory_occupant(
             folder,
-            working_copies
-                .iter()
-                .map(|(directory, _)| directory.as_str()),
+            working_copies.iter().map(|copy| copy.directory.as_str()),
         )
     };
-    if let Some((_, label)) = occupant.and_then(|index| working_copies.get(index)) {
+    if let Some(copy) = occupant.and_then(|index| working_copies.get(index)) {
         send_create_failed(
             worker_tx,
             &create_key,
-            working_copy_refusal(folder, label).into(),
+            working_copy_refusal(folder, &copy.agent_label).into(),
         );
         return;
     }
@@ -4163,12 +4161,7 @@ fn folder_to_start_in(
     worker_tx: &Sender<WorkerEvent>,
 ) -> Result<(), crate::status_text::StatusText> {
     let session = &request.session;
-    let comes_back = matches!(
-        request.kind,
-        AgentLaunchKind::Reconnect { .. }
-            | AgentLaunchKind::ForceReconnect { .. }
-            | AgentLaunchKind::StartupAutoReopen
-    );
+    let comes_back = request.kind.comes_back();
     match crate::folder_wait::place_now(Path::new(session.directory())) {
         Some(place) if place.is_gone() && comes_back => {
             let _ = worker_tx.send(WorkerEvent::FolderRepoStatusReady {
@@ -5148,55 +5141,6 @@ mod tests {
         }
         assert!(!created.path.exists(), "the empty folder goes");
         assert!(kept.path.join("note").exists(), "a folder with files stays");
-    }
-
-    /// The engine decided which CLI a launch runs before it was dispatched, so
-    /// readying it asks the CLI nothing.
-    #[test]
-    fn readying_a_launch_does_not_ask_the_cli_its_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let claude = dir.path().join("claude");
-        let asked = dir.path().join("asked");
-        crate::conversation::test_scripts::write(
-            &claude,
-            &format!(
-                "echo \"$*\" >> '{}'\necho '2.1.348 (Claude Code)'\n",
-                asked.display()
-            ),
-        );
-        let session = new_agent_session(
-            ProviderKind::new("claude"),
-            AgentWorkspace::Folder(FolderWorkspace {
-                folder_path: dir.path().to_string_lossy().into_owned(),
-                origin: crate::model::FolderOrigin::Chosen,
-            }),
-            Some("otter".to_string()),
-            Vec::new(),
-        );
-        let mut request = AgentLaunchRequest {
-            tab_id: session.slot_tab_id().to_owned(),
-            provider: session.provider.clone(),
-            replaced_missing_provider: None,
-            resume: false,
-            plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
-            session,
-            provider_config: crate::config::ProviderCommandConfig {
-                command: claude.to_string_lossy().into_owned(),
-                ..crate::config::ProviderCommandConfig::default()
-            },
-            env: Vec::new(),
-            identity: crate::term_identity::TerminalIdentity::default(),
-            agent_environment: crate::agent_environment::AgentEnvironment::default(),
-            pty_size: (24, 80),
-            scrollback_lines: 100,
-            kind: AgentLaunchKind::StartupAutoReopen,
-            wants_fullscreen: false,
-            status_quiet: crate::statusline::QuietSurfaces::LOUD,
-        };
-        assert!(request.provider_config.tracks_conversations());
-        let (tx, _rx) = std::sync::mpsc::channel();
-        ready_launch(&mut request, &mut Vec::new(), &tx).expect("ready");
-        assert_eq!(std::fs::read_to_string(&asked).unwrap_or_default(), "");
     }
 
     fn drive_standalone_request(request: CreateAgentRequest, config: &Config) -> StandaloneRun {

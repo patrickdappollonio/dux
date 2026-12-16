@@ -989,9 +989,13 @@ impl ReaderLoopState {
             }
         }
         let reports = scanner.take_reports();
-        if !reports.is_empty()
-            && let Ok(mut queue) = self.conversation_reports.lock()
-        {
+        if !reports.is_empty() {
+            // A push or a pop leaves the queue whole, so a panic that held it
+            // loses no report.
+            let mut queue = self
+                .conversation_reports
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             for report in reports {
                 if queue.len() >= CONVERSATION_REPORT_QUEUE_CAP {
                     queue.pop_front();
@@ -1815,7 +1819,9 @@ while read -r _; do :; done"#;
     pub(crate) fn take_conversation_reports(&self) -> Vec<crate::conversation::ArrivedReport> {
         self.conversation_reports
             .lock()
-            .map_or_default(|mut queue| queue.drain(..).collect())
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect()
     }
 
     /// The most recent `OSC 9;4` progress report, if the agent emitted one; a
@@ -3875,6 +3881,47 @@ mod tests {
             .map(|report| report.sender)
             .collect();
         assert_eq!(senders, [Some((child, None))]);
+    }
+
+    /// A thread that panicked while it held the report queue leaves it whole, so
+    /// the reports after it still reach the engine.
+    #[test]
+    fn a_report_after_a_panic_with_the_queue_held_is_still_taken() {
+        let script = "sleep 0.3; printf '\\033]7577;pid=%s\\007' $$; sleep 5";
+        let args = vec!["-c".to_string(), script.to_string()];
+        let client = PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &args,
+            Path::new("."),
+            5,
+            40,
+            100,
+            PtySpawnOptions {
+                env: &[],
+                track_agent_signals: true,
+                reads_conversation_reports: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
+            },
+        )
+        .expect("spawn pty");
+        let queue = Arc::clone(&client.conversation_reports);
+        let _ = thread::spawn(move || {
+            let _held = queue.lock().expect("the queue");
+            panic!("a panic while the queue is held");
+        })
+        .join();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut taken = Vec::new();
+        while taken.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the report never reached the engine"
+            );
+            thread::sleep(Duration::from_millis(20));
+            taken = client.take_conversation_reports();
+        }
+        client.terminate();
     }
 
     #[test]

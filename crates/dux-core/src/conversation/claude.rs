@@ -380,6 +380,9 @@ mod tests {
     fn plugin_home() -> (tempfile::TempDir, PathBuf, Value) {
         let home = tempfile::tempdir().expect("home");
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
+        crate::conversation::test_scripts::wait_until_runnable(
+            &super::super::launcher::launcher_path(home.path()),
+        );
         let dux = home.path().join("dux");
         crate::conversation::test_scripts::write(&dux, "echo \"$PPID $*\"\n");
         let hooks = serde_json::from_slice(

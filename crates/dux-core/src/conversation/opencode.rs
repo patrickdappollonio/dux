@@ -135,11 +135,8 @@ pub(super) fn new_id() -> ConversationId {
     };
     let time = !(now_ms.wrapping_mul(0x1000).wrapping_add(count)) & 0xffff_ffff_ffff;
     let mut raw = [0u8; 14];
-    if getrandom::fill(&mut raw).is_err() {
-        // Without the system's randomness the letters still differ from any
-        // earlier id's, from a fresh UUID's own randomness.
-        raw.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..14]);
-    }
+    getrandom::fill(&mut raw)
+        .expect("Linux and macOS always give randomness to a process that asks");
     let random: String = raw
         .iter()
         .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))

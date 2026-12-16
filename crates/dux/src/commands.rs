@@ -1501,6 +1501,15 @@ pub(crate) struct ProviderGuardFlags {
     pub dangerously_ignore_connected: bool,
 }
 
+/// The words `--cli` takes: `auto`, then every CLI dux knows.
+fn cli_choices() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(
+        std::iter::once("auto").chain(
+            dux_core::conversation::KnownCli::ALL.map(dux_core::conversation::KnownCli::as_str),
+        ),
+    )
+}
+
 /// The settings `dux providers add` and `dux providers edit` take.
 #[derive(Args, Debug)]
 pub(crate) struct ProviderSettingsArgs {
@@ -1548,7 +1557,7 @@ pub(crate) struct ProviderSettingsArgs {
     #[arg(
         long,
         value_name = "CLI",
-        value_parser = ["auto", "claude", "codex", "opencode", "copilot", "grok", "agy"]
+        value_parser = cli_choices()
     )]
     pub cli: Option<String>,
     /// Whether each tab of a CLI dux knows keeps its own conversation; with no,
