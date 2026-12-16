@@ -1258,8 +1258,13 @@ takes effect the next time that tab launches.
 
 ## Auto-reopening agents on startup
 
-Agents are persistent. Quit dux and reopen it and agents can resume automatically if
-`auto_reopen_agents` is on. The setting lives at two levels:
+Agents are persistent. Quit dux and reopen it, or start it again after a crash, and every
+tab that was running comes back by itself if `auto_reopen_agents` is on. A tab whose
+provider dux tracks (Copilot today) reopens its own conversation; any other provider comes
+back only in an agent's first tab, and only when it has `resume_args`. A tab you stopped,
+or whose program exited cleanly, stays stopped. The tabs start one at a time, every
+agent's first tab before the others, and a tab whose conversation another tab already
+has shows its card instead of starting. The setting lives at two levels:
 
 ```toml
 # Global default: applies to all projects unless overridden

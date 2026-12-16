@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ids::{SessionIdRef, TabId, TabIdRef};
-use crate::model::{AgentSession, SessionStatus, TerminalOwner};
+use crate::model::{SessionStatus, TerminalOwner};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;
 use crate::text::count_of;
@@ -992,6 +992,7 @@ impl Engine {
         } else {
             AgentQuit::KeepIntent
         };
+        self.keep_cleanly_exited_tab_stopped(&tab_id, exit_success);
         let agent_detached = self.detach_after_tab_exit(owner.as_ref(), quit);
         // Recorded after the teardown above, which wipes the flag for every
         // deliberate end; guarded on the tab existing, or an orphan's verdict leaks.
@@ -1066,6 +1067,14 @@ impl Engine {
             read_error,
             refused_resume_excerpt: refused_resume,
             closed_tab,
+        }
+    }
+
+    /// A clean exit is the person's own stop, so the tab does not return after
+    /// a restart; any other ending leaves it as it was.
+    fn keep_cleanly_exited_tab_stopped(&mut self, tab_id: &TabId, exit_success: Option<bool>) {
+        if exit_success == Some(true) {
+            self.mark_tab_desired_running(tab_id, crate::model::DesiredRunning::Stopped);
         }
     }
 
@@ -1277,6 +1286,7 @@ impl Engine {
             };
         }
         self.clear_tab_runtime(tab_id);
+        self.mark_tab_desired_running(tab_id, crate::model::DesiredRunning::Stopped);
         let detached = match &session_id {
             Some(sid) if !self.any_tab_active(sid) => {
                 if self.mark_session_status(sid, SessionStatus::Detached) {
@@ -1453,7 +1463,7 @@ impl Engine {
         if self.mark_session_status(session_id, SessionStatus::Detached) {
             self.update_pr_sync_sessions();
         }
-        self.mark_session_desired_running(session_id, crate::model::DesiredRunning::Stopped);
+        self.mark_agent_stopped(session_id);
 
         let key = detach_status_key(session_id);
         // Registered as live work, so the wait is never mistaken for an
@@ -1527,7 +1537,7 @@ impl Engine {
         if self.mark_session_status(session_id, SessionStatus::Detached) {
             self.update_pr_sync_sessions();
         }
-        self.mark_session_desired_running(session_id, crate::model::DesiredRunning::Stopped);
+        self.mark_agent_stopped(session_id);
         ForceDetachOutcome::Stopped {
             label,
             // The overtaken tabs were already out of `providers` when this ran,
@@ -1744,33 +1754,6 @@ impl Engine {
             self.spawn_folder_repo_probe(&id);
             self.spawn_checkout_repository_read(&id);
         }
-    }
-
-    /// The sessions eligible for a startup auto-reopen relaunch, the core-owned rule
-    /// every surface applies; only the decision lives here, each surface dispatches.
-    pub fn auto_reopen_candidates(&self) -> Vec<AgentSession> {
-        if !self.config.ui.auto_reopen_agents {
-            return Vec::new();
-        }
-        self.sessions
-            .iter()
-            .filter(|session| {
-                let owner_allows = match &session.workspace {
-                    crate::model::AgentWorkspace::Managed(managed) => {
-                        self.project_allows_auto_reopen(&managed.project_id)
-                    }
-                    // No project, so nothing to consult and nobody to veto.
-                    crate::model::AgentWorkspace::Folder(_) => true,
-                };
-                session.desired_running
-                    && session.auto_reopen_enabled
-                    && std::path::Path::new(session.directory()).exists()
-                    && owner_allows
-                    && crate::config::provider_config(&self.config, &session.provider)
-                        .supports_session_resume()
-            })
-            .cloned()
-            .collect()
     }
 
     /// Gracefully wind down every running PTY for server shutdown, leaving
@@ -6324,6 +6307,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        engine.tabs_wanted_running.insert(TabId::new("s1-slot"));
         // A clean-exiting agent provider (cat exits 0 on EOF).
         let client = spawn_cat(worktree.path());
         engine.providers.insert(TabId::new("s1-slot"), client);
@@ -6358,6 +6342,10 @@ mod tests {
         assert!(
             !session.desired_running,
             "a clean exit should clear desired_running"
+        );
+        assert!(
+            engine.tabs_wanted_running.is_empty(),
+            "the tab that exited cleanly does not return either"
         );
         assert_eq!(session.status, SessionStatus::Detached);
         assert!(
@@ -6437,6 +6425,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        engine.tabs_wanted_running.insert(TabId::new("s1-slot"));
         // A provider that exits non-zero immediately.
         let client = PtyClient::spawn_with_env(
             "sh",
@@ -6465,6 +6454,12 @@ mod tests {
             session.desired_running,
             "a non-clean exit should leave desired_running set"
         );
+        assert!(
+            engine
+                .tabs_wanted_running
+                .contains(TabIdRef::new("s1-slot")),
+            "the tab returns after a crash"
+        );
         assert_eq!(session.status, SessionStatus::Detached);
     }
 
@@ -6489,6 +6484,9 @@ mod tests {
             .worktree_path = worktree.path().to_string_lossy().to_string();
         session.desired_running = true;
         session.auto_reopen_enabled = true;
+        engine
+            .tabs_wanted_running
+            .insert(session.slot_tab_id().to_owned());
         engine.sessions.push(session);
         (engine, tmp, worktree)
     }
@@ -6497,7 +6495,7 @@ mod tests {
         engine
             .auto_reopen_candidates()
             .into_iter()
-            .map(|s| s.id)
+            .map(|tab| tab.session_id)
             .collect()
     }
 
@@ -6515,9 +6513,9 @@ mod tests {
     }
 
     #[test]
-    fn auto_reopen_candidates_skip_a_session_without_desired_running() {
+    fn auto_reopen_candidates_skip_a_tab_without_desired_running() {
         let (mut engine, _tmp, _worktree) = auto_reopen_fixture();
-        engine.sessions[0].desired_running = false;
+        engine.tabs_wanted_running.clear();
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
     }
 
@@ -6553,10 +6551,24 @@ mod tests {
     #[test]
     fn auto_reopen_candidates_skip_a_provider_without_session_resume() {
         let (mut engine, _tmp, _worktree) = auto_reopen_fixture();
-        // Copilot ships with `resume_args: None` (excluded from resume by
-        // design), so it can never auto-reopen.
-        engine.sessions[0].provider = crate::model::ProviderKind::new("copilot");
+        give_an_untracked_provider_without_resume(&mut engine);
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
+    }
+
+    /// Moves the first agent to `mytool`, a command dux does not know, with
+    /// no `resume_args`.
+    fn give_an_untracked_provider_without_resume(engine: &mut Engine) {
+        let mytool = crate::config::ProviderCommandConfig {
+            command: "mytool".to_string(),
+            resume_args: None,
+            ..crate::config::ProviderCommandConfig::default()
+        };
+        engine
+            .config
+            .providers
+            .commands
+            .insert("mytool".to_string(), mytool);
+        engine.sessions[0].provider = crate::model::ProviderKind::new("mytool");
     }
 
     /// A restored standalone agent's folder is classified at STARTUP, not only
@@ -6830,6 +6842,9 @@ mod tests {
         );
         session.desired_running = true;
         session.auto_reopen_enabled = true;
+        engine
+            .tabs_wanted_running
+            .insert(session.slot_tab_id().to_owned());
         engine.sessions.push(session);
         (engine, tmp, folder)
     }
@@ -6866,7 +6881,7 @@ mod tests {
     #[test]
     fn a_standalone_agent_on_a_provider_that_cannot_resume_is_not_a_candidate() {
         let (mut engine, _tmp, _folder) = standalone_auto_reopen_fixture();
-        engine.sessions[0].provider = crate::model::ProviderKind::new("copilot");
+        give_an_untracked_provider_without_resume(&mut engine);
         assert_eq!(candidate_ids(&engine), Vec::<String>::new());
     }
 

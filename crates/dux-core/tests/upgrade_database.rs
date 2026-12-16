@@ -1052,3 +1052,40 @@ fn earlier_conversations_get_one_continue_once_record_per_provider_and_only_once
     );
     assert_eq!(store.tab_conversations().expect("rows").len(), 2);
 }
+
+/// An agent a released dux left running gets its first tab marked running,
+/// once: its stopped neighbours stay unmarked, and a later stop of that tab is
+/// not undone by the next open.
+#[test]
+fn a_running_agents_first_tab_is_marked_running_once() {
+    let (_tmp, path) = old_database();
+    {
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch(
+            "alter table agent_sessions add column desired_running integer not null default 0;
+             update agent_sessions set desired_running = 1 where id = 'sess-1';",
+        )
+        .expect("a running agent, as 0.6.0 recorded it");
+    }
+    let store = SessionStore::open(&path).expect("open");
+    let first = session(&store.load_sessions().expect("sessions"), "sess-1")
+        .slot_tab_id
+        .clone();
+    let running: Vec<String> = store
+        .load_tabs_wanted_running()
+        .expect("intent")
+        .into_iter()
+        .map(dux_core::ids::TabId::into_string)
+        .collect();
+    assert_eq!(running, vec![first.clone()]);
+
+    store
+        .set_tab_desired_running(&first, dux_core::model::DesiredRunning::Stopped)
+        .expect("stopped on purpose");
+    drop(store);
+    let store = SessionStore::open(&path).expect("reopen");
+    assert!(
+        store.load_tabs_wanted_running().expect("intent").is_empty(),
+        "a second open copies nothing"
+    );
+}

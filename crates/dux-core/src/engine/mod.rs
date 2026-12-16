@@ -3,6 +3,7 @@
 
 mod admission;
 mod attachment_guard;
+mod auto_reopen;
 mod clone;
 pub mod command;
 mod companion;
@@ -100,6 +101,7 @@ mod worktree_removal_race_tests;
 pub use crate::destructive::DestructiveCheck;
 pub use admission::Admission;
 pub use attachment_guard::{Attached, Reservation};
+pub use auto_reopen::AutoReopenTab;
 pub use command::{COMMIT_EMPTY_MESSAGE, COMMIT_NOTHING_STAGED, Command};
 pub use config_saver::{ConfigSurface, NoopConfigSurface, ReloadCompletionGuard};
 pub use conversations::{ConversationRuntime, ONCE_NOTICE_KEY_PREFIX, create_plan};
@@ -986,6 +988,9 @@ pub struct Engine {
     /// Tabs whose current run was launched with the provider's resume flag, kept
     /// apart from `resume_fallback_candidates` so an exit path can still tell a refused resume.
     pub resumed_tab_runs: HashSet<TabId>,
+    /// The tabs that were running when dux last stopped and were not stopped
+    /// on purpose, mirrored from `agent_tabs.desired_running`.
+    pub tabs_wanted_running: HashSet<TabId>,
     /// Each tracked tab's running launch and the launches waiting for their CLI.
     pub conversations: ConversationRuntime,
     /// The real folder each agent's written folder names, as the folder probe
@@ -17166,19 +17171,20 @@ mod tab_ops_tests {
         // where the agent was left running and its intent set again.
         engine.sessions[0].desired_running = true;
         engine.sessions[0].auto_reopen_enabled = true;
+        engine.tabs_wanted_running.insert(TabId::new("t2"));
 
         let candidates = engine.auto_reopen_candidates();
 
         assert_eq!(
-            candidates.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            candidates
+                .iter()
+                .map(|tab| tab.session_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["s1"]
         );
-        let request = engine.build_agent_launch_request(
-            candidates[0].clone(),
-            crate::model::ConversationStart::Resume,
-            (24, 80),
-            AgentLaunchKind::StartupAutoReopen,
-        );
+        let request = engine
+            .auto_reopen_launch_request(&candidates[0], (24, 80))
+            .expect("a request");
         assert_eq!(request.tab_id, TabId::new("t2"));
         assert_eq!(request.provider.as_str(), "codex");
         assert!(

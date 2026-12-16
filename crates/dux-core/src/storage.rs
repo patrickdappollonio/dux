@@ -51,6 +51,10 @@ const INSTANCE_ID_KEY: &str = "instance_id";
 /// The `app_state` key recording that the one-time tab position migration ran.
 const TAB_POSITIONS_KEY: &str = "tab_positions_renumbered";
 
+/// The `app_state` key recording that each agent's `desired_running` was copied
+/// to its first tab.
+const TAB_RUN_INTENT_KEY: &str = "tab_desired_running_copied";
+
 /// The failure of [`SessionStore::set_tab_positions`] when an id in the order
 /// is not a tab of the agent: dux's records disagree about which tabs it has.
 #[derive(Debug)]
@@ -275,6 +279,7 @@ impl SessionStore {
         self.backfill_slot_tabs()?;
         self.heal_slot_tab_pointers()?;
         self.renumber_tab_positions()?;
+        self.copy_agent_run_intent_to_first_tabs()?;
         Ok(())
     }
 
@@ -586,20 +591,7 @@ impl SessionStore {
             );
             ",
         )?;
-        // One row per provider tab, the agent's first included, named by
-        // `agent_sessions.slot_tab_id`; rows go with the session or its project.
-        self.conn.execute_batch(
-            r"
-            create table if not exists agent_tabs (
-                id text primary key,
-                session_id text not null,
-                provider text not null,
-                sort_order integer not null default 0,
-                created_at text not null
-            );
-            create index if not exists idx_agent_tabs_session on agent_tabs(session_id);
-            ",
-        )?;
+        self.migrate_agent_tabs_table()?;
         self.migrate_tab_conversations_table()?;
         // A small key/value bag for whole-app derived state shared by both surfaces, so
         // dismissing the what's-new screen in one dismisses it in the other. Per-entity
@@ -692,6 +684,32 @@ impl SessionStore {
                 body text not null
             );
             ",
+        )?;
+        Ok(())
+    }
+
+    /// One row per provider tab, the agent's first included, named by
+    /// `agent_sessions.slot_tab_id`; rows go with the session or its project.
+    fn migrate_agent_tabs_table(&self) -> Result<()> {
+        self.conn.execute_batch(
+            r"
+            create table if not exists agent_tabs (
+                id text primary key,
+                session_id text not null,
+                provider text not null,
+                sort_order integer not null default 0,
+                created_at text not null
+            );
+            create index if not exists idx_agent_tabs_session on agent_tabs(session_id);
+            ",
+        )?;
+        // Whether the tab was running when dux last stopped, for startup
+        // auto-reopen; a stop on purpose or a clean exit clears it.
+        ensure_column(
+            &self.conn,
+            "agent_tabs",
+            "desired_running",
+            "integer not null default 0",
         )?;
         Ok(())
     }
@@ -1338,6 +1356,35 @@ impl SessionStore {
         )?;
         tx.commit()
             .context("failed to commit the tab position migration")?;
+        Ok(())
+    }
+
+    /// Gives each agent's first tab the agent's `desired_running`, once per
+    /// database, recorded in `app_state`; extra tabs keep 0.
+    fn copy_agent_run_intent_to_first_tabs(&self) -> Result<()> {
+        let tx = immediate_tx(&self.conn).context("failed to start the tab run intent copy")?;
+        let done: Option<String> = tx
+            .query_row(
+                "select value from app_state where key = ?1",
+                params![TAB_RUN_INTENT_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if done.is_some() {
+            return Ok(());
+        }
+        tx.execute(
+            "update agent_tabs set desired_running = 1 where id in \
+             (select slot_tab_id from agent_sessions where desired_running = 1)",
+            [],
+        )
+        .context("failed to copy each agent's run intent to its first tab")?;
+        tx.execute(
+            "insert into app_state(key, value) values(?1, '1')",
+            params![TAB_RUN_INTENT_KEY],
+        )?;
+        tx.commit()
+            .context("failed to commit the tab run intent copy")?;
         Ok(())
     }
 
@@ -3769,6 +3816,41 @@ impl SessionStore {
             params![id, desired.is_running(), Utc::now().to_rfc3339()],
         )?;
         Ok(())
+    }
+
+    /// Records whether a tab should be running, for startup auto-reopen.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub fn set_tab_desired_running(
+        &self,
+        tab_id: &str,
+        desired: crate::model::DesiredRunning,
+    ) -> Result<()> {
+        self.conn.execute(
+            "update agent_tabs set desired_running = ?2 where id = ?1",
+            params![tab_id, desired.is_running()],
+        )?;
+        Ok(())
+    }
+
+    /// The tabs that were running when dux last stopped and were not stopped
+    /// on purpose.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database read fails.
+    pub fn load_tabs_wanted_running(&self) -> Result<HashSet<crate::ids::TabId>> {
+        let mut stmt = self
+            .conn
+            .prepare("select id from agent_tabs where desired_running = 1")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut tabs = HashSet::new();
+        for row in rows {
+            tabs.insert(crate::ids::TabId::new(row?));
+        }
+        Ok(tabs)
     }
 
     /// Persists the remembered last-focused tab; `None` clears it. `updated_at` is left

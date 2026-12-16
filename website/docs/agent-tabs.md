@@ -276,7 +276,14 @@ nothing to stop, so the web menu leaves the entry out for it.
 
 Tabs come back **dormant**: they are there and no processes are running. A tab that
 comes up alone for its provider resumes automatically, per the rule above, which again
-means the newest conversation in the worktree rather than a specific tab's.
+means the newest conversation in the worktree rather than a specific tab's; a tab that
+keeps its own conversation reopens that one.
+
+With `auto_reopen_agents` on, dux starts by itself every tab that was running when it
+last exited or crashed, one at a time and every agent's first tab first, each reopening
+its own conversation. A tab you stopped, or whose program exited cleanly, stays dormant,
+and so does any tab but the first whose provider does not keep its own conversation. See
+[auto-reopening agents on startup](/docs/creating-agents#auto-reopening-agents-on-startup).
 
 ### Normal restart
 

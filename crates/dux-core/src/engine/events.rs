@@ -2332,8 +2332,9 @@ impl Engine {
                 self.note_resume_launch(&tab_id);
             }
         }
-        // Auto-reopen intent follows the SLOT tab only; an extra-tab launch must
-        // not persist `desired_running` and make the agent come back running it.
+        // Every tab that comes up returns after a restart or a crash. The
+        // agent's own intent follows its first tab only, as an older dux reads it.
+        self.mark_tab_desired_running(&tab_id, crate::model::DesiredRunning::Running);
         if is_slot_tab {
             self.mark_session_desired_running(&session.id, crate::model::DesiredRunning::Running);
         }
@@ -2441,6 +2442,7 @@ impl Engine {
             return self.create_persist_failed(&request, status_op_id, &err);
         }
         self.refresh_branch_history(&session.id);
+        self.mark_tab_desired_running(&tab_id, crate::model::DesiredRunning::Running);
         // The new agent's conversation is recorded with its tab, and its launch
         // is known before any of its reports is read.
         let _never_blocked = self.begin_tracked_launch(&request);

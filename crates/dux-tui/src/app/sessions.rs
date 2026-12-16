@@ -2312,6 +2312,7 @@ impl App {
         };
     }
 
+    #[cfg(test)]
     pub(crate) fn agent_launch_request(
         &self,
         session: AgentSession,
@@ -7157,6 +7158,7 @@ mod tests {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: std::collections::HashMap::new(),
             resumed_tab_runs: std::collections::HashSet::new(),
+            tabs_wanted_running: std::collections::HashSet::new(),
             conversations: dux_core::engine::ConversationRuntime::default(),
             real_folders: std::collections::HashMap::new(),
             pending_deletions: std::collections::HashSet::new(),
@@ -7672,6 +7674,7 @@ mod tests {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: std::collections::HashMap::new(),
             resumed_tab_runs: std::collections::HashSet::new(),
+            tabs_wanted_running: std::collections::HashSet::new(),
             conversations: dux_core::engine::ConversationRuntime::default(),
             real_folders: std::collections::HashMap::new(),
             pending_deletions: std::collections::HashSet::new(),
@@ -16502,6 +16505,9 @@ mod tests {
         );
         app.engine.config.ui.auto_reopen_agents = true;
         app.engine.sessions[0].desired_running = true;
+        app.engine
+            .tabs_wanted_running
+            .insert(TabId::new(slot_tab.clone()));
 
         app.restore_sessions();
         drain_until(&mut app, "startup auto-reopen agent launch", |app| {
@@ -16528,6 +16534,8 @@ mod tests {
             },
         );
         app.engine.sessions[0].desired_running = true;
+        let slot_tab = app.engine.sessions[0].slot_tab_id().to_owned();
+        app.engine.tabs_wanted_running.insert(slot_tab);
 
         app.engine.config.ui.auto_reopen_agents = false;
         app.restore_sessions();

@@ -327,6 +327,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         resume_fallback_candidates: std::collections::HashMap::new(),
         resumed_tab_runs: std::collections::HashSet::new(),
+        tabs_wanted_running: std::collections::HashSet::new(),
         conversations: dux_core::engine::ConversationRuntime::default(),
         real_folders: std::collections::HashMap::new(),
         pending_deletions: std::collections::HashSet::new(),

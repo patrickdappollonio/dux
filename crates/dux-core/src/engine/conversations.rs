@@ -850,6 +850,9 @@ impl Engine {
                 continue;
             }
             self.clear_in_flight(&super::InFlightKey::AgentLaunch(request.tab_id.clone()));
+            if !self.parked_launch_still_wanted(&request) {
+                continue;
+            }
             match self.apply(super::Command::DispatchAgentLaunch {
                 request: Box::new(request),
             }) {

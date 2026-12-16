@@ -969,7 +969,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "auto_reopen_agents",
             comment: Some(CommentSource::Static(
-                "# Reopen agent PTYs that were still running when dux last exited.\n# Disabled by default. Toggle project-level and agent-level opt-outs from the\n# TUI command palette, or the web UI's project and agent menus.",
+                "# Reopen every agent tab that was still running when dux last exited or\n# crashed. A tab whose provider dux tracks reopens its own conversation; any\n# other provider reopens only in an agent's first tab, and only with\n# resume_args. A tab you stopped, or whose program exited cleanly, stays\n# stopped. Disabled by default. Toggle project-level and agent-level opt-outs\n# from the TUI command palette, or the web UI's project and agent menus.",
             )),
             value_fn: |c| FieldValue::Bool(c.ui.auto_reopen_agents),
         },

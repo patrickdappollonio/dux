@@ -58,13 +58,13 @@ use dux_core::process_sessions::AgentProcessRegistry;
 
 use text_input::TextInput;
 
-pub(crate) use dux_core::worker::{
-    AgentLaunchKind, BranchWarningKind, BrowserEntry, CreateAgentRequest, ProjectWorktreeEntry,
-    ResourceStats, WorkerEvent,
-};
 #[cfg(test)]
 pub(crate) use dux_core::worker::{
     AgentLaunchReadyData, CreateAgentBranchInspection, ProcessInfo, ResourceKind,
+};
+pub(crate) use dux_core::worker::{
+    BranchWarningKind, BrowserEntry, CreateAgentRequest, ProjectWorktreeEntry, ResourceStats,
+    WorkerEvent,
 };
 
 /// The one status key for the interface's current-state hint: there is only one
@@ -5174,6 +5174,7 @@ impl App {
         let sessions = session_store.load_sessions()?;
         let agent_tabs = session_store.load_extra_agent_tabs()?;
         let slot_tab_positions = session_store.load_slot_tab_positions()?;
+        let tabs_wanted_running = session_store.load_tabs_wanted_running()?;
         let slot_tab_created_ms = session_store.load_slot_tab_created_ms()?;
         let (worker_tx, worker_rx) = mpsc::channel();
         let watched_worktree: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
@@ -5278,6 +5279,7 @@ impl App {
             pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_fallback_candidates: HashMap::new(),
             resumed_tab_runs: HashSet::new(),
+            tabs_wanted_running,
             conversations,
             real_folders: std::collections::HashMap::new(),
             pending_deletions: HashSet::new(),
@@ -6322,16 +6324,16 @@ impl App {
         self.auto_reopen_eligible_sessions();
     }
 
-    /// Dispatch the startup auto-reopen launches; the eligibility rule is core-owned
-    /// (`Engine::auto_reopen_candidates`, shared with the web server's startup pass).
+    /// Dispatch the startup auto-reopen launches one at a time; the eligibility rule is
+    /// core-owned (`Engine::auto_reopen_candidates`, shared with the web server's startup pass).
     fn auto_reopen_eligible_sessions(&mut self) {
-        for session in self.engine.auto_reopen_candidates() {
-            let request = self.agent_launch_request(
-                session,
-                dux_core::model::ConversationStart::Resume,
-                AgentLaunchKind::StartupAutoReopen,
-            );
-            self.dispatch_agent_launch(request);
+        for tab in self.engine.auto_reopen_candidates() {
+            if let Some(request) = self
+                .engine
+                .auto_reopen_launch_request(&tab, self.pty_size_for_launch())
+            {
+                self.dispatch_agent_launch(request);
+            }
         }
     }
 

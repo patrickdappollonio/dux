@@ -130,6 +130,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         resume_fallback_candidates: HashMap::new(),
         resumed_tab_runs: HashSet::new(),
+        tabs_wanted_running: HashSet::new(),
         conversations: crate::engine::ConversationRuntime::default(),
         real_folders: std::collections::HashMap::new(),
         pending_deletions: HashSet::new(),

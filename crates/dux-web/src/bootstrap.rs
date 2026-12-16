@@ -171,6 +171,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
     let sessions = session_store.load_sessions()?;
     let agent_tabs = session_store.load_extra_agent_tabs()?;
     let slot_tab_positions = session_store.load_slot_tab_positions()?;
+    let tabs_wanted_running = session_store.load_tabs_wanted_running()?;
     let slot_tab_created_ms = session_store.load_slot_tab_created_ms()?;
     let projects = dux_core::project_browser::load_projects(
         &session_store.load_projects()?,
@@ -287,6 +288,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         pr_backoff: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         resume_fallback_candidates: HashMap::new(),
         resumed_tab_runs: HashSet::new(),
+        tabs_wanted_running,
         conversations,
         real_folders: std::collections::HashMap::new(),
         pending_deletions: HashSet::new(),

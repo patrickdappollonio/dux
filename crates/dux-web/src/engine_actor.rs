@@ -2613,14 +2613,12 @@ pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
     }
     dux_core::logger::info(&auto_reopen_log_line(candidates.len()));
     let mut launched = 0;
-    for session in candidates {
-        let id = session.id.clone();
-        let request = engine.build_agent_launch_request(
-            session,
-            dux_core::model::ConversationStart::Resume,
-            (24, 80),
-            AgentLaunchKind::StartupAutoReopen,
-        );
+    for tab in candidates {
+        let id = tab.tab_id.as_str().to_string();
+        // Built right before its dispatch, so it sees the launches before it.
+        let Some(request) = engine.auto_reopen_launch_request(&tab, (24, 80)) else {
+            continue;
+        };
         match engine.apply(Command::DispatchAgentLaunch {
             request: Box::new(request),
         }) {
@@ -6319,7 +6317,7 @@ fn auto_reopen_log_line(count: usize) -> String {
     let verb = if count == 1 { "was" } else { "were" };
     format!(
         "Auto-reopening {} that {verb} running when dux last exited...",
-        dux_core::text::count_of(count, "agent")
+        dux_core::text::count_of(count, "tab")
     )
 }
 
@@ -7421,6 +7419,14 @@ mod tests {
                 paths.root.to_string_lossy().as_ref(),
             );
             store.create_session(&opted_out).unwrap();
+            for session in [&eligible, &opted_out] {
+                store
+                    .set_tab_desired_running(
+                        session.slot_tab_id().as_str(),
+                        dux_core::model::DesiredRunning::Running,
+                    )
+                    .unwrap();
+            }
         }
         let mut engine = bootstrap_engine(&paths).expect("bootstrap");
 
@@ -12361,14 +12367,14 @@ mod tests {
     }
 
     #[test]
-    fn the_auto_reopen_log_line_counts_the_agents() {
+    fn the_auto_reopen_log_line_counts_the_tabs() {
         assert_eq!(
             auto_reopen_log_line(1),
-            "Auto-reopening 1 agent that was running when dux last exited..."
+            "Auto-reopening 1 tab that was running when dux last exited..."
         );
         assert_eq!(
             auto_reopen_log_line(3),
-            "Auto-reopening 3 agents that were running when dux last exited..."
+            "Auto-reopening 3 tabs that were running when dux last exited..."
         );
     }
 
