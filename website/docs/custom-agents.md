@@ -102,8 +102,9 @@ those by the file name of `command` and asks the command for its version; it nev
 command with any other name to find out, so a wrapper such as `work-claude` needs
 `cli = "claude"`. A CLI older than the first version dux tracks runs as configured, and
 its provider carries a note naming the version it needs. A `cli` value dux does not know that
-is already in the file stays as it is until you change it, and every place that shows it says
-dux does not know it; typing a new one, with `dux config set` included, is refused.
+is already in the file stays as it is until you change it. The web UI's providers dialog,
+`dux providers show` and `dux config get` say dux does not know it, and `dux.log` records
+that when dux starts; typing a new one, with `dux config set` included, is refused.
 [Supported agents](/docs/supported-agents) lists those versions.
 
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.

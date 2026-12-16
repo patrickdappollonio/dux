@@ -375,12 +375,41 @@ fn the_cards_of_a_stopped_tab_carry_the_too_old_note_quietly() {
     let card = screen(terminal.backend().buffer());
     assert!(card.contains("Claude 2.1.300"), "{card}");
     assert!(!card.contains('\u{26A0}'), "{card}");
+    assert_not_warning_coloured(&app, terminal.backend().buffer(), "Claude 2.1.300");
 
     app.selected_left = 1;
-    let logo = screen(&render_at(&mut app, 160, 50));
+    let logo_buffer = render_at(&mut app, 160, 50);
+    let logo = screen(&logo_buffer);
     assert!(app.welcome_logo.visible, "{logo}");
     assert!(logo.contains("Claude 2.1.300"), "{logo}");
     assert!(!logo.contains("not installed"), "{logo}");
+    assert_not_warning_coloured(&app, &logo_buffer, "Claude 2.1.300");
+}
+
+/// Fail when the text `needle` is drawn in the warning colour, or is not drawn.
+fn assert_not_warning_coloured(app: &App, buffer: &ratatui::buffer::Buffer, needle: &str) {
+    let symbols: Vec<char> = needle.chars().collect();
+    let area = buffer.area;
+    let cell_at = |x: u16, y: u16| buffer[(x, y)].clone();
+    let start = (area.y..area.y + area.height).find_map(|y| {
+        (area.x..area.x + area.width).find_map(|x| {
+            let fits = x + u16::try_from(symbols.len()).unwrap_or(u16::MAX) <= area.x + area.width
+                && symbols.iter().enumerate().all(|(i, symbol)| {
+                    cell_at(x + u16::try_from(i).unwrap_or(0), y).symbol() == symbol.to_string()
+                });
+            fits.then_some((x, y))
+        })
+    });
+    let (x, y) = start.unwrap_or_else(|| panic!("{needle:?} is not drawn:\n{}", screen(buffer)));
+    assert_ne!(
+        app.theme.warning_fg, app.theme.hint_dim_desc_fg,
+        "the theme must tell the two colours apart for this test"
+    );
+    assert_ne!(
+        cell_at(x, y).fg,
+        app.theme.warning_fg,
+        "the too-old note is drawn in the warning colour"
+    );
 }
 
 /// An app whose provider `old` runs a Claude of a version too old to track, with

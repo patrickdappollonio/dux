@@ -763,11 +763,7 @@ impl App {
     pub(super) fn stopped_tab_note(&self) -> Option<Prose> {
         let session = self.selected_session()?;
         let provider = self.focused_tab_provider(session);
-        Some(
-            self.engine
-                .provider_tracking_note(provider.as_str())?
-                .sentence(),
-        )
+        self.engine.provider_tracking_note(provider.as_str())
     }
 
     /// What the logo screen of a stopped agent says under its block, and in which

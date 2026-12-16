@@ -10,8 +10,10 @@
 //! Answers are kept for the life of the process, by the resolved path and the
 //! file's size and modification time, so an update is asked about again. Two
 //! callers asking about one file while the check runs share its answer. A check
-//! that failed or timed out is kept only for [`RETRY_AFTER`]: callers within it
-//! get "no answer" at once, and the first one after it asks again.
+//! that failed or timed out is kept only for [`RETRY_AFTER`], or for
+//! [`LOOK_RETRY_AFTER`] when the periodic look asks: callers within it get "no
+//! answer" at once, and the first one after it asks again. A check writes to
+//! `dux.log` only when its outcome differs from the one it last logged.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,11 @@ pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long a failed or timed-out check stands before the next caller asks again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a failed or timed-out check stands before the periodic look asks
+/// again, so a CLI that keeps failing is not run every few seconds in the
+/// background. A launch still asks once [`RETRY_AFTER`] has passed.
+const LOOK_RETRY_AFTER: Duration = Duration::from_secs(600);
 
 /// What dux knows about the CLI behind a provider's command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,12 +73,23 @@ fn cli_named(command: &str) -> Option<KnownCli> {
 /// for up to the check's limit the first time a file is asked about, so call it
 /// from a worker.
 pub fn recognise(command: &str, cli: Option<&str>) -> Recognition {
-    recognise_at(command, cli, Instant::now())
+    recognise_at(command, cli, Instant::now(), RETRY_AFTER)
 }
 
-/// [`recognise`] at the instant `now`, which decides whether a failed check
-/// has stood long enough to be asked again.
-fn recognise_at(command: &str, cli: Option<&str>, now: Instant) -> Recognition {
+/// [`recognise`] for the periodic background look, which asks a failed check
+/// again only after [`LOOK_RETRY_AFTER`].
+pub fn recognise_in_look(command: &str, cli: Option<&str>) -> Recognition {
+    recognise_at(command, cli, Instant::now(), LOOK_RETRY_AFTER)
+}
+
+/// [`recognise`] at the instant `now`, where a failed check is asked again once
+/// `retry_after` has passed since it failed.
+fn recognise_at(
+    command: &str,
+    cli: Option<&str>,
+    now: Instant,
+    retry_after: Duration,
+) -> Recognition {
     let forced = match cli.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => match KnownCli::parse(value) {
             Some(cli) => Some(cli),
@@ -99,7 +117,7 @@ fn recognise_at(command: &str, cli: Option<&str>, now: Instant) -> Recognition {
             NamedBy::FileName
         },
     };
-    match answer_for(&key, now) {
+    match answer_for(&key, now, retry_after) {
         Some(identity) => Recognition::Known(identity),
         None => Recognition::Unanswered,
     }
@@ -132,8 +150,8 @@ enum Slot {
     Running,
     Done {
         answer: Option<CliIdentity>,
-        /// When a failed check may be asked again; `None` for one that answered.
-        retry_at: Option<Instant>,
+        /// When a failed check failed; `None` for one that answered.
+        failed_at: Option<Instant>,
     },
 }
 
@@ -150,14 +168,14 @@ static CHECKS: LazyLock<(Mutex<HashMap<CheckKey, Slot>>, Condvar)> =
     LazyLock::new(|| (Mutex::new(HashMap::new()), Condvar::new()));
 
 /// The answer for `key`: a kept one, the one a running check gives, or a new
-/// check's. A failed check older than [`RETRY_AFTER`] at `now` is asked again.
-fn answer_for(key: &CheckKey, now: Instant) -> Option<CliIdentity> {
+/// check's. A failed check older than `retry_after` at `now` is asked again.
+fn answer_for(key: &CheckKey, now: Instant, retry_after: Duration) -> Option<CliIdentity> {
     let (checks, ended) = &*CHECKS;
     let mut map = checks.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         match map.get(key) {
-            Some(Slot::Done { answer, retry_at })
-                if retry_at.is_none_or(|retry_at| now < retry_at) =>
+            Some(Slot::Done { answer, failed_at })
+                if failed_at.is_none_or(|failed_at| now < failed_at + retry_after) =>
             {
                 return answer.clone();
             }
@@ -192,14 +210,14 @@ struct RunningCheck<'a> {
 impl Drop for RunningCheck<'_> {
     fn drop(&mut self) {
         let (checks, ended) = &*CHECKS;
-        let (answer, retry_at) = match std::mem::replace(&mut self.asked, Asked::Failed) {
+        let (answer, failed_at) = match std::mem::replace(&mut self.asked, Asked::Failed) {
             Asked::Answered(answer) => (answer, None),
-            Asked::Failed => (None, Some(Instant::now() + RETRY_AFTER)),
+            Asked::Failed => (None, Some(Instant::now())),
         };
         checks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.key.clone(), Slot::Done { answer, retry_at });
+            .insert(self.key.clone(), Slot::Done { answer, failed_at });
         ended.notify_all();
     }
 }
@@ -235,43 +253,75 @@ fn ask(key: &CheckKey) -> Asked {
             let answer = read_answer(&text, key.expected, key.named_by);
             if answer.is_none() {
                 let first = text.lines().map(str::trim).find(|line| !line.is_empty());
-                crate::logger::info(&format!(
-                    "{shown} answered --version with {:?}, which names no CLI dux knows; \
-                     it runs as configured",
-                    first.unwrap_or("")
-                ));
+                log_outcome(
+                    &key.path,
+                    crate::logger::info,
+                    format!(
+                        "{shown} answered --version with {:?}, which names no CLI dux knows; \
+                         it runs as configured",
+                        first.unwrap_or("")
+                    ),
+                );
             }
             Asked::Answered(answer)
         }
         CommandOutcome::Completed(output) => {
-            crate::logger::info(&format!(
-                "{shown} --version exited with {}; it runs as configured",
-                output.status
-            ));
+            log_outcome(
+                &key.path,
+                crate::logger::info,
+                format!(
+                    "{shown} --version exited with {}; it runs as configured",
+                    output.status
+                ),
+            );
             Asked::Failed
         }
         CommandOutcome::TimedOut => {
-            crate::logger::warn(&format!(
-                "{shown} did not answer --version within {} seconds; it runs as configured",
-                CHECK_LIMIT.as_secs()
-            ));
+            log_outcome(
+                &key.path,
+                crate::logger::warn,
+                format!(
+                    "{shown} did not answer --version within {} seconds; it runs as configured",
+                    CHECK_LIMIT.as_secs()
+                ),
+            );
             Asked::Failed
         }
         CommandOutcome::Failed(reason) | CommandOutcome::NotFound(reason) => {
-            crate::logger::info(&format!(
-                "could not ask {shown} for its version: {reason}; it runs as configured"
-            ));
+            log_outcome(
+                &key.path,
+                crate::logger::info,
+                format!("could not ask {shown} for its version: {reason}; it runs as configured"),
+            );
             Asked::Failed
         }
     };
     if let Asked::Answered(Some(identity)) = &asked {
-        crate::logger::info(&format!(
-            "{shown} is {} {}",
-            identity.cli.display_name(),
-            identity.version
-        ));
+        log_outcome(
+            &key.path,
+            crate::logger::info,
+            format!(
+                "{shown} is {} {}",
+                identity.cli.display_name(),
+                identity.version
+            ),
+        );
     }
     asked
+}
+
+/// The last line each file's check wrote to `dux.log`.
+static LAST_LOGGED: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Write `message` with `log` unless it is the line this file's check wrote last,
+/// so a CLI that keeps failing the same way is logged once.
+fn log_outcome(path: &Path, log: fn(&str), message: String) {
+    let mut last = LAST_LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.get(path) != Some(&message) {
+        log(&message);
+        last.insert(path.to_path_buf(), message);
+    }
 }
 
 /// The CLI and version in a `--version` answer. Each CLI's answer names it,
@@ -487,26 +537,100 @@ mod tests {
         let command = path.to_str().unwrap();
         let start = Instant::now();
 
-        assert_eq!(recognise_at(command, None, start), Recognition::Unanswered);
+        assert_eq!(
+            recognise_at(command, None, start, RETRY_AFTER),
+            Recognition::Unanswered
+        );
         std::fs::write(&ready, "").expect("make it answer");
         assert_eq!(
-            recognise_at(command, None, start + RETRY_AFTER / 2),
+            recognise_at(command, None, start + RETRY_AFTER / 2, RETRY_AFTER),
             Recognition::Unanswered,
             "within the wait a failure stands, and nothing is run"
         );
         assert_eq!(runs_of(&runs), 1);
 
         assert_eq!(
-            recognise_at(command, None, start + RETRY_AFTER * 2),
+            recognise_at(command, None, start + RETRY_AFTER * 2, RETRY_AFTER),
             identity(KnownCli::Codex, "0.177.4")
         );
         assert_eq!(runs_of(&runs), 2);
         assert_eq!(
-            recognise_at(command, None, start + RETRY_AFTER * 4),
+            recognise_at(command, None, start + RETRY_AFTER * 4, RETRY_AFTER),
             identity(KnownCli::Codex, "0.177.4"),
             "an answer is kept for good"
         );
         assert_eq!(runs_of(&runs), 2);
+    }
+
+    #[test]
+    fn a_check_that_keeps_failing_the_same_way_logs_once_and_a_new_answer_logs_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codex");
+        let ready = dir.path().join("ready");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "[ -e '{}' ] || exit 1\necho 'codex-cli 0.177.4'\n",
+                ready.display()
+            ),
+        );
+        let command = path.to_str().unwrap();
+        let start = Instant::now();
+        let shown = path.display().to_string();
+        let lines_about_it = |lines: Vec<String>| {
+            lines
+                .into_iter()
+                .filter(|line| line.contains(&shown))
+                .count()
+        };
+
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            for round in 1..=3 {
+                assert_eq!(
+                    recognise_at(command, None, start + RETRY_AFTER * 2 * round, RETRY_AFTER),
+                    Recognition::Unanswered
+                );
+            }
+        });
+        assert_eq!(lines_about_it(lines), 1, "three failed checks, one line");
+
+        std::fs::write(&ready, "").expect("make it answer");
+        let (_, lines) = crate::logger::capture_for_test(|| {
+            recognise_at(command, None, start + RETRY_AFTER * 8, RETRY_AFTER)
+        });
+        assert_eq!(lines_about_it(lines), 1, "the new answer is logged");
+    }
+
+    #[test]
+    fn the_periodic_look_asks_a_failed_check_again_only_after_ten_minutes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codex");
+        let runs = dir.path().join("runs");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!("echo run >> '{}'\nexit 1\n", runs.display()),
+        );
+        let command = path.to_str().unwrap();
+        let start = Instant::now();
+
+        recognise_at(command, None, start, LOOK_RETRY_AFTER);
+        recognise_at(command, None, start + RETRY_AFTER * 2, LOOK_RETRY_AFTER);
+        assert_eq!(
+            runs_of(&runs),
+            1,
+            "the look leaves a failure alone for ten minutes"
+        );
+
+        recognise_at(command, None, start + RETRY_AFTER * 2, RETRY_AFTER);
+        assert_eq!(runs_of(&runs), 2, "a launch asks again after a minute");
+
+        recognise_at(
+            command,
+            None,
+            start + LOOK_RETRY_AFTER * 2,
+            LOOK_RETRY_AFTER,
+        );
+        assert_eq!(runs_of(&runs), 3, "the look asks again after ten minutes");
     }
 
     fn runs_of(runs: &Path) -> usize {

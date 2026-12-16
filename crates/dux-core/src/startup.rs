@@ -1425,11 +1425,16 @@ mod tests {
                 command: "/bin/sh".to_string(),
                 args: vec!["-c".to_string()],
             },
-            env: vec![("CODEX_THREAD_ID".to_string(), "chosen".to_string())],
+            env: vec![
+                ("CODEX_THREAD_ID".to_string(), "chosen".to_string()),
+                ("DUX_REPORT_CHOSEN".to_string(), "mine".to_string()),
+            ],
         };
         let inherited = [
             "DUX_REPORT_TOKEN".to_string(),
             "DUX_REPORT_SOCKET".to_string(),
+            "DUX_REPORT_CHOSEN".to_string(),
+            "UNRELATED_INHERITED".to_string(),
         ];
         let command = startup_command(&run, "/bin/sh", &["-c".to_string()], tmp.path(), &inherited);
         let set = |name: &str| {
@@ -1440,9 +1445,15 @@ mod tests {
         };
         assert_eq!(set("OSC7577_TOKEN"), Some(None), "removed");
         assert_eq!(set("CLAUDE_CODE_SESSION_ID"), Some(None), "removed");
-        for name in &inherited {
+        for name in ["DUX_REPORT_TOKEN", "DUX_REPORT_SOCKET"] {
             assert_eq!(set(name), Some(None), "{name} is removed");
         }
+        assert_eq!(set("UNRELATED_INHERITED"), None, "left as it was inherited");
+        assert_eq!(
+            set("DUX_REPORT_CHOSEN"),
+            Some(Some("mine")),
+            "a mark the project's env sets reaches the command"
+        );
         assert_eq!(set("CODEX_THREAD_ID"), Some(Some("chosen")));
     }
 

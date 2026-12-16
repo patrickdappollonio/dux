@@ -5,8 +5,9 @@
 //! A provider whose command was looked for and not found carries a warning
 //! wherever a person chooses or launches it. One whose CLI is older than the
 //! first version dux keeps each tab's conversation for carries only a quiet
-//! note, where its details are read. The warning is advice only: the provider stays selectable and a launch still fails at launch
-//! time exactly as it did before.
+//! note, where its details are read. The warning is advice only: the provider
+//! stays selectable and a launch still fails at launch time exactly as it did
+//! before.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -18,8 +19,7 @@ use crate::conversation::recognise::{CHECK_LIMIT, Recognition};
 use crate::prose::Prose;
 use crate::worker::WorkerEvent;
 
-/// What dux has to tell a person about a provider: a warning when its command
-/// was not found, a quiet note when its CLI is too old to track.
+/// What dux has to tell a person about a provider whose command was not found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderCommandWarning {
     /// The command was not found when dux last looked for it.
@@ -29,20 +29,12 @@ pub enum ProviderCommandWarning {
         /// The provider's `install_hint`, when it has a non-blank one.
         install_hint: Option<String>,
     },
-    /// The command is a known CLI older than the first version dux keeps each
-    /// tab's own conversation for, so its tabs start as any other command's.
-    TooOld {
-        /// The program the provider runs, as `config.toml` names it.
-        command: String,
-        /// The CLI and the version it reported.
-        identity: CliIdentity,
-    },
 }
 
 impl ProviderCommandWarning {
     /// The whole warning, for a surface with room for a sentence: the command
     /// is not installed or was not detected, and how to install it when the
-    /// provider says; or which version it is and which one it needs.
+    /// provider says.
     pub fn sentence(&self) -> Prose {
         match self {
             Self::NotFound {
@@ -60,18 +52,6 @@ impl ProviderCommandWarning {
                 }
                 sentence
             }
-            Self::TooOld { command, identity } => Prose::new()
-                .text("The command ")
-                .name(command)
-                .text(format!(
-                    " is {} {}, older than {}, the first version for which each tab keeps its \
-                     own conversation. Its tabs start the way any other command's do; update \
-                     {} to have each tab reopen its own conversation.",
-                    identity.cli.display_name(),
-                    identity.version,
-                    identity.cli.first_tracked_version(),
-                    identity.cli.display_name(),
-                )),
         }
     }
 
@@ -79,14 +59,11 @@ impl ProviderCommandWarning {
     pub fn note(&self) -> Prose {
         match self {
             Self::NotFound { command, .. } => Prose::new().name(command).text(" not found"),
-            Self::TooOld { command, identity } => Prose::new()
-                .name(command)
-                .text(format!(" {} is too old", identity.version)),
         }
     }
 
-    /// The note with the provider's install hint, or the version it needs, after
-    /// it, for a row with room for both; just the note when there is nothing to add.
+    /// The note with the provider's install hint after it, for a row with room
+    /// for both; just the note when there is no hint.
     pub fn note_with_hint(&self) -> Prose {
         let mut note = self.note();
         match self {
@@ -98,15 +75,26 @@ impl ProviderCommandWarning {
                 note.push_name(hint);
             }
             Self::NotFound { .. } => {}
-            Self::TooOld { identity, .. } => {
-                note.push_text(format!(
-                    ". Update it to {} or newer",
-                    identity.cli.first_tracked_version()
-                ));
-            }
         }
         note
     }
+}
+
+/// The quiet sentence for a known CLI older than the first version dux keeps
+/// each tab's conversation for.
+fn too_old_sentence(command: &str, identity: &CliIdentity) -> Prose {
+    Prose::new()
+        .text("The command ")
+        .name(command)
+        .text(format!(
+            " is {} {}, older than {}, the first version for which each tab keeps its own \
+             conversation. Its tabs start the way any other command's do; update {} to have \
+             each tab reopen its own conversation.",
+            identity.cli.display_name(),
+            identity.version,
+            identity.cli.first_tracked_version(),
+            identity.cli.display_name(),
+        ))
 }
 
 /// A tracked provider's command and `cli` setting: what decides which known CLI
@@ -172,7 +160,7 @@ impl Engine {
     /// was found and is a known CLI older than the first version dux keeps each
     /// tab's conversation for; `None` otherwise. Shown where a provider's
     /// details are read and on a stopped tab's card, never as a warning.
-    pub fn provider_tracking_note(&self, provider: &str) -> Option<ProviderCommandWarning> {
+    pub fn provider_tracking_note(&self, provider: &str) -> Option<Prose> {
         let config = self.config.providers.commands.get(provider)?;
         if self.provider_commands.found.get(&config.command) != Some(&true) {
             return None;
@@ -182,10 +170,7 @@ impl Engine {
             .recognised
             .get(&provider_cli_key(config)?)?
             .identity()?;
-        (!identity.is_tracked_version()).then(|| ProviderCommandWarning::TooOld {
-            command: config.command.clone(),
-            identity: identity.clone(),
-        })
+        (!identity.is_tracked_version()).then(|| too_old_sentence(&config.command, identity))
     }
 
     /// Every configured provider with a warning, by provider name.
@@ -209,7 +194,7 @@ impl Engine {
             .keys()
             .filter_map(|name| {
                 self.provider_tracking_note(name)
-                    .map(|note| (name.clone(), note.sentence()))
+                    .map(|note| (name.clone(), note))
             })
             .collect()
     }
@@ -335,8 +320,10 @@ impl Engine {
                 let recognised = clis
                     .into_iter()
                     .map(|key| {
-                        let recognition =
-                            crate::conversation::recognise::recognise(&key.0, key.1.as_deref());
+                        let recognition = crate::conversation::recognise::recognise_in_look(
+                            &key.0,
+                            key.1.as_deref(),
+                        );
                         (key, recognition)
                     })
                     .collect();
@@ -473,26 +460,15 @@ mod tests {
         let json = serde_json::to_value(engine.bootstrap()).expect("serialize");
         assert_eq!(
             json["provider_notes"]["old"],
-            engine
-                .provider_tracking_note("old")
-                .unwrap()
-                .sentence()
-                .to_json()
+            engine.provider_tracking_note("old").unwrap().to_json()
         );
-        let warning = engine.provider_tracking_note("old").expect("noted");
+        let note = engine.provider_tracking_note("old").expect("noted");
         assert_eq!(
-            warning.sentence().plain(),
+            note.plain(),
             format!(
                 "The command {} is Claude 2.1.300, older than 2.1.348, the first version for \
                  which each tab keeps its own conversation. Its tabs start the way any other \
                  command's do; update Claude to have each tab reopen its own conversation.",
-                old.display()
-            )
-        );
-        assert_eq!(
-            warning.note_with_hint().plain(),
-            format!(
-                "{} 2.1.300 is too old. Update it to 2.1.348 or newer",
                 old.display()
             )
         );

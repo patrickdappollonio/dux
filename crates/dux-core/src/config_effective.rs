@@ -973,8 +973,9 @@ fn capability_provider_and_editor_corrections(found: &mut Corrections, config: &
             continue;
         }
         found.note(&["providers", name, "cli"], &json(&cli), json(&""), &|| {
-            "dux knows claude, codex, opencode, copilot, grok and agy, so it runs this \
-                 provider's command as configured and never asks it for its version"
+            "dux does not recognise this value, which is none of claude, codex, opencode, \
+             copilot, grok and agy, so it runs this provider's command as configured, never \
+             asks it for its version and does not go by the command's name"
                 .to_string()
         });
     }
@@ -1395,6 +1396,13 @@ mod tests {
         assert_eq!(found[0].path, ["providers", "mine", "cli"]);
         assert_eq!(found[0].used, serde_json::json!(""));
         assert!(found[0].reason.contains("agy"), "{found:?}");
+        assert!(
+            found[0].reason.contains("does not recognise")
+                && found[0]
+                    .reason
+                    .contains("does not go by the command's name"),
+            "{found:?}"
+        );
         assert!(!found[0].reason.contains(TOKEN), "{found:?}");
     }
 
