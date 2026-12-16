@@ -265,10 +265,11 @@ pub const ONCE_NOTICE_KEY_PREFIX: &str = "conversation-notice:";
 
 /// Whether a one-time message is remembered as said beyond this run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SaidMark {
+pub(super) enum SaidMark {
     /// The database records it once shown, and it is never raised again.
     Database,
-    /// What dux keeps elsewhere already stops it from being raised again.
+    /// The database does not mark it as said; what dux keeps elsewhere decides
+    /// whether it is raised again.
     Elsewhere,
 }
 
@@ -475,7 +476,7 @@ impl Engine {
     /// Say `sentence` once under `name`: raised as its own keyed status, so
     /// several at once do not replace each other, and kept until a surface shows
     /// it. `mark` says whether the database records it as said.
-    fn say_once(&mut self, name: &str, mark: SaidMark, sentence: crate::prose::Prose) {
+    pub(super) fn say_once(&mut self, name: &str, mark: SaidMark, sentence: crate::prose::Prose) {
         let remembered = mark == SaidMark::Database;
         let status_key = format!("{ONCE_NOTICE_KEY_PREFIX}{name}");
         if self.conversations.unsaid.contains_key(&status_key) {

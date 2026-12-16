@@ -415,3 +415,45 @@ fn a_link_to_the_folder_is_one_folder_once_a_worker_has_looked() {
         "the link is the same folder"
     );
 }
+
+/// Several agents reopened at startup beside a folder neighbour each keep
+/// their sentence until a surface shows it, and none replaces another.
+#[test]
+fn every_reopen_at_startup_keeps_its_sentence_until_a_surface_shows_it() {
+    let (mut engine, _tmp) = test_engine();
+    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
+    let folder = tempfile::tempdir().expect("folder");
+    let (_, second) = two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
+    let mut third = agent_in(&mut engine, "third", folder.path(), "mycli");
+    third.started_providers = vec!["mycli".to_string()];
+    engine.sessions.retain(|session| session.id != "third");
+    engine.sessions.push(third.clone());
+
+    for session in [second, third] {
+        let request = engine.build_agent_launch_request(
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        engine
+            .apply(crate::engine::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("dispatched");
+    }
+    let waiting: Vec<String> = engine
+        .unsaid_notices()
+        .into_iter()
+        .map(|status| status.message)
+        .filter(|message| message.contains("same folder"))
+        .collect();
+    for agent in ["second-title", "third-title"] {
+        assert!(
+            waiting
+                .iter()
+                .any(|message| message.contains(&format!("Reopened agent \"{agent}\""))),
+            "{agent} is still to be said: {waiting:?}"
+        );
+    }
+}

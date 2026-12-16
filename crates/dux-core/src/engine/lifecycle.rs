@@ -2642,8 +2642,17 @@ impl Engine {
                     crate::engine::ResumeStart::Eligible,
                 )
                 .conversation_start();
-            let status_message =
+            let mut status_message =
                 self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
+            if let Some(note) = self.shared_folder_fresh_note(
+                &session,
+                session.slot_tab_id(),
+                &resolved.provider,
+                crate::model::ConversationStart::Resume,
+                crate::engine::ResumeStart::Eligible,
+            ) {
+                status_message.push(note);
+            }
             let request = self
                 .build_tab_launch_request(
                     session.slot_tab_id().to_owned(),
