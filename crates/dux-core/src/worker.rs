@@ -440,6 +440,35 @@ pub enum AgentLaunchKind {
     },
 }
 
+impl AgentLaunchKind {
+    /// Say `status_message` when the launch is done, in a kind that has one.
+    pub(crate) fn replace_status_message(
+        &mut self,
+        status_message: crate::status_text::StatusText,
+    ) {
+        match self {
+            Self::Reconnect {
+                status_message: said,
+            }
+            | Self::ForceReconnect {
+                status_message: said,
+            }
+            | Self::ResumeFallback {
+                status_message: said,
+            }
+            | Self::Tab {
+                status_message: said,
+                ..
+            }
+            | Self::Create {
+                status_message: said,
+                ..
+            } => *said = status_message,
+            Self::StartupAutoReopen => {}
+        }
+    }
+}
+
 /// Everything a launch worker needs to spawn one tab's provider.
 #[derive(Clone, Debug)]
 pub struct AgentLaunchRequest {
@@ -497,6 +526,9 @@ pub struct LaunchPlan {
     pub args: Vec<String>,
     /// dux's variables, applied after every other.
     pub env: Vec<(String, String)>,
+    /// What the launch was asked to start as, which a start decided again
+    /// is decided from.
+    pub asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
     /// Set while the decision waits for dux to learn which CLI the provider
     /// runs: what was asked for, decided again once it knows.
     pub awaiting_cli: Option<(crate::model::ConversationStart, crate::engine::ResumeStart)>,
@@ -506,12 +538,24 @@ pub struct LaunchPlan {
 }
 
 /// Whose sentence a launch worded from its start says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum StartWording {
-    /// The agent's, for its first tab.
-    Agent,
+    /// The agent's, for its first tab, with the sentences said after it.
+    Agent {
+        /// What the launch says after its start's sentence.
+        after: crate::status_text::StatusText,
+    },
     /// The tab's, for an extra tab.
     Tab,
+}
+
+impl StartWording {
+    /// The agent's sentence, with nothing after it.
+    pub fn agent() -> Self {
+        Self::Agent {
+            after: crate::status_text::StatusText::default(),
+        }
+    }
 }
 
 impl LaunchPlan {
@@ -525,6 +569,7 @@ impl LaunchPlan {
             secret: String::new(),
             args: Vec::new(),
             env: Vec::new(),
+            asked: (start, crate::engine::ResumeStart::Eligible),
             awaiting_cli: None,
             words_start: None,
         }

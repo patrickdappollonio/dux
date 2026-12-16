@@ -182,37 +182,18 @@ impl Engine {
             .iter()
             .find(|s| s.id == tab.session_id)?
             .clone();
-        let resolved = crate::config::resolve_provider(&self.config, provider);
-        let start = self.tab_resume_decision(
-            &session,
-            tab_id,
-            &resolved.provider,
+        let mut request = self.build_tab_launch_request(
+            tab_id.to_owned(),
+            Some(provider.clone()),
+            session,
             crate::model::ConversationStart::Resume,
-            crate::engine::ResumeStart::Eligible,
+            pty_size,
+            AgentLaunchKind::Tab {
+                is_fresh: false,
+                status_message: crate::status_text::StatusText::default(),
+            },
         );
-        let wording = crate::worker::StartWording::Tab;
-        let (kind, quiet) = self.start_words(
-            &session,
-            tab_id,
-            &resolved.provider,
-            wording,
-            &start,
-            (
-                crate::model::ConversationStart::Resume,
-                crate::engine::ResumeStart::Eligible,
-            ),
-        );
-        let mut request = self
-            .build_tab_launch_request(
-                tab_id.to_owned(),
-                Some(provider.clone()),
-                session,
-                crate::model::ConversationStart::Resume,
-                pty_size,
-                kind,
-            )
-            .quiet_status_on(quiet);
-        request.plan.words_start = Some(wording);
+        self.word_launch_by_its_start(&mut request, crate::worker::StartWording::Tab);
         Some(request)
     }
 

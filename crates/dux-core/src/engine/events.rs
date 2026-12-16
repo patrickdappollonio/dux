@@ -2992,6 +2992,9 @@ impl Engine {
         // companion terminals and extra-tab records. The graceful delete already
         // moved live PTYs to the terminating set, so `providers.remove` is a no-op.
         self.clear_session_tab_runtime(&session.id);
+        for tab_id in self.tab_ids_for_session(&session.id) {
+            self.forget_gone_tab(&tab_id);
+        }
         self.sessions.retain(|candidate| candidate.id != session.id);
         let removed_terminals: Vec<String> = self
             .companion_terminals
@@ -3921,6 +3924,7 @@ impl Engine {
                     match self.session_store.delete_agent_tab(tab_id.as_str()) {
                         Ok(()) => {
                             self.agent_tabs.remove(&tab_id);
+                            self.forget_gone_tab(&tab_id);
                         }
                         Err(err) => logger::error(&format!(
                             "failed to delete failed-create extra tab {tab_id}: {err}",
@@ -3942,15 +3946,8 @@ impl Engine {
         // every kind of launch. The guard is existence, not kind: a failed create
         // and a deleted ghost tab leave nothing to record.
         if let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) {
-            // The reopen of a taken id shows the words of the run before it.
-            // Otherwise no excerpt: nothing ran, so there is no screen to read.
-            // The error IS the output here, and it rides the ending itself.
-            let (ending, excerpt) = self.failed_reopen_card(&tab_id).unwrap_or((
-                crate::tab_verdict::TabRunEnding::LaunchFailed {
-                    error: launch_error,
-                },
-                Vec::new(),
-            ));
+            let (ending, excerpt) =
+                self.failed_launch_card(&tab_id, request.plan.launch_id, launch_error);
             self.mark_tab_run_failed(&tab_id, ending, excerpt);
             self.detach_when_nothing_runs(&owner);
         }
@@ -13159,8 +13156,17 @@ mod tests {
                 "ROUND {round}:\n{}",
                 after.lines().take(12).collect::<Vec<_>>().join("\n")
             );
-            assert!(
-                !after.contains("/tmp/c"),
+            let saved: toml::Table = toml::from_str(&after).expect("the saved config reads");
+            let ids: Vec<&str> = saved
+                .get("projects")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|project| project.get("id").and_then(toml::Value::as_str))
+                .collect();
+            assert_eq!(
+                ids,
+                ["a"],
                 "save {round}: hand-deleted project came back\n{after}"
             );
         }

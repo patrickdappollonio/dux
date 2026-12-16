@@ -9,9 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::conversation::codex::{self, Settled, TitleOutcome};
 use crate::conversation::{ConversationId, KnownCli, Report, ReportEvent, ReportOrigin, TabStart};
-use crate::engine::{EventReaction, ResumeStart};
+use crate::engine::EventReaction;
 use crate::ids::{TabId, TabIdRef};
-use crate::model::ConversationStart;
 use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchRequest, WorkerEvent};
 
@@ -27,12 +26,16 @@ pub(super) struct CodexTabs {
     /// Tabs whose files a worker is reading, with the newest look's number;
     /// their next start waits for that look.
     settling: HashMap<TabId, u64>,
-    /// Tabs whose files were read since their last start, so the next start
-    /// need not read them again.
-    settled: HashSet<TabId>,
-    /// What the look at the end of a tab's launch could not learn, looked for
-    /// again before its next start.
-    left: HashMap<TabId, codex::Unsettled>,
+    /// Each tab's last look whose answer was taken, or the last look started
+    /// before the tab's newest launch began: a look up to it is older than
+    /// what the tab's records hold, so its answer changes none of them.
+    taken_up_to: HashMap<TabId, u64>,
+    /// Tabs and providers whose files were read since their last start, so the
+    /// next start need not read them again.
+    settled: HashSet<(TabId, String)>,
+    /// What the look at the end of a tab's launch of a provider could not
+    /// learn, looked for again before that provider's next start in the tab.
+    left: HashMap<(TabId, String), codex::Unsettled>,
 }
 
 /// When a look at Codex's files runs.
@@ -52,6 +55,7 @@ impl Engine {
         // already say whether it passed the hook.
         let mut follow = codex::TitleFollow {
             codex_home: Self::codex_home_for(request),
+            profile: codex::profile_arg(&request.provider_config.args),
             approval_unchecked: codex::asks_about_hook(
                 &request.provider_config.args,
                 &request.plan.args,
@@ -117,6 +121,7 @@ impl Engine {
         let check_approval = follow.approval_unchecked;
         let seen = follow.seen.clone();
         let codex_home = follow.codex_home.clone();
+        let profile = follow.profile.clone();
         let at_ms = now_ms();
         let tab_id = tab_id.to_owned();
         let _spawned = self.spawn_background_worker(
@@ -131,7 +136,7 @@ impl Engine {
                     (TitleOutcome::Showing { id, .. } | TitleOutcome::Subagent(id), Some(home))
                         if check_approval =>
                     {
-                        codex::approval_answer(home, id)
+                        codex::approval_answer(home, profile.as_deref(), id)
                     }
                     _ => None,
                 };
@@ -223,6 +228,23 @@ impl Engine {
         reaction
     }
 
+    /// Forget what dux is learning from Codex's files about `tab_id`, which is
+    /// gone; a look still on its way then changes nothing.
+    pub(crate) fn forget_gone_tab(&mut self, tab_id: &TabIdRef) {
+        let codex = &mut self.conversations.codex;
+        codex.settling.remove(tab_id);
+        codex.taken_up_to.remove(tab_id);
+        codex.settled.retain(|(tab, _)| tab.as_ref_id() != tab_id);
+        codex.left.retain(|(tab, _), _| tab.as_ref_id() != tab_id);
+    }
+
+    /// A Codex launch of `tab_id` began: every look started before it is older
+    /// than what the launch records.
+    pub(super) fn codex_launch_begun(&mut self, tab_id: &TabIdRef) {
+        let codex = &mut self.conversations.codex;
+        codex.taken_up_to.insert(tab_id.to_owned(), codex.next_look);
+    }
+
     /// Whether the next start of `tab_id` waits for a look at Codex's files.
     pub(super) fn codex_settling(&self, tab_id: &TabIdRef) -> bool {
         self.conversations.codex.settling.contains_key(tab_id)
@@ -258,6 +280,7 @@ impl Engine {
             pending: follow.pending,
             unused,
             approval_of: showing.filter(|_| follow.approval_unchecked),
+            profile: follow.profile,
         };
         let left = codex::Unsettled {
             codex_home: unsettled.codex_home.clone(),
@@ -265,15 +288,13 @@ impl Engine {
             pending: unsettled.pending.clone(),
             ..codex::Unsettled::default()
         };
-        self.conversations.codex.settled.remove(tab_id);
-        self.conversations.codex.left.remove(tab_id);
+        let key = (tab_id.to_owned(), provider.to_string());
+        self.conversations.codex.settled.remove(&key);
+        self.conversations.codex.left.remove(&key);
         if !self.look_at_codex_files(tab_id, provider, unsettled, LookWhen::LaunchEnded)
             && left.pending.is_some()
         {
-            self.conversations
-                .codex
-                .left
-                .insert(tab_id.to_owned(), left);
+            self.conversations.codex.left.insert(key, left);
         }
     }
 
@@ -286,7 +307,8 @@ impl Engine {
     /// nothing back.
     pub(super) fn codex_start_waits(&mut self, request: &mut AgentLaunchRequest) -> bool {
         let tab_id = request.tab_id.clone();
-        let settled = self.conversations.codex.settled.remove(&tab_id);
+        let key = (tab_id.clone(), request.provider.as_str().to_string());
+        let settled = self.conversations.codex.settled.remove(&key);
         if request.plan.cli != Some(KnownCli::Codex) {
             return false;
         }
@@ -296,7 +318,7 @@ impl Engine {
             TabStart::AsToday(_) | TabStart::Blocked(_) => return false,
         };
         if !self.codex_settling(&tab_id) {
-            let left = self.conversations.codex.left.remove(&tab_id);
+            let left = self.conversations.codex.left.remove(&key);
             if settled {
                 return false;
             }
@@ -307,6 +329,7 @@ impl Engine {
                 pending: left.pending,
                 unused,
                 approval_of: None,
+                profile: None,
             };
             if !self.look_at_codex_files(
                 &tab_id,
@@ -317,9 +340,7 @@ impl Engine {
                 return false;
             }
         }
-        // A record is reopened, or started new, only from a resume the agent
-        // was eligible for.
-        request.plan.awaiting_cli = Some((ConversationStart::Resume, ResumeStart::Eligible));
+        request.plan.awaiting_cli = Some(request.plan.asked);
         true
     }
 
@@ -402,8 +423,8 @@ impl Engine {
     /// What look `look` at Codex's files said about tab `tab_id`: the tab
     /// keeps the conversation found to hold a message, a decline stops the
     /// hook, and once the tab's newest look has answered, the starts that
-    /// waited go ahead. An older look's answer arriving after the newest one
-    /// says nothing about the tab's record any more.
+    /// waited go ahead. A look older than one already taken, or than the tab's
+    /// newest launch, says nothing about the tab's record any more.
     pub(crate) fn process_codex_settled(
         &mut self,
         tab_id: &TabIdRef,
@@ -419,23 +440,31 @@ impl Engine {
         if newest.is_none_or(|newest| look > newest) {
             return reactions.pop().unwrap_or(EventReaction::Nothing);
         }
-        if let Some(id) = settled.used
-            && !self.conversations.launches.contains_key(tab_id)
-        {
-            self.keep_used_codex_conversation(tab_id, provider, &id);
-        }
-        if !settled.left.is_empty() {
+        let key = (tab_id.to_owned(), provider.to_string());
+        let taken_up_to = self.conversations.codex.taken_up_to.get(tab_id).copied();
+        if taken_up_to.is_none_or(|taken| look > taken) {
             self.conversations
                 .codex
-                .left
-                .insert(tab_id.to_owned(), settled.left);
+                .taken_up_to
+                .insert(tab_id.to_owned(), look);
+            if let Some(id) = settled.used
+                && !self.conversations.launches.contains_key(tab_id)
+            {
+                self.keep_used_codex_conversation(tab_id, provider, &id);
+            }
+            if !settled.left.is_empty() {
+                self.conversations
+                    .codex
+                    .left
+                    .insert(key.clone(), settled.left);
+            }
         }
         if newest != Some(look) {
             return reactions.pop().unwrap_or(EventReaction::Nothing);
         }
         self.conversations.codex.settling.remove(tab_id);
-        if !self.conversations.codex.left.contains_key(tab_id) {
-            self.conversations.codex.settled.insert(tab_id.to_owned());
+        if !self.conversations.codex.left.contains_key(&key) {
+            self.conversations.codex.settled.insert(key);
         }
         reactions.extend(self.dispatch_parked_launches());
         reactions.retain(|reaction| !matches!(reaction, EventReaction::Nothing));
@@ -540,6 +569,7 @@ mod tests {
 
     use super::*;
     use crate::conversation::report::{SocketEvent, SocketReport};
+    use crate::engine::ResumeStart;
     use crate::engine::test_support::{sample_project, sample_session, test_engine};
     use crate::ids::TabId;
     use crate::model::{ConversationStart, ProviderKind};
@@ -854,12 +884,36 @@ mod tests {
     /// held for a look at Codex's files, then goes. Answers the arguments the
     /// stand-in got.
     fn restart(engine: &mut Engine, dir: &Path, codex_home: &Path) -> Vec<String> {
+        start_as(engine, dir, codex_home, ConversationStart::Resume)
+    }
+
+    /// [`restart`] for a start asked to be `requested`.
+    fn start_as(
+        engine: &mut Engine,
+        dir: &Path,
+        codex_home: &Path,
+        requested: ConversationStart,
+    ) -> Vec<String> {
+        let (waited, args) = start_with(engine, dir, codex_home, "codex", requested);
+        assert!(waited, "the start waits for the look");
+        args
+    }
+
+    /// Start the agent's first tab with `provider`, asked to be `requested`:
+    /// whether the start waited, and the arguments the stand-in got.
+    fn start_with(
+        engine: &mut Engine,
+        dir: &Path,
+        codex_home: &Path,
+        provider: &str,
+        requested: ConversationStart,
+    ) -> (bool, Vec<String>) {
         let session = engine.session_by_id("s1").cloned().expect("agent");
         let mut request = engine.build_tab_launch_request(
             TabId::new(TAB),
-            Some(ProviderKind::new("codex")),
+            Some(ProviderKind::new(provider)),
             session,
-            ConversationStart::Resume,
+            requested,
             (24, 80),
             crate::worker::AgentLaunchKind::StartupAutoReopen,
         );
@@ -867,21 +921,19 @@ mod tests {
             "CODEX_HOME".into(),
             codex_home.to_string_lossy().into_owned(),
         ));
-        assert!(
-            matches!(
-                engine.prepare_conversation(Box::new(request)),
-                super::super::Prepared::Parked
-            ),
-            "the start waits for the look"
-        );
-        settle(engine, settled);
+        engine
+            .apply(crate::engine::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("dispatched");
+        let waited = !engine.conversations.parked.is_empty();
         let record = dir.join("record.args");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Ok(text) = std::fs::read_to_string(&record)
                 && text.ends_with('\n')
             {
-                return text.lines().map(str::to_string).collect();
+                return (waited, text.lines().map(str::to_string).collect());
             }
             assert!(Instant::now() < deadline, "the stand-in never ran");
             std::thread::sleep(Duration::from_millis(20));
@@ -1060,6 +1112,244 @@ mod tests {
         assert_eq!(
             args[args.len() - 2..],
             ["resume".to_string(), A.to_string()]
+        );
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+    }
+
+    #[test]
+    fn a_start_asked_to_be_new_that_waited_for_a_look_starts_new() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        stand_in(&mut engine, folder.path());
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(A));
+        show_title(&mut engine, &named(B));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        settle(&mut engine, settled);
+        // The cut id the launch left is found by the look the start waits for.
+        write_history(home.path(), B);
+        let args = start_as(
+            &mut engine,
+            folder.path(),
+            home.path(),
+            ConversationStart::Fresh,
+        );
+        assert!(!args.contains(&"resume".to_string()), "{args:?}");
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+    }
+
+    /// What the first launch that comes up says, and whether it reopened.
+    fn first_ready(engine: &mut Engine) -> (String, bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = engine.worker_rx.recv_timeout(left).expect("a worker event");
+            let ready = match &event {
+                WorkerEvent::AgentLaunchReady(data) => match &data.request.kind {
+                    crate::worker::AgentLaunchKind::Reconnect { status_message } => Some((
+                        status_message.message().to_string(),
+                        data.request.plan.start.is_resume(),
+                    )),
+                    other => panic!("an agent's start: {other:?}"),
+                },
+                _ => None,
+            };
+            engine.process_worker_event(event);
+            if let Some(ready) = ready {
+                return ready;
+            }
+        }
+    }
+
+    #[test]
+    fn an_agents_start_that_waited_for_a_look_is_worded_by_the_start_it_made() {
+        type Start = fn(&mut Engine) -> AgentLaunchRequest;
+        let starts: [(&str, Start); 2] = [
+            ("reconnect", |engine| {
+                match engine
+                    .reconnect_plan("s1", crate::engine::ReconnectMode::Normal, (24, 80))
+                    .expect("a plan")
+                {
+                    crate::engine::ReconnectPlan::Launch { request, .. } => *request,
+                    other => panic!("{other:?}"),
+                }
+            }),
+            ("first tab", |engine| {
+                let session = engine.session_by_id("s1").cloned().expect("agent");
+                engine.agent_start_launch_request(session, (24, 80))
+            }),
+        ];
+        for (name, start) in starts {
+            let folder = tempfile::tempdir().expect("folder");
+            let (mut engine, _tmp) = codex_engine(folder.path());
+            stand_in(&mut engine, folder.path());
+            let home = codex_home(&[]);
+            engine.config.env.insert(
+                "CODEX_HOME".to_string(),
+                home.path().to_string_lossy().into_owned(),
+            );
+            launch(&mut engine, ConversationStart::Fresh, home.path());
+            show_title(&mut engine, &unnamed(A));
+            show_title(&mut engine, &named(B));
+            engine.forget_tracked_launch(TabIdRef::new(TAB));
+            settle(&mut engine, settled);
+            write_history(home.path(), B);
+
+            let request = start(&mut engine);
+            engine
+                .apply(crate::engine::Command::DispatchAgentLaunch {
+                    request: Box::new(request),
+                })
+                .expect("dispatched");
+            let (said, reopened) = first_ready(&mut engine);
+            assert!(reopened, "{name}: the look found the conversation");
+            assert!(said.starts_with("Resumed "), "{name}: {said}");
+            assert_eq!(
+                said.contains("Note: this agent uses codex."),
+                name == "reconnect",
+                "only a reconnect says which provider the agent uses: {said}"
+            );
+            engine.clear_tab_runtime(TabIdRef::new(TAB));
+        }
+    }
+
+    #[test]
+    fn what_a_launch_left_completes_no_id_for_another_provider() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        stand_in(&mut engine, folder.path());
+        let other = engine.config.providers.commands["codex"].clone();
+        engine
+            .config
+            .providers
+            .commands
+            .insert("codex-work".to_string(), other);
+        engine.know_provider_cli_for_tests("codex-work", KnownCli::Codex, "0.177.4");
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(A));
+        show_title(&mut engine, &named(B));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        settle(&mut engine, settled);
+        write_history(home.path(), B);
+        // The other provider's own record in the tab, which Codex never saved.
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: TAB.into(),
+                provider: "codex-work".into(),
+                cli: "codex".into(),
+                conversation_id: Some("01a27d29-0000-7000-8000-000000000000".into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("a record");
+
+        let (_, args) = start_with(
+            &mut engine,
+            folder.path(),
+            home.path(),
+            "codex-work",
+            ConversationStart::Resume,
+        );
+        assert!(!args.contains(&"resume".to_string()), "{args:?}");
+        engine.clear_tab_runtime(TabIdRef::new(TAB));
+    }
+
+    #[test]
+    fn an_older_look_never_writes_over_what_a_newer_launch_recorded() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(A));
+        write_history(home.path(), A);
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        let older = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a worker event");
+            if settled(&event) {
+                break event;
+            }
+            engine.process_worker_event(event);
+        };
+        // A newer launch starts a new conversation, B, and ends while the
+        // older look's answer is still on its way.
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &unnamed(B));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        engine.process_worker_event(older);
+        assert_eq!(recorded(&engine).0.as_deref(), Some(B));
+        settle(&mut engine, settled);
+        assert_eq!(recorded(&engine), (Some(B.to_string()), false));
+    }
+
+    #[test]
+    fn what_dux_remembers_about_a_tab_goes_with_the_tab_and_its_agent() {
+        for agent_goes in [false, true] {
+            let folder = tempfile::tempdir().expect("folder");
+            let (mut engine, _tmp) = codex_engine(folder.path());
+            let home = codex_home(&[]);
+            launch(&mut engine, ConversationStart::Fresh, home.path());
+            show_title(&mut engine, &unnamed(A));
+            show_title(&mut engine, &named(B));
+            engine.forget_tracked_launch(TabIdRef::new(TAB));
+            settle(&mut engine, settled);
+            assert!(!engine.conversations.codex.left.is_empty(), "B is left");
+            // A look the end of the next launch started is still on its way.
+            launch(&mut engine, ConversationStart::Fresh, home.path());
+            show_title(&mut engine, &named(B));
+            if agent_goes {
+                engine
+                    .finish_delete_session_memory("s1")
+                    .expect("the agent was there");
+            } else {
+                engine.clear_tab_runtime(TabIdRef::new(TAB));
+                engine.forget_gone_tab(TabIdRef::new(TAB));
+            }
+            let codex = &engine.conversations.codex;
+            assert!(
+                codex.settling.is_empty() && codex.settled.is_empty() && codex.left.is_empty(),
+                "agent goes: {agent_goes}: {codex:?}"
+            );
+            settle(&mut engine, settled);
+            let codex = &engine.conversations.codex;
+            assert!(
+                codex.settling.is_empty() && codex.settled.is_empty() && codex.left.is_empty(),
+                "a late look keeps nothing; agent goes: {agent_goes}: {codex:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_start_is_decided_again_as_it_was_asked() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = codex_engine(folder.path());
+        let home = codex_home(&[]);
+        launch(&mut engine, ConversationStart::Fresh, home.path());
+        show_title(&mut engine, &named(B));
+        engine.forget_tracked_launch(TabIdRef::new(TAB));
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.build_tab_launch_request(
+            TabId::new(TAB),
+            Some(ProviderKind::new("codex")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        // A start that must continue, as the adoption of a working copy asks.
+        request.plan.asked = (ConversationStart::Resume, ResumeStart::Required);
+        assert!(matches!(
+            engine.prepare_conversation(Box::new(request)),
+            super::super::Prepared::Parked
+        ));
+        assert_eq!(
+            engine.conversations.parked[0].plan.awaiting_cli,
+            Some((ConversationStart::Resume, ResumeStart::Required))
         );
         engine.clear_tab_runtime(TabIdRef::new(TAB));
     }

@@ -151,9 +151,12 @@ The default provider.
   your answer from Codex's own `config.toml`, and only once Codex has saved the tab's
   conversation beside it; with no such file, or with a wrapper that keeps Codex's files
   elsewhere through its own `CODEX_HOME`, dux takes nothing for a no. Nor does it when
-  Codex could not ask: its hooks feature off (`--disable hooks` or `features.hooks=false`
-  in the provider's `args`, or `hooks = false` under `[features]` in Codex's
-  `config.toml`), or `--dangerously-bypass-hook-trust` in the `args`. Set it back
+  Codex could not ask: its hooks feature off, under its name `hooks` or its older name
+  `codex_hooks` (`--disable hooks`, `-c features.hooks=false` or
+  `-c 'features={hooks=false}'` in the provider's `args`, or `hooks = false` under
+  `[features]` in Codex's `config.toml` or in the file of the profile the `args` name
+  with `-p`), or `--dangerously-bypass-hook-trust` in the `args`. When dux cannot read
+  that profile's file, it takes nothing for a no either. Set it back
   to `true` (in the providers dialog in the browser, with
   `dux providers edit codex --approval-hook yes`, or in `config.toml`) and Codex asks
   again. Your own `hooks.` setting in the provider's `args` keeps dux's hook out.

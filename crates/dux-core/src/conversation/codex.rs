@@ -274,8 +274,11 @@ pub(crate) fn asks_about_hook(person: &[String], dux: &[String]) -> bool {
         && !disables_hooks(person)
 }
 
+/// The names Codex knows its hooks feature by: `codex_hooks` is the older one.
+const HOOKS_FEATURE: [&str; 2] = ["hooks", "codex_hooks"];
+
 /// Whether the person's `args` turn Codex's hooks feature off, with
-/// `--disable hooks` or a `features.hooks` value of false.
+/// `--disable` or a `features` value set with `-c`, under either name.
 fn disables_hooks(args: &[String]) -> bool {
     let mut words = args.iter();
     while let Some(word) = words.next() {
@@ -283,11 +286,48 @@ fn disables_hooks(args: &[String]) -> bool {
             "--disable" => words.next().map(String::as_str),
             other => other.strip_prefix("--disable="),
         };
-        if disabled == Some("hooks") {
+        if disabled.is_some_and(|name| HOOKS_FEATURE.contains(&name)) {
             return true;
         }
     }
-    config_values(args).any(|(key, value)| key == "features.hooks" && value == "false")
+    config_values(args).any(|(key, value)| {
+        toml::from_str::<toml::Table>(&format!("{key} = {value}"))
+            .is_ok_and(|set| hooks_feature(&set) == Some(false))
+    })
+}
+
+/// Whether the Codex config `config` turns the hooks feature on or off, under
+/// either of its names; `None` when it does not say.
+fn hooks_feature(config: &toml::Table) -> Option<bool> {
+    let features = config.get("features")?;
+    HOOKS_FEATURE
+        .iter()
+        .find_map(|name| features.get(*name).and_then(toml::Value::as_bool))
+}
+
+/// The profile the person's `args` name with `-p` or `--profile`, whose
+/// config file Codex layers over its own.
+pub(crate) fn profile_arg(args: &[String]) -> Option<String> {
+    let mut words = args.iter();
+    let mut profile = None;
+    while let Some(word) = words.next() {
+        let named = match word.as_str() {
+            "-p" | "--profile" => words.next().map(String::as_str),
+            other if OPTIONS_WITH_VALUE.contains(&other) => {
+                words.next();
+                None
+            }
+            other => other.strip_prefix("--profile=").or_else(|| {
+                other
+                    .strip_prefix("-p")
+                    .filter(|_| !other.starts_with("--"))
+            }),
+        };
+        if let Some(named) = named {
+            profile = Some(named.to_string());
+        }
+    }
+    profile
 }
 
 /// The hook's definition, for the launcher at `script`. Its text depends on
@@ -548,19 +588,27 @@ pub(crate) fn history_file(codex_home: &Path, id: &ConversationId) -> Option<Pat
 /// `Some(false)` when it holds no `trusted_hash` for it. `None` when `id` has no
 /// history file there, since then the launch may keep its files, and its
 /// approvals, elsewhere, as under a wrapper that sets its own `CODEX_HOME`;
-/// `None` when the file is missing or is not TOML; and `None` when it turns
-/// Codex's hooks feature off, since then Codex asked nothing. Reads files, so
-/// it runs on a worker.
-pub(crate) fn approval_answer(codex_home: &Path, id: &ConversationId) -> Option<bool> {
+/// `None` when the file, or the file of the launch's `profile`, is missing or
+/// is not TOML; and `None` when they turn Codex's hooks feature off, the
+/// profile's word winning, since then Codex asked nothing. Reads files, so it
+/// runs on a worker.
+pub(crate) fn approval_answer(
+    codex_home: &Path,
+    profile: Option<&str>,
+    id: &ConversationId,
+) -> Option<bool> {
     history_file(codex_home, id)?;
-    let text = std::fs::read_to_string(codex_home.join("config.toml")).ok()?;
-    let config: toml::Table = toml::from_str(&text).ok()?;
-    let hooks_off = config
-        .get("features")
-        .and_then(|features| features.get("hooks"))
-        .and_then(toml::Value::as_bool)
-        == Some(false);
-    if hooks_off {
+    let read = |name: &str| -> Option<toml::Table> {
+        let text = std::fs::read_to_string(codex_home.join(name)).ok()?;
+        toml::from_str(&text).ok()
+    };
+    let config = read("config.toml")?;
+    let profile_says = match profile {
+        Some(profile) if profile.is_empty() || profile.contains('/') => return None,
+        Some(profile) => hooks_feature(&read(&format!("{profile}.config.toml"))?),
+        None => None,
+    };
+    if profile_says.or_else(|| hooks_feature(&config)) == Some(false) {
         return None;
     }
     let trusted = config
@@ -578,6 +626,9 @@ pub(crate) fn approval_answer(codex_home: &Path, id: &ConversationId) -> Option<
 pub(crate) struct TitleFollow {
     /// Where Codex keeps its files for this launch.
     pub codex_home: Option<PathBuf>,
+    /// The profile the launch names, whose config file Codex layers over its
+    /// own.
+    pub profile: Option<String>,
     /// The whole ids seen in this launch, to complete a named title's cut id.
     pub seen: Vec<ConversationId>,
     /// The last title text handed to a worker, so a repeat is not read again.
@@ -616,6 +667,9 @@ pub(crate) struct Unsettled {
     /// The conversation the launch showed last, when it passed the hook and dux
     /// has not learned whether the person approved it.
     pub approval_of: Option<ConversationId>,
+    /// The profile the launch named, whose config file Codex layers over its
+    /// own.
+    pub profile: Option<String>,
 }
 
 impl Unsettled {
@@ -676,9 +730,12 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
         left.codex_home.clone_from(&unsettled.codex_home);
         left.unused.clone_from(&unsettled.unused);
     }
+    let profile = unsettled.profile.as_deref();
     let approved = unsettled.approval_of.as_ref().and_then(|id| {
-        approval_answer(home, id)
-            .or_else(|| used.as_ref().and_then(|used| approval_answer(home, used)))
+        approval_answer(home, profile, id).or_else(|| {
+            used.as_ref()
+                .and_then(|used| approval_answer(home, profile, used))
+        })
     });
     Settled {
         used,
@@ -1038,7 +1095,11 @@ mod tests {
     fn approval_is_read_only_from_the_home_that_holds_the_conversation() {
         let shown = id("01a27d29-da84-7be0-8a38-d6423fdd8039");
         let home = codex_home_with(&[(shown.as_str(), "session-meta-cli.jsonl")]);
-        assert_eq!(approval_answer(home.path(), &shown), None, "no config file");
+        assert_eq!(
+            approval_answer(home.path(), None, &shown),
+            None,
+            "no config file"
+        );
         for (fixture, approved) in [
             ("config-approved.toml", Some(true)),
             ("config-declined.toml", Some(false)),
@@ -1048,21 +1109,89 @@ mod tests {
                 home.path().join("config.toml"),
             )
             .expect("copy");
-            assert_eq!(approval_answer(home.path(), &shown), approved, "{fixture}");
+            assert_eq!(
+                approval_answer(home.path(), None, &shown),
+                approved,
+                "{fixture}"
+            );
         }
         // A wrapper that sets its own CODEX_HOME keeps the conversation, and its
         // approvals, somewhere else.
         let elsewhere = id("01a27d29-7f15-7692-8ceb-9263b96e1e2f");
-        assert_eq!(approval_answer(home.path(), &elsewhere), None);
+        assert_eq!(approval_answer(home.path(), None, &elsewhere), None);
         std::fs::write(home.path().join("config.toml"), "not = [toml").expect("write");
-        assert_eq!(approval_answer(home.path(), &shown), None);
+        assert_eq!(approval_answer(home.path(), None, &shown), None);
         // With the hooks feature off Codex runs no hook and asks nothing.
+        for off in [
+            "[features]\nhooks = false\n",
+            "[features]\ncodex_hooks = false\n",
+        ] {
+            std::fs::write(home.path().join("config.toml"), off).expect("write");
+            assert_eq!(approval_answer(home.path(), None, &shown), None, "{off}");
+        }
+    }
+
+    #[test]
+    fn a_profile_that_turns_hooks_off_or_cannot_be_read_takes_no_answer() {
+        let shown = id("01a27d29-197b-7ae1-a1cf-7b80a4684873");
+        let home = codex_home_with(&[(shown.as_str(), "session-meta-cli.jsonl")]);
+        std::fs::copy(
+            Path::new(FIXTURES).join("config-declined.toml"),
+            home.path().join("config.toml"),
+        )
+        .expect("copy");
+        assert_eq!(
+            approval_answer(home.path(), Some("work"), &shown),
+            None,
+            "no profile file"
+        );
+        for (profile, answer) in [
+            ("[features]\nhooks = false\n", None),
+            ("[features]\ncodex_hooks = false\n", None),
+            ("not = [toml", None),
+            ("model = \"o4\"\n", Some(false)),
+        ] {
+            std::fs::write(home.path().join("work.config.toml"), profile).expect("write");
+            assert_eq!(
+                approval_answer(home.path(), Some("work"), &shown),
+                answer,
+                "{profile}"
+            );
+        }
+        // A profile that turns hooks back on wins over the base file.
         std::fs::write(
             home.path().join("config.toml"),
             "[features]\nhooks = false\n",
         )
         .expect("write");
-        assert_eq!(approval_answer(home.path(), &shown), None);
+        std::fs::write(
+            home.path().join("work.config.toml"),
+            "[features]\nhooks = true\n",
+        )
+        .expect("write");
+        assert_eq!(
+            approval_answer(home.path(), Some("work"), &shown),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_profile_is_read_from_every_way_of_naming_it() {
+        for person in [
+            &["-p", "work"][..],
+            &["--profile", "work"],
+            &["--profile=work"],
+            &["-pwork"],
+            &["-m", "o4", "-p", "work"],
+        ] {
+            assert_eq!(
+                profile_arg(&args(person)).as_deref(),
+                Some("work"),
+                "{person:?}"
+            );
+        }
+        assert_eq!(profile_arg(&args(&["-m", "o4"])), None);
+        assert_eq!(profile_arg(&args(&["-c", "-p"])), None, "a value of -c");
     }
 
     #[test]
@@ -1074,6 +1203,10 @@ mod tests {
         assert!(asks_about_hook(&[], &hook));
         assert!(!asks_about_hook(&[], &[]), "no hook passed");
         assert!(asks_about_hook(&args(&["--disable", "web_search"]), &hook));
+        assert!(asks_about_hook(
+            &args(&["-c", "features={hooks=true}"]),
+            &hook
+        ));
         assert!(asks_about_hook(&args(&["-m", "hooks"]), &hook));
         for person in [
             &["--disable", "hooks"][..],
@@ -1082,6 +1215,10 @@ mod tests {
             &["--config", "features.hooks = false"],
             &["--config=features.hooks=false"],
             &["-cfeatures.hooks=false"],
+            &["--disable", "codex_hooks"],
+            &["-c", "features.codex_hooks=false"],
+            &["-c", "features={hooks=false}"],
+            &["-c", "features = { codex_hooks = false }"],
             &["--dangerously-bypass-hook-trust"],
         ] {
             assert!(!asks_about_hook(&args(person), &hook), "{person:?}");

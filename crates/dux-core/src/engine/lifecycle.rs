@@ -2716,37 +2716,17 @@ impl Engine {
         pty_size: (u16, u16),
     ) -> Option<crate::worker::AgentLaunchRequest> {
         if let Some(session) = self.session_for_slot_tab(tab_id).cloned() {
-            let resolved = crate::config::resolve_provider(&self.config, provider);
-            let start = self.tab_resume_decision(
-                &session,
-                session.slot_tab_id(),
-                &resolved.provider,
+            let mut request = self.build_tab_launch_request(
+                session.slot_tab_id().to_owned(),
+                Some(provider.clone()),
+                session,
                 crate::model::ConversationStart::Resume,
-                crate::engine::ResumeStart::Eligible,
+                pty_size,
+                crate::worker::AgentLaunchKind::Reconnect {
+                    status_message: crate::status_text::StatusText::default(),
+                },
             );
-            let wording = crate::worker::StartWording::Agent;
-            let (kind, quiet) = self.start_words(
-                &session,
-                session.slot_tab_id(),
-                &resolved.provider,
-                wording,
-                &start,
-                (
-                    crate::model::ConversationStart::Resume,
-                    crate::engine::ResumeStart::Eligible,
-                ),
-            );
-            let mut request = self
-                .build_tab_launch_request(
-                    session.slot_tab_id().to_owned(),
-                    Some(provider.clone()),
-                    session,
-                    crate::model::ConversationStart::Resume,
-                    pty_size,
-                    kind,
-                )
-                .quiet_status_on(quiet);
-            request.plan.words_start = Some(wording);
+            self.word_launch_by_its_start(&mut request, crate::worker::StartWording::agent());
             return Some(request);
         }
         self.dormant_tab_launch_request_as(tab_id, provider, pty_size)
@@ -2756,21 +2736,21 @@ impl Engine {
     /// as `asked`, says when worded by its `start`, and the surfaces that keep
     /// quiet about it: a start that picks the conversation back up paints it,
     /// so it confirms nothing. A start that went new because of another agent
-    /// in the folder says so.
-    pub(crate) fn start_words(
+    /// in the folder says so, before what the wording adds after.
+    fn start_words(
         &self,
         session: &AgentSession,
         tab_id: &TabIdRef,
         provider: &crate::model::ProviderKind,
-        wording: crate::worker::StartWording,
+        wording: &crate::worker::StartWording,
         start: &crate::conversation::TabStart,
         asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
     ) -> (
-        crate::worker::AgentLaunchKind,
+        crate::status_text::StatusText,
         crate::statusline::QuietSurfaces,
     ) {
         let mut status_message = match wording {
-            crate::worker::StartWording::Agent => self.agent_reconnect_status_message_for(
+            crate::worker::StartWording::Agent { .. } => self.agent_reconnect_status_message_for(
                 session,
                 provider,
                 start.conversation_start(),
@@ -2794,42 +2774,54 @@ impl Engine {
         {
             status_message.push(note);
         }
-        let kind = match wording {
-            crate::worker::StartWording::Agent => {
-                crate::worker::AgentLaunchKind::Reconnect { status_message }
-            }
-            crate::worker::StartWording::Tab => crate::worker::AgentLaunchKind::Tab {
-                is_fresh: false,
-                status_message,
-            },
-        };
+        if let crate::worker::StartWording::Agent { after } = wording {
+            status_message.push(after.clone());
+        }
         let quiet = if start.is_resume() {
             crate::statusline::QuietSurfaces::BOTH
         } else {
             crate::statusline::QuietSurfaces::LOUD
         };
-        (kind, quiet)
+        (status_message, quiet)
     }
 
-    /// Word `request`, asked to start as `asked` and whose start was decided
-    /// again, by the start it now makes.
+    /// Word `request` by the start it makes, as `wording` says, now and again
+    /// whenever its start is decided again.
     pub(crate) fn word_launch_by_its_start(
         &self,
         request: &mut crate::worker::AgentLaunchRequest,
         wording: crate::worker::StartWording,
-        asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
     ) {
-        let (kind, quiet) = self.start_words(
+        let (status_message, quiet) = self.start_words(
             &request.session,
             &request.tab_id,
             &request.provider,
-            wording,
+            &wording,
             &request.plan.start,
-            asked,
+            request.plan.asked,
         );
-        request.kind = kind;
+        request.kind.replace_status_message(status_message);
         request.status_quiet = quiet;
         request.plan.words_start = Some(wording);
+    }
+
+    /// The launch that starts `session`'s first tab, continuing where it can,
+    /// as a surface starts an agent that is not running.
+    pub fn agent_start_launch_request(
+        &self,
+        session: AgentSession,
+        pty_size: (u16, u16),
+    ) -> crate::worker::AgentLaunchRequest {
+        let mut request = self.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Resume,
+            pty_size,
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        self.word_launch_by_its_start(&mut request, crate::worker::StartWording::agent());
+        request
     }
 }
 

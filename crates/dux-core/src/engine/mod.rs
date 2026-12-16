@@ -6793,35 +6793,16 @@ impl Engine {
             .detach_conflicting_worktree_session(&session)
             .map(|detached| detached.label);
 
-        // The one resume decision: collision-aware, used for BOTH the request and
-        // the announced message. Force never resumes.
-        let resolved = crate::config::resolve_provider(&self.config, &session.provider);
+        // The one resume decision, made by the request and worded by it, again
+        // when it is decided again. Force never resumes.
         let requested = if force {
             crate::model::ConversationStart::Fresh
         } else {
             crate::model::ConversationStart::Resume
         };
-        let resume = self
-            .tab_resume_decision(
-                &session,
-                session.slot_tab_id(),
-                &resolved.provider,
-                requested,
-                crate::engine::ResumeStart::Eligible,
-            )
-            .conversation_start();
-        let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
-        if let Some(note) = self.shared_folder_fresh_note(
-            &session,
-            session.slot_tab_id(),
-            &resolved.provider,
-            requested,
-            crate::engine::ResumeStart::Eligible,
-        ) {
-            msg.push(note);
-        }
+        let mut after = StatusText::default();
         if let Some(detached) = &detached_label {
-            msg.push(crate::status_text![
+            after.push(crate::status_text![
                 " Agent ",
                 q(detached),
                 " was detached to avoid worktree conflicts."
@@ -6830,28 +6811,24 @@ impl Engine {
         // A standalone agent has no project whose default provider it could
         // be diverging from, so the note is simply not written for one.
         if let Some(note) = self.provider_divergence_note(&session) {
-            msg.push(note);
+            after.push(note);
         }
 
         let branch_name = session.display_label();
         let kind = if force {
             crate::worker::AgentLaunchKind::ForceReconnect {
-                status_message: msg,
+                status_message: StatusText::default(),
             }
         } else {
             crate::worker::AgentLaunchKind::Reconnect {
-                status_message: msg,
+                status_message: StatusText::default(),
             }
         };
         // A resumed pane clears, relaunches and streams the CLI's banner, so nothing is
         // owed; a fresh pane comes up empty and the sentence says why.
-        let request = self
-            .build_agent_launch_request(session, requested, pty_size, kind)
-            .quiet_status_on(if resume.is_resume() {
-                crate::statusline::QuietSurfaces::BOTH
-            } else {
-                crate::statusline::QuietSurfaces::LOUD
-            });
+        let mut request = self.build_agent_launch_request(session, requested, pty_size, kind);
+        self.word_launch_by_its_start(&mut request, crate::worker::StartWording::Agent { after });
+        let resume = request.plan.start.conversation_start();
         let busy_message = if force {
             crate::status_text!["Starting fresh agent ", q(branch_name), "..."]
         } else {
@@ -7588,6 +7565,7 @@ impl Engine {
             match self.session_store.delete_agent_tab(&tab_id) {
                 Ok(()) => {
                     self.agent_tabs.remove(TabIdRef::new(&tab_id));
+                    self.forget_gone_tab(TabIdRef::new(&tab_id));
                 }
                 Err(err) => crate::logger::error(&format!(
                     "failed to delete ghost extra tab {tab_id}: {err}",
@@ -7628,6 +7606,7 @@ impl Engine {
         if self.agent_tabs.remove(TabIdRef::new(tab_id)).is_none() {
             return false;
         }
+        self.forget_gone_tab(TabIdRef::new(tab_id));
         self.sync_missing_provider_warning();
         // The row is gone, so nothing will read this tab's verdict again; keeping it
         // would leak an entry per closed tab.
@@ -7893,6 +7872,7 @@ impl Engine {
         );
         self.begin_close_provider(TabIdRef::new(tab_id), label, Some(owner));
         self.clear_tab_runtime(TabIdRef::new(tab_id));
+        self.forget_gone_tab(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
         self.sync_missing_provider_warning();
         // Closing this tab may have removed the agent's last live process; recompute with

@@ -123,11 +123,12 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
     };
     LaunchPlan {
         env: cli.launch_variables(&secret),
-        start,
         cli: Some(cli),
         launch_id,
         secret,
         args,
+        asked: (start.conversation_start(), ResumeStart::Eligible),
+        start,
         awaiting_cli: None,
         words_start: None,
     }
@@ -745,21 +746,24 @@ impl Engine {
         resume_start: ResumeStart,
     ) -> LaunchPlan {
         let resolved = crate::config::resolve_provider(&self.config, provider);
+        let asked = (requested, resume_start);
         if self.provider_tracking(&resolved.config) == Tracking::Pending {
             return LaunchPlan {
-                awaiting_cli: Some((requested, resume_start)),
+                asked,
+                awaiting_cli: Some(asked),
                 ..LaunchPlan::as_today(crate::model::ConversationStart::Fresh)
             };
         }
         let start =
             self.tab_resume_decision(session, tab_id, &resolved.provider, requested, resume_start);
-        match (&start, self.provider_tracking(&resolved.config)) {
+        let plan = match (&start, self.provider_tracking(&resolved.config)) {
             (TabStart::AsToday(start), _) => LaunchPlan::as_today(*start),
             (_, Tracking::Tracked(cli)) => plan_for(cli, start, next_launch_id()),
             (_, Tracking::Untracked | Tracking::Pending) => {
                 LaunchPlan::as_today(start.conversation_start())
             }
-        }
+        };
+        LaunchPlan { asked, ..plan }
     }
 
     /// Ready a launch at its dispatch: decide again one that waited for its CLI,
@@ -770,7 +774,7 @@ impl Engine {
         mut request: Box<AgentLaunchRequest>,
     ) -> Prepared {
         if let Some((requested, resume_start)) = request.plan.awaiting_cli {
-            let words_start = request.plan.words_start;
+            let words_start = request.plan.words_start.clone();
             if self.codex_settling(&request.tab_id) {
                 self.mark_in_flight(super::InFlightKey::AgentLaunch(request.tab_id.clone()));
                 self.conversations.parked.push(*request);
@@ -791,7 +795,7 @@ impl Engine {
             );
             request.resume = request.plan.start.is_resume();
             if let Some(wording) = words_start {
-                self.word_launch_by_its_start(&mut request, wording, (requested, resume_start));
+                self.word_launch_by_its_start(&mut request, wording);
             }
         }
         if self.codex_start_waits(&mut request) {
@@ -842,6 +846,9 @@ impl Engine {
             TabStart::Reopen(id) => Some(id.clone()),
             TabStart::ContinueOnce => None,
         };
+        if cli == KnownCli::Codex {
+            self.codex_launch_begun(&request.tab_id);
+        }
         self.conversations.launches.insert(
             request.tab_id.clone(),
             TrackedLaunch {
@@ -994,20 +1001,34 @@ impl Engine {
         .then_some(launch.cli)
     }
 
-    /// The card of tab `tab_id` when its launch could not start and it was the
-    /// reopen of a taken id: the conversation did not open, in the words of the
-    /// run before it.
-    pub(super) fn failed_reopen_card(
+    /// The card of tab `tab_id` when its launch `launch_id` could not start,
+    /// with `error`. The reopen of a taken id did not open the conversation,
+    /// in the words of the run before it; any other launch shows the error
+    /// and no excerpt, since nothing ran.
+    pub(super) fn failed_launch_card(
         &self,
         tab_id: &TabIdRef,
-    ) -> Option<(crate::tab_verdict::TabRunEnding, Vec<String>)> {
-        let launch = self.conversations.launches.get(tab_id)?;
-        let excerpt = launch.reopens_after.clone()?;
-        let wording = launch.cli.missing_wording(&excerpt);
-        Some((
-            crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
-            excerpt,
-        ))
+        launch_id: u64,
+        error: String,
+    ) -> (crate::tab_verdict::TabRunEnding, Vec<String>) {
+        let reopened = self
+            .conversations
+            .launches
+            .get(tab_id)
+            .filter(|launch| launch.launch_id == launch_id)
+            .and_then(|launch| Some((launch.cli, launch.reopens_after.clone()?)));
+        match reopened {
+            Some((cli, excerpt)) => (
+                crate::tab_verdict::TabRunEnding::ConversationMissing {
+                    wording: cli.missing_wording(&excerpt),
+                },
+                excerpt,
+            ),
+            None => (
+                crate::tab_verdict::TabRunEnding::LaunchFailed { error },
+                Vec::new(),
+            ),
+        }
     }
 
     /// The CLI of the tracked launch of `tab_id` when it started a new
@@ -3631,6 +3652,44 @@ mod tests {
             ("s1", "t2"),
             "the card's button goes to the tab that has it"
         );
+    }
+
+    #[test]
+    fn a_launch_that_cannot_spawn_never_shows_the_words_of_an_earlier_launch() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        ready_claude_launch(&mut engine);
+        engine
+            .conversations
+            .launches
+            .get_mut(TabIdRef::new("s1-slot"))
+            .expect("the launch")
+            .reopens_after = Some(vec!["Claude's words about its own run".to_string()]);
+        // A later launch of the tab, of a provider dux does not track.
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.build_tab_launch_request(
+            TabId::new("s1-slot"),
+            Some(ProviderKind::new("claude")),
+            session,
+            ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        request.plan = LaunchPlan::as_today(ConversationStart::Fresh);
+        let _ = engine.process_agent_launch_failed(crate::worker::AgentLaunchFailedData {
+            request,
+            message: "it could not start".into(),
+        });
+        let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
+        assert!(
+            matches!(
+                verdict.ending,
+                crate::tab_verdict::TabRunEnding::LaunchFailed { .. }
+            ),
+            "{:?}",
+            verdict.ending
+        );
+        assert!(verdict.excerpt.is_empty(), "{:?}", verdict.excerpt);
     }
 
     #[test]
