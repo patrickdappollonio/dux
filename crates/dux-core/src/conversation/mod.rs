@@ -527,9 +527,24 @@ pub(crate) struct ArrivedReport {
 }
 
 impl ArrivedReport {
-    /// `payload` as it arrives now, with the session of the process it names.
-    pub(crate) fn now(payload: Vec<u8>) -> Self {
-        let sender = reporting_pid(&payload).map(|pid| (pid, process_session_of(pid)));
+    /// `payload` as it arrives now, with the session of the process it names;
+    /// `leader` is the terminal's child while it is not reaped.
+    pub(crate) fn now(payload: Vec<u8>, leader: Option<u32>) -> Self {
+        Self::placed(payload, leader, &process_session_of)
+    }
+
+    /// [`Self::now`] with `session_of` answering a process's session.
+    fn placed(
+        payload: Vec<u8>,
+        leader: Option<u32>,
+        session_of: &dyn Fn(u32) -> Option<u32>,
+    ) -> Self {
+        // macOS gives no session for an exited process even before the reap;
+        // until the reap the pid is still the child's, and it leads session `pid`.
+        let sender = reporting_pid(&payload).map(|pid| {
+            let session = session_of(pid).or_else(|| (leader == Some(pid)).then_some(pid));
+            (pid, session)
+        });
         Self { payload, sender }
     }
 }
@@ -1027,6 +1042,19 @@ mod tests {
         assert_eq!(v("1.2.3-beta.1").to_string(), "1.2.3");
         assert_eq!(Version::parse("12"), None);
         assert_eq!(Version::parse("(Claude"), None);
+    }
+
+    /// macOS answers no session for a process that has exited, reaped or not, so
+    /// the terminal's own child that has exited but is not reaped is placed in the
+    /// session it leads, and every other process stays unplaced.
+    #[test]
+    fn an_exited_child_not_yet_reaped_is_placed_in_the_session_it_leads() {
+        let gone = |_: u32| None;
+        let sender =
+            |payload: &[u8], leader| ArrivedReport::placed(payload.to_vec(), leader, &gone).sender;
+        assert_eq!(sender(b"pid=40:argv=x", Some(40)), Some((40, Some(40))));
+        assert_eq!(sender(b"pid=41:argv=x", Some(40)), Some((41, None)));
+        assert_eq!(sender(b"pid=40:argv=x", None), Some((40, None)));
     }
 
     #[test]
