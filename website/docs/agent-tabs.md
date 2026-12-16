@@ -286,8 +286,8 @@ means the newest conversation in the worktree rather than a specific tab's; a ta
 keeps its own conversation reopens that one.
 
 With `auto_reopen_agents` on, dux starts by itself every tab that was running when it
-last exited or crashed, each reopening its own conversation. A tab you stopped, or whose program exited cleanly, stays dormant,
-and so does any tab but the first whose provider does not keep its own conversation. See
+last exited or crashed, each reopening its own conversation. A tab you stopped, or whose
+program exited cleanly, stays dormant, and so does any tab but the first whose provider does not keep its own conversation. See
 [auto-reopening agents on startup](/docs/creating-agents#auto-reopening-agents-on-startup).
 
 ### Normal restart

@@ -106,27 +106,15 @@ naming the version it needs, the same place a missing command is flagged.
 
 ## What dux adds to a launch
 
-dux writes nothing into any CLI's own settings files. What it adds goes on the command
-line and into the CLI's variables, only for a provider whose conversations it tracks:
+dux writes nothing into any CLI's own settings files, and your own settings, plugins and
+hooks still apply. For a CLI whose conversations it tracks, dux adds a few options and
+variables to the launch itself: they open the right conversation, load dux's small hook or
+plugin where the CLI has one, and keep the CLI from updating itself inside dux.
 
-| CLI | Options | Variables |
-|---|---|---|
-| Claude Code | `--session-id` for a new conversation or `--resume` to reopen one, and `--plugin-dir` with dux's folder | `DISABLE_AUTOUPDATER=1` |
-| Codex | `--no-daemon`, `-c check_for_update_on_startup=false`, `-c tui.terminal_title=["thread-id","thread-title"]`, `-c hooks.SessionStart=…` while `approval_hook` is on, and `resume` with the id to reopen | |
-| OpenCode | `--session` with the conversation's id | `OPENCODE_DISABLE_AUTOUPDATE=true`, and `OPENCODE_CLI_CONFIG_CONTENT` with your `cli.json` settings and dux's plugin |
-| Copilot | `--session-id=` for a new conversation or `--resume=` to reopen one, and `--no-auto-update` | `OSC7577_TOKEN` |
-| Grok | `--session-id` for a new conversation or `--resume` to reopen one, and `--plugin-dir` with dux's folder | `GROK_DISABLE_AUTOUPDATER=1` |
-| Antigravity | `--conversation` to reopen, and one `--settings` | `AGY_CLI_DISABLE_AUTO_UPDATE=true`, and `DUX_REPORT_TITLE_COMMAND` when you have a title command |
-
-Every one but Copilot also gets `DUX_REPORT_TOKEN`; Claude Code, Codex, Grok and
-Antigravity get `DUX_REPORT_BIN` too, and `DUX_REPORT_SOCKET` while dux runs its control
-socket. They let dux's hooks report to the dux that started the tab, and to no other.
-
-The hooks and plugins dux passes live in `reporters/`, in `~/.config/dux` (`~/.dux` on
-macOS), at that path even when `XDG_CONFIG_HOME` or `DUX_HOME` put the rest of dux's
-files elsewhere. The folder's path and content are the same for every version and install
-of dux, only you can write to it, and dux never removes it or anything in it: a CLI that
-goes on with a conversation later, inside dux or not, still finds what it started with.
+Those hooks and plugins live in a folder named `reporters/`, in `~/.config/dux` (`~/.dux`
+on macOS), even when `XDG_CONFIG_HOME` or `DUX_HOME` put the rest of dux's files elsewhere.
+Only you can write to it, and dux never removes it or anything in it: a conversation you
+go on with later, inside dux or not, still finds what it started with.
 
 ## Claude Code
 
@@ -181,7 +169,7 @@ The default provider.
 - **Not followed:** a subcommand, an opening prompt, `-C`/`--cd`, `--worktree`, `--remote`
   or `--cloud` in the provider's `args` runs Codex as configured.
 - **The window title:** inside dux, Codex's window title shows the conversation's id and
-  name; that is how the tab follows a switch.
+  name, in place of a title you set yourself; that is how the tab follows a switch.
 - **The hook:** dux also passes Codex a hook that tells dux which conversation you are
   in. Codex asks you once to approve it, and does not ask again after a dux update. If you
   decline, dux stops passing it, says so once, and writes `approval_hook = false` to the
@@ -295,9 +283,9 @@ does for Claude Code.
   trusts a folder for you and never sets `GROK_FOLDER_TRUST`.
 - **Reopening:** when the tab's conversation does not open, Grok stays up with a picker
   over a new conversation of its own. If that new conversation shows up before you type
-  anything, dux stops Grok and the tab's card offers the two buttons. If you typed first, the tab keeps its conversation until
-  you pick or open another one in Grok, or, in a folder you trusted, send a message in the
-  one Grok opened.
+  anything, dux stops Grok and the tab's card offers the two buttons. If you typed first,
+  the tab keeps its conversation until you pick or open another one in Grok, or, in a
+  folder you trusted, send a message in the one Grok opened.
 - **Agents from before this version:** an agent that ran Grok before continues its
   earlier conversation once, then keeps it.
 - **dux's folder:** `reporters/grok`, passed with `--plugin-dir` at every start, whose

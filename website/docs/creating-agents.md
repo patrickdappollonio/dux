@@ -1121,7 +1121,8 @@ deleting the agent may do with the folder.
 > confirm, and the agent left there counts the folder as one you chose, so dux never
 > deletes it later. Outside the dialogs it goes too: `dux agents rm` deletes it unless you
 > add `--keep-folder` (its question names the agent that keeps it, and says so when it
-> could not learn who uses it), and a factory reset deletes it. dux deletes it only once the agent and everything it started there have
+> could not learn who uses it), and a factory reset deletes it. dux deletes it only once
+> the agent and everything it started there have
 > stopped, and only while the folder at that path is still the one it created. If something
 > else has been put there since, if another agent or a project has moved in, if a program
 > is still working in it, or if dux cannot tell, it is kept and dux says why. If dux quits
