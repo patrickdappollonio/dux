@@ -9,7 +9,7 @@ When a change conflicts with a rule here, the rule wins.
 - `crates/dux-core` is the engine and the model both surfaces render; `crates/dux-tui` is the terminal UI; `crates/dux-web` is the server, and `crates/dux-web/web/` its browser UI (a path written `lib/…` below is under `crates/dux-web/web/src/`); `crates/dux` is the command line; `website/` is the site and docs.
 - User state lives in `~/.dux/` on macOS and in `$XDG_CONFIG_HOME/dux/` (else `~/.config/dux/`) on Linux: `config.toml`, `sessions.sqlite3`, `dux.log`.
 - Targets are macOS and Linux only; Windows users run dux in WSL2, so the code assumes Unix throughout.
-- A provider is any CLI named by `command` in `config.toml` and run in a PTY: no adapters, no protocol layer, no JSON-RPC. The defaults are `claude`, `codex`, `opencode`, `copilot` and `grok`.
+- A provider is any CLI named by `command` in `config.toml` and run in a PTY: no protocol layer, no JSON-RPC. dux knows `claude`, `codex`, `opencode`, `copilot`, `grok` and `agy` and builds their command lines; any other command runs as configured.
 
 ## Configuration
 

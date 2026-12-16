@@ -4085,6 +4085,19 @@ fn run_agent_launch_job_with(
         return;
     }
 
+    // Which known CLI this is decides the command line the launch will run, so
+    // the launch waits for the answer. Once a file has answered, it is kept.
+    if request.provider_config.tracks_conversations() {
+        let recognition = crate::conversation::recognise::recognise(
+            &request.provider_config.command,
+            request.provider_config.cli_setting(),
+        );
+        logger::debug(&format!(
+            "tab {} of {} runs {:?}",
+            request.tab_id, request.session.id, recognition
+        ));
+    }
+
     // Announced before the last check and kept until the engine registers the session:
     // a removal claiming the folder either refuses this spawn or waits to see its session.
     let spawn_ticket = match gate.enter(Path::new(request.session.directory())) {

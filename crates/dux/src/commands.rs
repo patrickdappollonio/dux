@@ -1542,6 +1542,19 @@ pub(crate) struct ProviderSettingsArgs {
         value_parser = ["bare", "single_quoted", "double_quoted", "backslash_escaped"]
     )]
     pub file_drop_paste: Option<String>,
+    /// The CLI the program runs, for a wrapper whose name is not the CLI's:
+    /// dux asks it for its version and builds the command line itself. auto
+    /// lets the program's file name decide.
+    #[arg(
+        long,
+        value_name = "CLI",
+        value_parser = ["auto", "claude", "codex", "opencode", "copilot", "grok", "agy"]
+    )]
+    pub cli: Option<String>,
+    /// Whether each tab of a CLI dux knows keeps its own conversation; with no,
+    /// the CLI runs like any other command.
+    #[arg(long, value_name = "YES_OR_NO", value_parser = ["yes", "no"])]
+    pub track_conversations: Option<String>,
 }
 
 impl ProviderSettingsArgs {
@@ -1568,6 +1581,14 @@ impl ProviderSettingsArgs {
                 _ => None,
             }),
             file_drop_paste: self.file_drop_paste.clone(),
+            cli: self
+                .cli
+                .as_deref()
+                .map(|cli| (cli != "auto").then(|| cli.to_string())),
+            track_conversations: self
+                .track_conversations
+                .as_deref()
+                .map(|answer| answer == "yes"),
         }
     }
 }
@@ -1602,6 +1623,8 @@ pub(crate) struct AddProviderArgs {
             "no_install_hint",
             "forward_scroll",
             "file_drop_paste",
+            "cli",
+            "track_conversations",
         ])
         .required(true)
         .multiple(true)
@@ -2505,6 +2528,10 @@ these exit codes:
                 "0",
                 "--file-drop-paste",
                 "double_quoted",
+                "--cli",
+                "auto",
+                "--track-conversations",
+                "no",
             ]),
             Settings {
                 command: None,
@@ -2514,7 +2541,13 @@ these exit codes:
                 install_hint: Some(None),
                 forward_scroll: Some(None),
                 file_drop_paste: Some("double_quoted".into()),
+                cli: Some(None),
+                track_conversations: Some(false),
             }
+        );
+        assert_eq!(
+            provider_settings(&["edit", "mine", "--cli", "claude"]).cli,
+            Some(Some("claude".to_string()))
         );
         assert_eq!(
             provider_settings(&["edit", "mine", "--forward-scroll", "never"]).forward_scroll,

@@ -1,18 +1,18 @@
 ---
 title: Supported agents
-description: The five agents dux ships wired in, what each one can and cannot do inside dux, and how to add any other CLI.
+description: The six agents dux ships wired in, what each one can and cannot do inside dux, and how to add any other CLI.
 group: Getting started
 order: 1.5
 ---
 
 dux runs an agent the way you would in a terminal: it starts the CLI in your agent's
-working copy and shows you its screen. Five agents come wired in, with a provider entry
+working copy and shows you its screen. Six agents come wired in, with a provider entry
 each in `config.toml`, and `claude` is the default for new agents until you pick another.
 
 > [!TIP]
 > dux works with any agent. If a CLI runs in a terminal, dux can run it: add a
 > `[providers.<name>]` block with its `command` to `config.toml` and it shows up in the
-> place dux lets you pick a provider, like the five below. No adapters, no plugins. See
+> place dux lets you pick a provider, like the six below. No adapters, no plugins. See
 > [Custom CLI agents](/docs/custom-agents).
 
 ## What every agent gets
@@ -24,6 +24,10 @@ The same treatment, whichever CLI is behind the agent:
   takes over the whole screen.
 - Files dropped or pasted onto its pane land in the worktree and the path is typed for it.
 - Several tabs in one worktree, each its own provider session with its own conversation.
+- A clean start: the variables a CLI sets for the programs it runs, such as
+  `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, are not passed on, so an agent you start
+  from inside another agent's tab does not take that agent's conversation for its own. A
+  variable you set in `[env]` still reaches the CLI.
 
 Where the agents differ is in resuming, in how they announce that they need you, and in
 how they read a pasted path. That is what the table and notes below cover.
@@ -35,6 +39,7 @@ how they read a pasted path. That is what the table and notes below cover.
 | OpenCode | `opencode` | Yes, per worktree | No signal today |
 | Copilot | `copilot` | Never | Progress yes, finished turn after a setting |
 | Grok | `grok` | Yes, per worktree | Not verified yet |
+| Antigravity | `agy` | Yes, per worktree | Not verified yet |
 
 When an agent's CLI is missing, dux says so and prints its install line for you:
 
@@ -43,6 +48,36 @@ When an agent's CLI is missing, dux says so and prints its install line for you:
 - **OpenCode:** `curl -fsSL https://opencode.ai/install | bash`
 - **Copilot:** `curl -fsSL https://gh.io/copilot-install | bash`
 - **Grok:** `curl -fsSL https://x.ai/cli/install.sh | bash`
+
+Antigravity ships with no install line, so a missing `agy` is flagged without one.
+
+## How dux tells which CLI it is
+
+dux knows these six CLIs and builds their command lines itself. It goes by the file name
+of the provider's `command` as you wrote it: `claude`, `codex`, `opencode`, `copilot`,
+`grok` or `agy`, plus `cursor-agent` and `agent-host`, the names Grok also installs
+itself under. For a command with one of those names, dux runs it once with `--version`
+and believes the answer, so a `copilot` that is really something else is not mistaken
+for Copilot. A command with any other name is never run to find out: it simply runs as
+configured.
+
+For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
+provider block, and dux asks the wrapper instead. `track_conversations = false` turns all
+of this off for one provider, which then runs like any other command.
+
+Each tab keeps its own conversation from these versions on:
+
+| CLI | First version |
+|---|---|
+| Claude Code | 2.1.348 |
+| Codex | 0.177.4 |
+| OpenCode | 2.4.4 |
+| Copilot | 1.0.127 |
+| Grok | 2.0.21 |
+| Antigravity | 1.5.31 |
+
+An older version runs the way any other command does, and the provider carries a note
+naming the version it needs, the same place a missing command is flagged.
 
 ## Claude Code
 
@@ -110,6 +145,17 @@ recreated working copy have not been measured separately for Grok.
 - **Your own block:** a `[providers.grok]` you wrote yourself keeps every key you set. If
   you run a different CLI named `grok`, set `resume_args = []` (or its own resume flags),
   because dux fills in `--continue` otherwise.
+
+## Antigravity
+
+Google's Antigravity CLI, started as `agy`.
+
+- **Resume:** reopen a stopped agent and `agy` continues with its own `--continue`.
+- **Needs-you indicator:** not verified yet, so its rows may not light up on their own.
+- **Pasted paths:** go in as written; not measured for `agy`, and `web_dragdrop_paste` in
+  its provider block changes it.
+- **Your own block:** a `[providers.agy]` you already had keeps every value exactly as you
+  wrote it, including no `resume_args` if you left them out.
 
 ## Marks in the browser
 

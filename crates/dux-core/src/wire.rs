@@ -1106,7 +1106,7 @@ pub struct SidebarOrder {
 }
 
 /// Settings for one provider in a [`WireCommand::SaveProviders`] payload.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct WireProviderSettings {
     /// Program dux runs for this provider.
     pub command: String,
@@ -1128,6 +1128,28 @@ pub struct WireProviderSettings {
     /// Web file-drop path format (`bare`, `single_quoted`, `double_quoted`, `backslash_escaped`).
     #[serde(default)]
     pub web_dragdrop_paste: Option<String>,
+    /// The known CLI a wrapper runs; `None` or empty lets the command's name decide.
+    #[serde(default)]
+    pub cli: Option<String>,
+    /// Whether each tab of a known CLI keeps its own conversation; true when absent.
+    #[serde(default = "crate::config::default_true")]
+    pub track_conversations: bool,
+}
+
+impl Default for WireProviderSettings {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            args: Vec::new(),
+            resume_args: Vec::new(),
+            resume_wait_timeout_ms: 0,
+            install_hint: None,
+            forward_scroll: None,
+            web_dragdrop_paste: None,
+            cli: None,
+            track_conversations: true,
+        }
+    }
 }
 
 /// One provider entry in a [`WireCommand::SaveProviders`] payload.

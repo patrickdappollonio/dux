@@ -39,6 +39,8 @@ const CLAUDE_SHIPPED: ProviderSettings = {
   install_hint: "curl -fsSL https://claude.ai/install.sh | bash",
   forward_scroll: null,
   web_dragdrop_paste: "bare",
+  cli: null,
+  track_conversations: true,
 }
 
 const CODEX_SHIPPED: ProviderSettings = {
@@ -49,6 +51,8 @@ const CODEX_SHIPPED: ProviderSettings = {
   install_hint: "brew install --cask codex",
   forward_scroll: null,
   web_dragdrop_paste: "single_quoted",
+  cli: null,
+  track_conversations: true,
 }
 
 const EMPTY_USAGE = { is_default: false, projects: [], agents: [], tabs: [] }
@@ -80,6 +84,8 @@ function makeSnapshot(overrides?: Partial<ProvidersSnapshot>): ProvidersSnapshot
         install_hint: "pip install aider-chat",
         forward_scroll: null,
         web_dragdrop_paste: "bare",
+        cli: null,
+        track_conversations: true,
       },
       shipped: null,
       usage: {
@@ -108,6 +114,28 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     expect(providerRowMeta(edit.items[0])).toBe("Built in")
     expect(providerRowMeta(edit.items[2])).toBe("Yours")
     expect(providerRowSubtitle(edit.items[2])).toBe('aider --no-auto-commits --model "my model"')
+  })
+
+  it("counts and saves the CLI and conversation settings like any other", () => {
+    const edit = savedProvidersEdit(makeSnapshot())
+    const items = updateProvider(edit.items, edit.items[0].key, {
+      cli: "claude",
+      trackConversations: false,
+    })
+    const claude = items[0]
+    expect(fieldDiffersFromShipped(claude, "cli")).toBe(true)
+    expect(fieldDiffersFromShipped(claude, "track_conversations")).toBe(true)
+    expect(proseText(shippedFieldNote(claude, "cli")!)).toBe(
+      "dux ships this provider with no CLI named, so the command's name decides.",
+    )
+    expect(changeCount({ ...edit, items })).toBe(1)
+    const saved = buildSaveRequest({ ...edit, items }).providers[0].settings
+    expect(saved.cli).toBe("claude")
+    expect(saved.track_conversations).toBe(false)
+    expect(resetToShipped(items, claude.key)[0]).toMatchObject({
+      cli: null,
+      trackConversations: true,
+    })
   })
 
   it("distinguishes built-in changed from shipped versus modified since loaded", () => {

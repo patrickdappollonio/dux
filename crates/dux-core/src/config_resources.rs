@@ -524,6 +524,7 @@ mod tests {
                 row("opencode", "built in", "opencode"),
                 row("copilot", "built in", "copilot"),
                 row("grok", "built in", "grok"),
+                row("agy", "built in", "agy"),
             ]
         );
     }
@@ -544,6 +545,8 @@ mod tests {
         assert_eq!(mytool.web_dragdrop_paste, None);
         assert_eq!(mytool.install_hint, None);
         assert_eq!(mytool.forward_scroll, None);
+        assert_eq!(mytool.cli, None);
+        assert_eq!(mytool.track_conversations, None);
 
         let claude = listed
             .iter()

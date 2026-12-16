@@ -24,6 +24,8 @@ const SAMPLE_SNAPSHOT: ProvidersSnapshot = {
         install_hint: "curl -fsSL https://claude.ai/install.sh | bash",
         forward_scroll: null,
         web_dragdrop_paste: "bare",
+        cli: null,
+        track_conversations: true,
       },
       shipped: {
         command: "claude",
@@ -33,6 +35,8 @@ const SAMPLE_SNAPSHOT: ProvidersSnapshot = {
         install_hint: "curl -fsSL https://claude.ai/install.sh | bash",
         forward_scroll: null,
         web_dragdrop_paste: "bare",
+        cli: null,
+        track_conversations: true,
       },
       usage: {
         is_default: true,

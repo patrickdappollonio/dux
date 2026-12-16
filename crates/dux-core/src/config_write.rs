@@ -2667,6 +2667,19 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
                 tbl.remove("web_dragdrop_paste");
             }
         }
+
+        match config.cli_setting() {
+            Some(cli) => tbl["cli"] = toml_edit::value(cli),
+            None => {
+                tbl.remove("cli");
+            }
+        }
+        match config.track_conversations {
+            Some(value) => tbl["track_conversations"] = toml_edit::value(value),
+            None => {
+                tbl.remove("track_conversations");
+            }
+        }
     }
 
     // Order keys and section positions to match `providers.commands` so

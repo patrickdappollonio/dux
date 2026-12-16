@@ -2790,7 +2790,39 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
         }
         None => out.push_str("# web_dragdrop_paste = \"bare\"\n"),
     }
+    render_provider_conversation_settings(out, config);
     out.push('\n');
+}
+
+/// The `cli` and `track_conversations` keys of a provider block, each with the
+/// comment that explains it.
+fn render_provider_conversation_settings(out: &mut String, config: &ProviderCommandConfig) {
+    out.push_str(
+        "# Which CLI this command runs, for a wrapper script whose name is not the CLI's.\n\
+         # dux knows claude, codex, opencode, copilot, grok and agy: for a command with\n\
+         # one of those names it asks the command for its version, and builds the command\n\
+         # line itself so each tab keeps its own conversation. It never runs a command with\n\
+         # any other name to find out, so set this for a wrapper. A value dux does not know\n\
+         # means the command runs as configured. Leave it absent to go by the name.\n",
+    );
+    match config.cli_setting() {
+        Some(cli) => {
+            let _ = writeln!(out, "cli = \"{}\"", escape_toml_string(cli));
+        }
+        None => out.push_str("# cli = \"claude\"\n"),
+    }
+    out.push_str(
+        "# Whether each tab of a CLI dux knows keeps its own conversation and reopens it.\n\
+         # false runs the CLI like any other command: a start that resumes adds\n\
+         # resume_args, which continue the folder's last conversation. A CLI older than the\n\
+         # first version dux tracks also runs that way. Absent means true.\n",
+    );
+    match config.track_conversations {
+        Some(value) => {
+            let _ = writeln!(out, "track_conversations = {value}");
+        }
+        None => out.push_str("# track_conversations = true\n"),
+    }
 }
 
 /// Whether `binding` is a key dux understands: the one parser both
@@ -4312,6 +4344,8 @@ agent_scrollback_lines = 10000
             install_hint: None,
             forward_scroll: None,
             web_dragdrop_paste: None,
+            cli: None,
+            track_conversations: None,
         };
         assert_eq!(
             cfg.interactive_args(dux_core::model::ConversationStart::Fresh),
@@ -4330,6 +4364,8 @@ agent_scrollback_lines = 10000
             install_hint: None,
             forward_scroll: None,
             web_dragdrop_paste: None,
+            cli: None,
+            track_conversations: None,
         };
         assert_eq!(
             unsupported.interactive_args(dux_core::model::ConversationStart::Resume),
@@ -4351,6 +4387,8 @@ agent_scrollback_lines = 10000
                     install_hint: None,
                     forward_scroll: None,
                     web_dragdrop_paste: None,
+                    cli: None,
+                    track_conversations: None,
                 },
             )]),
         };
@@ -4379,6 +4417,8 @@ agent_scrollback_lines = 10000
                     install_hint: None,
                     forward_scroll: None,
                     web_dragdrop_paste: None,
+                    cli: None,
+                    track_conversations: None,
                 },
             )]),
         };
@@ -4408,6 +4448,8 @@ agent_scrollback_lines = 10000
             install_hint: Some("mine".to_string()),
             forward_scroll: None,
             web_dragdrop_paste: None,
+            cli: None,
+            track_conversations: None,
         };
         let mut with = ProvidersConfig {
             commands: IndexMap::from([("grok".to_string(), own)]),
@@ -4511,7 +4553,7 @@ oneshot_output = "stdout"
     #[test]
     fn default_provider_commands_excludes_retired_gemini() {
         let providers = default_provider_commands();
-        assert_eq!(providers.len(), 5, "five providers ship as defaults");
+        assert_eq!(providers.len(), 6, "six providers ship as defaults");
         assert!(
             providers.iter().all(|(name, _)| *name != "gemini"),
             "gemini was retired and must not ship as a default provider"
@@ -4690,6 +4732,8 @@ oneshot_output = "stdout"
                     install_hint: None,
                     forward_scroll: None,
                     web_dragdrop_paste: None,
+                    cli: None,
+                    track_conversations: None,
                 },
             )]),
         };
@@ -5557,6 +5601,8 @@ args = [\"-l\"]
             install_hint: Some("brew install gemini-cli".to_string()),
             forward_scroll: None,
             web_dragdrop_paste: None,
+            cli: None,
+            track_conversations: None,
         };
         let mut body = render_default_config();
         render_provider_config(&mut body, "gemini", &stock_gemini);
@@ -5815,6 +5861,45 @@ mod legacy_exit_interactive_tests {
             err.contains("open_macro_bar") && err.contains("toggle_fullscreen"),
             "expected the macro-bar conflict, got:\n{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod conversation_settings_render_tests {
+    use super::*;
+
+    /// A fresh config writes `track_conversations` as a value and `cli` as an
+    /// example, and a wrapper's `cli` survives the round trip.
+    #[test]
+    fn generated_config_writes_and_reads_back_the_conversation_settings() {
+        let mut config = Config::default();
+        config.providers.ensure_defaults();
+        let wrapper = config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude is shipped");
+        wrapper.command = "work-claude".to_string();
+        wrapper.cli = Some("claude".to_string());
+        config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex is shipped")
+            .track_conversations = Some(false);
+        let rendered = render_config_documented(&config);
+        assert!(
+            rendered.contains("# cli = \"claude\"\n"),
+            "the example for the others"
+        );
+        assert!(rendered.contains("[providers.agy]\n"));
+
+        let parsed: Config = toml::from_str(&rendered).expect("parses back");
+        let commands = &parsed.providers.commands;
+        assert_eq!(commands["claude"].cli.as_deref(), Some("claude"));
+        assert_eq!(commands["opencode"].cli, None);
+        assert_eq!(commands["codex"].track_conversations, Some(false));
+        assert_eq!(commands["agy"].track_conversations, Some(true));
     }
 }
 

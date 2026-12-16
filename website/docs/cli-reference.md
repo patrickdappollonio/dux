@@ -1467,6 +1467,8 @@ dux providers add [OPTIONS] --command <PROGRAM> <NAME>
 | `--no-install-hint` |  | Show no install hint. Not with `--install-hint`. |
 | `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`, `never`. |
 | `--file-drop-paste` | `<FORMAT>` | How the web UI writes the path of a file dropped or pasted into the program's prompt. One of `bare`, `single_quoted`, `double_quoted`, `backslash_escaped`. |
+| `--cli` | `<CLI>` | The CLI the program runs, for a wrapper whose name is not the CLI's: dux asks it for its version and builds the command line itself. auto lets the program's file name decide. One of `auto`, `claude`, `codex`, `opencode`, `copilot`, `grok`, `agy`. |
+| `--track-conversations` | `<YES_OR_NO>` | Whether each tab of a CLI dux knows keeps its own conversation; with no, the CLI runs like any other command. One of `yes`, `no`. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 
 ### `dux providers edit`
@@ -1474,7 +1476,7 @@ dux providers add [OPTIONS] --command <PROGRAM> <NAME>
 Change one or more settings of a provider, built-in ones included; settings not given stay as they are, and `--arg` or `--resume-arg` replaces the whole list it names.
 
 ```text
-dux providers edit [OPTIONS] <--command <PROGRAM>|--restore-shipped|--arg <ARG>|--no-args|--resume-arg <ARG>|--no-resume-args|--resume-wait-timeout <MS>|--install-hint <TEXT>|--no-install-hint|--forward-scroll <WHEN>|--file-drop-paste <FORMAT>> <NAME>
+dux providers edit [OPTIONS] <--command <PROGRAM>|--restore-shipped|--arg <ARG>|--no-args|--resume-arg <ARG>|--no-resume-args|--resume-wait-timeout <MS>|--install-hint <TEXT>|--no-install-hint|--forward-scroll <WHEN>|--file-drop-paste <FORMAT>|--cli <CLI>|--track-conversations <YES_OR_NO>> <NAME>
 ```
 
 | Argument | Description |
@@ -1494,6 +1496,8 @@ dux providers edit [OPTIONS] <--command <PROGRAM>|--restore-shipped|--arg <ARG>|
 | `--no-install-hint` |  | Show no install hint. Not with `--install-hint`. |
 | `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`, `never`. |
 | `--file-drop-paste` | `<FORMAT>` | How the web UI writes the path of a file dropped or pasted into the program's prompt. One of `bare`, `single_quoted`, `double_quoted`, `backslash_escaped`. |
+| `--cli` | `<CLI>` | The CLI the program runs, for a wrapper whose name is not the CLI's: dux asks it for its version and builds the command line itself. auto lets the program's file name decide. One of `auto`, `claude`, `codex`, `opencode`, `copilot`, `grok`, `agy`. |
+| `--track-conversations` | `<YES_OR_NO>` | Whether each tab of a CLI dux knows keeps its own conversation; with no, the CLI runs like any other command. One of `yes`, `no`. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 
 ### `dux providers rename`

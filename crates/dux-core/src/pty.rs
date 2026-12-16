@@ -3087,7 +3087,18 @@ fn pty_command(
     env: &[(String, String)],
     identity: &crate::term_identity::TerminalIdentity,
 ) -> CommandBuilder {
-    let mut cmd = CommandBuilder::new(command);
+    pty_command_from(CommandBuilder::new(command), args, cwd, env, identity)
+}
+
+/// [`pty_command`] on `cmd`, a builder that already holds the program and the
+/// environment the child would inherit.
+fn pty_command_from(
+    mut cmd: CommandBuilder,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    identity: &crate::term_identity::TerminalIdentity,
+) -> CommandBuilder {
     for arg in args {
         cmd.arg(arg);
     }
@@ -3096,6 +3107,11 @@ fn pty_command(
     // Apply the resolved identity between the baseline TERM/COLORTERM and the
     // caller's `[env]`, remove before set, so the user's own overrides always win.
     apply_identity_env(&mut cmd, identity);
+    let marks =
+        crate::conversation::marks_to_remove(cmd.iter_full_env_as_str().map(|(name, _)| name));
+    for name in marks {
+        cmd.env_remove(name);
+    }
     for (name, value) in env {
         cmd.env(name, value);
     }
@@ -5561,6 +5577,31 @@ mod tests {
             cmd.get_env("COLORTERM").and_then(|value| value.to_str()),
             Some("truecolor")
         );
+    }
+
+    #[test]
+    fn a_child_inherits_no_conversation_mark_unless_env_sets_one() {
+        let mut inherited = CommandBuilder::new("printf");
+        inherited.env("OSC7577_TOKEN", "outer-secret");
+        inherited.env("CLAUDE_CODE_SESSION_ID", "outer-conversation");
+        inherited.env("DUX_REPORT_SOCKET", "/outer/socket");
+        inherited.env("DUX_HOME", "/kept");
+        let env = vec![(
+            "CLAUDE_CODE_SESSION_ID".to_string(),
+            "chosen-in-env".to_string(),
+        )];
+        let cmd = pty_command_from(
+            inherited,
+            &[],
+            Path::new("/"),
+            &env,
+            &crate::term_identity::TerminalIdentity::default(),
+        );
+        let seen = |name: &str| cmd.get_env(name).and_then(|value| value.to_str());
+        assert_eq!(seen("OSC7577_TOKEN"), None);
+        assert_eq!(seen("DUX_REPORT_SOCKET"), None);
+        assert_eq!(seen("CLAUDE_CODE_SESSION_ID"), Some("chosen-in-env"));
+        assert_eq!(seen("DUX_HOME"), Some("/kept"));
     }
 
     #[test]

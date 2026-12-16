@@ -742,7 +742,7 @@ static PROVIDERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let settings = r#"{"command":"x","args":[],"resume_args":[],"resume_wait_timeout_ms":0,
         "install_hint":null,"forward_scroll":null,"web_dragdrop_paste":"bare"}"#;
     let unused = r#"{"is_default":false,"projects":[],"agents":[],"tabs":[]}"#;
-    let mut entries: Vec<String> = ["claude", "codex", "opencode", "copilot", "grok"]
+    let mut entries: Vec<String> = ["claude", "codex", "opencode", "copilot", "grok", "agy"]
         .iter()
         .map(|name| {
             format!(

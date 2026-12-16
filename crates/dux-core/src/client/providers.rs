@@ -34,6 +34,10 @@ pub struct Settings {
     pub forward_scroll: Option<Option<bool>>,
     /// How the web UI pastes a dropped file's path.
     pub file_drop_paste: Option<String>,
+    /// The known CLI a wrapper runs, or `Some(None)` to let the command's name decide.
+    pub cli: Option<Option<String>>,
+    /// Whether each tab of a known CLI keeps its own conversation.
+    pub track_conversations: Option<bool>,
 }
 
 impl Settings {
@@ -58,6 +62,12 @@ impl Settings {
         }
         if let Some(paste) = &self.file_drop_paste {
             settings.web_dragdrop_paste = Some(paste.clone());
+        }
+        if let Some(cli) = &self.cli {
+            settings.cli.clone_from(cli);
+        }
+        if let Some(track) = self.track_conversations {
+            settings.track_conversations = track;
         }
     }
 }
@@ -248,6 +258,8 @@ fn plan_add(
         install_hint: None,
         forward_scroll: None,
         web_dragdrop_paste: None,
+        cli: None,
+        track_conversations: true,
     };
     settings.apply_to(&mut new);
     let question = format!("Add provider {name}, which runs {}", new.command.trim());
@@ -843,7 +855,10 @@ mod tests {
             .iter()
             .map(|entry| entry["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["claude", "codex", "opencode", "copilot", "grok"]);
+        assert_eq!(
+            names,
+            ["claude", "codex", "opencode", "copilot", "grok", "agy"]
+        );
     }
 
     #[test]
@@ -866,8 +881,8 @@ mod tests {
         let saved = saves(&fake);
         assert_eq!(saved[0].path, "/api/v1/providers?force_connected=true");
         let body: serde_json::Value = serde_json::from_str(&saved[0].body).unwrap();
-        assert_eq!(body["providers"][5]["name"], "yours");
-        assert_eq!(body["providers"][5]["renamed_from"], "mine");
+        assert_eq!(body["providers"][6]["name"], "yours");
+        assert_eq!(body["providers"][6]["renamed_from"], "mine");
         assert_eq!(body["default_provider"], serde_json::Value::Null);
     }
 

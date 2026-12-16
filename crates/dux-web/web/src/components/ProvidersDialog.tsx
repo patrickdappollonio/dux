@@ -16,11 +16,13 @@ import {
   type DefaultCandidate,
 } from "@/components/ProvidersConfirmDialogs"
 import {
+  CLI_OPTIONS,
   PASTE_MODE_OPTIONS,
   SAMPLE_DROPPED_PATH,
   SCROLL_MODE_OPTIONS,
   addProvider,
   changeCount,
+  cliLabel,
   differsFromShipped,
   droppedPathExample,
   duplicateProvider,
@@ -44,6 +46,7 @@ import {
   scrollModeOf,
   shippedFieldNote,
   shouldShowProviderErrors,
+  trackingLabel,
   updateProvider,
   visibleDraftProblem,
   type DraftProvider,
@@ -68,7 +71,7 @@ import {
 import { chip, prose, renderProse } from "@/lib/prose"
 import { commandFileName } from "@/lib/providerArgs"
 import { providerMarkForProgram } from "@/lib/providerMark"
-import type { WebDragDropPaste } from "@/lib/providersApi"
+import type { KnownCli, WebDragDropPaste } from "@/lib/providersApi"
 import {
   closeProvidersDialog,
   dismissProvidersConflict,
@@ -794,6 +797,68 @@ function ProviderFields({
               ))}
             </SelectContent>
           </Select>
+        )}
+      </FormGroup>
+
+      <FormGroup
+        layout="stacked"
+        control="named"
+        label="CLI"
+        help="Which CLI this command runs. dux knows Claude, Codex, OpenCode, Copilot, Grok and Antigravity by their command's name and builds their command lines itself. Choose one for a wrapper script with another name; dux never runs any other command to find out."
+        changed={changedFor("cli")}
+        notes={shippedNotesFor(item, "cli")}
+      >
+        {(field) => (
+          <Select
+            value={item.cli ?? "auto"}
+            disabled={disabled}
+            onValueChange={(value) => {
+              onChange({ cli: value && value !== "auto" ? (value as KnownCli) : null })
+            }}
+          >
+            <SelectTrigger
+              {...field}
+              className={cn(phone ? "w-full" : "w-56", LIST_DETAIL_CONTROL_HEIGHT)}
+            >
+              <SelectValue>{cliLabel(item.cli)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {CLI_OPTIONS.map((option) => (
+                <SelectItem key={option.value ?? "auto"} value={option.value ?? "auto"}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </FormGroup>
+
+      <FormGroup
+        layout="stacked"
+        control="group"
+        label="Conversations"
+        changed={changedFor("track_conversations")}
+        notes={[
+          {
+            words: item.trackConversations
+              ? "For a CLI dux knows, each tab keeps its own conversation and reopens it."
+              : "The CLI runs like any other command: a start that resumes adds the arguments to reopen a session.",
+          },
+          ...shippedNotesFor(item, "track_conversations"),
+        ]}
+      >
+        {(field) => (
+          <SegmentedChoice
+            field={field}
+            value={item.trackConversations ? "on" : "off"}
+            disabled={disabled}
+            options={[
+              { value: "on", label: trackingLabel(true) },
+              { value: "off", label: trackingLabel(false) },
+            ]}
+            onChange={(choice) => onChange({ trackConversations: choice === "on" })}
+            width={phone ? "full" : "fit"}
+          />
         )}
       </FormGroup>
     </div>

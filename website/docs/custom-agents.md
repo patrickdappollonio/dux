@@ -5,8 +5,8 @@ group: Guides
 order: 50
 ---
 
-A provider is the CLI behind an agent. Claude Code, Codex, OpenCode, Copilot, and Grok are
-configured out of the box, and **any other CLI can be a provider**. Adding one is a
+A provider is the CLI behind an agent. Claude Code, Codex, OpenCode, Copilot, Grok and
+Antigravity are configured out of the box, and **any other CLI can be a provider**. Adding one is a
 config change, not a code change.
 
 ## The one rule
@@ -26,7 +26,8 @@ hand. Open the cog menu and choose **Configuration → Edit agent providers…**
 
 - **Add, edit and duplicate:** add your own providers, duplicate an existing one as a
   starting point, or tune a built-in provider's command, arguments, resume settings, install
-  hint, scrolling mode and dropped file path quoting (with a live preview).
+  hint, scrolling mode, dropped file path quoting (with a live preview), which CLI a
+  wrapper runs, and whether each tab keeps its own conversation.
 - **Built-in providers:** keep their names and cannot be deleted, mark any field that differs
   from what dux ships with, and can be put back to the shipped values from the `⋯` menu on
   their row in the list.
@@ -82,7 +83,22 @@ install_hint = "curl -fsSL https://claude.ai/install.sh | bash"
 # terminal emulator's job. One of "bare", "single_quoted", "double_quoted" or
 # "backslash_escaped"; absent means "bare".
 web_dragdrop_paste = "bare"
+# Which CLI the command runs, for a wrapper script whose name is not the CLI's:
+# one of "claude", "codex", "opencode", "copilot", "grok" or "agy". Absent lets
+# the command's file name decide. A value dux does not know means the command
+# runs as configured.
+# cli = "claude"
+# Whether each tab of a CLI dux knows keeps its own conversation and reopens it.
+# false runs the CLI like any other command. Absent means true.
+track_conversations = true
 ```
+
+`cli` and `track_conversations` matter only for the six CLIs dux knows. dux recognises
+those by the file name of `command` and asks the command for its version; it never runs a
+command with any other name to find out, so a wrapper such as `work-claude` needs
+`cli = "claude"`. A CLI older than the first version dux tracks runs as configured, and
+its provider carries a note naming the version it needs.
+[Supported agents](/docs/supported-agents) lists those versions.
 
 `web_dragdrop_paste` takes `bare`, `single_quoted`, `double_quoted` or `backslash_escaped`.
 An unrecognized value falls back to `bare` silently.

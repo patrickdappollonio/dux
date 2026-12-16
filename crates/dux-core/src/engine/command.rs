@@ -3602,6 +3602,89 @@ mod tests {
         );
     }
 
+    /// A launch of a known CLI waits for the answer to which version it is,
+    /// and then starts once.
+    #[test]
+    fn a_launch_dispatched_before_the_version_answer_starts_once_after_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let folder = tmp.path().join("agent-folder");
+        std::fs::create_dir_all(&folder).expect("agent folder");
+        let mut session = sample_session("s1", "p1", "feat/x");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = folder.to_string_lossy().to_string();
+        engine.sessions.push(session.clone());
+
+        // A stand-in named like a program tests may run, so the spawn guard lets
+        // it start; its `cli` setting makes dux ask it for its version.
+        let bin = tempfile::tempdir().expect("bin folder");
+        let log = bin.path().join("log");
+        let program = bin.path().join("sh");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  echo asked >> '{log}'\n  sleep 1\n  \
+                 echo answered >> '{log}'\n  echo '2.1.348 (Claude Code)'\n  exit 0\nfi\n\
+                 echo launched >> '{log}'\nexec cat\n",
+                log = log.display()
+            ),
+        )
+        .expect("write the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make it executable");
+
+        let mut request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        request.provider_config.command = program.to_string_lossy().into_owned();
+        request.provider_config.args = Vec::new();
+        request.provider_config.cli = Some("claude".to_string());
+        let reaction = engine
+            .apply(Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("apply");
+        assert!(
+            matches!(&reaction, EventReaction::DispatchAgentLaunchView(view) if view.launched),
+            "the launch must be dispatched for this test to say anything"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let ready = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("the launch reports");
+            let outcome = match &event {
+                WorkerEvent::AgentLaunchReady(_) => Some(true),
+                WorkerEvent::AgentLaunchFailed(_) => Some(false),
+                _ => None,
+            };
+            engine.process_worker_event(event);
+            if let Some(ready) = outcome {
+                break ready;
+            }
+        };
+        assert!(ready, "the stand-in starts");
+        // The program writes its line as it starts; give it the moment it takes.
+        let lines = || std::fs::read_to_string(&log).unwrap_or_default();
+        let settle = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !lines().contains("launched") && std::time::Instant::now() < settle {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(lines(), "asked\nanswered\nlaunched\n");
+    }
+
     #[test]
     fn dispatch_agent_launch_refuses_a_closing_session() {
         // The shared launch chokepoint must refuse a launch into

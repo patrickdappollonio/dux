@@ -1298,6 +1298,14 @@ pub struct ProviderCommandConfig {
     /// degrades instead of failing the config load. `None` (key absent) resolves
     /// to [`WebDragDropPaste::Bare`].
     pub web_dragdrop_paste: Option<String>,
+    /// The known CLI the command runs (`claude`, `codex`, `opencode`, `copilot`,
+    /// `grok` or `agy`), for a wrapper whose file name is not the CLI's. `None`
+    /// lets the command's file name decide; a value dux does not know means the
+    /// command is not a known CLI.
+    pub cli: Option<String>,
+    /// Whether dux keeps each tab's own conversation for a known CLI. `None`
+    /// (key absent) means true; false runs the CLI as any other command.
+    pub track_conversations: Option<bool>,
 }
 
 /// The form a dragged and dropped file's path takes when the web UI writes it into
@@ -2046,6 +2054,20 @@ impl ProviderCommandConfig {
             .unwrap_or_default()
     }
 
+    /// Whether dux keeps each tab's own conversation for this provider when its
+    /// CLI is one dux knows: the `track_conversations` setting, true when absent.
+    pub fn tracks_conversations(&self) -> bool {
+        self.track_conversations.unwrap_or(true)
+    }
+
+    /// The `cli` setting with surrounding blanks gone; `None` when absent or blank.
+    pub fn cli_setting(&self) -> Option<&str> {
+        self.cli
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
     /// Normalize optional defaults into concrete values so listings and form
     /// comparisons agree on untouched built-in and custom providers.
     #[must_use]
@@ -2064,6 +2086,8 @@ impl ProviderCommandConfig {
             install_hint,
             forward_scroll: self.forward_scroll,
             web_dragdrop_paste: Some(self.resolved_web_dragdrop_paste().as_str().to_string()),
+            cli: self.cli_setting().map(str::to_string),
+            track_conversations: Some(self.tracks_conversations()),
         }
     }
 
@@ -2224,15 +2248,21 @@ impl ProvidersConfig {
         self.commands.get(name)
     }
 
-    /// Adds every shipped provider that is missing, and fills the resume and drop-paste settings a
-    /// configured shipped provider leaves unset.
+    /// Adds every shipped provider that is missing, and fills the resume, drop-paste and
+    /// conversation settings a configured shipped provider leaves unset.
     pub fn ensure_defaults(&mut self) {
         for (name, config) in default_provider_commands() {
             match self.commands.entry(name.to_string()) {
                 indexmap::map::Entry::Vacant(entry) => {
                     entry.insert(config);
                 }
+                // agy was not shipped before, so a block of that name is the
+                // person's own, and every value of it stays as they wrote it.
+                indexmap::map::Entry::Occupied(_) if name == "agy" => {}
                 indexmap::map::Entry::Occupied(mut entry) => {
+                    if entry.get().track_conversations.is_none() {
+                        entry.get_mut().track_conversations = config.track_conversations;
+                    }
                     if entry.get().resume_args.is_none() {
                         entry.get_mut().resume_args = config.resume_args;
                     }
@@ -2269,7 +2299,7 @@ pub(crate) fn default_terminal_args() -> Vec<String> {
 /// The providers dux ships, and every default that goes with them. The
 /// `web_dragdrop_paste` values are per-CLI measurements, listed on
 /// [`WebDragDropPaste`]; Copilot's and Grok's are assumptions.
-pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5] {
+pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6] {
     [
         (
             "claude",
@@ -2283,6 +2313,8 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
                 // Measured: strips one quote pair then unescapes, so quoting
                 // buys nothing and corrupts an apostrophe.
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
+                cli: None,
+                track_conversations: Some(true),
             },
         ),
         (
@@ -2297,6 +2329,8 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
                 // Measured: falls back to POSIX shell lexing and accepts only a
                 // single token, so a bare path with a space fails silently.
                 web_dragdrop_paste: Some(WebDragDropPaste::SingleQuoted.as_str().to_string()),
+                cli: None,
+                track_conversations: Some(true),
             },
         ),
         (
@@ -2310,6 +2344,8 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
                 forward_scroll: None,
                 // Measured: strips quote characters and never splits on a space.
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
+                cli: None,
+                track_conversations: Some(true),
             },
         ),
         (
@@ -2326,6 +2362,8 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
                 // Not measured: Copilot CLI is closed source. `bare` is the
                 // do-nothing form.
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
+                cli: None,
+                track_conversations: Some(true),
             },
         ),
         (
@@ -2342,6 +2380,23 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
                 // Not measured: assumed to read a pasted path like the Claude
                 // CLI. `bare` is also the do-nothing form.
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
+                cli: None,
+                track_conversations: Some(true),
+            },
+        ),
+        (
+            "agy",
+            ProviderCommandConfig {
+                command: "agy".to_string(),
+                args: Vec::new(),
+                resume_args: Some(vec!["--continue".to_string()]),
+                resume_wait_timeout_ms: None,
+                install_hint: None,
+                forward_scroll: None,
+                // Not measured. `bare` is the do-nothing form.
+                web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
+                cli: None,
+                track_conversations: Some(true),
             },
         ),
     ]
@@ -5830,23 +5885,28 @@ pub(crate) fn check_provider_available(
 }
 
 pub(crate) fn provider_command_available(command: &str) -> bool {
+    find_executable(command).is_some()
+}
+
+/// The file `command` runs: itself when it holds a folder, else the first
+/// executable file of that name in `PATH`.
+pub(crate) fn find_executable(command: &str) -> Option<PathBuf> {
     if command.trim().is_empty() {
-        return false;
+        return None;
     }
 
     let path = Path::new(command);
     if path.components().count() > 1 {
-        return is_executable_file(path);
+        return is_executable_file(path).then(|| path.to_path_buf());
     }
 
-    env::var_os("PATH").is_some_and(|paths| provider_command_available_in_path(command, &paths))
+    find_executable_in_path(command, &env::var_os("PATH")?)
 }
 
-fn provider_command_available_in_path(command: &str, paths: &std::ffi::OsStr) -> bool {
-    env::split_paths(paths).any(|dir| {
-        let candidate = dir.join(command);
-        is_executable_file(&candidate)
-    })
+fn find_executable_in_path(command: &str, paths: &std::ffi::OsStr) -> Option<PathBuf> {
+    env::split_paths(paths)
+        .map(|dir| dir.join(command))
+        .find(|candidate| is_executable_file(candidate))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -8045,10 +8105,7 @@ auth = { minimum_password_score = 9 }
         write_executable(&command);
         let paths = std::env::join_paths([dir.path()]).expect("join path");
 
-        assert!(provider_command_available_in_path(
-            "custom-tool",
-            paths.as_os_str()
-        ));
+        assert!(find_executable_in_path("custom-tool", paths.as_os_str()).is_some());
     }
 
     #[test]
@@ -8056,10 +8113,7 @@ auth = { minimum_password_score = 9 }
         let dir = tempfile::TempDir::new().expect("tempdir");
         let paths = std::env::join_paths([dir.path()]).expect("join path");
 
-        assert!(!provider_command_available_in_path(
-            "missing-tool",
-            paths.as_os_str()
-        ));
+        assert!(find_executable_in_path("missing-tool", paths.as_os_str()).is_none());
     }
 
     #[test]
@@ -9550,6 +9604,48 @@ mod agent_tabs_cap_tests {
             WebDragDropPaste::SingleQuoted,
             "a config predating the setting must still get codex's measured form"
         );
+    }
+
+    #[test]
+    fn agy_is_built_in_and_a_persons_own_agy_block_wins_over_it() {
+        let mut fresh = Config::default();
+        fresh.providers.ensure_defaults();
+        let agy = &fresh.providers.commands["agy"];
+        assert_eq!(agy.command, "agy");
+        assert_eq!(agy.resume_args, Some(vec!["--continue".to_string()]));
+
+        let mut own: Config =
+            toml::from_str("[providers.agy]\ncommand = \"/opt/agy-wrapper\"\n").expect("parse");
+        own.providers.ensure_defaults();
+        let agy = &own.providers.commands["agy"];
+        assert_eq!(agy.command, "/opt/agy-wrapper");
+        assert_eq!(
+            agy.resume_args, None,
+            "their block resumed nothing, and still does"
+        );
+        assert_eq!(agy.track_conversations, None);
+    }
+
+    #[test]
+    fn conversations_are_tracked_unless_a_provider_says_otherwise() {
+        let mut config: Config = toml::from_str(
+            "[providers.codex]\ncommand = \"codex\"\n\
+             [providers.mine]\ncommand = \"mine\"\n\
+             [providers.off]\ncommand = \"claude\"\ntrack_conversations = false\ncli = \" claude \"\n",
+        )
+        .expect("parse config");
+        config.providers.ensure_defaults();
+        let commands = &config.providers.commands;
+        assert_eq!(
+            commands["codex"].track_conversations,
+            Some(true),
+            "a shipped block written before the setting gets it written"
+        );
+        assert_eq!(commands["mine"].track_conversations, None);
+        assert!(commands["mine"].tracks_conversations());
+        assert!(!commands["off"].tracks_conversations());
+        assert_eq!(commands["off"].cli_setting(), Some("claude"));
+        assert_eq!(commands["mine"].cli_setting(), None);
     }
 
     #[test]

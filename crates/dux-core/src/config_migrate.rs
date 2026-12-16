@@ -392,6 +392,8 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
         // gemini was retired before `web_dragdrop_paste` existed, so its stock
         // block never carried the key.
         web_dragdrop_paste: None,
+        cli: None,
+        track_conversations: None,
     }
 }
 
@@ -442,6 +444,8 @@ fn table_matches_provider_config(table: &Table, stock: &ProviderCommandConfig) -
         && user.install_hint == stock.install_hint
         && user.forward_scroll == stock.forward_scroll
         && user.web_dragdrop_paste == stock.web_dragdrop_paste
+        && user.cli == stock.cli
+        && user.track_conversations == stock.track_conversations
 }
 
 #[cfg(test)]

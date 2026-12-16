@@ -22,7 +22,14 @@ export interface ProviderSettings {
   install_hint: string | null
   forward_scroll: boolean | null
   web_dragdrop_paste: WebDragDropPaste
+  /** The known CLI a wrapper runs; null lets the command's file name decide. */
+  cli: KnownCli | null
+  /** Whether each tab of a known CLI keeps its own conversation. */
+  track_conversations: boolean
 }
+
+/** The CLIs dux builds command lines for, as a `cli` setting names them. */
+export type KnownCli = "claude" | "codex" | "opencode" | "copilot" | "grok" | "agy"
 
 export interface ProviderProjectUse {
   id: string

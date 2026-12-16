@@ -66,6 +66,8 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
           install_hint: "npm install -g @anthropic-ai/claude-code",
           forward_scroll: null,
           web_dragdrop_paste: "single_quoted",
+          cli: null,
+          track_conversations: true,
         },
         shipped: {
           command: "claude",
@@ -75,6 +77,8 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
           install_hint: "npm install -g @anthropic-ai/claude-code",
           forward_scroll: null,
           web_dragdrop_paste: "single_quoted",
+          cli: null,
+          track_conversations: true,
         },
         usage: { is_default: true, projects: [], agents: [], tabs: [] },
       },
@@ -89,6 +93,8 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
           install_hint: null,
           forward_scroll: null,
           web_dragdrop_paste: "bare",
+          cli: null,
+          track_conversations: true,
         },
         shipped: null,
         usage: {

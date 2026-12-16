@@ -150,7 +150,50 @@ fn build_provider_config(
         install_hint,
         forward_scroll: settings.forward_scroll,
         web_dragdrop_paste,
+        cli: saved_cli(name, settings)?,
+        track_conversations: saved_tracking(settings, existing, shipped.as_ref()),
     })
+}
+
+/// The `cli` a save writes: a CLI dux knows, or none for a blank value.
+fn saved_cli(name: &str, settings: &WireProviderSettings) -> anyhow::Result<Option<String>> {
+    let Some(raw) = settings
+        .cli
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let known = crate::conversation::KnownCli::parse(raw).ok_or_else(|| {
+        Refused::status(crate::status_text![
+            "Provider ",
+            q(name),
+            " names a CLI dux does not know, ",
+            q(raw),
+            ". Choose claude, codex, opencode, copilot, grok or agy, or leave it empty."
+        ])
+    })?;
+    Ok(Some(known.as_str().to_string()))
+}
+
+/// The `track_conversations` a save writes. An unchanged value keeps the file
+/// as it was. A shipped provider carries the value written out; for another
+/// one an absent key already means true.
+fn saved_tracking(
+    settings: &WireProviderSettings,
+    existing: Option<&ProviderCommandConfig>,
+    shipped: Option<&ProviderCommandConfig>,
+) -> Option<bool> {
+    if let Some(prev) = existing
+        && prev.tracks_conversations() == settings.track_conversations
+    {
+        prev.track_conversations
+    } else if shipped.is_some() || !settings.track_conversations {
+        Some(settings.track_conversations)
+    } else {
+        None
+    }
 }
 
 fn join_status_parts(parts: Vec<StatusText>) -> StatusText {
@@ -1303,6 +1346,8 @@ mod tests {
                         install_hint: norm.install_hint,
                         forward_scroll: norm.forward_scroll,
                         web_dragdrop_paste: norm.web_dragdrop_paste,
+                        cli: None,
+                        track_conversations: true,
                     },
                 }
             })
@@ -1354,6 +1399,8 @@ mod tests {
                         install_hint: norm.install_hint,
                         forward_scroll: norm.forward_scroll,
                         web_dragdrop_paste: norm.web_dragdrop_paste,
+                        cli: None,
+                        track_conversations: true,
                     },
                 }
             })
@@ -1996,6 +2043,36 @@ mod tests {
         assert_eq!(saved.web_dragdrop_paste, None);
     }
 
+    #[test]
+    fn a_save_keeps_a_known_cli_refuses_another_and_writes_only_a_changed_tracking() {
+        let settings = |cli: Option<&str>, track: bool| WireProviderSettings {
+            command: "work-claude".to_string(),
+            cli: cli.map(str::to_string),
+            track_conversations: track,
+            ..Default::default()
+        };
+        let saved =
+            build_provider_config("mine", &settings(Some(" claude "), true), None).expect("save");
+        assert_eq!(saved.cli.as_deref(), Some("claude"));
+        let blank = build_provider_config("mine", &settings(Some("  "), true), None).expect("save");
+        assert_eq!(blank.cli, None);
+
+        let error = build_provider_config("mine", &settings(Some("gemini"), true), None)
+            .expect_err("an unknown CLI is refused");
+        assert!(format!("{error:#}").contains("gemini"), "{error:#}");
+
+        let existing = ProviderCommandConfig {
+            command: "work-claude".to_string(),
+            ..Default::default()
+        };
+        let same =
+            build_provider_config("mine", &settings(None, true), Some(&existing)).expect("save");
+        assert_eq!(same.track_conversations, None, "absent already means true");
+        let off =
+            build_provider_config("mine", &settings(None, false), Some(&existing)).expect("save");
+        assert_eq!(off.track_conversations, Some(false));
+    }
+
     fn cat_provider(
         resume_args: &[&str],
         timeout_ms: Option<u64>,
@@ -2382,6 +2459,8 @@ mod tests {
             install_hint: None,
             forward_scroll: None,
             web_dragdrop_paste: None,
+            cli: None,
+            track_conversations: true,
         };
         let entry = |name: &str, renamed_from: Option<&str>| WireProviderEntry {
             name: name.to_string(),

@@ -43,6 +43,7 @@ pub mod config_sync;
 pub mod config_write;
 pub mod container;
 pub mod control_socket;
+pub mod conversation;
 pub mod delete_agent_prose;
 pub mod destructive;
 pub mod device_label;

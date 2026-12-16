@@ -382,6 +382,12 @@ fn startup_command(
         .args(shell_args)
         .arg(&run.command)
         .current_dir(&run.managed.worktree_path);
+    let inherited: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    for name in crate::conversation::marks_to_remove(inherited.iter().map(String::as_str)) {
+        command.env_remove(name);
+    }
     // The user's variables go first so dux's own `DUX_*` always win.
     for (name, value) in &run.env {
         command.env(name, value);
@@ -1396,6 +1402,37 @@ mod tests {
         assert!(err.contains("exit status 7"), "{err}");
         assert!(err.contains("its log was not kept"), "{err}");
         assert!(!dir.exists(), "the log folder was not put back");
+    }
+
+    #[test]
+    fn a_startup_command_inherits_no_conversation_mark_unless_env_sets_one() {
+        let tmp = tempdir().expect("tempdir");
+        let session = test_session(tmp.path());
+        let run = StartupCommandRun {
+            project: test_project(tmp.path()),
+            managed: session
+                .workspace
+                .as_managed()
+                .expect("test_session builds a managed agent")
+                .clone(),
+            session,
+            command: "true".to_string(),
+            terminal: StartupCommandTerminalConfig {
+                command: "/bin/sh".to_string(),
+                args: vec!["-c".to_string()],
+            },
+            env: vec![("CODEX_THREAD_ID".to_string(), "chosen".to_string())],
+        };
+        let command = startup_command(&run, "/bin/sh", &["-c".to_string()], tmp.path());
+        let set = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.and_then(|v| v.to_str()))
+        };
+        assert_eq!(set("OSC7577_TOKEN"), Some(None), "removed");
+        assert_eq!(set("CLAUDE_CODE_SESSION_ID"), Some(None), "removed");
+        assert_eq!(set("CODEX_THREAD_ID"), Some(Some("chosen")));
     }
 
     #[test]

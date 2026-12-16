@@ -870,6 +870,12 @@ pub enum WorkerEvent {
         generation: u64,
         /// Whether each command looked for was found, by command.
         found: std::collections::HashMap<String, bool>,
+        /// Which known CLI each tracked provider's command runs, by command and
+        /// `cli` setting.
+        recognised: std::collections::HashMap<
+            crate::engine::ProviderCliKey,
+            crate::conversation::recognise::Recognition,
+        >,
     },
     /// Pull-request answers for the agents a sync cycle asked about.
     PrStatusReady(Vec<PrStatusResult>),

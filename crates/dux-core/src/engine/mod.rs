@@ -145,7 +145,7 @@ pub use pending_removals::{
 };
 pub use pr_refresh::PendingPrRefresh;
 pub use pr_sync_control::PrSyncControl;
-pub use provider_commands::{ProviderCommandProbe, ProviderCommandWarning};
+pub use provider_commands::{ProviderCliKey, ProviderCommandProbe, ProviderCommandWarning};
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,

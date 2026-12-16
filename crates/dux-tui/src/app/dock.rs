@@ -2393,6 +2393,8 @@ mod tests {
                         install_hint: norm.install_hint,
                         forward_scroll: norm.forward_scroll,
                         web_dragdrop_paste: norm.web_dragdrop_paste,
+                        cli: None,
+                        track_conversations: true,
                     },
                 }
             })

@@ -1,60 +1,126 @@
 //! Whether each configured provider's command can be found on this machine,
-//! looked up off the UI thread and kept for both surfaces to read.
+//! and which known CLI it runs, looked up off the UI thread and kept for both
+//! surfaces to read.
 //!
 //! A provider whose command was looked for and not found carries a warning
-//! wherever a person chooses or launches it. The warning is advice only: the
-//! provider stays selectable and a launch still fails at launch time exactly as
-//! it did before.
+//! wherever a person chooses or launches it, and so does one whose CLI is older
+//! than the first version dux keeps each tab's conversation for. The warning is
+//! advice only: the provider stays selectable and a launch still fails at launch
+//! time exactly as it did before.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use super::events::EventReaction;
 use super::{Engine, InFlightKey, spawn_worker::BackgroundWorkerSpec};
+use crate::conversation::CliIdentity;
+use crate::conversation::recognise::Recognition;
 use crate::prose::Prose;
 use crate::worker::WorkerEvent;
 
-/// A provider whose command was not found when dux last looked for it.
+/// A provider dux has something to tell a person about.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderCommandWarning {
-    /// The program the provider runs, as `config.toml` names it.
-    pub command: String,
-    /// The provider's `install_hint`, when it has a non-blank one.
-    pub install_hint: Option<String>,
+pub enum ProviderCommandWarning {
+    /// The command was not found when dux last looked for it.
+    NotFound {
+        /// The program the provider runs, as `config.toml` names it.
+        command: String,
+        /// The provider's `install_hint`, when it has a non-blank one.
+        install_hint: Option<String>,
+    },
+    /// The command is a known CLI older than the first version dux keeps each
+    /// tab's own conversation for, so its tabs start as any other command's.
+    TooOld {
+        /// The program the provider runs, as `config.toml` names it.
+        command: String,
+        /// The CLI and the version it reported.
+        identity: CliIdentity,
+    },
 }
 
 impl ProviderCommandWarning {
     /// The whole warning, for a surface with room for a sentence: the command
     /// is not installed or was not detected, and how to install it when the
-    /// provider says.
+    /// provider says; or which version it is and which one it needs.
     pub fn sentence(&self) -> Prose {
-        let mut sentence = Prose::new()
-            .text("The command ")
-            .name(&self.command)
-            .text(" is not installed or was not detected.");
-        if let Some(hint) = &self.install_hint {
-            sentence.push_text(" Install it with: ");
-            sentence.push_name(hint);
-            sentence.push_text(".");
+        match self {
+            Self::NotFound {
+                command,
+                install_hint,
+            } => {
+                let mut sentence = Prose::new()
+                    .text("The command ")
+                    .name(command)
+                    .text(" is not installed or was not detected.");
+                if let Some(hint) = install_hint {
+                    sentence.push_text(" Install it with: ");
+                    sentence.push_name(hint);
+                    sentence.push_text(".");
+                }
+                sentence
+            }
+            Self::TooOld { command, identity } => Prose::new()
+                .text("The command ")
+                .name(command)
+                .text(format!(
+                    " is {} {}, older than {}, the first version for which each tab keeps its \
+                     own conversation. Its tabs start the way any other command's do; update \
+                     {} to have each tab reopen its own conversation.",
+                    identity.cli.display_name(),
+                    identity.version,
+                    identity.cli.first_tracked_version(),
+                    identity.cli.display_name(),
+                )),
         }
-        sentence
     }
 
     /// The short note a row carries where there is no room for the sentence.
     pub fn note(&self) -> Prose {
-        Prose::new().name(&self.command).text(" not found")
+        match self {
+            Self::NotFound { command, .. } => Prose::new().name(command).text(" not found"),
+            Self::TooOld { command, identity } => Prose::new()
+                .name(command)
+                .text(format!(" {} is too old", identity.version)),
+        }
     }
 
-    /// The note with the provider's install hint after it, for a row with room
-    /// for both; just the note when the provider has no hint.
+    /// The note with the provider's install hint, or the version it needs, after
+    /// it, for a row with room for both; just the note when there is nothing to add.
     pub fn note_with_hint(&self) -> Prose {
         let mut note = self.note();
-        if let Some(hint) = &self.install_hint {
-            note.push_text(". Install it with: ");
-            note.push_name(hint);
+        match self {
+            Self::NotFound {
+                install_hint: Some(hint),
+                ..
+            } => {
+                note.push_text(". Install it with: ");
+                note.push_name(hint);
+            }
+            Self::NotFound { .. } => {}
+            Self::TooOld { identity, .. } => {
+                note.push_text(format!(
+                    ". Update it to {} or newer",
+                    identity.cli.first_tracked_version()
+                ));
+            }
         }
         note
     }
+}
+
+/// A tracked provider's command and `cli` setting: what decides which known CLI
+/// it runs.
+pub type ProviderCliKey = (String, Option<String>);
+
+/// The key a tracked provider is recognised under; `None` for one that does not
+/// track conversations, which is never asked.
+fn provider_cli_key(provider: &crate::config::ProviderCommandConfig) -> Option<ProviderCliKey> {
+    provider.tracks_conversations().then(|| {
+        (
+            provider.command.clone(),
+            provider.cli_setting().map(str::to_string),
+        )
+    })
 }
 
 /// What dux has learned about provider commands, and which commands the
@@ -63,9 +129,13 @@ impl ProviderCommandWarning {
 pub struct ProviderCommandProbe {
     /// Whether each looked-up command was found, by command.
     found: HashMap<String, bool>,
+    /// Which known CLI each tracked provider runs, by its key.
+    recognised: HashMap<ProviderCliKey, Recognition>,
     /// The commands the latest look was dispatched for; a configured command
     /// outside it is looked for at the next tick.
     covered: BTreeSet<String>,
+    /// The tracked providers the latest look asked about.
+    covered_clis: BTreeSet<ProviderCliKey>,
     /// Stamp of the latest look: a result carrying another one is discarded.
     generation: u64,
     /// When the latest look was dispatched, which the interval counts from.
@@ -77,34 +147,36 @@ pub struct ProviderCommandProbe {
 /// A look that runs this long without the interval being longer is stuck.
 const STUCK_LOOK_FLOOR: Duration = Duration::from_secs(60);
 
-impl ProviderCommandProbe {
-    /// The commands whose last answer was "not found", sorted.
-    fn missing(&self) -> BTreeSet<&str> {
-        self.found
-            .iter()
-            .filter(|(_, found)| !**found)
-            .map(|(command, _)| command.as_str())
-            .collect()
-    }
-}
-
 impl Engine {
     /// The warning for the configured provider `provider`, or `None` when its
-    /// command was found, has not been looked for yet, or the provider is not
-    /// configured. Reads what the background look left; never touches the disk.
+    /// command was found and is no known CLI too old to track, has not been
+    /// looked for yet, or the provider is not configured. Reads what the
+    /// background look left; never touches the disk.
     pub fn provider_command_warning(&self, provider: &str) -> Option<ProviderCommandWarning> {
         let config = self.config.providers.commands.get(provider)?;
-        if self.provider_commands.found.get(&config.command) != Some(&false) {
-            return None;
+        match self.provider_commands.found.get(&config.command) {
+            Some(false) => {
+                return Some(ProviderCommandWarning::NotFound {
+                    command: config.command.clone(),
+                    install_hint: config
+                        .install_hint
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|hint| !hint.is_empty())
+                        .map(str::to_string),
+                });
+            }
+            Some(true) => {}
+            None => return None,
         }
-        Some(ProviderCommandWarning {
+        let identity = self
+            .provider_commands
+            .recognised
+            .get(&provider_cli_key(config)?)?
+            .identity()?;
+        (!identity.is_tracked_version()).then(|| ProviderCommandWarning::TooOld {
             command: config.command.clone(),
-            install_hint: config
-                .install_hint
-                .as_deref()
-                .map(str::trim)
-                .filter(|hint| !hint.is_empty())
-                .map(str::to_string),
+            identity: identity.clone(),
         })
     }
 
@@ -160,9 +232,22 @@ impl Engine {
         ));
     }
 
+    /// The tracked providers' keys as configured now.
+    fn configured_cli_keys(&self) -> BTreeSet<ProviderCliKey> {
+        self.config
+            .providers
+            .commands
+            .values()
+            .filter_map(provider_cli_key)
+            .collect()
+    }
+
     /// Whether the configured commands and the commands the last look covered
-    /// are different sets.
+    /// are different sets, or a tracked provider's command or `cli` setting moved.
     fn provider_commands_changed_since_look(&self) -> bool {
+        if self.configured_cli_keys() != self.provider_commands.covered_clis {
+            return true;
+        }
         let configured = || {
             self.config
                 .providers
@@ -196,6 +281,8 @@ impl Engine {
         self.provider_commands.last_probe_at = Some(Instant::now());
         self.provider_commands.stuck_logged = false;
         self.provider_commands.covered.clone_from(&commands);
+        let clis = self.configured_cli_keys();
+        self.provider_commands.covered_clis.clone_from(&clis);
         let generation = self.provider_commands.generation;
         // The generation, stamp and covered set are already recorded, so an
         // unspawnable worker is looked for again only when the interval passes
@@ -209,6 +296,7 @@ impl Engine {
                     WorkerEvent::ProviderCommandsChecked {
                         generation,
                         found: HashMap::new(),
+                        recognised: HashMap::new(),
                     }
                 })),
             },
@@ -220,31 +308,40 @@ impl Engine {
                         (command, found)
                     })
                     .collect();
-                let _ = tx.send(WorkerEvent::ProviderCommandsChecked { generation, found });
+                let recognised = clis
+                    .into_iter()
+                    .map(|key| {
+                        let recognition =
+                            crate::conversation::recognise::recognise(&key.0, key.1.as_deref());
+                        (key, recognition)
+                    })
+                    .collect();
+                let _ = tx.send(WorkerEvent::ProviderCommandsChecked {
+                    generation,
+                    found,
+                    recognised,
+                });
             },
         );
     }
 
     /// Adopt a finished look. A browser holds the warnings in its bootstrap
-    /// document, so it refetches when the set of missing commands moved; a
-    /// terminal UI reads them live and needs nothing.
+    /// document, so it refetches when they moved; a terminal UI reads them live
+    /// and needs nothing.
     pub(super) fn process_provider_commands_checked(
         &mut self,
         generation: u64,
         found: HashMap<String, bool>,
+        recognised: HashMap<ProviderCliKey, Recognition>,
     ) -> EventReaction {
         self.clear_in_flight(&InFlightKey::ProviderCommandCheck);
         if generation != self.provider_commands.generation {
             return EventReaction::Nothing;
         }
-        let before: BTreeSet<String> = self
-            .provider_commands
-            .missing()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let before = self.provider_command_warnings();
         self.provider_commands.found = found;
-        if self.provider_commands.missing() == before.iter().map(String::as_str).collect() {
+        self.provider_commands.recognised = recognised;
+        if self.provider_command_warnings() == before {
             EventReaction::Nothing
         } else {
             EventReaction::SettingsChanged
@@ -296,6 +393,66 @@ mod tests {
         panic!("the provider command look never reported");
     }
 
+    /// A stand-in at `path` that answers `--version` with `answer`.
+    fn install_answering(path: &Path, answer: &str) {
+        std::fs::write(path, format!("#!/bin/sh\necho '{answer}'\n"))
+            .expect("write the stand-in command");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in executable");
+    }
+
+    #[test]
+    fn a_known_cli_too_old_to_track_carries_a_note_and_a_new_enough_one_does_not() {
+        let old_dir = tempfile::tempdir().expect("tempdir");
+        let new_dir = tempfile::tempdir().expect("tempdir");
+        let old = old_dir.path().join("claude");
+        install_answering(&old, "2.1.300 (Claude Code)");
+        let new = new_dir.path().join("claude");
+        install_answering(&new, "2.1.348 (Claude Code)");
+        let (mut engine, _tmp) = test_engine();
+        engine.config.providers.commands.clear();
+        configure(&mut engine, "old", &old, None);
+        configure(&mut engine, "new", &new, None);
+        configure(&mut engine, "old-untracked", &old, None);
+        engine
+            .config
+            .providers
+            .commands
+            .get_mut("old-untracked")
+            .expect("configured")
+            .track_conversations = Some(false);
+
+        engine.spawn_provider_command_check();
+        assert!(matches!(
+            settle(&mut engine),
+            EventReaction::SettingsChanged
+        ));
+
+        let warning = engine.provider_command_warning("old").expect("noted");
+        assert_eq!(
+            warning.sentence().plain(),
+            format!(
+                "The command {} is Claude 2.1.300, older than 2.1.348, the first version for \
+                 which each tab keeps its own conversation. Its tabs start the way any other \
+                 command's do; update Claude to have each tab reopen its own conversation.",
+                old.display()
+            )
+        );
+        assert_eq!(
+            warning.note_with_hint().plain(),
+            format!(
+                "{} 2.1.300 is too old. Update it to 2.1.348 or newer",
+                old.display()
+            )
+        );
+        assert_eq!(engine.provider_command_warning("new"), None);
+        assert_eq!(
+            engine.provider_command_warning("old-untracked"),
+            None,
+            "a provider that does not track conversations needs no newer version"
+        );
+    }
+
     #[test]
     fn a_command_nobody_has_looked_for_carries_no_warning() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -324,8 +481,13 @@ mod tests {
 
         assert_eq!(engine.provider_command_warning("here"), None);
         let gone = engine.provider_command_warning("gone").expect("warned");
-        assert_eq!(gone.command, absent.to_string_lossy());
-        assert_eq!(gone.install_hint.as_deref(), Some("brew install gone"));
+        assert_eq!(
+            gone,
+            ProviderCommandWarning::NotFound {
+                command: absent.to_string_lossy().into_owned(),
+                install_hint: Some("brew install gone".to_string()),
+            }
+        );
         assert_eq!(
             gone.sentence().plain(),
             format!(
@@ -341,7 +503,13 @@ mod tests {
             )
         );
         let bare = engine.provider_command_warning("bare").expect("warned");
-        assert_eq!(bare.install_hint, None);
+        assert!(matches!(
+            bare,
+            ProviderCommandWarning::NotFound {
+                install_hint: None,
+                ..
+            }
+        ));
         assert_eq!(bare.note_with_hint().plain(), bare.note().plain());
         assert_eq!(
             bare.sentence().plain(),
@@ -420,6 +588,7 @@ mod tests {
         let reaction = engine.process_provider_commands_checked(
             stale,
             HashMap::from([(absent.to_string_lossy().into_owned(), false)]),
+            HashMap::new(),
         );
         assert!(matches!(reaction, EventReaction::Nothing));
         assert_eq!(engine.provider_command_warning("mine"), None);

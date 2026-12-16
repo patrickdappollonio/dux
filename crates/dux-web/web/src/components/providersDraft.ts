@@ -1,6 +1,7 @@
 import { pastePayload } from "@/lib/fileDrop"
 import { formatArgLine, splitArgLine, type SplitArgLineResult } from "@/lib/providerArgs"
 import type {
+  KnownCli,
   ProviderEntry,
   ProviderSettings,
   ProvidersSnapshot,
@@ -23,6 +24,8 @@ export type ShippedField =
   | "install_hint"
   | "forward_scroll"
   | "web_dragdrop_paste"
+  | "cli"
+  | "track_conversations"
 
 export type EditableProviderField =
   | "name"
@@ -47,6 +50,9 @@ export interface DraftProvider {
   installHint: string
   forwardScroll: boolean | null
   webDragDropPaste: WebDragDropPaste
+  /** The CLI a wrapper runs, or null to let the command's name decide. */
+  cli: KnownCli | null
+  trackConversations: boolean
 }
 
 export type DraftProviderPatch = Partial<
@@ -60,6 +66,8 @@ export type DraftProviderPatch = Partial<
     | "installHint"
     | "forwardScroll"
     | "webDragDropPaste"
+    | "cli"
+    | "trackConversations"
   >
 >
 
@@ -115,6 +123,25 @@ export const SCROLL_MODE_OPTIONS: readonly {
       "Always scroll the history dux keeps instead of sending scrolling to the program.",
   },
 ]
+
+/** The choices for which CLI a provider runs: by the command's name, or one dux knows. */
+export const CLI_OPTIONS: readonly { value: KnownCli | null; label: string }[] = [
+  { value: null, label: "By the command's name" },
+  { value: "claude", label: "Claude" },
+  { value: "codex", label: "Codex" },
+  { value: "opencode", label: "OpenCode" },
+  { value: "copilot", label: "Copilot" },
+  { value: "grok", label: "Grok" },
+  { value: "agy", label: "Antigravity" },
+]
+
+export function cliLabel(cli: KnownCli | null): string {
+  return CLI_OPTIONS.find((option) => option.value === cli)?.label ?? "By the command's name"
+}
+
+export function trackingLabel(track: boolean): string {
+  return track ? "Each tab keeps its own" : "As configured"
+}
 
 export const PASTE_MODE_OPTIONS: readonly {
   value: WebDragDropPaste
@@ -179,6 +206,8 @@ function entryToDraft(entry: ProviderEntry, key: number): DraftProvider {
     installHint: entry.settings.install_hint ?? "",
     forwardScroll: entry.settings.forward_scroll,
     webDragDropPaste: entry.settings.web_dragdrop_paste,
+    cli: entry.settings.cli,
+    trackConversations: entry.settings.track_conversations,
   }
 }
 
@@ -247,6 +276,8 @@ export function addProvider(
     installHint: "",
     forwardScroll: null,
     webDragDropPaste: "bare",
+    cli: null,
+    trackConversations: true,
   }
   return { items: [...items, created], key }
 }
@@ -324,6 +355,8 @@ export function resetToShipped(
       installHint: item.shipped.install_hint ?? "",
       forwardScroll: item.shipped.forward_scroll,
       webDragDropPaste: item.shipped.web_dragdrop_paste,
+      cli: item.shipped.cli,
+      trackConversations: item.shipped.track_conversations,
     }
   })
 }
@@ -406,6 +439,10 @@ function fieldDiffersFromSettings(
       return item.forwardScroll !== ref.forward_scroll
     case "web_dragdrop_paste":
       return item.webDragDropPaste !== ref.web_dragdrop_paste
+    case "cli":
+      return item.cli !== ref.cli
+    case "track_conversations":
+      return item.trackConversations !== ref.track_conversations
   }
 }
 
@@ -417,6 +454,8 @@ const ALL_SHIPPED_FIELDS: readonly ShippedField[] = [
   "install_hint",
   "forward_scroll",
   "web_dragdrop_paste",
+  "cli",
+  "track_conversations",
 ]
 
 export function fieldDiffersFromShipped(item: DraftProvider, field: ShippedField): boolean {
@@ -455,6 +494,12 @@ export function shippedFieldNote(item: DraftProvider, field: ShippedField): Pros
       return prose`dux ships ${scrollModeLabel(s.forward_scroll)} for this provider.`
     case "web_dragdrop_paste":
       return prose`dux ships ${pasteModeLabel(s.web_dragdrop_paste)} for this provider.`
+    case "cli":
+      return s.cli === null
+        ? prose`dux ships this provider with no CLI named, so the command's name decides.`
+        : prose`dux ships ${cliLabel(s.cli)} for this provider.`
+    case "track_conversations":
+      return prose`dux ships ${trackingLabel(s.track_conversations)} for this provider.`
   }
 }
 
@@ -633,7 +678,9 @@ export function isBlankNewProvider(item: DraftProvider): boolean {
     item.resumeWaitTimeoutText === "0" &&
     item.installHint === "" &&
     item.forwardScroll === null &&
-    item.webDragDropPaste === "bare"
+    item.webDragDropPaste === "bare" &&
+    item.cli === null &&
+    item.trackConversations
   )
 }
 
@@ -685,6 +732,8 @@ export function buildSaveRequest(edit: ProvidersEdit): SaveProvidersRequest {
         install_hint: hint === "" ? null : hint,
         forward_scroll: item.forwardScroll,
         web_dragdrop_paste: item.webDragDropPaste,
+        cli: item.cli,
+        track_conversations: item.trackConversations,
       },
     }
     if (item.originName === null) {

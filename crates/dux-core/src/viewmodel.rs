@@ -244,6 +244,12 @@ pub struct ProviderSettingsView {
     pub forward_scroll: Option<bool>,
     /// Web file-drop path format: `bare`, `single_quoted`, `double_quoted`, or `backslash_escaped`.
     pub web_dragdrop_paste: String,
+    /// The known CLI a wrapper runs; `None` lets the command's name decide.
+    #[serde(default)]
+    pub cli: Option<String>,
+    /// Whether each tab of a known CLI keeps its own conversation.
+    #[serde(default = "crate::config::default_true")]
+    pub track_conversations: bool,
 }
 
 impl ProviderSettingsView {
@@ -260,6 +266,8 @@ impl ProviderSettingsView {
             web_dragdrop_paste: normalized
                 .web_dragdrop_paste
                 .unwrap_or_else(|| crate::config::WebDragDropPaste::Bare.as_str().to_string()),
+            cli: normalized.cli,
+            track_conversations: cfg.tracks_conversations(),
         }
     }
 }
@@ -275,6 +283,8 @@ impl From<&ProviderSettingsView> for crate::wire::WireProviderSettings {
             install_hint: view.install_hint.clone(),
             forward_scroll: view.forward_scroll,
             web_dragdrop_paste: Some(view.web_dragdrop_paste.clone()),
+            cli: view.cli.clone(),
+            track_conversations: view.track_conversations,
         }
     }
 }
@@ -3851,6 +3861,8 @@ mod tests {
                 install_hint: None,
                 forward_scroll: None,
                 web_dragdrop_paste: None,
+                cli: None,
+                track_conversations: None,
             },
         );
         engine.config.providers.commands.insert(
@@ -3863,6 +3875,8 @@ mod tests {
                 install_hint: None,
                 forward_scroll: None,
                 web_dragdrop_paste: None,
+                cli: None,
+                track_conversations: None,
             },
         );
         let forms = engine.bootstrap().provider_drop_paste;
