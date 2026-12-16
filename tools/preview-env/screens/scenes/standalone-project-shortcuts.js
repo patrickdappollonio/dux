@@ -1,14 +1,12 @@
 // The New standalone agent dialog's existing-folder step, with the project
 // shortcuts over the folder explorer: one project picked, so the explorer stands in its folder, and one
-// greyed out because a standalone agent already works in its folder.
+// greyed out because a managed agent's working copy is its folder.
 const {
   agents,
   api,
   boxOf,
   clearToasts,
   clickText,
-  containerSh,
-  createAgent,
   expectDialogOpen,
   expectVisible,
   expectVisibleText,
@@ -21,11 +19,10 @@ const {
 
 // The seed's workspace has one project. The picture needs a list, so the scene
 // adds two more for itself and takes them away again: demo-web, whose
-// repository every preview already has, and one whose folder a standalone agent
-// works in.
+// repository every preview already has, and one added from the worktree a
+// managed agent works in.
 const PICKED = { path: "/repos/demo-web", name: "demo-web" }
-const TAKEN = { path: "/repos/billing-service", name: "billing-service" }
-const TAKEN_AGENT = "billing-notes"
+const TAKEN = { path: "/data/dux/worktrees/demo-api/add-rate-limits", name: "billing-service" }
 
 async function addProject({ path, name }) {
   const list = await get("/api/v1/projects")
@@ -37,22 +34,10 @@ async function addProject({ path, name }) {
 }
 
 async function stageProjects() {
-  containerSh(
-    `mkdir -p ${TAKEN.path} && cd ${TAKEN.path}
-     [ -d .git ] || { git init -q && echo '# billing-service' > README.md && git add -A && git commit -qm seed; }`,
-  )
   await addProject(PICKED)
   await addProject(TAKEN)
-  if (!(await agents())[TAKEN_AGENT]) {
-    await createAgent({
-      kind: "standalone",
-      folder: TAKEN.path,
-      name: TAKEN_AGENT,
-      provider: "fake",
-    })
-  }
   // The greyed-out row is the server's answer, so it is waited for rather than
-  // slept over: the agent is recorded a moment after the request returns.
+  // slept over.
   const deadline = Date.now() + 30000
   while (Date.now() < deadline) {
     const { rows } = await get("/api/v1/standalone-agent/project-shortcuts")
@@ -62,19 +47,13 @@ async function stageProjects() {
   throw new Error(`${TAKEN.name} never became a greyed-out shortcut`)
 }
 
-// Back to the seed's workspace: the agent first, because its folder is the
-// project's, then both projects. dux removes its own records only.
+// Back to the seed's workspace: both projects go, and dux removes its own
+// records only, so the worktree stays with its agent.
 async function unstageProjects() {
-  const agent = (await agents())[TAKEN_AGENT]
-  if (agent) {
-    await api("DELETE", `/api/v1/sessions/${agent.id}`)
-    await sleep(1500)
-  }
   for (const { path } of [PICKED, TAKEN]) {
     const project = (await get("/api/v1/projects")).find((p) => p.path === path)
     if (project) await api("DELETE", `/api/v1/projects/${project.id}`)
   }
-  containerSh(`rm -rf ${TAKEN.path}`)
   await sleep(800)
 }
 
@@ -84,7 +63,7 @@ module.exports = {
   async shoot(page, { after }) {
     // Registered before the staging, so a scene refused half way still hands
     // the next one the seed's workspace. It runs after the shutter, never
-    // before: taking the agent away raises a toast and empties the list.
+    // before: taking a project away empties the list.
     after(unstageProjects)
     await stageProjects()
     const by = await agents()
@@ -122,7 +101,7 @@ module.exports = {
       `[role="dialog"] [data-project-shortcut][data-picked]`,
       "the picked project's row",
     )
-    await expectVisibleText(page, "already has a standalone agent", {
+    await expectVisibleText(page, "already has an agent", {
       selector: '[role="dialog"] [data-shortcut-reason]',
       what: "the greyed-out row's reason",
     })

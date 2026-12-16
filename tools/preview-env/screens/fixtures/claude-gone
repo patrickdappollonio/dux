@@ -1,0 +1,37 @@
+#!/bin/sh
+# A stand-in for a Claude whose conversation is no longer there, for the stopped-tab
+# scene, which runs it as a provider that names Claude as its CLI. It answers the
+# version question dux asks before it tracks a conversation, and on a first start it
+# runs the report hook dux gave it, as Claude does when a prompt is submitted, so that
+# dux counts the conversation as used. A reopen ends the way Claude does when the
+# transcript is not there.
+if [ "$1" = "--version" ]; then
+  echo "2.1.348 (Claude Code)"
+  exit 0
+fi
+plugin=""
+id=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --resume)
+      printf 'No conversation found with session ID: %s\n' "$2"
+      exit 1
+      ;;
+    --plugin-dir) plugin="$2" ;;
+    --session-id) id="$2" ;;
+  esac
+  shift
+done
+echo "Welcome to the assistant. Working in $(pwd)"
+if [ -n "$plugin" ] && [ -n "$id" ]; then
+  # The hook names its parent as Claude, so it runs as a child of this script and not of
+  # a subshell that would be gone before dux looks for it.
+  here=$(mktemp -d)
+  command=$(sed -n 's/.*"command": *"\(.*\)".*/\1/p' "$plugin/hooks/hooks.json" | head -1)
+  printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s"}' "$id" > "$here/in"
+  sh -c "$command" < "$here/in" > "$here/out"
+  sequence=$(sed -n 's/.*"terminalSequence":"\(.*\)"}.*/\1/p' "$here/out" | sed 's/\\u001b/\\033/g; s/\\u0007/\\007/g')
+  rm -rf "$here"
+  printf "$sequence"
+fi
+while :; do sleep 60; done

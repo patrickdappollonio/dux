@@ -989,6 +989,10 @@ your standalone agents folder, `agents` inside dux's own folder (beside `worktre
 unless you set `standalone_agents_directory` under `[defaults]` in `config.toml`. Confirm,
 and dux creates that folder and starts the agent in it.
 
+![The New standalone agent dialog in the browser: a name box, the line saying where dux will create the folder, the Use randomized pet name checkbox, the provider, and the button that leads on to an existing folder or project.](/screens/standalone-name-step.png)
+
+![The terminal UI's first step of a standalone agent: a name box, the line saying where dux creates the folder, and the way through to an existing folder or project underneath.](/screens/tui-standalone-name-step.png)
+
 - The name follows the same rules as any agent's name, and it is required, because it
   names the folder. A `/` in it becomes a `-` in the folder's name.
 - A name whose folder is already there is refused: "A folder with that name is already
@@ -1105,6 +1109,8 @@ repository of its own).
 
 dux remembers which folders it created. That, and nothing you send it, decides what
 deleting the agent may do with the folder.
+
+![The Delete agent dialog for a standalone agent whose folder dux created: the Also delete its folder box ticked and naming the folder, with a warning that the two files in it will be deleted with it.](/screens/delete-agent-folder.png)
 
 > [!WARNING]
 > **A folder dux created** goes with the agent unless you keep it. The delete dialog

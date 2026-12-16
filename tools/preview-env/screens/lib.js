@@ -23,13 +23,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // --- REST ------------------------------------------------------------------
 
+// dux refuses a change with "in-the-way" while another agent start is still running,
+// and a staging that restarts several agents in a row meets that between two steps.
+// The refusal is retried for a minute, then thrown like any other.
+const IN_THE_WAY_RETRY_MS = 60000
+
 async function api(method, path, body) {
-  const res = await fetch(BASE + path, {
-    method,
-    headers: body ? { "content-type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const text = await res.text()
+  const giveUpAt = Date.now() + IN_THE_WAY_RETRY_MS
+  let res
+  let text
+  for (;;) {
+    res = await fetch(BASE + path, {
+      method,
+      headers: body ? { "content-type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    text = await res.text()
+    if (res.status !== 409 || !text.includes('"in-the-way"') || Date.now() >= giveUpAt) break
+    await sleep(1000)
+  }
   if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 400)}`)
   try {
     return JSON.parse(text)

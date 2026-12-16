@@ -355,6 +355,8 @@ replaces the old one only once that start goes ahead. In the browser it is also 
 stopped tab's menu; in the terminal UI it is also the `start-new-conversation` palette
 command, and the card's buttons take focus with the same keys a dialog's buttons do.
 
+![A stopped tab's card in the browser: the tab's conversation could not be reopened because the CLI says it does not exist, the CLI's own last line under Last output, and the Try again and Start a new conversation buttons.](/screens/stopped-tab-conversation-gone.png)
+
 When the conversation is open in another tab, nothing starts: the card names the agent
 whose tab has it and adds a third button, **Go to that tab**, on both surfaces. In the
 browser, a stopped agent's band says the same sentence, and the short card shown beside

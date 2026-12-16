@@ -211,6 +211,8 @@ terminal remembers the tab you looked at last.
   many tabs will close.
 - **Reorder the tabs** by dragging a tab, or with `move-tab-left` and `move-tab-right`.
 
+![The terminal UI's Close Terminal Tabs confirmation for a standalone terminal with three tabs, naming the program still running in the third tab and offering to close all three.](/screens/tui-close-terminal-tabs.png)
+
 One device drives the whole terminal, whichever tab is showing: while another device drives it,
 the take-over card covers every tab, and adding or moving a tab is refused with the name of
 the device driving it.

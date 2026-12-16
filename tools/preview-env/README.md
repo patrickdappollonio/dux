@@ -224,7 +224,7 @@ reshooting one or the new image lands on a different palette from its
 neighbours.
 
 `tui-journey.example.js` shows the journey contract. For a special capture,
-copy it to a throwaway `*.tmp.js` file and use the supplied `createAgent`,
+copy it to a throwaway `*.tmp.js` file and use the supplied `addProject`, `createAgent`,
 `createStandaloneAgent`, `openStandaloneFolderPicker`, `palette`, `seedLooseWorktree`, `sendKeys`, `sendText`,
 `setFixture`, `captureText`, `sleep`, and `waitFor` helpers, plus the optional
 `config` export for a setting no dialog can reach and the optional `expectText`

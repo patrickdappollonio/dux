@@ -107,7 +107,7 @@ function seedState() {
 command = "/usr/local/bin/fake-agent"
 args = []
 `
-  fs.writeFileSync(configPath, patchConfig(config))
+  fs.writeFileSync(configPath, withFixture(patchConfig(config), fixture))
 }
 
 // Put the screenshot fixtures' stand-in gh on the PATH dux is started with.
@@ -118,12 +118,16 @@ function standInGitHub() {
   fs.chmodSync(path.join(standInBin, "gh"), 0o755)
 }
 
+// The config text with its `[env]` table holding the fixture. A variable in dux's own
+// environment would not do: `[agent_environment]` holds it back from the agent's CLI.
+const withFixture = (text, name) =>
+  `${text.replace(/\n\[env\][\s\S]*?(?=\n\[|$)/, "")}\n[env]\nDUX_FAKE_FIXTURE = "${name}"\n`
+
 // The fixture the fake provider reads is the global `[env]` table, so rewriting
 // it and reloading changes what the next agent is born as.
 async function setFixture(name) {
   const configPath = path.join(duxHome, "config.toml")
-  const text = fs.readFileSync(configPath, "utf8").replace(/\n\[env\][\s\S]*?(?=\n\[|$)/, "")
-  fs.writeFileSync(configPath, `${text}\n[env]\nDUX_FAKE_FIXTURE = "${name}"\n`)
+  fs.writeFileSync(configPath, withFixture(fs.readFileSync(configPath, "utf8"), name))
   await palette("reload-config")
   // Status infos are queued and each holds the line for its window, so the
   // confirmation can sit behind several earlier ones.
@@ -221,7 +225,16 @@ async function addProject(absolutePath, label) {
   // proves an absolute path is shown without pinning which one.
   await waitFor("Add Project: /")
   await browseTo(absolutePath)
-  await waitFor(`Added project ${label} to workspace`, 20000)
+  // A repository on a branch that is not its default, a worktree's included, asks
+  // first; its second button adds the project all the same.
+  await waitUntil(
+    (text) => screenSays(text, `Added project ${label} to workspace`) || text.includes("Add Anyway"),
+    `the project ${label} to be added or to ask about its branch`,
+    20000,
+  )
+  if (captureText().includes("Add Anyway")) sendKeys("Tab", "Enter")
+  // The status line holds each earlier message for its window first.
+  await waitFor(`Added project ${label} to workspace`, 60000)
 }
 
 // Open the command palette, type one command's exact name, and run it; every
@@ -401,6 +414,7 @@ async function main() {
     await addProject("/capture/repos/demo-web", "demo-web")
   }
   await journey({
+    addProject,
     addTab,
     captureText,
     createAgent,
