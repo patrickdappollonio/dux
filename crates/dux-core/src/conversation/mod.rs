@@ -424,6 +424,41 @@ pub struct Report {
     pub event: ReportEvent,
 }
 
+/// A conversation report as the tab's terminal carried it, with what was true of
+/// the process that made it when it arrived: a CLI that exits right after its
+/// last report is gone by the time dux judges it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArrivedReport {
+    /// The bytes after `7577;`, not yet checked.
+    pub payload: Vec<u8>,
+    /// The process the report names and its process session as it was then;
+    /// `None` when the report names none.
+    pub sender: Option<(u32, Option<u32>)>,
+}
+
+impl ArrivedReport {
+    /// `payload` as it arrives now, with the session of the process it names.
+    pub(crate) fn now(payload: Vec<u8>) -> Self {
+        let sender = reporting_pid(&payload).map(|pid| (pid, process_session_of(pid)));
+        Self { payload, sender }
+    }
+}
+
+/// The `pid=` field of a report's body, which names the process that made it.
+fn reporting_pid(payload: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(payload).ok()?;
+    text.split(':')
+        .find_map(|field| field.strip_prefix("pid="))
+        .and_then(|pid| pid.parse().ok())
+}
+
+/// The process session of process `pid`, `None` when it is gone.
+pub(crate) fn process_session_of(pid: u32) -> Option<u32> {
+    rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
+        .and_then(|pid| rustix::process::getsid(Some(pid)).ok())
+        .map(|sid| sid.as_raw_pid().unsigned_abs())
+}
+
 /// A launch's secret: 32 random letters and digits.
 pub(crate) fn new_secret() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

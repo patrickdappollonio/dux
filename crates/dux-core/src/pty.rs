@@ -853,7 +853,7 @@ pub struct PtyClient {
     /// [`PtyClient::take_passthrough`]; the oldest entries are dropped.
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
     /// Conversation reports the reader found, for the engine to check.
-    conversation_reports: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// Run once the child is gone, at the end of `Drop`: the engine records what is
     /// still running in the child's session at that moment. A mutex only so the
     /// client stays `Sync`.
@@ -929,7 +929,7 @@ struct ReaderLoopState {
     track_agent_signals: bool,
     /// Conversation reports read and not yet taken by the engine, oldest first:
     /// two can arrive in one read.
-    conversation_reports: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// Whether the scanner reads conversation reports at all.
     reads_conversation_reports: bool,
 }
@@ -990,7 +990,7 @@ impl ReaderLoopState {
                 if queue.len() >= CONVERSATION_REPORT_QUEUE_CAP {
                     queue.pop_front();
                 }
-                queue.push_back(report);
+                queue.push_back(crate::conversation::ArrivedReport::now(report));
             }
         }
         let drops = scanner.overflow_drops();
@@ -1708,9 +1708,9 @@ impl PtyClient {
         self.passthrough.lock().map_or(0, |ring| ring.len())
     }
 
-    /// Take every conversation report read since the last call, oldest first: the
-    /// payloads after `7577;`, not yet checked.
-    pub(crate) fn take_conversation_reports(&self) -> Vec<Vec<u8>> {
+    /// Take every conversation report read since the last call, oldest first, not
+    /// yet checked.
+    pub(crate) fn take_conversation_reports(&self) -> Vec<crate::conversation::ArrivedReport> {
         self.conversation_reports
             .lock()
             .map_or_default(|mut queue| queue.drain(..).collect())

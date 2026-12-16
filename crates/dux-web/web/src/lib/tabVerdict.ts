@@ -50,7 +50,9 @@ export function endingSentence(verdict: TabRunVerdict, ageSeconds: number): stri
     case "exited_unknown":
       return `Its last run exited with an unknown status ${age}, so dux didn\u2019t start it again on its own.`
     case "conversation_missing":
-      return `This tab\u2019s conversation could not be reopened ${age}: ${missingWhy(verdict.wording)}. dux kept it and started nothing; try again, or start a new conversation.`
+      return verdict.wording === "gone" || verdict.wording === "open_elsewhere"
+        ? `This tab\u2019s conversation could not be reopened ${age}: ${missingWhy(verdict.wording)}. dux kept it and started nothing; try again, or start a new conversation.`
+        : `Its last run ended ${age} before this tab\u2019s conversation opened, so dux kept the conversation and started nothing. Its last output says what happened; try again, or start a new conversation.`
     case "conversation_blocked":
       // Worded with the agent's name as a chip by `blockedProse`.
       return genericEndingSentence()
@@ -63,15 +65,10 @@ export function endingSentence(verdict: TabRunVerdict, ageSeconds: number): stri
 }
 
 /** Why a reopen failed, as `dux_core::tab_verdict::ending_sentence` words it. */
-function missingWhy(wording: string | null | undefined): string {
-  switch (wording) {
-    case "gone":
-      return "the CLI says it does not exist"
-    case "open_elsewhere":
-      return "the CLI says it is open somewhere else"
-    default:
-      return "it did not open"
-  }
+function missingWhy(wording: "gone" | "open_elsewhere"): string {
+  return wording === "gone"
+    ? "the CLI says it does not exist"
+    : "the CLI says it is open somewhere else"
 }
 
 /** Why nothing started, as `dux_core::conversation::Blocked::sentence` words it. */

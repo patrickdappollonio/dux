@@ -1632,21 +1632,6 @@ impl SessionStore {
         Ok(added)
     }
 
-    /// Remove a tab's conversation row for `provider`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the database write fails.
-    pub(crate) fn delete_tab_conversation(&self, tab_id: &str, provider: &str) -> Result<()> {
-        self.conn
-            .execute(
-                "delete from tab_conversations where tab_id = ?1 and provider = ?2",
-                params![tab_id, provider],
-            )
-            .context("failed to clear the tab's conversation")?;
-        Ok(())
-    }
-
     /// The dux version whose first-load screen the user last saw, or `None` when dux
     /// has never shown one. Shared by both surfaces; see [`crate::first_load`].
     ///
@@ -3999,29 +3984,75 @@ fn serialize_started_providers(started_providers: &[String]) -> String {
 }
 
 /// Move the tabs' conversations to a renamed provider and drop a deleted
-/// provider's, inside a provider rewrite's transaction.
+/// provider's, inside a provider rewrite's transaction. Every row is mapped from
+/// its old name in one pass, as `started_providers` is, so a swap, a chain and a
+/// rename into a deleted name each keep a tab with its own conversation; a
+/// renamed row wins over a row that kept the name it lands on.
 fn rewrite_tab_conversation_providers(
     tx: &rusqlite::Transaction<'_>,
     started_renames: &HashMap<String, String>,
     deleted_providers: &HashSet<&str>,
 ) -> Result<()> {
-    for (from, to) in started_renames {
-        if from != to {
-            tx.execute(
-                "delete from tab_conversations where provider = ?2 and tab_id in \
-                 (select tab_id from tab_conversations where provider = ?1)",
-                params![from, to],
-            )?;
-            tx.execute(
-                "update tab_conversations set provider = ?2 where provider = ?1",
-                params![from, to],
-            )?;
+    let renames: HashMap<&str, &str> = started_renames
+        .iter()
+        .filter(|(from, to)| from != to)
+        .map(|(from, to)| (from.as_str(), to.as_str()))
+        .collect();
+    let touched: HashSet<&str> = renames
+        .keys()
+        .chain(renames.values())
+        .chain(deleted_providers.iter())
+        .copied()
+        .collect();
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(TabConversation, String)> = {
+        let mut stmt = tx.prepare(
+            "select tab_id, provider, cli, conversation_id, used, continue_once, updated_at \
+             from tab_conversations",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((read_tab_conversation(row)?, row.get(6)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut kept: HashMap<(String, String), (bool, TabConversation, String)> = HashMap::new();
+    for (row, updated_at) in rows {
+        if !touched.contains(row.provider.as_str())
+            || deleted_providers.contains(row.provider.as_str())
+        {
+            continue;
+        }
+        let renamed = renames.get(row.provider.as_str()).copied();
+        let provider = renamed.unwrap_or(row.provider.as_str()).to_string();
+        let key = (row.tab_id.clone(), provider.clone());
+        let row = TabConversation { provider, ..row };
+        match kept.get(&key) {
+            Some((true, _, _)) => {}
+            Some((false, _, _)) | None => {
+                kept.insert(key, (renamed.is_some(), row, updated_at));
+            }
         }
     }
-    for deleted in deleted_providers {
+    for provider in &touched {
         tx.execute(
             "delete from tab_conversations where provider = ?1",
-            params![deleted],
+            params![provider],
+        )?;
+    }
+    for (_, row, updated_at) in kept.into_values() {
+        tx.execute(
+            "insert into tab_conversations \
+             (tab_id, provider, cli, conversation_id, used, continue_once, updated_at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                row.tab_id,
+                row.provider,
+                row.cli,
+                row.conversation_id,
+                row.used,
+                row.continue_once,
+                updated_at
+            ],
         )?;
     }
     Ok(())
@@ -7603,6 +7634,95 @@ mod tests {
             .unwrap();
         let first = store.load_sessions().unwrap().remove(0);
         assert_eq!(first.id, "fresh"); // -1 sorts above the zeros
+    }
+
+    /// Each tab's conversation rows after one provider save of `renames`
+    /// (old name to new) and `deleted` (old names), as (tab, provider, id).
+    fn conversations_after_save(
+        rows: &[(&str, &str, &str)],
+        renames: &[(&str, &str)],
+        deleted: &[&str],
+    ) -> Vec<(String, String, String)> {
+        let store = test_store();
+        for (tab, provider, id) in rows {
+            store
+                .put_tab_conversation(&TabConversation {
+                    tab_id: (*tab).to_string(),
+                    provider: (*provider).to_string(),
+                    cli: "copilot".to_string(),
+                    conversation_id: Some((*id).to_string()),
+                    used: true,
+                    continue_once: false,
+                })
+                .unwrap();
+        }
+        let renames: HashMap<String, String> = renames
+            .iter()
+            .map(|(from, to)| ((*from).to_string(), (*to).to_string()))
+            .collect();
+        let deleted: HashSet<&str> = deleted.iter().copied().collect();
+        store
+            .prepare_rewrite_providers(&renames, &renames, &deleted, Utc::now())
+            .unwrap()
+            .commit()
+            .unwrap();
+        store
+            .tab_conversations()
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.tab_id,
+                    row.provider,
+                    row.conversation_id.unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    fn triples(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+        rows.iter()
+            .map(|(t, p, i)| ((*t).to_string(), (*p).to_string(), (*i).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_rename_into_a_name_deleted_in_the_same_save_keeps_the_renamed_conversation() {
+        assert_eq!(
+            conversations_after_save(
+                &[("t1", "a", "from-a"), ("t1", "b", "from-old-b")],
+                &[("a", "b")],
+                &["b"],
+            ),
+            triples(&[("t1", "b", "from-a")])
+        );
+    }
+
+    #[test]
+    fn swapping_two_provider_names_keeps_each_tab_with_its_own_conversation() {
+        assert_eq!(
+            conversations_after_save(
+                &[("t1", "a", "one"), ("t1", "b", "two"), ("t2", "b", "three")],
+                &[("a", "b"), ("b", "a")],
+                &[],
+            ),
+            triples(&[("t1", "a", "two"), ("t1", "b", "one"), ("t2", "a", "three")])
+        );
+    }
+
+    #[test]
+    fn a_chain_of_renames_moves_each_conversation_one_step() {
+        for _ in 0..8 {
+            // A map's order changes between runs; the result must not.
+            assert_eq!(
+                conversations_after_save(
+                    &[("t1", "a", "one"), ("t1", "b", "two"), ("t2", "c", "three")],
+                    &[("a", "b"), ("b", "c"), ("c", "d")],
+                    &[],
+                ),
+                triples(&[("t1", "b", "one"), ("t1", "c", "two"), ("t2", "d", "three")])
+            );
+        }
     }
 }
 

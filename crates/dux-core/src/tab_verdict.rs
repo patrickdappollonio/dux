@@ -275,7 +275,15 @@ pub fn ending_sentence(ending: &TabRunEnding, seconds_ago: u64) -> String {
                 crate::conversation::MissingWording::OpenElsewhere => {
                     "the CLI says it is open somewhere else"
                 }
-                crate::conversation::MissingWording::DidNotOpen => "it did not open",
+                // The CLI did not say the conversation is missing, so dux says
+                // only what it saw: the run ended first.
+                crate::conversation::MissingWording::DidNotOpen => {
+                    return format!(
+                        "Its last run ended {age} before this tab's conversation opened, so dux \
+                         kept the conversation and started nothing. Its last output says what \
+                         happened; try again, or start a new conversation."
+                    );
+                }
             };
             format!(
                 "This tab's conversation could not be reopened {age}: {why}. dux kept it and started \
@@ -372,6 +380,30 @@ mod tests {
         assert_eq!(
             ending_sentence(&TabRunEnding::RapidCleanExit, 120),
             "Its last run ended about 2 minutes ago in under five seconds with status 0, which dux treats as a run that never came up."
+        );
+    }
+
+    /// dux says a conversation could not be reopened only when the CLI's own
+    /// words say so; any other failed run ended before it opened.
+    #[test]
+    fn a_failed_reopen_claims_only_what_the_cli_said() {
+        use crate::conversation::MissingWording;
+        let sentence = |wording| ending_sentence(&TabRunEnding::ConversationMissing { wording }, 0);
+        assert_eq!(
+            sentence(MissingWording::Gone),
+            "This tab's conversation could not be reopened moments ago: the CLI says it does \
+             not exist. dux kept it and started nothing; try again, or start a new conversation."
+        );
+        assert!(
+            sentence(MissingWording::OpenElsewhere).contains(
+                "could not be reopened moments ago: the CLI says it is open somewhere else"
+            )
+        );
+        assert_eq!(
+            sentence(MissingWording::DidNotOpen),
+            "Its last run ended moments ago before this tab's conversation opened, so dux kept \
+             the conversation and started nothing. Its last output says what happened; try \
+             again, or start a new conversation."
         );
     }
 

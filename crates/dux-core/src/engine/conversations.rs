@@ -540,19 +540,20 @@ impl Engine {
         let Some(client) = self.providers.get(tab_id) else {
             return;
         };
-        let payloads = client.take_conversation_reports();
-        if payloads.is_empty() {
+        let arrivals = client.take_conversation_reports();
+        if arrivals.is_empty() {
             return;
         }
         let tab_session = client.process_session().map(|session| session.sid);
-        let session_of = |pid: u32| {
-            rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
-                .and_then(|pid| rustix::process::getsid(Some(pid)).ok())
-                .map(|sid| sid.as_raw_pid().unsigned_abs())
-        };
-        for payload in payloads {
+        for arrival in arrivals {
+            // The process is judged as it was when its report arrived: the CLI
+            // that made its last report just before it exited is gone by now.
+            let session_of = |pid: u32| match arrival.sender {
+                Some((sender, session)) if sender == pid => session,
+                Some(_) | None => crate::conversation::process_session_of(pid),
+            };
             if let Err(rejection) =
-                self.accept_terminal_report(tab_id, &payload, tab_session, &session_of)
+                self.accept_terminal_report(tab_id, &arrival.payload, tab_session, &session_of)
             {
                 crate::logger::info(&format!(
                     "a conversation report in tab {tab_id} changed nothing: {rejection}"
@@ -685,26 +686,6 @@ impl Engine {
         Some((cli, id, command))
     }
 
-    /// Clear a tab's record with its current provider, so its next start is a
-    /// new conversation. Answers whether that provider is tracked.
-    pub(crate) fn clear_tab_conversation(
-        &mut self,
-        tab_id: &TabIdRef,
-        provider: &ProviderKind,
-    ) -> anyhow::Result<bool> {
-        let resolved = crate::config::resolve_provider(&self.config, provider);
-        if !matches!(
-            self.provider_tracking(&resolved.config),
-            Tracking::Tracked(_)
-        ) {
-            return Ok(false);
-        }
-        self.session_store
-            .delete_tab_conversation(tab_id.as_str(), resolved.provider.as_str())
-            .map_err(crate::answer::Failed)?;
-        Ok(true)
-    }
-
     /// The first time a provider is tracked in this database, give each agent
     /// that ran it a row for its first tab that continues once.
     pub(super) fn seed_earlier_conversations(&mut self) {
@@ -742,8 +723,7 @@ impl Engine {
     /// # Errors
     ///
     /// Refused for a tab that is not the agent's, a tab that runs, and a
-    /// provider whose conversations dux does not keep; fails when the record
-    /// cannot be cleared.
+    /// provider whose conversations dux does not keep.
     pub fn start_new_conversation(
         &mut self,
         session_id: &str,
@@ -767,7 +747,8 @@ impl Engine {
             ));
         }
         let provider = self.tab_running_provider(&session, tab);
-        if !self.clear_tab_conversation(tab, &provider)? {
+        let resolved = crate::config::resolve_provider(&self.config, &provider);
+        if self.provider_tracking(&resolved.config) == Tracking::Untracked {
             anyhow::bail!(crate::answer::Refused::prose(
                 crate::prose::Prose::new()
                     .text("dux does not keep the conversations of ")
@@ -789,6 +770,8 @@ impl Engine {
                 status_message: status_message.into(),
             }
         };
+        // A fresh start is decided as a new conversation, and its record replaces
+        // the old one only once the launch is admitted, at its dispatch.
         let request = self.build_tab_launch_request(
             tab.to_owned(),
             Some(provider),
@@ -1177,6 +1160,79 @@ mod tests {
         }
     }
 
+    /// A script that prints a report signed as Copilot signs it, naming
+    /// `id`, from the shell `$$` is, then runs `after`.
+    fn reporting_script(id: &str, after: &str) -> String {
+        format!(
+            "b=$(printf %s --resume={id} | base64); \
+             body=\"pid=$$:time=100:argv=$b\"; \
+             mac=$(printf '%s:%s' \"$body\" \"$OSC7577_TOKEN\" | sha256sum | cut -d' ' -f1); \
+             printf '\\033]7577;%s:mac=%s\\033\\\\' \"$body\" \"$mac\"; {after}"
+        )
+    }
+
+    /// Run `script` as the tab's process until it has exited and been reaped,
+    /// then take the reports it left.
+    fn run_to_the_end_and_take_reports(engine: &mut Engine, tab: &TabId, script: &str) {
+        let folder = tempfile::tempdir().expect("folder");
+        let env = vec![("OSC7577_TOKEN".to_string(), SECRET.to_string())];
+        engine
+            .providers
+            .insert(tab.clone(), spawn_script(folder.path(), script, &env));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !engine
+            .providers
+            .get_mut(tab)
+            .is_some_and(|client| client.is_exited() && client.try_wait().is_some())
+        {
+            assert!(Instant::now() < deadline, "the run never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        engine.take_conversation_reports_of(tab);
+        engine.providers.remove(tab);
+    }
+
+    #[test]
+    fn a_switch_reported_just_before_the_cli_exits_is_kept() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        run_to_the_end_and_take_reports(
+            &mut engine,
+            &tab,
+            &reporting_script("lastswitch", "exit 0"),
+        );
+        assert_eq!(
+            row(&engine, tab.as_str()).and_then(|row| row.conversation_id),
+            Some("lastswitch".to_string()),
+            "judged by the process as it was when the report arrived"
+        );
+    }
+
+    #[test]
+    fn a_report_from_another_session_is_rejected_even_once_it_has_exited() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = TabId::new("s1-slot");
+        ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
+        let before = row(&engine, tab.as_str());
+        let script = format!(
+            "setsid sh -c '{}'; exit 0",
+            reporting_script("foreign", "exit 0").replace('\'', "'\\''")
+        );
+        let ((), lines) = crate::logger::capture_for_test(|| {
+            run_to_the_end_and_take_reports(&mut engine, &tab, &script);
+        });
+        assert_eq!(row(&engine, tab.as_str()), before);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&ReportRejection::ForeignProcess.to_string())),
+            "rejected for its process, not for anything else: {lines:?}"
+        );
+    }
+
     #[test]
     fn a_reopen_that_exits_one_keeps_the_record_and_starts_nothing() {
         let folder = tempfile::tempdir().expect("folder");
@@ -1234,6 +1290,34 @@ mod tests {
         assert_ne!(replaced.conversation_id.as_deref(), Some("gone"));
         assert!(!replaced.used);
         engine.clear_tab_runtime(&tab);
+    }
+
+    #[test]
+    fn start_a_new_conversation_keeps_the_record_when_its_launch_is_refused() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "s1-slot".into(),
+                provider: "copilot".into(),
+                cli: "copilot".into(),
+                conversation_id: Some("kept".into()),
+                used: true,
+                continue_once: false,
+            })
+            .expect("seed");
+        let before = row(&engine, "s1-slot");
+        // The agent is being deleted, so its launch is refused.
+        engine.closing_sessions.insert("s1".to_string());
+        let reaction = engine
+            .start_new_conversation("s1", "s1-slot", (24, 80))
+            .expect("answered");
+        assert!(matches!(
+            reaction,
+            super::super::EventReaction::DispatchAgentLaunchView(ref view) if !view.launched
+        ));
+        assert_eq!(row(&engine, "s1-slot"), before, "nothing replaced it");
     }
 
     #[test]
