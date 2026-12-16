@@ -382,8 +382,8 @@ impl Engine {
         }
         self.terminal_counter += 1;
         let terminal_id = format!("term-{}", self.terminal_counter);
-        // Reuse the monotonic terminal counter so the default drag order
-        // equals creation order; reorders rewrite this later.
+        // The monotonic terminal counter: an agent's dock starts in creation
+        // order; reorders rewrite this later.
         let sort_order =
             u64::try_from(self.terminal_counter).expect("the terminal counter fits in u64");
         if owner.is_list_row() {
