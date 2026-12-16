@@ -34,7 +34,7 @@ When a change conflicts with a rule here, the rule wins.
 - Where no stable form exists, override config with `-c` (`git -c color.diff=false ...`); imperative commands (`worktree add`, `branch -D`, `pull`) are judged by exit status, never by their output.
 - Diffs for display are computed in-process with `similar` and `syntect`, from `git::file_bytes_at_head()` and the working copy; never shell out to `git diff` for display. The exception is a file past the diff size ceiling, shown as the head of git's own patch without highlighting.
 - Files dux keeps for itself are owner-only, decided in `crates/dux-core/src/file_modes.rs`; dux never tightens the mode of user data (worktrees, the lock, user theme directories).
-- dux writes no file in a CLI's own configuration. The `reporters/` folder is dux's, only its owner can write to it, and its script's path and text are the same for every version and install.
+- dux writes no file in a CLI's own configuration. The `reporters/` folder is dux's: only its owner can write to it, dux never removes anything in it, and the path and text of everything in it are the same for every version and install.
 - Commit messages are plain sentences: no conventional-commit prefixes, no trailers.
 
 ## Work and status

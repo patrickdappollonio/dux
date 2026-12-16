@@ -290,8 +290,8 @@ These entries are about a branch dux manages, so a standalone agent does not get
 - **Change agent provider…** swaps which CLI the agent runs, taking effect the next time that
   tab launches rather than yanking a running session. That launch follows the usual
   per-provider resume rule (see [how resume works](/docs/agent-tabs#how-resume-works)).
-  A Copilot tab keeps its own conversation, so switching a tab to Copilot and back reopens
-  the one it had.
+  A tab of a CLI whose conversations dux tracks keeps its own conversation for each
+  provider, so switching a tab to another provider and back reopens the one it had.
 - **Force recreate agent…** is the explicit "start clean, abandon the conversation" button.
 
 ## Provider tabs
@@ -319,11 +319,12 @@ wherever you drag it.
 Closing it hands its place to the leftmost remaining tab, and only an agent's very last tab
 refuses to close (detach the agent instead).
 
-Resume is automatic and decided per provider, never a toggle: a Claude tab and an OpenCode
-tab can both resume side by side, while two Claude tabs would not collide. A Copilot tab
-reopens its own conversation, and a stopped one offers **Start a new conversation** in its
-`⋯` menu. The full model, including closing a tab and the per-agent tab
-cap, is in [Agent tabs](/docs/agent-tabs).
+Resume is automatic, never a toggle. A tab of a CLI whose conversations dux tracks reopens
+its own conversation, and a stopped one offers **Start a new conversation** in its `⋯`
+menu. A CLI dux does not track yet (Grok and `agy`), or any other command, resumes
+per provider and per folder: a Grok tab and an `agy` tab can both resume side by side,
+while of two Grok tabs only the first one up resumes. The full model, including closing
+a tab and the per-agent tab cap, is in [Agent tabs](/docs/agent-tabs).
 
 ### Dormant tabs after a restart
 

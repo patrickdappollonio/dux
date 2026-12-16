@@ -1,0 +1,2 @@
+{"timestamp":"2026-12-15T23:43:44.000Z","type":"session_meta","payload":{"id":"01a27d29-da84-7be0-8a38-d6423fdd8039","timestamp":"2026-12-15T23:43:44.000Z","cwd":"/work/codex1","originator":"codex-tui","cli_version":"0.177.4","source":"cli","model_provider":"openai"}}
+{"timestamp":"2026-12-15T23:43:45.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply ok"}]}}

@@ -182,46 +182,19 @@ impl Engine {
             .iter()
             .find(|s| s.id == tab.session_id)?
             .clone();
-        let resolved = crate::config::resolve_provider(&self.config, provider);
-        let resume = self.tab_resume_decision(
-            &session,
-            tab_id,
-            &resolved.provider,
+        let mut request = self.build_tab_launch_request(
+            tab_id.to_owned(),
+            Some(provider.clone()),
+            session,
             crate::model::ConversationStart::Resume,
-            crate::engine::ResumeStart::Eligible,
+            pty_size,
+            AgentLaunchKind::Tab {
+                is_fresh: false,
+                status_message: crate::status_text::StatusText::default(),
+            },
         );
-        let mut status_message = crate::status_text::StatusText::from(tab_start_sentence(
-            resolved.provider.as_str(),
-            &resume,
-        ));
-        if let Some(note) = self.shared_folder_fresh_note(
-            &session,
-            tab_id,
-            &resolved.provider,
-            crate::model::ConversationStart::Resume,
-            crate::engine::ResumeStart::Eligible,
-        ) {
-            status_message.push(note);
-        }
-        // A resumed tab already paints the prior conversation, so its status stays quiet.
-        Some(
-            self.build_tab_launch_request(
-                tab_id.to_owned(),
-                Some(provider.clone()),
-                session,
-                crate::model::ConversationStart::Resume,
-                pty_size,
-                AgentLaunchKind::Tab {
-                    is_fresh: false,
-                    status_message,
-                },
-            )
-            .quiet_status_on(if resume.is_resume() {
-                crate::statusline::QuietSurfaces::BOTH
-            } else {
-                crate::statusline::QuietSurfaces::LOUD
-            }),
-        )
+        self.word_launch_by_its_start(&mut request, crate::worker::StartWording::Tab);
+        Some(request)
     }
 
     /// The provider a resume fallback starts fresh in `tab_id`: the agent's own
@@ -401,16 +374,6 @@ impl Engine {
             }
         }
         reactions
-    }
-}
-
-/// What starting a stopped tab of `provider` as `start` says.
-pub(super) fn tab_start_sentence(provider: &str, start: &crate::conversation::TabStart) -> String {
-    match (start.is_tracked(), start.is_resume()) {
-        (true, true) => format!("Reopened this tab's {provider} conversation."),
-        (true, false) => format!("Started a new {provider} conversation in this tab."),
-        (false, true) => format!("Resumed the {provider} conversation in this tab."),
-        (false, false) => format!("Started a fresh {provider} conversation in this tab."),
     }
 }
 

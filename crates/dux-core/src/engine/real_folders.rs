@@ -9,7 +9,7 @@ use crate::conversation::KnownCli;
 use crate::ids::TabIdRef;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::SessionStore;
-use crate::worker::{AgentLaunchKind, AgentLaunchRequest};
+use crate::worker::AgentLaunchRequest;
 
 use super::conversations::Tracking;
 use super::{Engine, InFlightKey, ResumeStart};
@@ -481,59 +481,5 @@ impl Engine {
         let _ = self
             .worker_tx
             .send(crate::worker::WorkerEvent::WaitingStartsDue);
-    }
-
-    /// Word `request` again by the start it now makes, after it waited and
-    /// its decision was made again: a standalone agent's start that may
-    /// continue a conversation, whose sentence was worded before it waited.
-    pub(super) fn word_waited_start(
-        &self,
-        request: &mut AgentLaunchRequest,
-        requested: ConversationStart,
-        resume_start: ResumeStart,
-    ) {
-        if !request.session.workspace.takes_other_agents()
-            || !(requested.is_resume() || resume_start == ResumeStart::Required)
-        {
-            return;
-        }
-        let note = self.shared_folder_fresh_note(
-            &request.session,
-            &request.tab_id,
-            &request.provider,
-            requested,
-            resume_start,
-        );
-        let start = &request.plan.start;
-        let mut sentence = match &request.kind {
-            AgentLaunchKind::Reconnect { .. } => self.agent_reconnect_status_message_for(
-                &request.session,
-                &request.provider,
-                start.conversation_start(),
-            ),
-            AgentLaunchKind::Tab { .. } => {
-                super::resume_fallback::tab_start_sentence(request.provider.as_str(), start).into()
-            }
-            AgentLaunchKind::Create { .. }
-            | AgentLaunchKind::ForceReconnect { .. }
-            | AgentLaunchKind::ResumeFallback { .. }
-            | AgentLaunchKind::StartupAutoReopen => return,
-        };
-        if let Some(note) = note {
-            sentence.push(note);
-        }
-        request.status_quiet = if start.is_resume() {
-            crate::statusline::QuietSurfaces::BOTH
-        } else {
-            crate::statusline::QuietSurfaces::LOUD
-        };
-        match &mut request.kind {
-            AgentLaunchKind::Reconnect { status_message }
-            | AgentLaunchKind::Tab { status_message, .. } => *status_message = sentence,
-            AgentLaunchKind::Create { .. }
-            | AgentLaunchKind::ForceReconnect { .. }
-            | AgentLaunchKind::ResumeFallback { .. }
-            | AgentLaunchKind::StartupAutoReopen => {}
-        }
     }
 }

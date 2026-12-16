@@ -253,6 +253,9 @@ pub struct ProviderSettingsView {
     /// Whether each tab of a known CLI keeps its own conversation.
     #[serde(default = "crate::config::default_true")]
     pub track_conversations: bool,
+    /// Codex only: whether dux passes its conversation hook.
+    #[serde(default = "crate::config::default_true")]
+    pub approval_hook: bool,
 }
 
 impl ProviderSettingsView {
@@ -271,6 +274,7 @@ impl ProviderSettingsView {
                 .unwrap_or_else(|| crate::config::WebDragDropPaste::Bare.as_str().to_string()),
             cli: normalized.cli,
             track_conversations: cfg.tracks_conversations(),
+            approval_hook: cfg.approves_hook(),
         }
     }
 }
@@ -288,6 +292,7 @@ impl From<&ProviderSettingsView> for crate::wire::WireProviderSettings {
             web_dragdrop_paste: Some(view.web_dragdrop_paste.clone()),
             cli: view.cli.clone(),
             track_conversations: view.track_conversations,
+            approval_hook: view.approval_hook,
         }
     }
 }
@@ -3960,6 +3965,7 @@ mod tests {
                 web_dragdrop_paste: None,
                 cli: None,
                 track_conversations: None,
+                approval_hook: None,
             },
         );
         engine.config.providers.commands.insert(
@@ -3974,6 +3980,7 @@ mod tests {
                 web_dragdrop_paste: None,
                 cli: None,
                 track_conversations: None,
+                approval_hook: None,
             },
         );
         let forms = engine.bootstrap().provider_drop_paste;

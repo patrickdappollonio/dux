@@ -3135,6 +3135,51 @@ fn default_palette_rgb(index: usize) -> Option<Rgb> {
     }
 }
 
+/// The variables a launch with `env`, `identity` and `agent_environment` in
+/// `cwd` gives its program: what [`PtyClient::spawn_with_env_opts`] passes,
+/// for a process dux runs in its place first.
+pub(crate) fn launch_environment(
+    cwd: &Path,
+    env: &[(String, String)],
+    identity: &crate::term_identity::TerminalIdentity,
+    agent_environment: Option<&crate::agent_environment::AgentEnvironment>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let inherited: Vec<std::ffi::OsString> = env::vars_os().map(|(name, _)| name).collect();
+    environment_of(
+        CommandBuilder::new(""),
+        cwd,
+        env,
+        identity,
+        agent_environment,
+        &inherited,
+    )
+}
+
+/// [`launch_environment`] on `base`, a builder that already holds the
+/// environment the child would inherit, whose variable names are `inherited`.
+fn environment_of(
+    base: CommandBuilder,
+    cwd: &Path,
+    env: &[(String, String)],
+    identity: &crate::term_identity::TerminalIdentity,
+    agent_environment: Option<&crate::agent_environment::AgentEnvironment>,
+    inherited: &[std::ffi::OsString],
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let (cmd, _) = pty_command_from(base, &[], cwd, env, identity, agent_environment, inherited);
+    let mut names: Vec<std::ffi::OsString> = inherited.to_vec();
+    names.extend(env.iter().chain(&identity.set).map(|(name, _)| name.into()));
+    names.extend(["PWD", "TERM", "COLORTERM"].map(std::ffi::OsString::from));
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let value = cmd.get_env(&name)?.to_os_string();
+            Some((name, value))
+        })
+        .collect()
+}
+
 /// The command a PTY runs: `command` with `args` in `cwd`, the baseline terminal
 /// variables, the resolved terminal identity, then the caller's `env`.
 fn pty_command(
@@ -5753,6 +5798,50 @@ mod tests {
             !held.iter().any(|name| name.contains("value-")),
             "names only"
         );
+    }
+
+    #[test]
+    fn a_launchs_environment_leaves_out_what_is_held_back_and_holds_what_env_sets() {
+        let mut inherited = CommandBuilder::new("printf");
+        let seeded = [
+            ("PATH", "/bin"),
+            ("OPENCODE_CONFIG_DIR", "/held/back"),
+            ("AWS_SECRET", "value-s"),
+            ("XDG_CONFIG_HOME", "/inherited/config"),
+        ];
+        for (name, value) in seeded {
+            inherited.env(name, value);
+        }
+        let names: Vec<std::ffi::OsString> =
+            seeded.iter().map(|(name, _)| (*name).into()).collect();
+        let provider = crate::config::ProviderCommandConfig {
+            command: "opencode".to_string(),
+            ..Default::default()
+        };
+        let groups = crate::config::AgentEnvironmentConfig {
+            cli_variables: false,
+            ..Default::default()
+        };
+        let allowed = crate::agent_environment::AgentEnvironment::new(&groups, &provider);
+        let env = vec![("XDG_CONFIG_HOME".to_string(), "/from/env".to_string())];
+        let got = environment_of(
+            inherited,
+            Path::new("/work"),
+            &env,
+            &crate::term_identity::TerminalIdentity::default(),
+            Some(&allowed),
+            &names,
+        );
+        let seen = |name: &str| {
+            got.iter()
+                .find(|(set, _)| set == name)
+                .map(|(_, value)| value.to_str().expect("text"))
+        };
+        assert_eq!(seen("PATH"), Some("/bin"));
+        assert_eq!(seen("OPENCODE_CONFIG_DIR"), None);
+        assert_eq!(seen("AWS_SECRET"), None);
+        assert_eq!(seen("XDG_CONFIG_HOME"), Some("/from/env"));
+        assert_eq!(seen("PWD"), Some("/work"));
     }
 
     /// A Codex launch inheriting `names`, with the default groups: what it got

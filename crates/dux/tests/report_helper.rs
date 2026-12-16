@@ -122,6 +122,10 @@ fn the_helper_exits_zero_and_prints_nothing_for_broken_input_or_no_dux() {
             &run_helper(home.path(), cli, b"{\"session_id\":", None, Input::Ends),
             &format!("{cli} with broken JSON"),
         );
+        // Claude's answer travels in its terminal, not the socket.
+        if cli == "claude" {
+            continue;
+        }
         assert_quiet(
             &run_helper(
                 home.path(),
@@ -133,7 +137,7 @@ fn the_helper_exits_zero_and_prints_nothing_for_broken_input_or_no_dux() {
             &format!("{cli} with no socket"),
         );
     }
-    for cli in ["codex", "agy", "grok", "claude", "opencode"] {
+    for cli in ["codex", "agy", "grok", "opencode"] {
         assert_quiet(
             &run_helper(home.path(), cli, good, Some(&closed), Input::Ends),
             &format!("{cli} with a closed socket"),
@@ -145,6 +149,23 @@ fn the_helper_exits_zero_and_prints_nothing_for_broken_input_or_no_dux() {
             "the helper made {folder}: it touches no config folder"
         );
     }
+}
+
+#[test]
+fn claudes_helper_answers_with_a_line_naming_the_process_that_ran_it_and_needs_no_socket() {
+    let home = tempfile::tempdir().expect("home");
+    let input = br#"{"session_id":"abc","hook_event_name":"UserPromptSubmit"}"#;
+    let ran = run_helper(home.path(), "claude", input, None, Input::Ends);
+    assert_eq!(ran.code, Some(0));
+    let answer: serde_json::Value = serde_json::from_slice(&ran.stdout).expect("JSON");
+    let sequence = answer["terminalSequence"]
+        .as_str()
+        .expect("a terminal sequence");
+    assert!(
+        sequence.starts_with(&format!("\u{1b}]1;DUX1 claude {} ", std::process::id())),
+        "names its parent, the CLI that runs the hook: {sequence:?}"
+    );
+    assert!(sequence.contains(" abc 1 "), "{sequence:?}");
 }
 
 #[test]

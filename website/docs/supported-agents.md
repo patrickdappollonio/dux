@@ -39,9 +39,9 @@ how they read a pasted path. That is what the table and notes below cover.
 
 | Agent | Command | Resumes its conversation | Attention signal |
 |---|---|---|---|
-| Claude Code | `claude` | Yes, per worktree | Yes, out of the box |
-| Codex | `codex` | Yes, per worktree | After a one-line setting |
-| OpenCode | `opencode` | Yes, per worktree | No signal today |
+| Claude Code | `claude` | Yes, each tab its own | Yes, out of the box |
+| Codex | `codex` | Yes, each tab its own | After a one-line setting |
+| OpenCode | `opencode` | Yes, each tab its own | No signal today |
 | Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
 | Grok | `grok` | Yes, per worktree | Not verified yet |
 | Antigravity | `agy` | Yes, per worktree | Not verified yet |
@@ -88,8 +88,48 @@ naming the version it needs, the same place a missing command is flagged.
 
 The default provider.
 
-- **Resume:** reopen a stopped agent and Claude continues the conversation it had in
-  that worktree.
+> [!IMPORTANT]
+> Each Claude tab keeps its own conversation. dux chooses a new conversation's id before
+> Claude starts and reopens that conversation by its id. When you switch inside Claude
+> with `/clear`, `/resume` or `/branch`, the tab follows within a quarter of a second;
+> `/fork` starts a copy elsewhere and the tab stays where it is. `/background` ends Claude
+> in the tab, and the conversation goes on in the background under a new id; the tab
+> keeps its own id, which still opens the conversation as it was. An agent that ran
+> Claude before this version continues its last conversation once with the provider's
+> `resume_args`, then reopens by id from its first message on; until that first message,
+> each start continues again.
+
+- **How it follows:** each launch gets `--plugin-dir` with a folder of dux's,
+  `reporters/claude` in `~/.config/dux` (`~/.dux` on macOS), whose two hooks,
+  `SessionStart` and `UserPromptSubmit`, tell dux which conversation is on screen. The
+  folder's path and content are the same for every version and install of dux, only you
+  can write to it, and dux never removes it. If dux cannot use it, for example because
+  others can write to it, Claude starts without dux's hooks, the tab keeps the
+  conversation it started with, and `dux.log` says why. dux writes nothing into Claude's
+  own settings files, and Claude's update prompt is off inside dux
+  (`DISABLE_AUTOUPDATER=1`).
+- **Your own settings:** your `--settings`, `--plugin-dir`, hooks and settings files reach
+  Claude exactly as you wrote them, a leading `~` included. dux does not read, merge or
+  copy them; Claude loads dux's folder beside yours.
+- **In the background:** a copy that `/background` or `/fork` starts loads dux's folder
+  again each time it starts, so `claude attach` and `claude respawn` keep working, in dux
+  or outside it. Its hooks never change which conversation a tab keeps. In a tab where you
+  run `claude attach`, what they report does reach the tab, and dux refuses it, because it
+  comes from a Claude the tab did not start. Outside dux they do nothing.
+- **Not followed:** `--bare`, hooks turned off, or an organisation's
+  `allowManagedHooksOnly` keep the hooks from running, so the tab keeps the conversation
+  it started with. An organisation's `disableSideloadFlags` makes Claude refuse to start
+  with `--plugin-dir`: dux then starts the same conversation again without its folder,
+  with no message, and leaves the folder out of Claude's launches until dux restarts, so
+  the tabs keep the conversations they started with; `dux.log` says so once. When your
+  own arguments hold `--plugin-dir`, `--plugin-url`, `--agents` or `--mcp-config`, Claude
+  refuses those too, and the tab's card shows Claude's words. Arguments that choose a conversation or run without a screen
+  (`--continue`, `--resume`, `--session-id`, `--fork-session`, `--from-pr`,
+  `--teleport`, `--print`, `--worktree`, `--bg` and the like) make dux run the provider as
+  configured, and say so once; `track_conversations = false` does the same.
+- **Reopening:** when Claude cannot open the tab's conversation (it was never saved, or it
+  is running in the background), the tab keeps it and starts nothing by itself: its card
+  shows Claude's words with **Try again** and **Start a new conversation**.
 - **Needs-you indicator:** works with no setup. If yours stays dark, set
   `preferredNotifChannel: "terminal_bell"` in Claude's own settings.
 - **Pasted paths:** handed over exactly as written. Claude strips one pair of quotes and
@@ -97,7 +137,42 @@ The default provider.
 
 ## Codex
 
-- **Resume:** per worktree, on a recent enough Codex build.
+> [!IMPORTANT]
+> Each Codex tab keeps its own conversation. dux asks Codex to put the conversation's id
+> in its window title, so when you switch conversations inside Codex (`/new`, `/clear`,
+> `/resume`, `/fork`) the tab follows at once, and reopens that one conversation by its id
+> next time. Looking at a subagent leaves the tab where it is.
+
+- **The hook:** dux also passes Codex a hook that reports the conversation at each of your
+  messages, and the hook wins when the two disagree. Codex asks you once to approve it;
+  the hook's text is the same for every dux version and install, so it does not ask
+  again. If you decline, dux stops passing it, says so once, writes
+  `approval_hook = false` to the provider's block, and the title works alone. dux reads
+  your answer from Codex's own `config.toml`, and only once Codex has saved the tab's
+  conversation beside it; with no such file, or with a wrapper that keeps Codex's files
+  elsewhere through its own `CODEX_HOME`, dux takes nothing for a no. Nor does it when
+  Codex could not ask: its hooks feature off, under its name `hooks` or its older name
+  `codex_hooks` (`--disable hooks`, `-c features.hooks=false` or
+  `-c 'features={hooks=false}'` in the provider's `args`, or `hooks = false` under
+  `[features]` in Codex's `config.toml` or in the file of the profile the `args` name
+  with `-p`), or `--dangerously-bypass-hook-trust` in the `args`. When dux cannot read
+  that profile's file, it takes nothing for a no either. Set it back
+  to `true` (in the providers dialog in the browser, with
+  `dux providers edit codex --approval-hook yes`, or in `config.toml`) and Codex asks
+  again. Your own `hooks.` setting in the provider's `args` keeps dux's hook out.
+- **Reopening:** when Codex cannot find the tab's conversation, the tab keeps it and starts
+  nothing by itself: its card shows Codex's words with **Try again** and **Start a new
+  conversation**. A conversation you never sent a message in was never saved by Codex, so
+  such a tab starts a new one. One Codex saved is kept even when Codex ended before its
+  name showed in the title: dux looks for Codex's file once the run has finished shutting
+  down, and again before the tab's next start, which waits for that look, so a
+  conversation Codex saves as it shuts down is found.
+- **Not followed:** a subcommand, an opening prompt, `-C`/`--cd`, `--worktree`, `--remote`
+  or `--cloud` in the provider's `args` runs Codex as configured, and dux says which
+  argument it was. Codex takes a subcommand only before a prompt, so a prompt leaves no
+  room to reopen a conversation.
+- **Agents from before this version:** the first start of a Codex agent that ran before
+  continues its folder's last conversation once, and the tab keeps that one from then on.
 - **Needs-you indicator:** set `tui.notification_method` in Codex's config to any value
   to light up dux's attention indicators.
 - **Pasted paths:** single-quoted, because Codex reads its input like a shell and takes
@@ -108,8 +183,49 @@ The default provider.
 
 ## OpenCode
 
-- **Resume:** per worktree. If resuming hangs before OpenCode shows anything, dux waits
-  three seconds, then starts it fresh instead of leaving you with a blank screen.
+> [!IMPORTANT]
+> From OpenCode 2.4.4 on, each OpenCode tab keeps its own conversation. dux chooses a new
+> conversation's id before OpenCode starts and reopens that conversation by its id. When
+> you switch conversations inside OpenCode (`/new`, `/fork`, or a pick from the session
+> list, idle ones included), the tab follows; a fork is a conversation of its own. Looking
+> at a subagent's session keeps the tab on the conversation that started it, however deep
+> the subagent is. A conversation from `/new` counts from its first message, so quitting
+> right after `/new` reopens the conversation before it. An agent that ran OpenCode before
+> this version continues its earlier conversation once, then keeps it by id.
+
+- **How dux follows it:** dux gives each launch a small plugin of its own, written to
+  `reporters/opencode/` in dux's folder, and passes it in `OPENCODE_CLI_CONFIG_CONTENT`
+  after the plugins your `cli.json` lists, so yours keep loading, and so do the ones
+  OpenCode finds in its config and project folders. If you set
+  `OPENCODE_CLI_CONFIG_CONTENT` yourself, dux keeps your keys and your plugins and adds
+  its own. dux reads `cli.json` from the folder that launch of OpenCode uses, and only
+  the variables `[agent_environment]` lets through reach it. If dux cannot read your
+  `cli.json`, that variable or the path of its plugin folder, OpenCode starts without
+  dux's plugin, the status line and a browser notice name what could not be read, and the
+  tab keeps the conversation it started with. In an OpenCode whose plugins cannot tell a
+  subagent's session from its parent's, dux's plugin reports no conversation, so the tab
+  keeps the conversation it has and does not follow a switch inside OpenCode; it still
+  reports the home screen, so a reopen that lands there gives the card.
+- **Reopening:** before reopening, dux asks OpenCode whether the conversation still
+  exists, with the variables the launch gets and your `--server` or `--standalone` if you
+  pass one. Only OpenCode's own answer that it does not exist counts; any other failure
+  lets the launch go ahead. When OpenCode says it does not exist, the tab starts nothing;
+  when OpenCode opens its home screen or another conversation before you type anything,
+  dux stops it. Either way the tab keeps its conversation, and its card offers **Try
+  again** and **Start a new conversation**. A conversation open in one tab cannot be
+  opened in a second one.
+- **Not followed:** arguments that choose the conversation themselves (`--continue`,
+  `--session`) or run OpenCode without a screen (`--prompt`, or a subcommand such as
+  `run`) make dux run the provider as configured, and dux says which argument once.
+  `track_conversations = false` runs it as configured too. A conversation you pick from
+  another folder keeps working in its own folder, as OpenCode always does.
+- **Your own `resume_args`:** anything but the shipped `--continue` or `-c` is your
+  choice, so dux writes `track_conversations = false` to the provider's block once and
+  says how to turn tracking back on.
+- **Updates:** OpenCode does not update itself inside dux.
+- **Run as configured:** an older OpenCode, or one dux does not track, resumes per
+  worktree. If resuming hangs before OpenCode shows anything, dux waits three seconds,
+  then starts it fresh instead of leaving you with a blank screen.
 - **Needs-you indicator:** none that dux can see today, because its notifications go
   through plugins. Its rows never light up on their own; when a future version rings a
   bell, dux picks it up with no change on your side.

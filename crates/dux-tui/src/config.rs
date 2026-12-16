@@ -2908,8 +2908,8 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
     out.push('\n');
 }
 
-/// The `cli` and `track_conversations` keys of a provider block, each with the
-/// comment that explains it.
+/// The `cli`, `track_conversations` and `approval_hook` keys of a provider
+/// block, each with the comment that explains it.
 fn render_provider_conversation_settings(out: &mut String, config: &ProviderCommandConfig) {
     out.push_str(
         "# Which CLI this command runs, for a wrapper script whose name is not the CLI's.\n\
@@ -2936,6 +2936,18 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
             let _ = writeln!(out, "track_conversations = {value}");
         }
         None => out.push_str("# track_conversations = true\n"),
+    }
+    out.push_str(
+        "# Codex only: whether dux passes Codex its hook, which reports the conversation\n\
+         # at each message. Codex asks once to approve it. If you decline, dux writes\n\
+         # false here and follows the conversation by the window title alone; set it to\n\
+         # true to be asked again. Absent means true.\n",
+    );
+    match config.approval_hook {
+        Some(value) => {
+            let _ = writeln!(out, "approval_hook = {value}");
+        }
+        None => out.push_str("# approval_hook = true\n"),
     }
 }
 
@@ -4460,6 +4472,7 @@ agent_scrollback_lines = 10000
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            approval_hook: None,
         };
         assert_eq!(
             cfg.interactive_args(dux_core::model::ConversationStart::Fresh),
@@ -4480,6 +4493,7 @@ agent_scrollback_lines = 10000
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            approval_hook: None,
         };
         assert_eq!(
             unsupported.interactive_args(dux_core::model::ConversationStart::Resume),
@@ -4503,6 +4517,7 @@ agent_scrollback_lines = 10000
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
+                    approval_hook: None,
                 },
             )]),
         };
@@ -4533,6 +4548,7 @@ agent_scrollback_lines = 10000
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
+                    approval_hook: None,
                 },
             )]),
         };
@@ -4564,6 +4580,7 @@ agent_scrollback_lines = 10000
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            approval_hook: None,
         };
         let mut with = ProvidersConfig {
             commands: IndexMap::from([("grok".to_string(), own)]),
@@ -4848,6 +4865,7 @@ oneshot_output = "stdout"
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
+                    approval_hook: None,
                 },
             )]),
         };
@@ -5875,6 +5893,7 @@ args = [\"-l\"]
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            approval_hook: None,
         };
         let mut body = render_default_config();
         render_provider_config(&mut body, "gemini", &stock_gemini);
@@ -6152,6 +6171,7 @@ mod conversation_settings_render_tests {
                 line.starts_with("# ")
                     && !line.starts_with("# cli =")
                     && !line.starts_with("# track_conversations =")
+                    && !line.starts_with("# approval_hook =")
             })
             .collect();
         assert!(explanations.len() >= 10, "{written}");
@@ -6192,6 +6212,8 @@ mod conversation_settings_render_tests {
         assert_eq!(commands["opencode"].cli, None);
         assert_eq!(commands["codex"].track_conversations, Some(false));
         assert_eq!(commands["agy"].track_conversations, Some(true));
+        assert_eq!(commands["codex"].approval_hook, Some(true));
+        assert_eq!(commands["claude"].approval_hook, None);
     }
 }
 

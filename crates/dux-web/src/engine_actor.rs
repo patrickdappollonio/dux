@@ -23,7 +23,7 @@ use dux_core::statusline::{
     Generation, KeyedStatusController, KeyedWireStatus, QuietSurfaces, StatusScope, StatusTone,
 };
 use dux_core::wire::{WireCommand, WireCommandOutcome, WireStatus};
-use dux_core::worker::{AgentLaunchKind, AgentLaunchRequest};
+use dux_core::worker::AgentLaunchRequest;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::pty_owners::PtySizeOwners;
@@ -6225,34 +6225,10 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireErro
     if engine.is_in_flight(&InFlightKey::AgentLaunch(subscribed_tab.to_owned())) {
         return Ok(());
     }
-    // Session-slot tab: the id names an agent's first tab. Derive the message from the
-    // actual resume decision: a live same-provider extra tab downgrades to fresh.
+    // Session-slot tab: the id names an agent's first tab, worded by the start it makes,
+    // as the TUI's reconnect is.
     if let Some(session) = engine.session_for_slot_tab(subscribed_tab).cloned() {
-        let resume = engine
-            .tab_resume_decision(
-                &session,
-                session.slot_tab_id(),
-                &session.provider,
-                dux_core::model::ConversationStart::Resume,
-                dux_core::engine::ResumeStart::Eligible,
-            )
-            .conversation_start();
-        // The same completion message the TUI shows on reconnect-ready.
-        let status_message = engine.agent_reconnect_status_message(&session, resume);
-        // A resumed pane streams the CLI's own banner, so nothing is owed; a fresh one
-        // comes up empty and the sentence says why.
-        let request = engine
-            .build_agent_launch_request(
-                session,
-                dux_core::model::ConversationStart::Resume,
-                (24, 80),
-                AgentLaunchKind::Reconnect { status_message },
-            )
-            .quiet_status_on(if resume.is_resume() {
-                QuietSurfaces::BOTH
-            } else {
-                QuietSurfaces::LOUD
-            });
+        let request = engine.agent_start_launch_request(session, (24, 80));
         return dispatch_launch(engine, request);
     }
     // Extra tab: resolve the owning session and the tab's provider. Resume is

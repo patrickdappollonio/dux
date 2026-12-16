@@ -498,6 +498,72 @@ mod tests {
     }
 
     #[test]
+    fn every_tracked_cli_returns_each_tab_with_its_own_conversation() {
+        use crate::conversation::KnownCli;
+        let root = tempfile::tempdir().expect("root");
+        let folder = tempfile::tempdir().expect("folder");
+        three_running_tabs(root.path(), folder.path());
+        for cli in [KnownCli::Claude, KnownCli::Codex, KnownCli::OpenCode] {
+            let mut engine = restarted(root.path(), folder.path());
+            let name = cli.as_str();
+            // The test command's `-c` would read as Claude's "continue", which
+            // turns tracking off; nothing here is started.
+            let entry = engine
+                .config
+                .providers
+                .commands
+                .get_mut(name)
+                .expect("configured");
+            entry.args.clear();
+            let config = entry.clone();
+            engine.provider_commands.learn(
+                super::super::provider_commands::provider_cli_key(&config).expect("tracked"),
+                crate::conversation::recognise::Recognition::Known(
+                    crate::conversation::CliIdentity {
+                        cli,
+                        version: cli.first_tracked_version(),
+                    },
+                ),
+            );
+            engine.sessions[0].provider = ProviderKind::new(name);
+            for tab in engine.agent_tabs.values_mut() {
+                tab.provider = ProviderKind::new(name);
+            }
+            for tab in ["s1-slot", "t2", "t3"] {
+                engine
+                    .session_store
+                    .put_tab_conversation(&TabConversation {
+                        tab_id: tab.to_string(),
+                        provider: name.to_string(),
+                        cli: name.to_string(),
+                        conversation_id: Some(format!("conv-{tab}")),
+                        used: true,
+                        continue_once: false,
+                    })
+                    .expect("its conversation");
+            }
+
+            let starts: Vec<(String, TabStart)> = engine
+                .auto_reopen_candidates()
+                .iter()
+                .map(|tab| {
+                    let request = engine
+                        .auto_reopen_launch_request(tab, (24, 80))
+                        .expect("a request");
+                    (tab.tab_id.to_string(), request.plan.start)
+                })
+                .collect();
+            assert_eq!(
+                starts,
+                ["s1-slot", "t2", "t3"]
+                    .map(|tab| (tab.to_string(), reopened(tab)))
+                    .to_vec(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn a_tab_that_waited_for_its_cli_does_not_start_once_the_cli_is_untracked() {
         let root = tempfile::tempdir().expect("root");
         let folder = tempfile::tempdir().expect("folder");

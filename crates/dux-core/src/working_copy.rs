@@ -434,13 +434,21 @@ pub struct TabRestartReport {
     /// Started again, picking its conversation back up.
     pub continued: Vec<String>,
     /// Started again with a fresh conversation, because another tab of the same
-    /// CLI got the conversation back: only one can.
+    /// CLI got the conversation back: only one can, for a CLI whose
+    /// conversations dux does not keep per tab.
     pub fresh: Vec<String>,
-    /// Not started again: closed, already running again, or refused by the
-    /// time its old process had gone.
+    /// Started again with a new conversation, because the tab had no
+    /// conversation of its own holding a message, for a CLI whose conversations
+    /// dux keeps per tab.
+    pub started_new: Vec<String>,
+    /// Not started again: closed, already running again, or refused when its
+    /// start went.
     pub(crate) not_restarted: Vec<String>,
+    /// Not started again, because its conversation is open in another tab, or
+    /// continuing would pick another tab's; the tab's card says which.
+    pub(crate) blocked: Vec<String>,
     /// Not started again, because somebody stopped or closed the tab, or
-    /// stopped its agent, while the old process shut down.
+    /// stopped its agent, before it was running again.
     pub stopped: Vec<String>,
     /// Started again to pick its conversation back up, which did not take, so
     /// it was started again with a fresh conversation.
@@ -467,7 +475,7 @@ impl TabRestartReport {
     /// Whether a tab dux was asked to restart is not running now for a reason
     /// the user has to act on.
     pub fn needs_attention(&self) -> bool {
-        !self.failed.is_empty() || !self.ended.is_empty()
+        !self.failed.is_empty() || !self.ended.is_empty() || !self.blocked.is_empty()
     }
 }
 
@@ -550,7 +558,7 @@ fn restart_report_prose(live: &RunningTabs, report: &TabRestartReport) -> Prose 
 
 /// The sentences about the tabs that follow the folder or were restarted, in the
 /// order the final reads them.
-fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 5] {
+fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 6] {
     let one = |tabs: &[String]| tabs.len() == 1;
     let follows = (!live.follows.is_empty()).then(|| {
         recreate_running_tab_prose(&RunningTabs {
@@ -574,6 +582,15 @@ fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option
                  its conversation back up."
         })
     });
+    let started_new = (!report.started_new.is_empty()).then(|| {
+        the_tabs("The ", &report.started_new).text(if one(&report.started_new) {
+            " started a new conversation, because it had no conversation with a message in it \
+             to pick back up."
+        } else {
+            " started new conversations, because none of them had a conversation with a \
+             message in it to pick back up."
+        })
+    });
     let fell_back = (!report.fell_back.is_empty()).then(|| {
         the_tabs("The ", &report.fell_back).text(if one(&report.fell_back) {
             " could not pick its conversation back up, so dux started it with a fresh \
@@ -590,24 +607,33 @@ fn restarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option
             " started again but exited right away; their tabs show what they said."
         })
     });
-    [follows, continued, fresh, fell_back, ended]
+    [follows, continued, fresh, started_new, fell_back, ended]
 }
 
 /// The sentences about the tabs dux did not restart, and how the restart went, in
 /// the order the final reads them.
-fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 6] {
+fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Option<Prose>; 7] {
     let one = |tabs: &[String]| tabs.len() == 1;
     let not_restarted = (!report.not_restarted.is_empty()).then(|| {
         the_tabs("dux did not restart the ", &report.not_restarted).text(
-            ", because the tab or its agent changed while the old process shut down; start \
-             it yourself if you still want it running.",
+            ", because the tab or its agent changed before it could start again; start it \
+             yourself if you still want it running.",
         )
+    });
+    let blocked = (!report.blocked.is_empty()).then(|| {
+        the_tabs("dux did not restart the ", &report.blocked).text(if one(&report.blocked) {
+            ", because its conversation is open in another tab, or continuing it would pick \
+             another tab's; its tab says which and how to go on."
+        } else {
+            ", because their conversations are open in other tabs, or continuing them would \
+             pick other tabs'; each tab says which and how to go on."
+        })
     });
     let stopped = (!report.stopped.is_empty()).then(|| {
         the_tabs("dux did not restart the ", &report.stopped).text(if one(&report.stopped) {
-            ", because it was stopped while its old process shut down."
+            ", because it was stopped before it was running again."
         } else {
-            ", because they were stopped while their old processes shut down."
+            ", because they were stopped before they were running again."
         })
     });
     let came_up_later = (!report.came_up_later.is_empty()).then(|| {
@@ -643,6 +669,7 @@ fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Opti
     [
         stopped,
         not_restarted,
+        blocked,
         exited,
         came_up_later,
         forced,
@@ -1350,8 +1377,8 @@ mod tests {
             message.ends_with(
                 "Restarted the Codex and Opencode tabs, which continue their conversations in the \
                  recreated copy. dux did not restart the Opencode tab, because the tab or its \
-                 agent changed while the old process shut down; start it yourself if you still \
-                 want it running. An old process did not exit within 30 seconds and was \
+                 agent changed before it could start again; start it yourself if you still want \
+                 it running. An old process did not exit within 30 seconds and was \
                  force-closed first."
             ),
             "{message}"

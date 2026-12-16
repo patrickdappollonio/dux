@@ -955,7 +955,10 @@ fn a_reconnect_that_waited_is_worded_by_the_start_it_made() {
     link_pair(&mut engine, root.path());
     let request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
     assert!(request.plan.awaiting.is_some(), "it waits");
-    assert!(status_of(&request).starts_with("Resumed"), "worded before");
+    assert!(
+        !status_of(&request).contains("first-title"),
+        "worded before the folders answered"
+    );
 
     probe_folders(&mut engine, &["first", "second"]);
     let super::conversations::Prepared::Go(request) = engine.prepare_conversation(request) else {
@@ -1397,4 +1400,49 @@ fn a_folder_that_never_answers_does_not_hold_back_an_unrelated_agent() {
         .map(|request| request.session.id.as_str())
         .collect();
     assert_eq!(waiting, ["second"], "the stranger went ahead");
+}
+
+/// A tab's start that waited to learn its provider's CLI, and then went new
+/// because of another agent in the folder, says that agent is why.
+#[test]
+fn a_start_decided_again_after_waiting_names_the_folder_neighbour() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.providers.commands.insert(
+        "mine".to_string(),
+        crate::config::ProviderCommandConfig {
+            command: "copilot".to_string(),
+            resume_args: Some(vec!["--continue".to_string()]),
+            ..Default::default()
+        },
+    );
+    let folder = tempfile::tempdir().expect("folder");
+    two_in_one_folder(&mut engine, folder.path(), "mine", "mine");
+    let tab = crate::engine::test_support::sample_tab("t2", "second", "mine", 1);
+    engine.agent_tabs.insert(crate::ids::TabId::new("t2"), tab);
+
+    let request = engine
+        .dormant_tab_launch_request("t2", (24, 80))
+        .expect("a launch");
+    assert!(request.plan.awaiting.is_some(), "the decision waits");
+    let config = engine.config.providers.commands["mine"].clone();
+    engine.provider_commands.learn(
+        super::provider_commands::provider_cli_key(&config).expect("a key"),
+        Recognition::Unanswered,
+    );
+    probe_folders(&mut engine, &["first", "second"]);
+
+    let super::conversations::Prepared::Go(request) =
+        engine.prepare_conversation(Box::new(request))
+    else {
+        panic!("the launch goes ahead");
+    };
+    assert!(!request.resume, "it starts new");
+    let crate::worker::AgentLaunchKind::Tab { status_message, .. } = &request.kind else {
+        panic!("expected a tab's launch, got {:?}", request.kind);
+    };
+    let status = status_message.message();
+    assert!(
+        status.contains("same folder") && status.contains("first-title"),
+        "{status}"
+    );
 }

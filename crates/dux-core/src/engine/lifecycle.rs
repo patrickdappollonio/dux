@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ids::{SessionIdRef, TabId, TabIdRef};
-use crate::model::{SessionStatus, TerminalOwner};
+use crate::model::{AgentSession, SessionStatus, TerminalOwner};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;
 use crate::text::count_of;
@@ -350,6 +350,8 @@ struct ExitedAgentPty {
     verdict_excerpt: Vec<String>,
     run_duration: Option<Duration>,
     read_error: Option<String>,
+    /// The terminal's size when the run ended, as rows and columns.
+    grid_size: Option<(u16, u16)>,
 }
 
 /// What a clean exit that CLOSED a tab's row left the agent with, captured at the
@@ -597,8 +599,6 @@ pub struct PendingTabRestart {
 #[derive(Debug)]
 pub struct RestartLaunch {
     pub provider: String,
-    /// Whether it resumes the conversation.
-    pub resume: bool,
     /// Whether it is the fresh launch the resume fallback started after the
     /// resume did not take.
     pub(crate) fell_back: bool,
@@ -909,7 +909,7 @@ impl Engine {
         let mut pruned: Vec<PrunedPty> = self
             .collect_exited_agents()
             .into_iter()
-            .map(|exited| self.prune_exited_agent(exited))
+            .filter_map(|exited| self.prune_exited_agent(exited))
             .collect();
         self.prune_exited_terminals(&mut pruned);
         pruned
@@ -946,6 +946,7 @@ impl Engine {
                         verdict_excerpt,
                         run_duration: client.run_duration(),
                         read_error: client.read_error().map(str::to_string),
+                        grid_size: client.grid_size(),
                     })
                 } else {
                     None
@@ -956,7 +957,9 @@ impl Engine {
 
     /// Tear down one exited agent tab and answer what the surfaces are told:
     /// whether its agent detached, whether its row closed, and why it ended.
-    fn prune_exited_agent(&mut self, exited: ExitedAgentPty) -> PrunedPty {
+    /// Nothing for a tab that started again at once, which the surfaces keep
+    /// showing as it was.
+    fn prune_exited_agent(&mut self, exited: ExitedAgentPty) -> Option<PrunedPty> {
         let ExitedAgentPty {
             tab_id,
             exit_success,
@@ -966,18 +969,9 @@ impl Engine {
             verdict_excerpt,
             run_duration,
             read_error,
+            grid_size,
         } = exited;
-        // `providers` is tab-keyed and a tab id names no session, so the owning
-        // session is resolved through the tab index.
-        let owning = self.owning_session_for_tab(tab_id.as_str());
-        let is_session_slot = owning
-            .as_deref()
-            .is_some_and(|sid| self.is_slot_tab_of(SessionIdRef::new(sid), &tab_id));
-        // An exit commonly follows a merge, so re-check the pull request now
-        // rather than leave the badge stale until the next background sync.
-        if is_session_slot && let Some(sid) = owning.clone() {
-            self.spawn_pr_check_for_session(&sid, crate::engine::PR_CHECK_MIN_INTERVAL);
-        }
+        let (owning, is_session_slot) = self.exited_tab_session(&tab_id);
         let (owner, label) = self.exited_tab_owner_and_label(owning.as_deref(), &tab_id);
         // The agent's name and this tab's provider, read before the teardown
         // below drops the provider pin and a promotion moves the session's mirror.
@@ -996,11 +990,18 @@ impl Engine {
         let was_resume = self.resumed_tab_runs.contains(&tab_id);
         // The last reports count before the launch is forgotten: a reopen that a
         // report confirmed did open its conversation.
-        self.take_conversation_reports_of(&tab_id);
-        let unconfirmed_reopen = self.tracked_reopen_unconfirmed(&tab_id);
+        let (unconfirmed_reopen, again) =
+            self.tracked_launch_ending(&tab_id, exit_success, &verdict_excerpt);
         // Clear every runtime map keyed by this tab through the single-source
         // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
+        // A run that starts again does so at once, before the agent could count
+        // as stopped.
+        let taken =
+            match self.reopen_taken_conversation(again, owning.as_deref(), &tab_id, grid_size) {
+                super::conversations::TakenReopen::Launched => return None,
+                other => other,
+            };
         // No tab is privileged: the agent detaches only once its last live tab is
         // gone, and the owner decides through one exhaustive match.
         let quit = if is_session_slot && exit_success == Some(true) {
@@ -1027,11 +1028,10 @@ impl Engine {
             &verdict_excerpt,
         );
         if ended_badly && owning.is_some() {
-            let failed_reopen = unconfirmed_reopen.filter(|_| exit_success == Some(false));
             self.record_bad_run_ending(
                 &tab_id,
                 (exit_success, exit_code),
-                failed_reopen,
+                (taken, unconfirmed_reopen),
                 verdict_excerpt,
             );
         }
@@ -1070,7 +1070,7 @@ impl Engine {
                 Some(closed)
             })
             .flatten();
-        PrunedPty {
+        Some(PrunedPty {
             kind: PrunedPtyKind::Agent,
             id: tab_id.as_str().to_string(),
             owner,
@@ -1083,7 +1083,24 @@ impl Engine {
             read_error,
             refused_resume_excerpt: refused_resume,
             closed_tab,
+        })
+    }
+
+    /// The agent an exited tab belonged to, and whether the tab holds its slot;
+    /// a slot tab's exit re-checks the agent's pull request.
+    fn exited_tab_session(&mut self, tab_id: &TabId) -> (Option<String>, bool) {
+        // `providers` is tab-keyed and a tab id names no session, so the owning
+        // session is resolved through the tab index.
+        let owning = self.owning_session_for_tab(tab_id.as_str());
+        let is_session_slot = owning
+            .as_deref()
+            .is_some_and(|sid| self.is_slot_tab_of(SessionIdRef::new(sid), tab_id));
+        // An exit commonly follows a merge, so re-check the pull request now
+        // rather than leave the badge stale until the next background sync.
+        if is_session_slot && let Some(sid) = owning.as_deref() {
+            self.spawn_pr_check_for_session(sid, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
+        (owning, is_session_slot)
     }
 
     /// A clean exit is the person's own stop, so the tab does not return after
@@ -1167,15 +1184,24 @@ impl Engine {
     /// Record why a tab's run ended badly, in priority order: a reopen of the
     /// tab's conversation that failed before it opened keeps the record and says
     /// so, a non-zero status wins even over a blink, and an unknown status is its
-    /// own answer.
+    /// own answer. A blocked reopen's card already says why, so nothing is recorded.
     fn record_bad_run_ending(
         &mut self,
         tab_id: &TabId,
         (exit_success, exit_code): (Option<bool>, Option<u32>),
-        failed_reopen: Option<crate::conversation::KnownCli>,
+        (taken, unconfirmed_reopen): (
+            super::conversations::TakenReopen,
+            Option<crate::conversation::KnownCli>,
+        ),
         verdict_excerpt: Vec<String>,
     ) {
-        if let Some(cli) = failed_reopen {
+        use super::conversations::TakenReopen;
+        let failed_reopen = match taken {
+            TakenReopen::NotTaken => unconfirmed_reopen,
+            TakenReopen::Failed(cli) => Some(cli),
+            TakenReopen::Blocked | TakenReopen::Launched => return,
+        };
+        if let Some(cli) = failed_reopen.filter(|_| exit_success == Some(false)) {
             let wording = cli.missing_wording(&verdict_excerpt);
             self.mark_tab_run_failed(
                 tab_id,
@@ -2392,16 +2418,17 @@ impl Engine {
             restart.report.agent_deleted = true;
             return;
         }
-        for (id, provider) in &restart.tabs {
+        for (id, provider) in restart.tabs.clone() {
+            let id = &id;
             let name = provider.as_str().to_string();
             if restart.stopped.contains(id) {
                 restart.report.stopped.push(name);
                 continue;
             }
             let started = (!self.tab_is_live(id.as_ref_id()))
-                .then(|| self.restart_tab_launch_request(id, provider, pty_size))
+                .then(|| self.restart_tab_launch_request(id, &provider, pty_size))
                 .flatten();
-            let Some((request, resume)) = started else {
+            let Some(request) = started else {
                 restart.report.not_restarted.push(name);
                 continue;
             };
@@ -2419,24 +2446,74 @@ impl Engine {
                     crate::engine::StatusUpdate::error(format!("{err:#}")),
                 ),
             };
-            let did_launch = matches!(
-                &reaction,
-                crate::engine::EventReaction::DispatchAgentLaunchView(view) if view.launched
-            );
+            let answer = self.dispatch_answer(id, &reaction);
             launches.push(reaction);
-            if did_launch {
-                restart.launching.insert(
-                    id.clone(),
-                    RestartLaunch {
-                        provider: name,
-                        resume,
-                        fell_back: false,
-                    },
-                );
-            } else {
+            restart.launching.insert(
+                id.clone(),
+                RestartLaunch {
+                    provider: name,
+                    fell_back: false,
+                },
+            );
+            if restart.settle_dispatch(id, answer) {
                 self.running_provider_pins.remove(id.as_ref_id());
-                restart.report.not_restarted.push(name);
             }
+        }
+    }
+
+    /// How the dispatch of a launch of `tab_id` answered, in `reaction`.
+    fn dispatch_answer(
+        &self,
+        tab_id: &TabIdRef,
+        reaction: &crate::engine::EventReaction,
+    ) -> DispatchAnswer {
+        let blocked = self.failed_tab_runs.get(tab_id).is_some_and(|verdict| {
+            matches!(verdict.ending, TabRunEnding::ConversationBlocked { .. })
+        });
+        match reaction {
+            crate::engine::EventReaction::DispatchAgentLaunchView(view) if view.launched => {
+                DispatchAnswer::OnItsWay
+            }
+            crate::engine::EventReaction::DispatchAgentLaunchView(view) if view.failed => {
+                DispatchAnswer::Failed(
+                    view.status
+                        .as_ref()
+                        .map_or_else(String::new, |status| status.message.clone()),
+                )
+            }
+            _ if blocked => DispatchAnswer::Blocked,
+            _ => DispatchAnswer::Refused,
+        }
+    }
+
+    /// A launch a restart waits on, whose start waited and was dispatched again,
+    /// answered `reaction`: one that did not start is settled with why.
+    pub(crate) fn note_restart_dispatch_answer(
+        &mut self,
+        tab_id: &TabIdRef,
+        reaction: &crate::engine::EventReaction,
+    ) {
+        let answer = self.dispatch_answer(tab_id, reaction);
+        let settled = self
+            .pending_tab_restarts
+            .iter_mut()
+            .find(|restart| restart.launching.contains_key(tab_id))
+            .is_some_and(|restart| restart.settle_dispatch(tab_id, answer));
+        if settled {
+            self.running_provider_pins.remove(tab_id);
+        }
+    }
+
+    /// A launch a restart waits on was dropped while its start waited:
+    /// somebody stopped or closed the tab, or deleted its agent.
+    pub(crate) fn note_restart_launch_dropped(&mut self, tab_id: &TabIdRef) {
+        if let Some(restart) = self
+            .pending_tab_restarts
+            .iter_mut()
+            .find(|restart| restart.launching.contains_key(tab_id))
+            && let Some(launch) = restart.launching.remove(tab_id)
+        {
+            restart.report.stopped.push(launch.provider);
         }
     }
 
@@ -2493,7 +2570,6 @@ impl Engine {
                 tab_id.to_owned(),
                 RestartLaunch {
                     provider,
-                    resume: false,
                     fell_back: true,
                 },
             );
@@ -2531,9 +2607,16 @@ impl Engine {
         }
     }
 
-    /// Record the answer of a launch a recreate restart dispatched: up, or failed with
-    /// `error`; a launch that came up resuming waits until the resume fallback speaks.
-    pub(crate) fn note_restart_launch_answer(&mut self, tab_id: &TabIdRef, error: Option<&str>) {
+    /// Record the answer of a launch a recreate restart dispatched, which made
+    /// `start`: up, or failed with `error`; a launch that came up resuming waits
+    /// until the resume fallback speaks. `start` is what the launch did, which a
+    /// start that waited decided only once it went.
+    pub(crate) fn note_restart_launch_answer(
+        &mut self,
+        tab_id: &TabIdRef,
+        start: &crate::conversation::TabStart,
+        error: Option<&str>,
+    ) {
         let resuming = self.resume_fallback_candidates.contains_key(tab_id);
         let Some(restart) = self
             .pending_tab_restarts
@@ -2558,10 +2641,11 @@ impl Engine {
                 restart.report.not_restarted.push(launch.provider);
             }
             None if launch.fell_back => restart.report.fell_back.push(launch.provider),
-            None if launch.resume && resuming => {
+            None if start.is_resume() && resuming => {
                 restart.resuming.insert(tab_id.to_owned(), launch.provider);
             }
-            None if launch.resume => restart.report.continued.push(launch.provider),
+            None if start.is_resume() => restart.report.continued.push(launch.provider),
+            None if start.is_tracked() => restart.report.started_new.push(launch.provider),
             None => restart.report.fresh.push(launch.provider),
         }
     }
@@ -2651,46 +2735,154 @@ impl Engine {
         waiting
     }
 
-    /// The launch that starts one of an agent's tabs again with `provider`, with whether
-    /// it resumes; `None` when the tab or its agent is gone.
+    /// The launch that starts one of an agent's tabs again with `provider`; `None`
+    /// when the tab or its agent is gone.
     fn restart_tab_launch_request(
         &self,
         tab_id: &TabIdRef,
         provider: &crate::model::ProviderKind,
         pty_size: (u16, u16),
-    ) -> Option<(crate::worker::AgentLaunchRequest, bool)> {
+    ) -> Option<crate::worker::AgentLaunchRequest> {
         if let Some(session) = self.session_for_slot_tab(tab_id).cloned() {
-            let resolved = crate::config::resolve_provider(&self.config, provider);
-            let resume = self
-                .tab_resume_decision(
-                    &session,
-                    session.slot_tab_id(),
-                    &resolved.provider,
-                    crate::model::ConversationStart::Resume,
-                    crate::engine::ResumeStart::Eligible,
-                )
-                .conversation_start();
-            let status_message =
-                self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
-            let request = self
-                .build_tab_launch_request(
-                    session.slot_tab_id().to_owned(),
-                    Some(provider.clone()),
-                    session,
-                    crate::model::ConversationStart::Resume,
-                    pty_size,
-                    crate::worker::AgentLaunchKind::Reconnect { status_message },
-                )
-                .quiet_status_on(if resume.is_resume() {
-                    crate::statusline::QuietSurfaces::BOTH
-                } else {
-                    crate::statusline::QuietSurfaces::LOUD
-                });
-            return Some((request, resume.is_resume()));
+            let mut request = self.build_tab_launch_request(
+                session.slot_tab_id().to_owned(),
+                Some(provider.clone()),
+                session,
+                crate::model::ConversationStart::Resume,
+                pty_size,
+                crate::worker::AgentLaunchKind::Reconnect {
+                    status_message: crate::status_text::StatusText::default(),
+                },
+            );
+            self.word_launch_by_its_start(&mut request, crate::worker::StartWording::agent());
+            return Some(request);
         }
-        let request = self.dormant_tab_launch_request_as(tab_id, provider, pty_size)?;
-        let resume = request.resume;
-        Some((request, resume))
+        self.dormant_tab_launch_request_as(tab_id, provider, pty_size)
+    }
+
+    /// What a launch of `session`'s tab `tab_id` with `provider`, asked to start
+    /// as `asked`, says when worded by its `start`, and the surfaces that keep
+    /// quiet about it: a start that picks the conversation back up paints it,
+    /// so it confirms nothing. A start that went new because of another agent
+    /// in the folder says so, before what the wording adds after.
+    fn start_words(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+        provider: &crate::model::ProviderKind,
+        wording: &crate::worker::StartWording,
+        start: &crate::conversation::TabStart,
+        asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
+    ) -> (
+        crate::status_text::StatusText,
+        crate::statusline::QuietSurfaces,
+    ) {
+        let mut status_message = match wording {
+            crate::worker::StartWording::Agent { .. } => self.agent_reconnect_status_message_for(
+                session,
+                provider,
+                start.conversation_start(),
+            ),
+            crate::worker::StartWording::Tab => {
+                let provider = provider.as_str();
+                match (start.is_tracked(), start.is_resume()) {
+                    (true, true) => format!("Reopened this tab's {provider} conversation."),
+                    (true, false) => format!("Started a new {provider} conversation in this tab."),
+                    (false, true) => format!("Resumed the {provider} conversation in this tab."),
+                    (false, false) => {
+                        format!("Started a fresh {provider} conversation in this tab.")
+                    }
+                }
+                .into()
+            }
+        };
+        let (requested, resume_start) = asked;
+        if let Some(note) =
+            self.shared_folder_fresh_note(session, tab_id, provider, requested, resume_start)
+        {
+            status_message.push(note);
+        }
+        if let crate::worker::StartWording::Agent { after } = wording {
+            status_message.push(after.clone());
+        }
+        let quiet = if start.is_resume() {
+            crate::statusline::QuietSurfaces::BOTH
+        } else {
+            crate::statusline::QuietSurfaces::LOUD
+        };
+        (status_message, quiet)
+    }
+
+    /// Word `request` by the start it makes, as `wording` says, now and again
+    /// whenever its start is decided again.
+    pub(crate) fn word_launch_by_its_start(
+        &self,
+        request: &mut crate::worker::AgentLaunchRequest,
+        wording: crate::worker::StartWording,
+    ) {
+        let (status_message, quiet) = self.start_words(
+            &request.session,
+            &request.tab_id,
+            &request.provider,
+            &wording,
+            &request.plan.start,
+            request.plan.asked,
+        );
+        request.kind.replace_status_message(status_message);
+        request.status_quiet = quiet;
+        request.plan.words_start = Some(wording);
+    }
+
+    /// The launch that starts `session`'s first tab, continuing where it can,
+    /// as a surface starts an agent that is not running.
+    pub fn agent_start_launch_request(
+        &self,
+        session: AgentSession,
+        pty_size: (u16, u16),
+    ) -> crate::worker::AgentLaunchRequest {
+        let mut request = self.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Resume,
+            pty_size,
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+        );
+        self.word_launch_by_its_start(&mut request, crate::worker::StartWording::agent());
+        request
+    }
+}
+
+/// How the dispatch of a launch a restart waits on answered.
+enum DispatchAnswer {
+    /// On its way: its worker, or the wait before its start, answers later.
+    OnItsWay,
+    /// Refused because of the tab's conversation, which the tab's card names.
+    Blocked,
+    /// Refused for another reason.
+    Refused,
+    /// Its worker could not start, for this reason.
+    Failed(String),
+}
+
+impl PendingTabRestart {
+    /// Settle the launch of `tab_id` this waits on by how its dispatch
+    /// answered; answers whether it was settled, so it no longer runs.
+    fn settle_dispatch(&mut self, tab_id: &TabIdRef, answer: DispatchAnswer) -> bool {
+        if matches!(answer, DispatchAnswer::OnItsWay) {
+            return false;
+        }
+        let Some(launch) = self.launching.remove(tab_id) else {
+            return false;
+        };
+        match answer {
+            DispatchAnswer::OnItsWay | DispatchAnswer::Refused => {
+                self.report.not_restarted.push(launch.provider);
+            }
+            DispatchAnswer::Blocked => self.report.blocked.push(launch.provider),
+            DispatchAnswer::Failed(why) => self.report.failed.push((launch.provider, why)),
+        }
+        true
     }
 }
 
@@ -3381,6 +3573,79 @@ mod recreate_tests {
         assert!(engine.pending_tab_restarts.is_empty());
     }
 
+    /// Two tabs of a Codex dux tracks: the first one's record holds no message
+    /// that dux knows of, so its start waits for Codex's files, which show it
+    /// does and reopen it; the second has no record and starts new. The final
+    /// says what each start did, decided when it went, and why.
+    #[test]
+    fn a_restarted_tracked_tab_is_reported_by_the_start_it_made() {
+        let (mut engine, _tmp, _cwd) = agent_running("codex", &[("tab-b", "codex")]);
+        let codex_home = tempfile::tempdir().expect("a Codex home");
+        let day = codex_home.path().join("sessions/2026/12/15");
+        std::fs::create_dir_all(&day).expect("day");
+        let id = "01a27d29-197b-7ae1-a1cf-7b80a4684873";
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/codex/session-meta-cli.jsonl"
+            ),
+            day.join(format!("rollout-2026-12-15T23-42-55-{id}.jsonl")),
+        )
+        .expect("Codex saved the conversation");
+        engine.config.env.insert(
+            "CODEX_HOME".to_string(),
+            codex_home.path().to_string_lossy().into_owned(),
+        );
+        let codex = engine
+            .config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex is configured");
+        codex.cli = Some("codex".to_string());
+        codex.approval_hook = Some(false);
+        engine.know_provider_cli_for_tests(
+            "codex",
+            crate::conversation::KnownCli::Codex,
+            "0.177.4",
+        );
+        engine
+            .session_store
+            .put_tab_conversation(&crate::storage::TabConversation {
+                tab_id: "s1-slot".into(),
+                provider: "codex".into(),
+                cli: "codex".into(),
+                conversation_id: Some(id.into()),
+                used: false,
+                continue_once: false,
+            })
+            .expect("a record no title showed used");
+
+        engine
+            .begin_recreate_working_copy("s1", crate::engine::TabsAfterRecreate::Restart)
+            .expect("the dispatch runs");
+        checkout_lands(&mut engine);
+        let sweep = restart_completes(&mut engine);
+        let message = final_message(&sweep.finals[0]);
+        assert!(
+            message.contains(
+                "Restarted the Codex tab, which continues its conversation in the recreated copy."
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains(
+                "The Codex tab started a new conversation, because it had no conversation with \
+                 a message in it to pick back up."
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("only one tab per CLI"), "{message}");
+        for tab in ["s1-slot", "tab-b"] {
+            engine.clear_tab_runtime(TabIdRef::new(tab));
+        }
+    }
+
     /// The restart stops exactly the tabs it reserved when it was asked. A tab
     /// whose launch completes while the checkout runs was never reserved, so
     /// somebody can attach to it meanwhile; it is left running, and the final
@@ -3898,8 +4163,8 @@ mod recreate_tests {
         let message = final_message(&sweep.finals[0]);
         assert!(
             message.contains(
-                "dux did not restart the Codex tab, because it was stopped while its old \
-                 process shut down."
+                "dux did not restart the Codex tab, because it was stopped before it was \
+                 running again."
             ),
             "{message}"
         );
@@ -3922,8 +4187,8 @@ mod recreate_tests {
         let message = final_message(&sweep.finals[0]);
         assert!(
             message.contains(
-                "dux did not restart the Opencode tab, because it was stopped while its old \
-                 process shut down."
+                "dux did not restart the Opencode tab, because it was stopped before it was \
+                 running again."
             ),
             "{message}"
         );
@@ -3942,8 +4207,8 @@ mod recreate_tests {
         let message = final_message(&sweep.finals[0]);
         assert!(
             message.contains(
-                "dux did not restart the Opencode tab, because it was stopped while its old \
-                 process shut down."
+                "dux did not restart the Opencode tab, because it was stopped before it was \
+                 running again."
             ),
             "{message}"
         );
@@ -4189,6 +4454,237 @@ mod recreate_tests {
                 .map(|launch| launch.provider.as_str()),
             Some(fallback.as_str())
         );
+    }
+
+    /// Agent `s1` on `provider`, managed, in `folder`, with an extra tab `t2`
+    /// on the same provider.
+    fn agent_in(engine: &mut Engine, folder: &std::path::Path, provider: &str) -> TabId {
+        let path = folder.to_string_lossy().into_owned();
+        if engine.projects.is_empty() {
+            engine.projects.push(sample_project("p1", &path));
+        }
+        let mut session = sample_session("s1", "p1", "feat");
+        session.workspace.as_managed_mut().unwrap().worktree_path = path;
+        session.provider = crate::model::ProviderKind::new(provider);
+        let slot = session.slot_tab_id().to_owned();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.agent_tabs.insert(
+            TabId::new("t2"),
+            crate::engine::test_support::sample_tab("t2", "s1", provider, 1),
+        );
+        slot
+    }
+
+    /// A recreate restart of `tabs` whose old processes have all reaped, with
+    /// the op a recreate resolves.
+    fn restart_waiting_on(engine: &mut Engine, tabs: Vec<(TabId, crate::model::ProviderKind)>) {
+        let op = crate::engine::status_op("Recreating...").resolve_in_handler(
+            |outcome: &crate::engine::RecreateOutcome| {
+                recreate_final(outcome, "feat", std::path::Path::new("/tmp/wt"), "feat")
+            },
+        );
+        engine.pending_tab_restarts.push(PendingTabRestart {
+            session_id: "s1".to_string(),
+            op,
+            branch: crate::working_copy::RecreatedBranch::CheckedOut,
+            live: crate::working_copy::RunningTabs::default(),
+            pending_ids: std::collections::HashSet::new(),
+            tabs,
+            forced: false,
+            grace_seconds: 5,
+            stopped: std::collections::HashSet::new(),
+            agent_deleted: false,
+            report: crate::working_copy::TabRestartReport::default(),
+            dispatched: false,
+            launching: std::collections::HashMap::new(),
+            resuming: std::collections::HashMap::new(),
+        });
+    }
+
+    fn the_final(sweep: &RecreateRestartSweep) -> String {
+        let [resolved] = sweep.finals.as_slice() else {
+            panic!("the restart ends once: {:?}", sweep.finals.len())
+        };
+        match &resolved.outcome {
+            crate::engine::Final::Message { text, .. } => text.clone(),
+            crate::engine::Final::Clear => panic!("expected a message, got a clear"),
+        }
+    }
+
+    /// A restarted tab whose start waited, here for dux to learn which CLI its
+    /// provider runs, and was then blocked, or dropped by a close or a stop
+    /// while it waited, still answers the restart: its final says what became
+    /// of the tab, and nothing is left launching.
+    #[test]
+    fn a_restart_whose_start_waited_and_never_ran_still_ends_and_says_why() {
+        for ending in ["blocked", "closed", "stopped"] {
+            let (mut engine, tmp) = test_engine();
+            let codex = engine
+                .config
+                .providers
+                .commands
+                .get_mut("codex")
+                .expect("codex");
+            codex.cli = Some("codex".to_string());
+            codex.args.clear();
+            // A look at which CLI it is is already under way.
+            engine.mark_in_flight(crate::engine::InFlightKey::ProviderCommandCheck);
+            let slot = agent_in(&mut engine, tmp.path(), "codex");
+            for (tab, id, continue_once) in
+                [(slot.as_str(), None, true), ("t2", Some("theirs"), false)]
+            {
+                engine
+                    .session_store
+                    .put_tab_conversation(&crate::storage::TabConversation {
+                        tab_id: tab.into(),
+                        provider: "codex".into(),
+                        cli: "codex".into(),
+                        conversation_id: id.map(str::to_string),
+                        used: id.is_some(),
+                        continue_once,
+                    })
+                    .expect("seed");
+            }
+            restart_waiting_on(
+                &mut engine,
+                vec![(slot.clone(), crate::model::ProviderKind::new("codex"))],
+            );
+            let sweep = engine.sweep_recreate_restarts((24, 80));
+            assert!(sweep.finals.is_empty(), "the start waits for the CLI");
+
+            let expected = if ending == "closed" {
+                engine.clear_tab_runtime(slot.as_ref_id());
+                "dux did not restart the Codex tab, because it was stopped before it was \
+                 running again."
+            } else if ending == "stopped" {
+                assert!(engine.kill_tab_runtime(slot.as_str()).killed);
+                "dux did not restart the Codex tab, because it was stopped before it was \
+                 running again."
+            } else {
+                engine.know_provider_cli_for_tests(
+                    "codex",
+                    crate::conversation::KnownCli::Codex,
+                    "0.177.4",
+                );
+                let _ = engine.dispatch_parked_launches();
+                "dux did not restart the Codex tab, because its conversation is open in \
+                 another tab, or continuing it would pick another tab's; its tab says which \
+                 and how to go on."
+            };
+            let message = the_final(&engine.sweep_recreate_restarts((24, 80)));
+            assert!(message.contains(expected), "{ending}: {message}");
+            assert!(!engine.is_in_flight(&crate::engine::InFlightKey::AgentLaunch(slot)));
+        }
+    }
+
+    /// Restarted Codex tabs whose records no title showed used wait for a look
+    /// at Codex's files, which finds both conversations saved: each start is
+    /// decided again as a reopen, and what each tab says is worded by that
+    /// start, never as a fresh one.
+    #[test]
+    fn a_restarted_tab_decided_again_is_worded_by_the_start_it_made() {
+        const A: &str = "01a27d29-197b-7ae1-a1cf-7b80a4684873";
+        const B: &str = "01a27d29-7f15-7692-8ceb-9263b96e1e2f";
+        let (mut engine, tmp) = test_engine();
+        let home = tempfile::tempdir().expect("a Codex home");
+        let day = home.path().join("sessions/2026/12/15");
+        std::fs::create_dir_all(&day).expect("day");
+        let codex = engine
+            .config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex");
+        codex.command = "sh".to_string();
+        // `sh` takes `-m` as `$0`; a plain word there would read as Codex's
+        // opening prompt.
+        codex.args = ["-c", "exec cat", "-m", "o4"].map(str::to_string).to_vec();
+        codex.cli = Some("codex".to_string());
+        codex.approval_hook = Some(false);
+        engine.know_provider_cli_for_tests(
+            "codex",
+            crate::conversation::KnownCli::Codex,
+            "0.177.4",
+        );
+        let mut project = sample_project("p1", &tmp.path().to_string_lossy());
+        project.env.insert(
+            "CODEX_HOME".to_string(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        engine.projects.push(project);
+        let slot = agent_in(&mut engine, tmp.path(), "codex");
+        let codex = crate::model::ProviderKind::new("codex");
+        for (tab, id) in [(slot.as_str(), A), ("t2", B)] {
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/codex/session-meta-cli.jsonl"),
+                day.join(format!("rollout-2026-12-15T23-42-55-{id}.jsonl")),
+            )
+            .expect("Codex saved the conversation");
+            engine
+                .session_store
+                .put_tab_conversation(&crate::storage::TabConversation {
+                    tab_id: tab.into(),
+                    provider: "codex".into(),
+                    cli: "codex".into(),
+                    conversation_id: Some(id.into()),
+                    used: false,
+                    continue_once: false,
+                })
+                .expect("a record no title showed used");
+        }
+        restart_waiting_on(
+            &mut engine,
+            vec![(slot.clone(), codex.clone()), (TabId::new("t2"), codex)],
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut worded = Vec::new();
+        let message = loop {
+            let _ = engine.reap_terminating_ptys();
+            while let Ok(event) = engine.worker_rx.try_recv() {
+                if let crate::worker::WorkerEvent::AgentLaunchReady(data) = &event {
+                    let said = match &data.request.kind {
+                        crate::worker::AgentLaunchKind::Reconnect { status_message }
+                        | crate::worker::AgentLaunchKind::Tab { status_message, .. } => {
+                            status_message.to_string()
+                        }
+                        other => panic!("a restart launch: {other:?}"),
+                    };
+                    worded.push((
+                        data.request.tab_id.as_str().to_string(),
+                        said,
+                        data.request.status_quiet,
+                    ));
+                }
+                engine.process_worker_event(event);
+            }
+            let sweep = engine.sweep_recreate_restarts((24, 80));
+            if !sweep.finals.is_empty() {
+                break the_final(&sweep);
+            }
+            assert!(Instant::now() < deadline, "the restart never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(worded.len(), 2, "{worded:?}");
+        for (tab, said, quiet) in &worded {
+            assert!(
+                !said.contains("fresh") && !said.contains("new"),
+                "{tab} reopened its conversation: {said}"
+            );
+            assert_eq!(
+                *quiet,
+                crate::statusline::QuietSurfaces::BOTH,
+                "{tab} paints its conversation"
+            );
+        }
+        assert!(
+            message.contains("Restarted the Codex tabs, which continue their conversations"),
+            "{message}"
+        );
+        engine.clear_tab_runtime(slot.as_ref_id());
+        engine.clear_tab_runtime(TabIdRef::new("t2"));
     }
 }
 

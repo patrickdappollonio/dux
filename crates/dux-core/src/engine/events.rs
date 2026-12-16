@@ -2266,6 +2266,7 @@ impl Engine {
             client,
             spawn_ticket: _spawn_ticket,
         } = data;
+        self.tracked_launch_ready(&request);
         let session = request.session.clone();
         let pty_size = request.pty_size;
         // Runtime PTY/provider state is keyed by tab id (the slot tab id for the
@@ -3004,6 +3005,9 @@ impl Engine {
         // companion terminals and extra-tab records. The graceful delete already
         // moved live PTYs to the terminating set, so `providers.remove` is a no-op.
         self.clear_session_tab_runtime(&session.id);
+        for tab_id in self.tab_ids_for_session(&session.id) {
+            self.forget_gone_tab(&tab_id);
+        }
         self.sessions.retain(|candidate| candidate.id != session.id);
         let removed_terminals: Vec<String> = self
             .companion_terminals
@@ -3857,6 +3861,32 @@ impl Engine {
         busy_message
     }
 
+    /// Launch `launch_id` of `tab_id` that never came up is the tab's last run ending
+    /// badly, for every kind of launch. The guard is existence, not kind: a
+    /// failed create and a deleted ghost tab leave nothing to record.
+    fn mark_launch_never_came_up(
+        &mut self,
+        tab_id: &TabIdRef,
+        launch_id: u64,
+        conversation_missing: Option<crate::conversation::MissingWording>,
+        launch_error: String,
+    ) {
+        let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) else {
+            return;
+        };
+        // A conversation the CLI said does not exist gives its card; any other
+        // launch `launch_id` gets the card `failed_launch_card` gives.
+        let (ending, excerpt) = match conversation_missing {
+            Some(wording) => (
+                crate::tab_verdict::TabRunEnding::ConversationMissing { wording },
+                Vec::new(),
+            ),
+            None => self.failed_launch_card(tab_id, launch_id, launch_error),
+        };
+        self.mark_tab_run_failed(tab_id, ending, excerpt);
+        self.detach_when_nothing_runs(&owner);
+    }
+
     pub(crate) fn process_agent_launch_failed(
         &mut self,
         data: AgentLaunchFailedData,
@@ -3868,6 +3898,7 @@ impl Engine {
         // Clear the tab-keyed in-flight lock (the slot tab id for the session-slot tab),
         // mirroring the success path in `process_agent_launch_ready`.
         let tab_id = request.tab_id.clone();
+        let conversation_missing = request.plan.conversation_missing;
         let session = request.session;
         self.clear_in_flight(&InFlightKey::AgentLaunch(tab_id.clone()));
         let _launch_reservations = LaunchReservations::of(self, tab_id.as_str());
@@ -3936,6 +3967,7 @@ impl Engine {
                     match self.session_store.delete_agent_tab(tab_id.as_str()) {
                         Ok(()) => {
                             self.agent_tabs.remove(&tab_id);
+                            self.forget_gone_tab(&tab_id);
                         }
                         Err(err) => logger::error(&format!(
                             "failed to delete failed-create extra tab {tab_id}: {err}",
@@ -3953,20 +3985,12 @@ impl Engine {
                 )
             }
         };
-        // A launch that never came up is the tab's last run ending badly, for
-        // every kind of launch. The guard is existence, not kind: a failed create
-        // and a deleted ghost tab leave nothing to record.
-        if self.owning_session_for_tab(tab_id.as_str()).is_some() {
-            // No excerpt: nothing ran, so there is no screen to read. The error
-            // IS the output here, and it rides the ending itself.
-            self.mark_tab_run_failed(
-                &tab_id,
-                crate::tab_verdict::TabRunEnding::LaunchFailed {
-                    error: launch_error,
-                },
-                Vec::new(),
-            );
-        }
+        self.mark_launch_never_came_up(
+            &tab_id,
+            request.plan.launch_id,
+            conversation_missing,
+            launch_error,
+        );
         // A failure reported by agent, not tab: move the records following the
         // failed tab to the agent's failure key now, while this is known to be the
         // tab, so a promotion cannot hand them another tab's report.
@@ -3983,6 +4007,17 @@ impl Engine {
             );
         }
         outcome
+    }
+
+    /// Mark agent `session_id` stopped once none of its tabs runs or launches:
+    /// a tab that started again at once after its run ended kept its agent
+    /// running, and a launch of it that failed leaves nothing.
+    fn detach_when_nothing_runs(&mut self, session_id: &str) {
+        if !self.any_tab_active(session_id)
+            && self.mark_session_status(session_id, SessionStatus::Detached)
+        {
+            self.update_pr_sync_sessions();
+        }
     }
 
     /// A launch failure for an extra tab closed while launching is not a real
@@ -5845,9 +5880,10 @@ impl Engine {
             } => self.process_create_agent_failed(status_op_id, message, attempted_name),
             WorkerEvent::AgentLaunchReady(boxed) => {
                 let tab_id = boxed.request.tab_id.clone();
+                let start = boxed.request.plan.start.clone();
                 let missing_notice = Self::missing_provider_launch_notice(&boxed.request);
                 let (outcome, create_final) = self.process_agent_launch_ready(*boxed);
-                self.note_restart_launch_answer(&tab_id, None);
+                self.note_restart_launch_answer(&tab_id, &start, None);
                 let missing_active = !matches!(outcome.view, AgentLaunchReadyView::SessionMissing);
                 let mut reaction = Self::launch_view_with_final(
                     EventReaction::AgentLaunchReadyView(Box::new(outcome)),
@@ -5864,10 +5900,11 @@ impl Engine {
             }
             WorkerEvent::AgentLaunchFailed(boxed) => {
                 let tab_id = boxed.request.tab_id.clone();
+                let start = boxed.request.plan.start.clone();
                 let error = boxed.message.clone();
                 let missing_notice = Self::missing_provider_launch_notice(&boxed.request);
                 let (outcome, create_final) = self.process_agent_launch_failed(*boxed);
-                self.note_restart_launch_answer(&tab_id, Some(&error));
+                self.note_restart_launch_answer(&tab_id, &start, Some(&error));
                 let missing_active = !matches!(outcome, AgentLaunchFailedOutcome::Silent);
                 let mut reaction = Self::launch_view_with_final(
                     EventReaction::AgentLaunchFailedView(Box::new(outcome)),
@@ -5962,6 +5999,20 @@ impl Engine {
                 found,
                 recognised,
             } => self.process_provider_commands_checked(generation, found, recognised),
+            WorkerEvent::CodexTitleRead {
+                tab_id,
+                launch_id,
+                seq,
+                at_ms,
+                outcome,
+                approved,
+            } => self.process_codex_title_read(&tab_id, launch_id, seq, at_ms, outcome, approved),
+            WorkerEvent::CodexSettled {
+                tab_id,
+                provider,
+                look,
+                settled,
+            } => self.process_codex_settled(&tab_id, &provider, look, settled),
             WorkerEvent::PrStatusReady(results) => self.process_pr_status_ready(results),
             WorkerEvent::PrCheckOwedDue(session_id) => {
                 self.retry_owed_branch_check(&session_id);
@@ -10926,6 +10977,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_launch_of_a_command_that_is_not_claude_leaves_its_agent_stopped() {
+        let (mut engine, _tmp) = test_engine();
+        let mut session = sample_session("s1", "project-1", "feat/x");
+        session.provider = ProviderKind::new("my-tool");
+        session.status = SessionStatus::Active;
+        let _ = engine.session_store.upsert_session(&session);
+        engine.sessions.push(session);
+        engine.mark_in_flight(InFlightKey::AgentLaunch(TabId::new("s1-slot")));
+        let mut data = make_failed_data(
+            "s1",
+            "feat/x",
+            AgentLaunchKind::Reconnect {
+                status_message: crate::status_text::StatusText::default(),
+            },
+            "my-tool: command not found",
+        );
+        data.request.provider = ProviderKind::new("my-tool");
+        data.request.session.provider = ProviderKind::new("my-tool");
+        let _ = engine.process_agent_launch_failed(data);
+        assert_eq!(engine.sessions[0].status, SessionStatus::Detached);
+    }
+
+    #[test]
     fn process_agent_launch_failed_resume_fallback_marks_detached() {
         let (mut engine, _tmp) = test_engine();
         let session = sample_session("s1", "project-1", "feat/x");
@@ -13136,8 +13210,17 @@ mod tests {
                 "ROUND {round}:\n{}",
                 after.lines().take(12).collect::<Vec<_>>().join("\n")
             );
-            assert!(
-                !after.contains("/tmp/c"),
+            let saved: toml::Table = toml::from_str(&after).expect("the saved config reads");
+            let ids: Vec<&str> = saved
+                .get("projects")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|project| project.get("id").and_then(toml::Value::as_str))
+                .collect();
+            assert_eq!(
+                ids,
+                ["a"],
                 "save {round}: hand-deleted project came back\n{after}"
             );
         }

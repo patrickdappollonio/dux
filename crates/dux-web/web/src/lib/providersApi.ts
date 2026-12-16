@@ -27,6 +27,8 @@ export interface ProviderSettings {
   cli: string | null
   /** Whether each tab of a known CLI keeps its own conversation. */
   track_conversations: boolean
+  /** Codex only: whether dux passes Codex its conversation hook. */
+  approval_hook: boolean
 }
 
 /** The CLIs dux builds command lines for, as a `cli` setting names them. */
