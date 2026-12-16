@@ -1089,7 +1089,7 @@ fn config_schema() -> Vec<ConfigEntry> {
                  #   \"ghostty\" / \"iterm2\"  force that identity (works well with the web UI).\n\
                  #   \"kitty\"   force kitty; this also sets TERM=xterm-kitty, which needs the\n\
                  #             kitty terminfo entry present or some programs may misrender.\n\
-                 #   \"none\"    change nothing; the agent inherits dux's environment as-is.\n\
+                 #   \"none\"    change nothing; the agent sees the identity dux itself was started with.\n\
                  # Under tmux, \"auto\"/\"mirror\" strip TMUX so agents emit unwrapped\n\
                  # sequences that dux re-wraps itself. For forwarded notifications to reach\n\
                  # your terminal, tmux needs `set -g allow-passthrough on`.",

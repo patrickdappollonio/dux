@@ -8306,7 +8306,7 @@ auth = { minimum_password_score = 9 }
         }
     }
 
-    /// No table in the file reaches the last-resort defaults today, so the
+    /// No input is known to reach the last-resort defaults through a load, so the
     /// function is read directly: the file's own table, else everything passes.
     #[test]
     fn the_last_resort_defaults_keep_the_files_own_environment_table() {
