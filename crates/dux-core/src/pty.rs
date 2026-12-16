@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -854,6 +854,8 @@ pub struct PtyClient {
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
     /// Conversation reports the reader found, for the engine to check.
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
+    /// The child's pid until dux begins to reap it, then 0.
+    unreaped_child: Arc<AtomicU32>,
     /// Run once the child is gone, at the end of `Drop`: the engine records what is
     /// still running in the child's session at that moment. A mutex only so the
     /// client stays `Sync`.
@@ -934,6 +936,8 @@ struct ReaderLoopState {
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// Whether the scanner reads conversation reports at all.
     reads_conversation_reports: bool,
+    /// The child's pid until dux begins to reap it, then 0.
+    unreaped_child: Arc<AtomicU32>,
 }
 
 impl ReaderLoopState {
@@ -992,7 +996,9 @@ impl ReaderLoopState {
                 if queue.len() >= CONVERSATION_REPORT_QUEUE_CAP {
                     queue.pop_front();
                 }
-                queue.push_back(crate::conversation::ArrivedReport::now(report));
+                let leader =
+                    Some(self.unreaped_child.load(Ordering::Acquire)).filter(|pid| *pid != 0);
+                queue.push_back(crate::conversation::ArrivedReport::now(report, leader));
             }
         }
         let drops = scanner.overflow_drops();
@@ -1181,17 +1187,7 @@ impl PtyClient {
         // Drop slave so reads on master get EOF when child exits.
         drop(pair.slave);
 
-        // The child is already forked: if reader/writer setup fails, reap it before
-        // returning `Err`, or a live orphaned process leaks with no `PtyClient` to
-        // track or terminate it.
-        let (reader, pty_writer) = match master_reader_and_writer(pair.master.as_ref()) {
-            Ok(ends) => ends,
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(err);
-            }
-        };
+        let (reader, pty_writer) = master_reader_and_writer(pair.master.as_ref(), child.as_mut())?;
 
         let terminal_state = TerminalState::new(rows, cols, scrollback_lines);
         let terminal = Arc::new(Mutex::new(terminal_state));
@@ -1213,6 +1209,7 @@ impl PtyClient {
         let passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>> =
             Arc::new(Mutex::new(VecDeque::new()));
         let conversation_reports = Arc::new(Mutex::new(VecDeque::new()));
+        let unreaped_child = Arc::new(AtomicU32::new(child.process_id().unwrap_or(0)));
 
         let reader_state = ReaderLoopState {
             terminal: Arc::clone(&terminal),
@@ -1233,6 +1230,7 @@ impl PtyClient {
             track_agent_signals,
             conversation_reports: Arc::clone(&conversation_reports),
             reads_conversation_reports,
+            unreaped_child: Arc::clone(&unreaped_child),
         };
         let reader_thread = thread::spawn(move || Self::reader_loop(reader, &reader_state));
         let process_session = note_spawned_child(child.process_id());
@@ -1262,6 +1260,7 @@ impl PtyClient {
             progress,
             passthrough,
             conversation_reports,
+            unreaped_child,
             leader_exit_hook: Mutex::new(None),
             recording: Mutex::new(None),
             recorded_members: Mutex::new(None),
@@ -1772,7 +1771,11 @@ impl PtyClient {
             Some(false) => return None,
             None => {}
         }
-        let status = self.child.try_wait().ok().flatten()?;
+        let pid = self.unreaped_child.swap(0, Ordering::AcqRel);
+        let Some(status) = self.child.try_wait().ok().flatten() else {
+            self.unreaped_child.store(pid, Ordering::Release);
+            return None;
+        };
         if let Some(session) = self.process_session {
             crate::process_sessions::note_reaped(session);
         }
@@ -2085,6 +2088,7 @@ impl Drop for PtyClient {
                 let _ = self.child.kill();
             }
         }
+        self.unreaped_child.store(0, Ordering::Release);
         if !reaped
             && self.child.wait().is_ok()
             && let Some(session) = self.process_session
@@ -3244,22 +3248,32 @@ fn pty_command_from(
     (cmd, held_back)
 }
 
-/// The read and write ends of a PTY's master.
+/// The read and write ends of a PTY's master. On failure `child`, already
+/// forked, is killed and reaped, or it would run on with no `PtyClient` to
+/// track or terminate it.
 ///
 /// # Errors
 ///
 /// Fails when either end cannot be had.
 fn master_reader_and_writer(
     master: &dyn MasterPty,
+    child: &mut (dyn Child + Send + Sync),
 ) -> Result<(
     Box<dyn std::io::Read + Send>,
     Box<dyn std::io::Write + Send>,
 )> {
-    let reader = master
+    let ends = master
         .try_clone_reader()
-        .context("failed to clone PTY reader")?;
-    let writer = master.take_writer().context("failed to take PTY writer")?;
-    Ok((reader, writer))
+        .context("failed to clone PTY reader")
+        .and_then(|reader| {
+            let writer = master.take_writer().context("failed to take PTY writer")?;
+            Ok((reader, writer))
+        });
+    if ends.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    ends
 }
 
 /// The palette index alacritty gives a named color, which is its discriminant.
@@ -3646,6 +3660,49 @@ mod tests {
             client.take_attention(crate::pty::BellPolicy::Counts),
             "the notification and bell must arm attention"
         );
+    }
+
+    /// A report the reader takes in only after the child is reaped is not placed
+    /// by the child's pid, which may name another process by then.
+    #[test]
+    fn a_report_taken_in_after_the_reap_is_not_placed_by_the_child() {
+        let script = "sleep 0.3; printf '\\033]7577;pid=%s\\007' $$; exit 0";
+        let args = vec!["-c".to_string(), script.to_string()];
+        let mut client = PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &args,
+            Path::new("."),
+            5,
+            40,
+            100,
+            PtySpawnOptions {
+                env: &[],
+                track_agent_signals: true,
+                reads_conversation_reports: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
+            },
+        )
+        .expect("spawn pty");
+        let child = client.child_process_id().expect("a pid");
+        let queue = Arc::clone(&client.conversation_reports);
+        let held = queue.lock().expect("the queue");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.try_wait().is_none() {
+            assert!(Instant::now() < deadline, "the child never exited");
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(held);
+        while !client.is_exited() {
+            assert!(Instant::now() < deadline, "the reader never ended");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let senders: Vec<_> = client
+            .take_conversation_reports()
+            .into_iter()
+            .map(|report| report.sender)
+            .collect();
+        assert_eq!(senders, [Some((child, None))]);
     }
 
     #[test]
@@ -5665,6 +5722,7 @@ mod tests {
             track_agent_signals: true,
             conversation_reports: Arc::new(Mutex::new(VecDeque::new())),
             reads_conversation_reports: false,
+            unreaped_child: Arc::new(AtomicU32::new(0)),
         };
         // The receiver is handed back so the writer channel is not hung up under
         // the loop.
