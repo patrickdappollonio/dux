@@ -236,22 +236,6 @@ fn a_stopped_tab_started_beside_a_folder_neighbour_says_why() {
     assert!(status.contains("same folder"), "{status}");
 }
 
-/// The browser's start of a stopped first tab says why it started new.
-#[test]
-fn the_reconnect_message_names_the_folder_neighbour() {
-    let (mut engine, _tmp) = test_engine();
-    untracked(&mut engine, "mycli", "mycli", Some(&["--continue"]));
-    let folder = tempfile::tempdir().expect("folder");
-    let (_, second) = two_in_one_folder(&mut engine, folder.path(), "mycli", "mycli");
-
-    let status = engine
-        .agent_reconnect_status_message(&second, ConversationStart::Fresh)
-        .message()
-        .to_string();
-    assert!(status.contains("first-title"), "{status}");
-    assert!(status.contains("same folder"), "{status}");
-}
-
 /// The reopen at startup, silent when it continues, says why it started new.
 #[test]
 fn the_reopen_at_startup_says_why_it_started_new() {

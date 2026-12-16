@@ -6746,29 +6746,15 @@ impl Engine {
         }
     }
 
-    /// The status message when an existing agent's provider becomes ready after a reconnect,
-    /// shared so every surface reports the same one. `start` is what the decision on a request to
-    /// continue gave; a new start says when another agent in the folder is why.
+    /// The status message shown when an existing agent's provider becomes ready after a
+    /// reconnect, shared so both surfaces report the same completion message.
     pub fn agent_reconnect_status_message(
         &self,
         session: &AgentSession,
         start: crate::model::ConversationStart,
     ) -> StatusText {
         let resolved = crate::config::resolve_provider(&self.config, &session.provider);
-        let mut message =
-            self.agent_reconnect_status_message_for(session, &resolved.provider, start);
-        if !start.is_resume()
-            && let Some(note) = self.shared_folder_fresh_note(
-                session,
-                session.slot_tab_id(),
-                &resolved.provider,
-                crate::model::ConversationStart::Resume,
-                ResumeStart::Eligible,
-            )
-        {
-            message.push(note);
-        }
-        message
+        self.agent_reconnect_status_message_for(session, &resolved.provider, start)
     }
 
     pub(crate) fn agent_reconnect_status_message_for(
