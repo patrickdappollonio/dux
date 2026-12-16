@@ -2291,6 +2291,7 @@ mod tests {
         engine.process_worker_event(crate::worker::WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 answers: Vec::new(),
                 asked: Vec::new(),
                 own_repo: Some(crate::git::GitHubRemote {
@@ -2374,6 +2375,7 @@ mod tests {
         engine.process_worker_event(crate::worker::WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 asked: Vec::new(),
                 own_repo: None,
                 answers: vec![crate::worker::PrSyncAnswer::Refreshed(

@@ -192,6 +192,7 @@ pub(crate) fn check_pr_for_entry(
     );
     let result = results.pop().unwrap_or_else(|| PrStatusResult {
         session_id: entry.session_id.clone(),
+        asked_at: Instant::now(),
         answers: Vec::new(),
         asked: Vec::new(),
         own_repo: None,
@@ -368,6 +369,7 @@ fn run_entries_with(
     resolve_remote: &dyn Fn(&Path) -> git::RemoteResolution,
     call_gh: &dyn Fn(&[&str]) -> GhCallOutcome,
 ) -> PrSyncReport {
+    let asked_at = Instant::now();
     // The remote each worktree names is the agent's own repository, carried back
     // whether or not anything was asked there.
     let remotes: std::cell::RefCell<BTreeMap<std::path::PathBuf, git::GitHubRemote>> =
@@ -452,7 +454,7 @@ fn run_entries_with(
         points,
     ));
 
-    let mut results = assemble_results(entries, &questions, answers, now);
+    let mut results = assemble_results(entries, &questions, answers, now, asked_at);
     for (result, entry) in results.iter_mut().zip(entries) {
         result.own_repo = entry
             .discovery
@@ -468,11 +470,13 @@ fn assemble_results(
     questions: &[Question],
     answers: Vec<(usize, QuestionAnswer)>,
     now: chrono::DateTime<chrono::Utc>,
+    asked_at: Instant,
 ) -> Vec<PrStatusResult> {
     let mut results: Vec<PrStatusResult> = entries
         .iter()
         .map(|entry| PrStatusResult {
             session_id: entry.session_id.clone(),
+            asked_at,
             answers: Vec::new(),
             asked: Vec::new(),
             own_repo: None,
@@ -4606,7 +4610,13 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCross
             std::slice::from_ref(&entry),
             &|_, _| false,
         );
-        let results = assemble_results(std::slice::from_ref(&entry), &questions, answers, at(NOON));
+        let results = assemble_results(
+            std::slice::from_ref(&entry),
+            &questions,
+            answers,
+            at(NOON),
+            Instant::now(),
+        );
         let got: Vec<String> = results[0]
             .answers
             .iter()
@@ -5152,7 +5162,13 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } isCross
             std::slice::from_ref(&entry),
             &head_commit_is_the_branchs,
         );
-        let results = assemble_results(std::slice::from_ref(&entry), &questions, answers, at(NOON));
+        let results = assemble_results(
+            std::slice::from_ref(&entry),
+            &questions,
+            answers,
+            at(NOON),
+            Instant::now(),
+        );
         assert!(
             results[0]
                 .asked

@@ -1258,9 +1258,12 @@ pub enum PrSyncAnswer {
 
 /// What one sync brought back for one agent; every answer is about a named branch
 /// or a numbered pull request, so it stays true whatever happened since it was asked.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PrStatusResult {
     pub(crate) session_id: String,
+    /// When the sync began asking GitHub. An answer asked before one already
+    /// applied for the same agent is dropped.
+    pub(crate) asked_at: std::time::Instant,
     pub(crate) answers: Vec<PrSyncAnswer>,
     /// The branches this sync asked about and what it learned of each.
     pub(crate) asked: Vec<(String, BranchAskRecord)>,

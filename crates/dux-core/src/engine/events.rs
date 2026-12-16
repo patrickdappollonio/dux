@@ -2984,6 +2984,7 @@ impl Engine {
         self.branch_histories.remove(&session.id);
         self.pr_revision.remove(&session.id);
         self.pr_last_checked.remove(&session.id);
+        self.pr_sync.forget_answers(&session.id);
         // The folder-repository verdict goes with the session. A verdict arriving
         // later is dropped by the `FolderRepoStatusReady` handler's own
         // still-exists check; this clears the one already stored.
@@ -5043,6 +5044,7 @@ impl Engine {
     ) -> PrStatusApplied {
         let crate::worker::PrStatusResult {
             session_id,
+            asked_at,
             answers,
             asked,
             own_repo,
@@ -5052,6 +5054,12 @@ impl Engine {
             return applied;
         }
         applied.current = true;
+        if !self.pr_sync.admit_answer(&session_id, asked_at) {
+            logger::debug(&format!(
+                "[gh-integration] dropping PR result for {session_id}: a newer answer already applied"
+            ));
+            return applied;
+        }
         if let Some(own_repo) = own_repo {
             applied.changed |= self.record_own_pr_repository(&session_id, own_repo);
         }
@@ -8355,6 +8363,7 @@ mod tests {
                 .into_iter()
                 .map(|(session_id, pr)| crate::worker::PrStatusResult {
                     session_id,
+                    asked_at: std::time::Instant::now(),
                     answers: pr
                         .into_iter()
                         .map(crate::worker::PrSyncAnswer::Found)
@@ -9401,6 +9410,7 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 answers: vec![crate::worker::PrSyncAnswer::Refreshed(PrInfo {
                     number: 10,
                     state: PrState::Merged,
@@ -9443,7 +9453,6 @@ mod tests {
             url: "https://example".into(),
             ..Default::default()
         };
-
         // "ghost" is not a session the engine knows (deleted before the
         // result arrived). The result must be dropped whole: no status, no
         // timestamp, no store row, and no changed-flag rebuild.
@@ -9514,10 +9523,8 @@ mod tests {
             gh_created_at: Some(created.parse().unwrap()),
             ..pr(number)
         };
-        engine.process_worker_event(pr_status_ready(vec![(
-            "s2".into(),
-            Some(on(20, "branch-a", "2026-11-01T00:00:00Z")),
-        )]));
+        let on_a = on(20, "branch-a", "2026-11-01T00:00:00Z");
+        engine.process_worker_event(pr_status_ready(vec![("s2".into(), Some(on_a.clone()))]));
         engine.process_worker_event(WorkerEvent::branch_sync_moved(vec![(
             "s2".to_string(),
             "branch-b".to_string(),
@@ -9525,13 +9532,10 @@ mod tests {
         engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "s2".into(),
+                asked_at: std::time::Instant::now(),
                 answers: vec![
                     crate::worker::PrSyncAnswer::Found(on(12, "branch-b", "2026-11-05T00:00:00Z")),
-                    crate::worker::PrSyncAnswer::Refreshed(on(
-                        20,
-                        "branch-a",
-                        "2026-11-01T00:00:00Z",
-                    )),
+                    crate::worker::PrSyncAnswer::Refreshed(on_a),
                 ],
                 asked: Vec::new(),
                 own_repo: Some(own_repository("o/r")),
@@ -9692,8 +9696,10 @@ mod tests {
         engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "live".to_string(),
+                asked_at: std::time::Instant::now(),
+                answers: Vec::new(),
                 asked: vec![("spike".to_string(), record.clone())],
-                ..Default::default()
+                own_repo: None,
             },
         ]));
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
@@ -9993,6 +9999,7 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 answers: vec![crate::worker::PrSyncAnswer::Refreshed(pr)],
                 asked: Vec::new(),
                 own_repo: None,
@@ -10014,10 +10021,12 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
             crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 answers: vec![crate::worker::PrSyncAnswer::Unanswered(
                     crate::model::PrKey::new("github.com", "o/r", 1),
                 )],
-                ..Default::default()
+                asked: Vec::new(),
+                own_repo: None,
             },
         ]));
         assert!(matches!(reaction, EventReaction::Nothing));
@@ -10075,6 +10084,7 @@ mod tests {
         let refresh = |info: &PrInfo| {
             WorkerEvent::PrStatusReady(vec![crate::worker::PrStatusResult {
                 session_id: "s1".to_string(),
+                asked_at: std::time::Instant::now(),
                 answers: vec![crate::worker::PrSyncAnswer::Refreshed(info.clone())],
                 asked: Vec::new(),
                 own_repo: None,
@@ -10177,6 +10187,7 @@ mod tests {
             engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
                 crate::worker::PrStatusResult {
                     session_id: "s1".to_string(),
+                    asked_at: std::time::Instant::now(),
                     answers: vec![
                         crate::worker::PrSyncAnswer::Found(opened(
                             20,

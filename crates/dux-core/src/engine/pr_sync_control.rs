@@ -12,13 +12,17 @@
 //! either sees the slot still taken (and the poller then sees the re-enable and
 //! keeps running) or sees it free and spawns a replacement, never zero.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 /// Shared control for pull-request background work. Held behind an `Arc` by the
 /// engine and by the poller thread.
 #[derive(Debug, Default)]
 pub struct PrSyncControl {
     state: Mutex<PrSyncState>,
+    /// When the newest answer applied for each agent was asked.
+    applied_asks: Mutex<HashMap<String, Instant>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +87,31 @@ impl PrSyncControl {
         self.lock().refresh_starts += 1;
     }
 
+    /// Whether an answer for `session_id` asked at `asked_at` may apply: not when
+    /// a newer answer for the agent already did. An admitted answer becomes the
+    /// newest.
+    pub(crate) fn admit_answer(&self, session_id: &str, asked_at: Instant) -> bool {
+        let mut applied = self
+            .applied_asks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match applied.get(session_id) {
+            Some(newest) if asked_at < *newest => false,
+            _ => {
+                applied.insert(session_id.to_string(), asked_at);
+                true
+            }
+        }
+    }
+
+    /// Forget what was applied for a removed agent.
+    pub(crate) fn forget_answers(&self, session_id: &str) {
+        self.applied_asks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id);
+    }
+
     /// Whether pull-request work is armed.
     pub fn is_armed(&self) -> bool {
         self.lock().enabled
@@ -107,6 +136,20 @@ impl PrSyncControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_asked_before_the_newest_applied_one_is_not_admitted() {
+        let control = PrSyncControl::default();
+        let base = Instant::now();
+        let at = |secs| base + std::time::Duration::from_secs(secs);
+        assert!(control.admit_answer("s1", at(2)));
+        assert!(!control.admit_answer("s1", at(1)), "older than the newest");
+        assert!(control.admit_answer("s1", at(3)), "newer than the newest");
+        assert!(!control.admit_answer("s1", at(2)), "the newest moved on");
+        assert!(control.admit_answer("s2", at(1)), "another agent's record");
+        control.forget_answers("s1");
+        assert!(control.admit_answer("s1", at(1)), "a forgotten agent");
+    }
 
     #[test]
     fn arming_twice_claims_the_poller_slot_once() {
