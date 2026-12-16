@@ -7567,9 +7567,10 @@ mod tests {
 
         drop(silenced);
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !(launching(&engine, "s-dead")
-            && project(&engine, "p-dead").current_branch == "trunk")
-        {
+        // The launch is counted when it is dispatched: it stays in flight only
+        // until its result is handled, so a poll that looks for it can miss it.
+        let mut late_launches = 0;
+        while !(late_launches >= 1 && project(&engine, "p-dead").current_branch == "trunk") {
             assert!(
                 Instant::now() < deadline,
                 "the folder's answer never landed"
@@ -7579,7 +7580,7 @@ mod tests {
                 let _ = engine.process_worker_event(event);
             }
             let late = engine.take_late_reopens();
-            reopen_at_startup(&mut engine, late);
+            late_launches += reopen_at_startup(&mut engine, late);
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(
