@@ -255,18 +255,15 @@ fn report_of(input: &Value) -> Option<HookReport> {
         .get("conversation_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    Some(if id.is_empty() {
-        HookReport {
-            event: SocketEvent::Nothing,
-            id: None,
-            transcript_path: None,
-        }
+    let (event, id) = if id.is_empty() {
+        (SocketEvent::Nothing, None)
     } else {
-        HookReport {
-            event: SocketEvent::Used,
-            id: Some(id.to_string()),
-            transcript_path: None,
-        }
+        (SocketEvent::Used, Some(id.to_string()))
+    };
+    Some(HookReport {
+        event,
+        id,
+        transcript_path: None,
     })
 }
 
