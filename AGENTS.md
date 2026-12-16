@@ -40,6 +40,7 @@ When a change conflicts with a rule here, the rule wins.
 ## Work and status
 
 - Git, file I/O, network and anything periodic or possibly blocking run in background workers, never on the UI thread or an event loop; `git symbolic-ref` included.
+- The engine's thread and the surfaces' threads ask the disk nothing about where an agent's or a project's folder is: they compare through `dux_core::folder_wait`, which looks on threads of its own.
 - Fail at once and say why with context; never wait silently.
 - `dux_core::statusline` is the one source of status for both surfaces: every async operation sets a keyed Busy when it starts and a final success or failure under the same key when it ends.
 - A path that emits a keyed Busy registers that key as live with the controller; never infer liveness by enumerating operation registries. A multi-step web operation never emits an unkeyed Busy.
