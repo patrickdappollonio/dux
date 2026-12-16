@@ -117,6 +117,9 @@ pub struct ProviderCommandProbe {
 /// A look that runs this long without the interval being longer is stuck.
 const STUCK_LOOK_FLOOR: Duration = Duration::from_secs(60);
 
+/// A look that runs this many intervals is stuck, unless that is under the floor.
+const STUCK_LOOK_INTERVALS: u32 = 4;
+
 impl ProviderCommandProbe {
     /// What the latest look learned about the CLI behind `key`, or `None`
     /// before a look has covered it.
@@ -214,9 +217,9 @@ impl Engine {
         }
     }
 
-    /// Write one line to `dux.log` once the running look outlasts a multiple of the interval and
-    /// the floor of a minute plus the version-check limit per provider asked; a later tick is
-    /// silent.
+    /// Write one line to `dux.log` once the running look outlasts [`STUCK_LOOK_INTERVALS`]
+    /// intervals and the floor of a minute plus the version-check limit per provider asked; a
+    /// later tick is silent.
     fn log_stuck_provider_command_check(&mut self, interval: Duration) {
         if self.provider_commands.stuck_logged
             || !self.is_in_flight(&InFlightKey::ProviderCommandCheck)
@@ -228,7 +231,7 @@ impl Engine {
         };
         let checks = u32::try_from(self.provider_commands.covered_clis.len()).unwrap_or(u32::MAX);
         let floor = STUCK_LOOK_FLOOR.saturating_add(CHECK_LIMIT.saturating_mul(checks));
-        let limit = (interval * 4).max(floor);
+        let limit = (interval * STUCK_LOOK_INTERVALS).max(floor);
         if started.elapsed() < limit {
             return;
         }
