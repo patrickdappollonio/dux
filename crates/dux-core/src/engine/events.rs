@@ -5054,12 +5054,37 @@ impl Engine {
             return applied;
         }
         applied.current = true;
-        if !self.pr_sync.admit_answer(&session_id, asked_at) {
-            logger::debug(&format!(
-                "[gh-integration] dropping PR result for {session_id}: a newer answer already applied"
-            ));
-            return applied;
-        }
+        // Only information is compared by when it was asked: an answer about a
+        // pull request is dropped when a later ask already answered for that
+        // one, and nothing else of the result is held back for being old.
+        let answers: Vec<_> = answers
+            .into_iter()
+            .filter(|answer| match answer {
+                crate::worker::PrSyncAnswer::Found(info)
+                | crate::worker::PrSyncAnswer::Refreshed(info) => {
+                    let key = crate::model::PrKey::new(
+                        info.host.clone(),
+                        info.owner_repo.clone(),
+                        info.number,
+                    );
+                    let admitted = self.pr_sync.admit_answer(&session_id, &key, asked_at);
+                    if !admitted {
+                        logger::debug(&format!(
+                            "[gh-integration] dropping PR #{} for {session_id}: a later ask already answered",
+                            info.number
+                        ));
+                    }
+                    admitted
+                }
+                crate::worker::PrSyncAnswer::Unanswered(_) => true,
+            })
+            .collect();
+        let asked = if asked.is_empty() || self.pr_sync.admit_branch_records(&session_id, asked_at)
+        {
+            asked
+        } else {
+            Vec::new()
+        };
         if let Some(own_repo) = own_repo {
             applied.changed |= self.record_own_pr_repository(&session_id, own_repo);
         }

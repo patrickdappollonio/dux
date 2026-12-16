@@ -680,3 +680,104 @@ fn a_refresh_whose_answer_was_asked_before_a_newer_applied_one_still_ends_with_i
         "the dropped answer still releases the check's guard"
     );
 }
+
+/// A result for `sa1` asked at `asked_at` that brought nothing back about #77,
+/// the way a failed, rate-limited or skipped request does.
+fn nothing_learned_asked_at(asked_at: std::time::Instant) -> WorkerEvent {
+    WorkerEvent::PrStatusReady(vec![crate::worker::PrStatusResult {
+        session_id: "sa1".to_string(),
+        asked_at,
+        answers: vec![crate::worker::PrSyncAnswer::Unanswered(
+            crate::model::PrKey::new(HOST, "acme/repo", 77),
+        )],
+        asked: Vec::new(),
+        own_repo: None,
+    }])
+}
+
+#[test]
+fn a_result_that_learned_nothing_does_not_drop_an_older_ask_arriving_after_it() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    let base = std::time::Instant::now();
+    let at = |secs| base + Duration::from_secs(secs);
+
+    let _ = engine.process_worker_event(nothing_learned_asked_at(at(2)));
+    let _ = engine.process_worker_event(WorkerEvent::PrStatusReady(vec![
+        crate::worker::PrStatusResult {
+            session_id: "sa1".to_string(),
+            asked_at: at(3),
+            answers: Vec::new(),
+            asked: Vec::new(),
+            own_repo: None,
+        },
+    ]));
+    let _ = engine.process_worker_event(answer_asked_at(at(1), "From the slow check"));
+    assert_eq!(
+        shown_title(&engine).as_deref(),
+        Some("From the slow check"),
+        "an answer with information applies after later asks that learned nothing"
+    );
+}
+
+#[test]
+fn a_newer_answer_about_one_pull_request_does_not_drop_an_older_answer_about_another() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    let base = std::time::Instant::now();
+    let at = |secs| base + Duration::from_secs(secs);
+    let pull = |number: u64, title: &str| crate::model::PrInfo {
+        number,
+        state: PrState::Open,
+        title: title.to_string(),
+        host: HOST.to_string(),
+        owner_repo: "acme/repo".to_string(),
+        url: format!("https://{HOST}/acme/repo/pull/{number}"),
+        head_branch: Some("feature".to_string()),
+        ..Default::default()
+    };
+    let result = |asked_at, answers| {
+        WorkerEvent::PrStatusReady(vec![crate::worker::PrStatusResult {
+            session_id: "sa1".to_string(),
+            asked_at,
+            answers,
+            asked: Vec::new(),
+            own_repo: None,
+        }])
+    };
+
+    // The newer sync answered for #77 and nothing for #78; the older one, which
+    // arrives after it, answers for both.
+    let _ = engine.process_worker_event(result(
+        at(3),
+        vec![
+            crate::worker::PrSyncAnswer::Refreshed(pull(77, "Newer")),
+            crate::worker::PrSyncAnswer::Unanswered(crate::model::PrKey::new(
+                HOST,
+                "acme/repo",
+                78,
+            )),
+        ],
+    ));
+    let _ = engine.process_worker_event(result(
+        at(1),
+        vec![
+            crate::worker::PrSyncAnswer::Refreshed(pull(77, "Older")),
+            crate::worker::PrSyncAnswer::Found(pull(78, "Only the older one knew")),
+        ],
+    ));
+    let rows = engine.agent_prs.get("sa1").cloned().unwrap_or_default();
+    let title = |number| {
+        rows.iter()
+            .find(|row| row.number == number)
+            .map(|row| row.title.clone())
+    };
+    assert_eq!(
+        title(77).as_deref(),
+        Some("Newer"),
+        "newer information stands"
+    );
+    assert_eq!(
+        title(78).as_deref(),
+        Some("Only the older one knew"),
+        "information the newer sync lacked still applies"
+    );
+}

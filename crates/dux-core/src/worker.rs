@@ -1261,8 +1261,8 @@ pub enum PrSyncAnswer {
 #[derive(Clone, Debug)]
 pub struct PrStatusResult {
     pub(crate) session_id: String,
-    /// When the sync began asking GitHub. An answer asked before one already
-    /// applied for the same agent is dropped.
+    /// When the sync began asking GitHub. An answer about a pull request asked
+    /// before one already applied for the same pull request is dropped.
     pub(crate) asked_at: std::time::Instant,
     pub(crate) answers: Vec<PrSyncAnswer>,
     /// The branches this sync asked about and what it learned of each.
