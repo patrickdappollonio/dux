@@ -21,6 +21,7 @@ use crate::wire::{
 
 use super::Engine;
 use crate::config_queue::{EagerSaveError, PendingConfigSave};
+use crate::conversation::KnownCli;
 
 const MAX_NAMED_IN_SUMMARY: usize = 3;
 
@@ -167,13 +168,14 @@ fn saved_cli(
     if existing.and_then(ProviderCommandConfig::cli_setting) == Some(raw) {
         return Ok(Some(raw.to_string()));
     }
-    let known = crate::conversation::KnownCli::parse(raw).ok_or_else(|| {
+    let known = KnownCli::parse(raw).ok_or_else(|| {
+        let [choices @ .., last] = KnownCli::ALL.map(KnownCli::as_str);
         Refused::status(crate::status_text![
             "Provider ",
             q(name),
             " names a CLI dux does not know, ",
             q(raw),
-            ". Choose claude, codex, opencode, copilot, grok or agy, or leave it empty."
+            format!(". Choose {} or {last}, or leave it empty.", choices.join(", "))
         ])
     })?;
     Ok(Some(known.as_str().to_string()))
