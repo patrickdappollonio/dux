@@ -4129,6 +4129,9 @@ fn ready_launch(
     if let Some((name, sentence)) = preparation.said_once {
         let _ = worker_tx.send(WorkerEvent::SayOnce { name, sentence });
     }
+    if let Some((name, sentence)) = preparation.warned_this_run {
+        let _ = worker_tx.send(WorkerEvent::WarnThisRun { name, sentence });
+    }
     if let Some(wording) = preparation.missing {
         logger::info(&format!(
             "tab {} of {} did not start: its conversation does not exist",

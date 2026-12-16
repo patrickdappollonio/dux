@@ -23,7 +23,8 @@
 //! each time. The folder's path and text are the same for every version and install,
 //! and dux never removes it. A Grok that does not know `--plugin-dir` refuses to start
 //! with it; the tab then starts the same conversation again without the folder, and
-//! this dux leaves it out of Grok's launches from then on.
+//! this dux leaves it out of Grok's launches from then on, as it does when it cannot
+//! write the folder. The tabs stay tracked through the list.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -277,10 +278,27 @@ static PLUGIN: PluginFolder = PluginFolder::new(
     PLUGIN_MANIFEST,
     plugin_hooks,
     &[PLUGIN_DIR_OPTION],
-    "Grok starts without dux's hooks, so its tabs follow only Grok's list of open conversations",
-    "Grok starts without dux's hooks while this dux runs, so its tabs follow only Grok's \
-     list of open conversations: this Grok does not know --plugin-dir.",
+    "Grok",
+    plugin_dir_unknown,
+    followed_by_the_list,
 );
+
+/// Why Grok refuses the plugin folder.
+fn plugin_dir_unknown() -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("this Grok does not know ")
+        .name(PLUGIN_DIR_OPTION)
+}
+
+/// What Grok tabs do without the plugin folder: the list still says which
+/// conversation each tab shows, but for what only a hook catches.
+fn followed_by_the_list() -> crate::prose::Prose {
+    crate::prose::Prose::new().text(
+        ". dux still follows each tab's conversation through Grok's list of open \
+         conversations, which misses only a return to a conversation the same Grok still has \
+         open: the tab then keeps the conversation it left.",
+    )
+}
 
 /// Whether a launch with `args` may start again without the plugin folder after Grok
 /// refuses it; not when `args` hold the person's own `--plugin-dir`.
@@ -293,14 +311,21 @@ pub(super) fn plugin_refused(excerpt: &[String]) -> bool {
     super::excerpt_says(excerpt, PLUGIN_DIR_REFUSED)
 }
 
-/// Leave dux's plugin folder out of Grok's launches while this dux runs.
-pub(super) fn leave_out_plugin() {
-    PLUGIN.leave_out();
+/// Leave dux's plugin folder out of Grok's launches while this dux runs; the
+/// first time, what the person is told.
+pub(super) fn leave_out_plugin() -> Option<crate::prose::Prose> {
+    PLUGIN.leave_out()
+}
+
+/// Whether this dux leaves its plugin folder out of Grok's launches.
+pub(super) fn plugin_left_out() -> bool {
+    PLUGIN.left_out()
 }
 
 /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
-/// be used or is left out; it may write the folder, so it runs on the launch worker.
-pub(super) fn settle_args(args: Vec<String>) -> Vec<String> {
+/// be used or is left out, with what the person is told the first time it cannot
+/// be used; it may write the folder, so it runs on the launch worker.
+pub(super) fn settle_args(args: Vec<String>) -> super::plugin_folder::Settled {
     PLUGIN.settle_args(args)
 }
 
@@ -784,7 +809,7 @@ mod tests {
     #[test]
     fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
         let args = words(&["--model", "grok-4"]);
-        assert_eq!(settle_args(args.clone()), args);
+        assert_eq!(settle_args(args.clone()), (args, None));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::Value;
 
 use super::launcher::{LauncherRefused, ReporterFile};
+use crate::prose::Prose;
 
 /// Where the CLI looks for a plugin's hooks in its folder.
 pub(super) const PLUGIN_HOOKS_PATH: &str = "hooks/hooks.json";
@@ -35,7 +36,11 @@ pub(super) fn hooks_text(mut hook: Value) -> String {
     text
 }
 
-/// One CLI's plugin folder and what dux says when it cannot use it.
+/// A launch's arguments with dux's plugin folder settled, and what the person is told
+/// the first time the CLI starts without it.
+pub(super) type Settled = (Vec<String>, Option<Prose>);
+
+/// One CLI's plugin folder and what dux says when the CLI starts without it.
 pub(super) struct PluginFolder {
     /// The folder's name inside the reporters folder.
     pub(super) folder: &'static str,
@@ -46,13 +51,22 @@ pub(super) struct PluginFolder {
     /// The person's options that keep a launch from starting again without the
     /// folder after the CLI refuses it.
     pub(super) options_kept: &'static [&'static str],
-    /// The start of the line `dux.log` gets the first time the folder cannot be
-    /// used; the reason follows.
-    pub(super) unusable_warning: &'static str,
-    /// The line `dux.log` gets the first time the folder is left out.
-    pub(super) left_out_warning: &'static str,
-    said_unusable: AtomicBool,
+    /// The CLI's name as a sentence says it.
+    cli_name: &'static str,
+    /// Why the CLI refuses the folder, as a clause after "because".
+    refusal: fn() -> Prose,
+    /// What the CLI's tabs do without the folder, after "Until dux restarts, Claude tabs
+    /// start without it".
+    without_it: fn() -> Prose,
     left_out: AtomicBool,
+}
+
+/// Why dux could not use a plugin folder.
+enum Unusable {
+    /// The launches have no home folder.
+    NoHome,
+    /// The reporters folder or something in it is not as dux keeps it.
+    Refused(LauncherRefused),
 }
 
 impl PluginFolder {
@@ -61,17 +75,18 @@ impl PluginFolder {
         manifest: ReporterFile<'static>,
         hooks: fn(&Path) -> String,
         options_kept: &'static [&'static str],
-        unusable_warning: &'static str,
-        left_out_warning: &'static str,
+        cli_name: &'static str,
+        refusal: fn() -> Prose,
+        without_it: fn() -> Prose,
     ) -> Self {
         Self {
             folder,
             manifest,
             hooks,
             options_kept,
-            unusable_warning,
-            left_out_warning,
-            said_unusable: AtomicBool::new(false),
+            cli_name,
+            refusal,
+            without_it,
             left_out: AtomicBool::new(false),
         }
     }
@@ -95,22 +110,10 @@ impl PluginFolder {
         )
     }
 
-    /// [`Self::ensure`] in the launches' home; the first time it cannot be used,
-    /// `dux.log` says why.
-    fn for_user(&self) -> Option<PathBuf> {
-        let found = super::launcher::launch_home()
-            .ok_or_else(|| "this user has no home folder".to_string())
-            .and_then(|home| {
-                self.ensure(&home)
-                    .map_err(|refused| format!("{refused}; remove it so dux can write it again"))
-            });
-        found
-            .inspect_err(|why| {
-                if !self.said_unusable.swap(true, Ordering::Relaxed) {
-                    crate::logger::warn(&format!("{}: {why}.", self.unusable_warning));
-                }
-            })
-            .ok()
+    /// [`Self::ensure`] in the launches' home.
+    fn for_user(&self) -> Result<PathBuf, Unusable> {
+        let home = super::launcher::launch_home().ok_or(Unusable::NoHome)?;
+        self.ensure(&home).map_err(Unusable::Refused)
     }
 
     /// Whether a launch with `args` may start again without the folder after the
@@ -121,26 +124,89 @@ impl PluginFolder {
             && super::first_listed_arg(args, self.options_kept, &[]).is_none()
     }
 
-    /// Leave the folder out of the CLI's launches while this dux runs; the first
-    /// time, `dux.log` says so.
-    pub(super) fn leave_out(&self) {
-        if !self.left_out.swap(true, Ordering::Relaxed) {
-            crate::logger::warn(self.left_out_warning);
+    /// Whether this dux leaves the folder out of the CLI's launches.
+    pub(super) fn left_out(&self) -> bool {
+        self.left_out.load(Ordering::Relaxed)
+    }
+
+    /// Leave the folder out of the CLI's launches while this dux runs, as the CLI
+    /// refused it. The first time, the answer is what the person is told, which
+    /// `dux.log` gets too.
+    pub(super) fn leave_out(&self) -> Option<Prose> {
+        let opening = Prose::new()
+            .text(format!(
+                "{} refused dux's plugin folder, because ",
+                self.cli_name
+            ))
+            .then((self.refusal)())
+            .text(".");
+        self.leave_out_saying(|| self.what_its_tabs_do(opening))
+    }
+
+    /// Leave the folder out from now on; the first time, `notice`, logged.
+    fn leave_out_saying(&self, notice: impl FnOnce() -> Prose) -> Option<Prose> {
+        if self.left_out.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let notice = notice();
+        crate::logger::warn(&notice.plain());
+        Some(notice)
+    }
+
+    /// `opening`, then what the CLI's tabs do without the folder.
+    fn what_its_tabs_do(&self, opening: Prose) -> Prose {
+        opening
+            .text(format!(
+                " Until dux restarts, {} tabs start without it",
+                self.cli_name
+            ))
+            .then((self.without_it)())
+    }
+
+    /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder is left
+    /// out or cannot be used; it may write the folder, so it runs on the launch worker.
+    /// A folder that cannot be used is left out from then on, and the first time the
+    /// answer carries what the person is told.
+    pub(super) fn settle_args(&self, mut args: Vec<String>) -> Settled {
+        if self.left_out() {
+            return (args, None);
+        }
+        match self.for_user() {
+            Ok(folder) => {
+                args.extend([
+                    PLUGIN_DIR_OPTION.to_string(),
+                    folder.to_string_lossy().into_owned(),
+                ]);
+                (args, None)
+            }
+            // A test process that chose no home has no person to leave the folder out for.
+            #[cfg(any(test, feature = "test-support"))]
+            Err(Unusable::NoHome) => (args, None),
+            Err(why) => {
+                let notice = self.leave_out_saying(|| self.unusable_notice(&why));
+                (args, notice)
+            }
         }
     }
 
-    /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
-    /// be used or is left out; it may write the folder, so it runs on the launch worker.
-    pub(super) fn settle_args(&self, mut args: Vec<String>) -> Vec<String> {
-        if self.left_out.load(Ordering::Relaxed) {
-            return args;
+    /// What the person is told when the folder cannot be used: what happened, why,
+    /// what the CLI's tabs do and, where it helps, what to do about it.
+    fn unusable_notice(&self, why: &Unusable) -> Prose {
+        let starts = format!("{} starts without dux's plugin folder", self.cli_name);
+        match why {
+            Unusable::NoHome => self.what_its_tabs_do(
+                Prose::new().text(format!("dux could not find your home folder, so {starts}.")),
+            ),
+            Unusable::Refused(refused) => self
+                .what_its_tabs_do(
+                    Prose::new()
+                        .text(format!("{starts}, because "))
+                        .then(refused.prose())
+                        .text("."),
+                )
+                .text(" Remove ")
+                .name(refused.path().display().to_string())
+                .text(" and restart dux to use the folder again."),
         }
-        if let Some(folder) = self.for_user() {
-            args.extend([
-                PLUGIN_DIR_OPTION.to_string(),
-                folder.to_string_lossy().into_owned(),
-            ]);
-        }
-        args
     }
 }

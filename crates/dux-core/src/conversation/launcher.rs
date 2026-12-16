@@ -78,6 +78,34 @@ impl std::fmt::Display for LauncherRefused {
     }
 }
 
+impl LauncherRefused {
+    /// The file or folder dux does not use.
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Link(path)
+            | Self::OtherOwner(path)
+            | Self::WritableByOthers(path)
+            | Self::WrongKind(path)
+            | Self::Io(path, _) => path,
+        }
+    }
+
+    /// The reason as a clause for a surface, its path as a name.
+    pub(crate) fn prose(&self) -> crate::prose::Prose {
+        let path = self.path().display().to_string();
+        let prose = crate::prose::Prose::new();
+        match self {
+            Self::Link(_) => prose.name(path).text(" is a link"),
+            Self::OtherOwner(_) => prose.name(path).text(" belongs to another user"),
+            Self::WritableByOthers(_) => {
+                prose.text("others than its owner can write to ").name(path)
+            }
+            Self::WrongKind(_) => prose.name(path).text(" is not what dux keeps there"),
+            Self::Io(_, err) => prose.name(path).text(format!(" could not be used: {err}")),
+        }
+    }
+}
+
 impl std::error::Error for LauncherRefused {}
 
 /// The launcher for the person whose home is `home`, written first when missing or

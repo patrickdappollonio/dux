@@ -58,7 +58,10 @@ pub(crate) fn tracking_from(
     if !identity.is_tracked_version() {
         return Tracking::Untracked;
     }
-    if cli.untracking_arg(&config.args).is_some() || !resume_args_are_plain(config, cli) {
+    if cli.untracking_arg(&config.args).is_some()
+        || !resume_args_are_plain(config, cli)
+        || (cli.tracked_only_with_duxs_options() && cli.duxs_options_left_out())
+    {
         return Tracking::Untracked;
     }
     if cli.reports_only_over_socket() && !crate::conversation::report::serves_report_socket() {
@@ -444,8 +447,9 @@ pub(super) enum StartAgain {
     /// The id dux chose for a new conversation already had one, which opens;
     /// with the run's last lines, which said so.
     IdTaken(KnownCli, Vec<String>),
-    /// The CLI refused dux's own options, which this dux leaves out from now on.
-    WithoutDuxsOptions(KnownCli),
+    /// The CLI refused dux's own options, which this dux leaves out from now on;
+    /// the tab starts again as the refused run did.
+    WithoutDuxsOptions(KnownCli, ConversationStart),
 }
 
 /// What became of a run that ended, as [`StartAgain`] decides.
@@ -1286,25 +1290,35 @@ impl Engine {
             .map(|cli| StartAgain::IdTaken(cli, excerpt.to_vec()))
             .or_else(|| {
                 self.duxs_options_refused(tab_id, exit_success, excerpt)
-                    .map(StartAgain::WithoutDuxsOptions)
+                    .map(|(cli, start)| StartAgain::WithoutDuxsOptions(cli, start))
             });
         (self.tracked_reopen_unconfirmed(tab_id), again)
     }
 
     /// The CLI of the tracked launch of `tab_id` when it failed before any report, `excerpt`
-    /// saying it refused dux's own options and none of the person's.
+    /// saying it refused dux's own options and none of the person's, with how the tab starts
+    /// again. A tab that stays tracked resumes, which starts the conversation its record
+    /// names; one that does not resumes only when the refused run reopened or continued.
     fn duxs_options_refused(
         &self,
         tab_id: &TabIdRef,
         exit_success: Option<bool>,
         excerpt: &[String],
-    ) -> Option<KnownCli> {
+    ) -> Option<(KnownCli, ConversationStart)> {
         let launch = self.conversations.launches.get(tab_id)?;
-        (exit_success == Some(false)
+        let refused = exit_success == Some(false)
             && !launch.confirmed
             && launch.may_leave_out_duxs_options
-            && launch.cli.refused_duxs_options(excerpt))
-        .then_some(launch.cli)
+            && launch.cli.refused_duxs_options(excerpt);
+        let resumes = launch.reopened() || !launch.cli.tracked_only_with_duxs_options();
+        refused.then_some((
+            launch.cli,
+            if resumes {
+                ConversationStart::Resume
+            } else {
+                ConversationStart::Fresh
+            },
+        ))
     }
 
     /// The card of tab `tab_id` when launch `launch_id` could not start with `error`: for a taken
@@ -1386,7 +1400,7 @@ impl Engine {
         // as any other run.
         let not_started = match &again {
             StartAgain::IdTaken(cli, _) => TakenReopen::Failed(*cli),
-            StartAgain::WithoutDuxsOptions(_) => TakenReopen::NotTaken,
+            StartAgain::WithoutDuxsOptions(..) => TakenReopen::NotTaken,
         };
         let Some(session) = session_id.and_then(|id| self.session_by_id(id)).cloned() else {
             return not_started;
@@ -1403,13 +1417,19 @@ impl Engine {
                     .text(" conversation this tab already had.");
                 (sentence.into(), crate::statusline::QuietSurfaces::LOUD)
             }
-            StartAgain::WithoutDuxsOptions(cli) => {
-                cli.leave_out_duxs_options();
+            StartAgain::WithoutDuxsOptions(cli, _) => {
+                if let Some(sentence) = cli.leave_out_duxs_options() {
+                    self.warn_this_run(&cli.without_duxs_options_notice(), sentence);
+                }
                 (
                     crate::status_text::StatusText::default(),
                     crate::statusline::QuietSurfaces::BOTH,
                 )
             }
+        };
+        let start = match &again {
+            StartAgain::IdTaken(..) => ConversationStart::Resume,
+            StartAgain::WithoutDuxsOptions(_, start) => *start,
         };
         let kind = self.start_again_kind(&session, tab_id, status_message);
         let request = self
@@ -1417,7 +1437,7 @@ impl Engine {
                 tab_id.to_owned(),
                 Some(provider),
                 session,
-                ConversationStart::Resume,
+                start,
                 pty_size.unwrap_or((24, 80)),
                 kind,
             )

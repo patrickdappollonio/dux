@@ -885,13 +885,38 @@ impl KnownCli {
         }
     }
 
-    /// Leave dux's own options out of this CLI's launches while this dux runs.
-    pub(crate) fn leave_out_duxs_options(self) {
+    /// Leave dux's own options out of this CLI's launches while this dux runs; the
+    /// first time, what the person is told.
+    pub(crate) fn leave_out_duxs_options(self) -> Option<crate::prose::Prose> {
         match self {
             Self::Claude => claude::leave_out_plugin(),
             Self::Grok => grok::leave_out_plugin(),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => {}
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => None,
         }
+    }
+
+    /// Whether dux keeps this CLI's conversations only with its own options: Claude's
+    /// hooks alone say what a tab shows, while Grok's list says it without them.
+    pub(crate) const fn tracked_only_with_duxs_options(self) -> bool {
+        match self {
+            Self::Claude => true,
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
+        }
+    }
+
+    /// Whether this dux leaves its own options out of this CLI's launches.
+    pub(crate) fn duxs_options_left_out(self) -> bool {
+        match self {
+            Self::Claude => claude::plugin_left_out(),
+            Self::Grok => grok::plugin_left_out(),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
+        }
+    }
+
+    /// The name of the notice that this CLI starts without dux's own options,
+    /// said once per run.
+    pub(crate) fn without_duxs_options_notice(self) -> String {
+        format!("without_duxs_options:{}", self.as_str())
     }
 
     /// The per-CLI part of the free `prepare_launch`; may write dux's files and run
@@ -902,15 +927,11 @@ impl KnownCli {
         launch_env: &[(String, String)],
     ) -> LaunchPreparation {
         match self {
-            Self::Claude => LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
-                claude::settle_args(args)
-            })),
+            Self::Claude => self.settle_plugin_args(request, claude::settle_args),
             Self::Codex => {
                 LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
             }
-            Self::Grok => LaunchPreparation::with_args(settle_duxs_args(request, |_, args| {
-                grok::settle_args(args)
-            })),
+            Self::Grok => self.settle_plugin_args(request, grok::settle_args),
             Self::OpenCode => {
                 let args = request.plan.launch_args(&request.provider_config);
                 opencode::prepare_launch(args, request, launch_env)
@@ -919,6 +940,25 @@ impl KnownCli {
             Self::Copilot => {
                 LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config))
             }
+        }
+    }
+
+    /// The launch of `request` with dux's plugin folder joined by `settle`, which
+    /// answers too what the person is told the first time the CLI starts without it.
+    fn settle_plugin_args(
+        self,
+        request: &mut crate::worker::AgentLaunchRequest,
+        settle: fn(Vec<String>) -> plugin_folder::Settled,
+    ) -> LaunchPreparation {
+        let mut notice = None;
+        let args = settle_duxs_args(request, |_, args| {
+            let (args, said) = settle(args);
+            notice = said;
+            args
+        });
+        LaunchPreparation {
+            warned_this_run: notice.map(|sentence| (self.without_duxs_options_notice(), sentence)),
+            ..LaunchPreparation::with_args(args)
         }
     }
 
@@ -1066,6 +1106,9 @@ pub(crate) struct LaunchPreparation {
     /// What the person is told once, under its name, about a part of the
     /// launch dux could not set up.
     pub said_once: Option<(String, crate::prose::Prose)>,
+    /// A warning about a part of the launch dux could not set up, said under its
+    /// name once while this dux runs.
+    pub warned_this_run: Option<(String, crate::prose::Prose)>,
 }
 
 impl LaunchPreparation {
@@ -1077,6 +1120,7 @@ impl LaunchPreparation {
             missing: None,
             warning: None,
             said_once: None,
+            warned_this_run: None,
         }
     }
 }

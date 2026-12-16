@@ -290,14 +290,31 @@ fn check_old(dir: &Path) {
         pruned, None,
         "the surfaces hear nothing of the run that ended"
     );
-    assert!(
-        logged
-            .iter()
-            .any(|line| line.contains("does not know --plugin-dir")),
+    let refused = "Grok refused dux's plugin folder, because this Grok does not know \
+        --plugin-dir. Until dux restarts, Grok tabs start without it. dux still follows each \
+        tab's conversation through Grok's list of open conversations, which misses only a return \
+        to a conversation the same Grok still has open: the tab then keeps the conversation it \
+        left.";
+    assert_eq!(
+        logged.iter().filter(|line| line.contains(refused)).count(),
+        1,
         "{logged:?}"
+    );
+    assert_eq!(
+        engine
+            .unsaid_notices()
+            .iter()
+            .map(|status| status.message.as_str())
+            .collect::<Vec<_>>(),
+        [refused],
+        "said once"
     );
     let again = next_launch(&engine).expect("the tab starts again");
     assert_eq!(again.request.plan.start, first, "the same conversation");
+    assert!(
+        engine.provider_is_tracked(&ProviderKind::new("grok")),
+        "still tracked"
+    );
     let (args, _) = received(dir);
     assert_eq!(args, expected(&first, None));
     again.client.terminate();
@@ -319,6 +336,54 @@ fn check_old(dir: &Path) {
         }
         WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
         other => panic!("{other:?}"),
+    }
+}
+
+/// A plugin folder dux cannot use: the launch starts without it and says why once,
+/// and Grok stays tracked through its list.
+fn check_unusable(dir: &Path, home: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let reporters = crate::conversation::launcher::reporters_dir(home);
+    std::fs::create_dir_all(&reporters).expect("the reporters folder");
+    std::fs::set_permissions(&reporters, std::fs::Permissions::from_mode(0o770))
+        .expect("open it to the group");
+    let shown = reporters.to_string_lossy().into_owned();
+    let notice = format!(
+        "Grok starts without dux's plugin folder, because others than its owner can write to \
+         {shown}. Until dux restarts, Grok tabs start without it. dux still follows each tab's \
+         conversation through Grok's list of open conversations, which misses only a return to a \
+         conversation the same Grok still has open: the tab then keeps the conversation it left. \
+         Remove {shown} and restart dux to use the folder again."
+    );
+    for said in [
+        vec![("without_duxs_options:grok".to_string(), notice)],
+        Vec::new(),
+    ] {
+        forget_records(dir);
+        let (engine, _tmp) = engine_in(dir);
+        let request = request(&engine);
+        let start = request.plan.start.clone();
+        assert!(
+            matches!(start, TabStart::New(Some(_))),
+            "{start:?}: tracked"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+        let mut warned = Vec::new();
+        let client = loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+                WorkerEvent::AgentLaunchReady(ready) => break ready.client,
+                WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
+                WorkerEvent::WarnThisRun { name, sentence } => {
+                    warned.push((name, sentence.plain()));
+                }
+                _ => {}
+            }
+        };
+        let (args, _) = received(dir);
+        client.terminate();
+        assert_eq!(args, expected(&start, None));
+        assert_eq!(warned, said);
     }
 }
 
@@ -386,6 +451,7 @@ fn launch_grok_in_a_home_of_its_own() {
         Ok("reopen") => check_reopen_and_continue(&dir, &home),
         Ok("old") => check_old(&dir),
         Ok("their-old") => check_their_old(&dir),
+        Ok("unusable") => check_unusable(&dir, &home),
         other => panic!("no launch named: {other:?}"),
     }
 }
@@ -432,6 +498,11 @@ fn a_reopen_and_a_continue_once_get_duxs_plugin_folder() {
 fn a_grok_that_refuses_the_plugin_folder_starts_again_without_it_and_the_next_launch_leaves_it_out()
 {
     in_a_home_of_its_own("old");
+}
+
+#[test]
+fn a_plugin_folder_that_cannot_be_used_is_said_once_and_grok_stays_tracked() {
+    in_a_home_of_its_own("unusable");
 }
 
 #[test]

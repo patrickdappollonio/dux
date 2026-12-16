@@ -21,9 +21,12 @@
 //! its hooks end quietly.
 //!
 //! Managed settings with `disableSideloadFlags` make Claude refuse `--plugin-dir`.
-//! When none of the person's arguments is an option that setting refuses, the tab
-//! starts the same conversation again without the folder, and this dux leaves it
-//! out of Claude's launches from then on.
+//! When none of the person's arguments is an option that setting refuses, this dux
+//! leaves the folder out of Claude's launches from then on, as it does when it
+//! cannot write the folder. Without the hooks dux cannot tell which conversation a
+//! tab shows, so Claude then runs as a provider dux does not track: the tab starts
+//! again, a new conversation for a run that started one, else continuing the
+//! folder's latest through `resume_args`.
 
 use std::path::Path;
 
@@ -220,11 +223,31 @@ static PLUGIN: PluginFolder = PluginFolder::new(
     PLUGIN_MANIFEST,
     plugin_hooks,
     SIDELOAD_OPTIONS,
-    "Claude starts without dux's hooks, so its tabs do not follow a switch of conversation",
-    "Claude starts without dux's hooks while this dux runs, so its tabs do not follow a \
-     switch of conversation: the organisation's managed settings turn on \
-     disableSideloadFlags, which refuses --plugin-dir.",
+    "Claude",
+    sideload_refusal,
+    untracked_without_plugin,
 );
+
+/// Why Claude refuses the plugin folder.
+fn sideload_refusal() -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("your organization's managed settings turn on ")
+        .name("disableSideloadFlags")
+        .text(", which refuses ")
+        .name(PLUGIN_DIR_OPTION)
+}
+
+/// What Claude tabs do without the plugin folder: without its hooks dux cannot
+/// tell which conversation a tab shows.
+fn untracked_without_plugin() -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text(
+            " and dux does not keep their conversations: a tab that resumes continues the \
+             latest conversation in its folder with the provider's ",
+        )
+        .name("resume_args")
+        .text(".")
+}
 
 /// Whether a launch with `args` may start again without the plugin folder after
 /// Claude refuses it; not when `args` hold an option the managed settings refuse.
@@ -238,14 +261,21 @@ pub(super) fn sideload_refused(excerpt: &[String]) -> bool {
     super::excerpt_says(excerpt, SIDELOAD_REFUSED)
 }
 
-/// Leave dux's plugin folder out of Claude's launches while this dux runs.
-pub(super) fn leave_out_plugin() {
-    PLUGIN.leave_out();
+/// Leave dux's plugin folder out of Claude's launches while this dux runs; the
+/// first time, what the person is told.
+pub(super) fn leave_out_plugin() -> Option<crate::prose::Prose> {
+    PLUGIN.leave_out()
+}
+
+/// Whether this dux leaves its plugin folder out of Claude's launches.
+pub(super) fn plugin_left_out() -> bool {
+    PLUGIN.left_out()
 }
 
 /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
-/// be used or is left out; it may write the folder, so it runs on the launch worker.
-pub(super) fn settle_args(args: Vec<String>) -> Vec<String> {
+/// be used or is left out, with what the person is told the first time it cannot
+/// be used; it may write the folder, so it runs on the launch worker.
+pub(super) fn settle_args(args: Vec<String>) -> super::plugin_folder::Settled {
     PLUGIN.settle_args(args)
 }
 
@@ -498,7 +528,7 @@ mod tests {
     #[test]
     fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
         let args = words(&["--model", "opus"]);
-        assert_eq!(settle_args(args.clone()), args);
+        assert_eq!(settle_args(args.clone()), (args, None));
     }
 
     #[test]

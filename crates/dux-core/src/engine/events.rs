@@ -6021,6 +6021,10 @@ impl Engine {
                 self.say_once(&name, super::conversations::SaidMark::Database, sentence);
                 EventReaction::Nothing
             }
+            WorkerEvent::WarnThisRun { name, sentence } => {
+                self.warn_this_run(&name, sentence);
+                EventReaction::Nothing
+            }
             WorkerEvent::BranchCheckoutChanged {
                 session_id,
                 checkout,

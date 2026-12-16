@@ -860,6 +860,14 @@ pub enum WorkerEvent {
         /// What the person is told.
         sentence: crate::prose::Prose,
     },
+    /// A warning to say once under `name` while this dux runs, kept until a
+    /// surface shows it.
+    WarnThisRun {
+        /// What this run knows it as.
+        name: String,
+        /// What the person is told.
+        sentence: crate::prose::Prose,
+    },
     /// Branch sync found an agent's worktree with no branch checked out, or found
     /// one checked out again; sent when the answer changes, not on every pass.
     BranchCheckoutChanged {

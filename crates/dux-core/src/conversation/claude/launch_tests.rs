@@ -152,6 +152,9 @@ fn engine_for(
     engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
     let mut session = sample_standalone_session("s1", &agent.to_string_lossy());
     session.provider = ProviderKind::new("claude");
+    if start == Start::Reopen {
+        session.started_providers.push("claude".to_string());
+    }
     engine
         .session_store
         .create_session(&session)
@@ -246,8 +249,8 @@ fn received(dir: &Path, variables: &[(String, String)]) -> Received {
 
 /// Launch agent `s1`'s first tab on the stand-in in `dir` as a real launch
 /// does, the person's `args` being `--model opus` and `theirs`, and answer the
-/// plan's start and what the stand-in received.
-fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
+/// plan's start, what the stand-in received and the warnings said for this run.
+fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received, Vec<(String, String)>) {
     forget_records(dir);
     let (engine, _tmp) = engine_in(dir, start, theirs);
     let session = engine.session_by_id("s1").cloned().expect("the agent");
@@ -263,6 +266,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
     let variables = request.plan.env.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+    let mut warned = Vec::new();
     let client = loop {
         match rx
             .recv_timeout(Duration::from_secs(10))
@@ -272,6 +276,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
             WorkerEvent::AgentLaunchFailed(failed) => {
                 panic!("the launch failed: {}", failed.message)
             }
+            WorkerEvent::WarnThisRun { name, sentence } => warned.push((name, sentence.plain())),
             _ => {}
         }
     };
@@ -281,7 +286,7 @@ fn launch(dir: &Path, start: Start, theirs: Theirs) -> (TabStart, Received) {
     });
     client.terminate();
     assert_eq!(received.variables, variables, "every variable dux set");
-    (plan_start, received)
+    (plan_start, received, warned)
 }
 
 /// The variables dux sets for a Claude launch, by name, whose secret is the
@@ -356,7 +361,8 @@ fn check(start: Start, dir: &Path, home: &Path) {
     crate::conversation::report::set_report_socket(Some(&socket));
     let plugin = crate::conversation::launcher::reporters_dir(home).join(super::PLUGIN_FOLDER);
     for theirs in [Theirs::None, Theirs::Own] {
-        let (plan_start, received) = launch(dir, start, theirs);
+        let (plan_start, received, warned) = launch(dir, start, theirs);
+        assert_eq!(warned, Vec::new(), "nothing to say");
         match (start, &plan_start) {
             (Start::New, TabStart::New(Some(_)))
             | (Start::ContinueOnce, TabStart::ContinueOnce) => {}
@@ -388,7 +394,9 @@ fn check(start: Start, dir: &Path, home: &Path) {
     }
 }
 
-/// The launches of the process of its own whose plugin folder cannot be used.
+/// The launches of the process of its own whose plugin folder cannot be used: the
+/// first, decided before dux knew, keeps its conversation without the folder and
+/// says why once; Claude then runs as a provider dux does not track.
 fn check_unusable(dir: &Path, home: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let reporters = crate::conversation::launcher::reporters_dir(home);
@@ -401,24 +409,43 @@ fn check_unusable(dir: &Path, home: &Path) {
             launch(dir, Start::New, Theirs::Own),
         )
     });
-    for (start, received) in [first, second] {
-        assert_eq!(received.args, expected(&start, Theirs::Own, None));
-        assert_eq!(received.helper, None, "no hook runs");
-        assert_eq!(
-            received.variables,
-            expected_variables(&received, &dir.join("dux"), None),
-            "a dux without a socket sets none"
-        );
-    }
+    let (start, received, warned) = first;
+    assert!(matches!(start, TabStart::New(Some(_))), "{start:?}");
+    assert_eq!(received.args, expected(&start, Theirs::Own, None));
+    assert_eq!(received.helper, None, "no hook runs");
+    assert_eq!(
+        received.variables,
+        expected_variables(&received, &dir.join("dux"), None),
+        "a dux without a socket sets none"
+    );
+    let shown = reporters.to_string_lossy().into_owned();
+    let notice = format!(
+        "Claude starts without dux's plugin folder, because others than its owner can write to \
+         {shown}. Until dux restarts, Claude tabs start without it and dux does not keep their \
+         conversations: a tab that resumes continues the latest conversation in its folder with \
+         the provider's resume_args. Remove {shown} and restart dux to use the folder again."
+    );
+    assert_eq!(
+        warned,
+        [("without_duxs_options:claude".to_string(), notice.clone())]
+    );
+
+    let (start, received, warned) = second;
+    assert_eq!(
+        start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "a provider dux does not track, in an agent that never ran it"
+    );
+    let mut args = vec!["--model".to_string(), "opus".to_string()];
+    args.extend(Theirs::Own.args());
+    assert_eq!(received.args, args);
+    assert_eq!(received.variables, Vec::new(), "no secret, no hooks");
+    assert_eq!(warned, Vec::new(), "said once");
     let said: Vec<_> = logged
         .iter()
-        .filter(|line| line.contains("without dux's hooks"))
+        .filter(|line| line.contains(&notice))
         .collect();
     assert_eq!(said.len(), 1, "{logged:?}");
-    assert!(
-        said[0].contains(&reporters.to_string_lossy().into_owned()),
-        "{said:?}"
-    );
 }
 
 /// Run agent `s1`'s first tab, started as `start` with the person's `theirs`,
@@ -493,52 +520,88 @@ fn next_launch(engine: &crate::engine::Engine) -> Option<Box<crate::worker::Agen
     None
 }
 
-/// Lines of `logged` that say Claude starts without dux's hooks.
+/// Lines of `logged` that say Claude starts without dux's plugin folder.
 fn said_without_hooks(logged: &[String]) -> usize {
     logged
         .iter()
-        .filter(|line| line.contains("without dux's hooks"))
+        .filter(|line| line.contains("start without it"))
         .count()
 }
 
+/// What dux says once when Claude refuses its plugin folder.
+const REFUSED_NOTICE: &str = "Claude refused dux's plugin folder, because your organization's \
+    managed settings turn on disableSideloadFlags, which refuses --plugin-dir. Until dux \
+    restarts, Claude tabs start without it and dux does not keep their conversations: a tab that \
+    resumes continues the latest conversation in its folder with the provider's resume_args.";
+
+/// The plain text of each one-time warning `engine` holds for no surface yet.
+fn unsaid(engine: &crate::engine::Engine) -> Vec<String> {
+    engine
+        .unsaid_notices()
+        .iter()
+        .map(|status| status.message.clone())
+        .collect()
+}
+
 /// The launches of the process of its own whose managed settings refuse
-/// `--plugin-dir`.
+/// `--plugin-dir`: dux says so once, and the tab starts again as a provider dux
+/// does not track, a new conversation as the refused run would have started.
 fn check_sideload_refused(dir: &Path) {
     let (mut engine, _tmp, first, pruned, logged) =
         run_refused(dir, Start::New, Theirs::None, (33, 101));
-    assert!(matches!(first, TabStart::New(Some(_))), "{first:?}");
+    let Some(TabStart::New(Some(first_id))) = Some(first.clone()) else {
+        panic!("{first:?}");
+    };
     assert_eq!(
         pruned, None,
         "the surfaces hear nothing of the run that ended"
     );
     assert_eq!(said_without_hooks(&logged), 1, "{logged:?}");
-    assert!(
-        logged
-            .iter()
-            .any(|line| line.contains("disableSideloadFlags")),
-        "{logged:?}"
-    );
+    assert_eq!(unsaid(&engine), [REFUSED_NOTICE]);
     forget_records(dir);
     let again = next_launch(&engine).expect("the tab starts again");
     assert_eq!(again.request.pty_size, (33, 101), "at the tab's own size");
     assert_eq!(
         again.request.status_quiet,
         crate::statusline::QuietSurfaces::BOTH,
-        "without a message"
+        "the start again says nothing of its own"
     );
-    assert_eq!(again.request.plan.start, first, "the same conversation");
+    assert_eq!(
+        again.request.plan.start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "a new conversation dux does not track"
+    );
     let variables = again.request.plan.env.clone();
     let received = received(dir, &variables);
-    assert_eq!(received.args, expected(&first, Theirs::None, None));
-    assert_eq!(received.variables, variables);
+    assert_eq!(received.args, ["--model", "opus"]);
+    assert_eq!(received.variables, Vec::new());
     again.client.terminate();
     assert!(engine.tab_run_verdict("s1-slot").is_none(), "no card");
     engine.providers.clear();
+    assert!(!engine.provider_is_tracked(&ProviderKind::new("claude")));
+    assert_eq!(
+        engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read"),
+        Some(TabConversation {
+            tab_id: "s1-slot".into(),
+            provider: "claude".into(),
+            cli: "claude".into(),
+            conversation_id: Some(first_id.to_string()),
+            used: false,
+            continue_once: false,
+        }),
+        "the record stays as it was"
+    );
 
-    // Later launches of this dux leave the folder out, and say nothing more.
-    let ((start, later), logged) =
+    // Later launches of this dux continue the folder's latest conversation, and
+    // say nothing more.
+    let ((start, later, warned), logged) =
         crate::logger::capture_for_test(|| launch(dir, Start::Reopen, Theirs::None));
-    assert_eq!(later.args, expected(&start, Theirs::None, None));
+    assert_eq!(start, TabStart::AsToday(ConversationStart::Resume));
+    assert_eq!(later.args, ["--model", "opus", "--continue"]);
+    assert_eq!(warned, Vec::new());
     assert_eq!(said_without_hooks(&logged), 0, "{logged:?}");
 }
 
@@ -600,12 +663,17 @@ fn check_create_sideload_refused(dir: &Path) {
     forget_records(dir);
     let again = next_launch(&engine).expect("the tab starts again");
     assert_eq!(again.request.pty_size, (33, 101), "at the tab's own size");
-    assert_eq!(again.request.plan.start, first, "the same conversation");
+    assert_eq!(
+        again.request.plan.start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "a new conversation dux does not track"
+    );
     let variables = again.request.plan.env.clone();
     let received = received(dir, &variables);
-    assert_eq!(received.args, expected(&first, Theirs::None, None));
+    assert_eq!(received.args, ["--model", "opus"]);
     again.client.terminate();
     engine.providers.clear();
+    assert_eq!(unsaid(&engine), [REFUSED_NOTICE]);
 }
 
 /// The launch of the process of its own whose managed settings refuse the
@@ -614,6 +682,7 @@ fn check_their_sideload_refused(dir: &Path) {
     let (engine, _tmp, _, pruned, logged) = run_refused(dir, Start::New, Theirs::Own, (24, 80));
     assert!(pruned.is_some(), "the surfaces are told the run ended");
     assert_eq!(said_without_hooks(&logged), 0, "{logged:?}");
+    assert_eq!(unsaid(&engine), Vec::<String>::new());
     assert!(next_launch(&engine).is_none(), "nothing starts again");
     let verdict = engine.tab_run_verdict("s1-slot").expect("a card");
     assert_eq!(
