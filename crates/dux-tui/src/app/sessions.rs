@@ -2271,8 +2271,14 @@ impl App {
         let session_id = session.id.clone();
         let tab_id = self.focused_tab_id(&session_id);
         let pty_size = self.pty_size_for_launch();
-        if let Some(Err(error)) = self.row_start_new_conversation(&session_id, &tab_id, pty_size) {
-            self.set_error(format!("{error:#}"));
+        match self.row_start_new_conversation(&session_id, &tab_id, pty_size) {
+            // The dispatch happened inside the engine, so the claim is armed
+            // here (see `dispatch_agent_launch`).
+            Some(Ok(_)) => {
+                self.tui_launched_ptys.insert(tab_id);
+            }
+            Some(Err(error)) => self.set_error(format!("{error:#}")),
+            None => {}
         }
     }
 
@@ -11765,6 +11771,29 @@ mod tests {
         );
         assert!(!app.tui_launched_ptys.contains("s1"));
         assert!(!app.tui_launched_ptys.contains("s1-slot"));
+    }
+
+    /// A new conversation the terminal UI starts is driven by it once its
+    /// process lands, as every other start it makes.
+    #[test]
+    fn starting_a_new_conversation_arms_the_claim_on_its_tab() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        app.engine.sessions[0].provider = ProviderKind::from_str("copilot");
+        app.engine.know_provider_cli_for_tests(
+            "copilot",
+            dux_core::conversation::KnownCli::Copilot,
+            "1.0.127",
+        );
+
+        app.start_new_conversation_in_focused_tab();
+
+        assert!(
+            app.tui_launched_ptys.contains("session-1-slot"),
+            "the claim is armed on the tab; status: {}",
+            app.status.message()
+        );
     }
 
     /// Activation routes a dormant tab by the slot resolver, not by whether the
