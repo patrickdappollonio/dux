@@ -233,7 +233,7 @@ jobs:
           sample > /dev/null 2>&1 &
           sampler=$!
           status=0
-          TMPDIR="$test_tmp" cargo test || status=$?
+          TMPDIR="$test_tmp" cargo test --no-fail-fast || status=$?
           pkill -P "$sampler" > /dev/null 2>&1 || true
           kill "$sampler" > /dev/null 2>&1 || true
           wait "$sampler" > /dev/null 2>&1 || true
