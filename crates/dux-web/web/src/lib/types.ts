@@ -377,6 +377,8 @@ export interface ChangedFileView {
   path: string
   additions: number
   deletions: number
+  /** The file's modification time and size as the server read them; absent on a folder row or a file it could not stat. */
+  stamp?: string
   binary: boolean
   /** True for `.gitattributes` `-diff` text files (no line counts, but opens in
    * the diff viewer as text); mutually exclusive with `binary`. */

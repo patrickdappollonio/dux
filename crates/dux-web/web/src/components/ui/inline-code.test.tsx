@@ -27,6 +27,13 @@ describe("the inline code chip for a name in prose", () => {
     expect(code.className).not.toMatch(/#[0-9a-f]{3,6}|rgb\(/i)
   })
 
+  it("pads each side by 4 pixels", () => {
+    render(<InlineCode>demo-web</InlineCode>)
+    const classes = screen.getByText("demo-web").className.split(/\s+/)
+    expect(classes).toContain("px-1")
+    expect(classes).not.toContain("px-1.5")
+  })
+
   // jsdom cannot lay a line out, so the classes that decide the layout are
   // pinned, and the chip's width against its row is stubbed.
   it("moves to the next row whole when it fits on one, so a hyphen never splits it", () => {

@@ -842,22 +842,27 @@ impl ChangesService {
 
         // The git work, off the reactor, in the worktree's lane: a poll that finds the lane
         // busy reads and stores nothing, and a failure's text has the worktree path redacted.
-        let wt = worktree.clone();
+        let wt = worktree;
         let request_wait = self.request_turn_wait();
-        let computed = tokio::task::spawn_blocking(move || match read {
-            Read::Poll => dux_core::changes_lane::poll_changed_files(&wt),
-            Read::Request | Read::Invalidate => Some(
-                dux_core::changes_lane::request_changed_files_within(&wt, request_wait),
-            ),
+        let computed = tokio::task::spawn_blocking(move || {
+            let listed = match read {
+                Read::Poll => dux_core::changes_lane::poll_changed_files(&wt),
+                Read::Request | Read::Invalidate => Some(
+                    dux_core::changes_lane::request_changed_files_within(&wt, request_wait),
+                ),
+            };
+            listed.map(|result| {
+                result.map(|(staged, unstaged)| {
+                    (stamped_views(&staged, &wt), stamped_views(&unstaged, &wt))
+                })
+            })
         })
         .await;
 
         match computed {
             Ok(None) => {}
-            Ok(Some(Ok((staged_raw, unstaged_raw)))) => {
+            Ok(Some(Ok((staged, unstaged)))) => {
                 lock(&self.read_failures).recovered(&session_id.to_string());
-                let staged = sorted_views(&staged_raw);
-                let unstaged = sorted_views(&unstaged_raw);
                 self.store_ok_and_maybe_emit(
                     session_id,
                     generation,
@@ -909,12 +914,12 @@ impl ChangesService {
         let cache = Arc::clone(&self.plain_folder_cache);
         let listed = tokio::task::spawn_blocking(move || {
             dux_core::plain_folder::list_level_cached(&folder, "", max_bytes, Some(&cache))
+                .map(|raw| stamped_views(&raw, &folder))
         })
         .await;
         match listed {
-            Ok(Ok(raw)) => {
+            Ok(Ok(unstaged)) => {
                 lock(&self.read_failures).recovered(&session_id.to_string());
-                let unstaged = sorted_views(&raw);
                 let emitted = self
                     .store_ok_and_maybe_emit(
                         session_id,
@@ -1172,6 +1177,30 @@ fn project(entry: &Cached) -> Result<ChangesResponse, GitError> {
     }
 }
 
+/// A file's modification time and size, as one token that differs when either does.
+fn file_stamp(path: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some(format!(
+        "{:x}.{:09x}:{:x}",
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.len()
+    ))
+}
+
+/// `sorted_views` with each file row stamped from its file under `root`. Reads the
+/// file system, so it runs off the reactor.
+pub(crate) fn stamped_views(files: &[ChangedFile], root: &std::path::Path) -> Vec<ChangedFileView> {
+    let mut views = sorted_views(files);
+    for view in &mut views {
+        if view.folder.is_none() {
+            view.stamp = file_stamp(&root.join(&view.path));
+        }
+    }
+    views
+}
+
 /// Project a `ChangedFile` to its wire view (the `from_file` projection in
 /// dux-core is private, but every field of [`ChangedFileView`] is public).
 fn view_from(f: &ChangedFile) -> ChangedFileView {
@@ -1180,6 +1209,7 @@ fn view_from(f: &ChangedFile) -> ChangedFileView {
         path: f.path.clone(),
         additions: f.additions,
         deletions: f.deletions,
+        stamp: None,
         binary: f.binary,
         diff_excluded: f.diff_excluded,
         renamed_from: f.renamed_from.clone(),
@@ -1301,6 +1331,54 @@ mod tests {
         let json = serde_json::to_string(&views[0]).unwrap();
         assert!(json.contains("\"diff_excluded\":true"), "{json}");
         assert!(json.contains("\"binary\":false"), "{json}");
+    }
+
+    fn set_mtime(path: &std::path::Path, seconds: u64) {
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    /// An edit that keeps a file's status and line counts is told apart only by
+    /// the stamp, and the stamp must move when the bytes or the time do.
+    #[test]
+    fn a_file_row_stamp_moves_when_the_file_is_rewritten_with_the_same_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        let rows = || stamped_views(&[changed("a.txt", "M", None)], dir.path());
+
+        std::fs::write(&file, "one\n").unwrap();
+        set_mtime(&file, 1_000);
+        let before = rows();
+        assert!(before[0].stamp.is_some(), "{before:?}");
+        assert_eq!(before, rows(), "an unchanged file reads the same twice");
+
+        std::fs::write(&file, "two\n").unwrap();
+        set_mtime(&file, 2_000);
+        let after = rows();
+        assert_ne!(before[0].stamp, after[0].stamp);
+        assert_eq!(
+            (before[0].additions, before[0].deletions),
+            (after[0].additions, after[0].deletions)
+        );
+    }
+
+    #[test]
+    fn a_folder_row_and_a_missing_file_carry_no_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("dist")).unwrap();
+        let mut folder = changed("dist", "?", None);
+        folder.kind = dux_core::model::ChangedFileKind::directory(1);
+
+        let views = stamped_views(&[folder, changed("gone.txt", "D", None)], dir.path());
+
+        assert!(views.iter().all(|view| view.stamp.is_none()), "{views:?}");
+        let json = serde_json::to_string(&views).unwrap();
+        assert!(!json.contains("stamp"), "{json}");
     }
 
     #[test]
