@@ -10,6 +10,7 @@ pub mod codex;
 pub mod copilot;
 pub mod grok;
 pub mod helper;
+pub(crate) mod launch_files;
 pub mod launcher;
 pub mod opencode;
 pub mod recognise;
@@ -720,30 +721,42 @@ impl KnownCli {
         }
     }
 
-    /// Whether the last lines of a new conversation's run say the id dux chose
-    /// already has a conversation, which then opens by that id.
-    pub(crate) fn chosen_id_taken(self, excerpt: &[String]) -> bool {
+    /// Whether the last lines of a new conversation's run say that `id`, the
+    /// id dux chose, already has a conversation, which then opens by that id.
+    pub(crate) fn chosen_id_taken(self, id: &ConversationId, excerpt: &[String]) -> bool {
         match self {
-            Self::Claude => claude::chosen_id_taken(excerpt),
+            Self::Claude => claude::chosen_id_taken(id, excerpt),
             Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
         }
     }
 
     /// A tracked launch's whole argument list as the CLI gets it, settled on the
     /// launch worker, where the person's files may be read: the person's `args`
-    /// then dux's, with what this CLI needs joined. Answers why dux's part was
-    /// left out, when it was.
+    /// then dux's, with what this CLI needs joined. Answers which of the
+    /// person's values left dux's part out, and why, when one did.
     pub(crate) fn settle_args(
         self,
         args: Vec<String>,
         folder: &std::path::Path,
-    ) -> (Vec<String>, Option<String>) {
+        plan: &crate::worker::LaunchPlan,
+    ) -> (Vec<String>, Option<claude::SettingsUnread>) {
         match self {
-            Self::Claude => {
-                let (args, unread) = claude::settle_args(args, folder);
-                (args, unread.map(|why| why.to_string()))
-            }
+            Self::Claude => claude::settle_args(
+                args,
+                folder,
+                plan.hook_binary.as_deref(),
+                plan.private_file.as_deref(),
+            ),
             Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => (args, None),
+        }
+    }
+
+    /// Where launch `launch_id` may keep a file only it reads: Claude's merged
+    /// settings, when the person's own are a file.
+    pub(crate) fn private_file(self, launch_id: u64) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Claude => launch_files::path_for(self, launch_id),
+            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => None,
         }
     }
 

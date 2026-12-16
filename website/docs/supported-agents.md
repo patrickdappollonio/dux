@@ -92,19 +92,25 @@ The default provider.
 > Each Claude tab keeps its own conversation. dux chooses a new conversation's id before
 > Claude starts and reopens that conversation by its id. When you switch inside Claude
 > with `/clear`, `/resume` or `/branch`, the tab follows within a quarter of a second;
-> `/fork` and `/background` start a copy elsewhere and the tab stays where it is. An
-> agent that ran Claude before this version continues its last conversation once, then
-> reopens by id from its first message on.
+> `/fork` starts a copy elsewhere and the tab stays where it is. `/background` ends Claude
+> in the tab, and the conversation goes on in the background under a new id; the tab
+> keeps its own id, which still opens the conversation as it was. An agent that ran
+> Claude before this version continues its last conversation once, then reopens by id
+> from its first message on.
 
 - **How it follows:** each launch gets a `--settings` value with two hooks,
   `SessionStart` and `UserPromptSubmit`, that run dux to tell it which conversation is on
   screen. dux writes nothing into Claude's own settings files, and Claude's update prompt
   is off inside dux (`DISABLE_AUTOUPDATER=1`).
 - **Your own `--settings`:** Claude keeps only the last `--settings` it is given, so dux
-  adds its two hooks to yours (JSON, or a file relative to the agent's folder) and passes
-  one value; your own hooks keep running. When dux cannot read yours, it passes them
-  untouched without its hooks, says so, and the tab keeps the conversation it started
-  with.
+  adds its two hooks to yours and passes one value; your own hooks keep running. JSON
+  stays on the command line, where you put it. A file (relative to the agent's folder;
+  dux does not read a leading `~` as your home folder) is merged into a file of dux's
+  that only you can read, in a folder of dux's that only you can enter, so nothing from
+  it reaches a command line other users of the machine can see; dux removes it when
+  that Claude ends. When dux cannot read yours, or the path is not a regular file, it
+  passes them untouched without its hooks, says so once for each provider and value,
+  and the tab keeps the conversation it started with.
 - **Not followed:** `--bare`, hooks turned off, or an organisation's
   `allowManagedHooksOnly` keep the hooks from running, so the tab keeps the conversation
   it started with. Arguments that choose a conversation or run without a screen

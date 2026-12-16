@@ -13,7 +13,10 @@
 //!
 //! Claude keeps only the last `--settings` it is given, whole, so dux merges
 //! its hooks into the person's own `--settings` on the launch worker, where
-//! reading their file is allowed.
+//! reading their file is allowed. Their JSON stays JSON on the command line,
+//! where they put it; their file is merged into a launch file of dux's that
+//! only its owner can read, because a file's settings can hold keys that other
+//! users of the machine must not see on a command line.
 
 use std::path::Path;
 
@@ -42,8 +45,9 @@ pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
     ),
 ];
 
-/// What Claude says when a new conversation's id already has a transcript.
-const ID_TAKEN: &str = "is already in use";
+/// What Claude says when a new conversation's id already has a transcript,
+/// around the id.
+const ID_TAKEN: (&str, &str) = ("Session ID ", " is already in use");
 
 /// The option that carries settings for one launch.
 const SETTINGS_OPTION: &str = "--settings";
@@ -83,25 +87,22 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
     short: &['p'],
 };
 
+/// dux's arguments for a new conversation; its `--settings` join on the launch
+/// worker, in [`settle_args`].
 pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(id) = id {
-        args.extend(["--session-id".to_string(), id.to_string()]);
-    }
-    args.extend(settings_args());
-    args
+    id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
 }
 
+/// dux's arguments to reopen `id`; its `--settings` join on the launch worker.
 pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    let mut args = vec!["--resume".to_string(), id.to_string()];
-    args.extend(settings_args());
-    args
+    vec!["--resume".to_string(), id.to_string()]
 }
 
-/// dux's arguments after the provider's own "continue": the hooks, so the first
-/// message names the conversation it continued.
+/// dux's arguments after the provider's own "continue": none here, and its
+/// `--settings` join on the launch worker, so the first message names the
+/// conversation it continued.
 pub(super) fn continue_args() -> Vec<String> {
-    settings_args()
+    Vec::new()
 }
 
 pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
@@ -118,10 +119,13 @@ pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
     super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
 }
 
-/// Whether the run's last lines say the id dux chose for a new conversation
-/// already has one.
-pub(super) fn chosen_id_taken(excerpt: &[String]) -> bool {
-    excerpt.iter().any(|line| line.contains(ID_TAKEN))
+/// Whether the run's last lines say that `id`, the id dux chose for a new
+/// conversation, already has one. The lines are read joined and without
+/// spaces, so a sentence the terminal wrapped still counts.
+pub(super) fn chosen_id_taken(id: &ConversationId, excerpt: &[String]) -> bool {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let sentence = squeezed(&format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1));
+    squeezed(&excerpt.concat()).contains(&sentence)
 }
 
 /// The hook's answer: a signed line naming Claude's own process, the hook's
@@ -183,16 +187,6 @@ pub(crate) fn terminal_answer_for_tests(
     terminal_answer(input, &env, claude_pid)
 }
 
-/// `--settings` with dux's hooks, or nothing when dux does not know its own path.
-fn settings_args() -> Vec<String> {
-    super::report::report_binary().map_or_default(|binary| {
-        vec![
-            SETTINGS_OPTION.to_string(),
-            dux_settings(binary).to_string(),
-        ]
-    })
-}
-
 /// dux's settings: one hook group per followed event, running `binary`.
 fn dux_settings(binary: &Path) -> Value {
     let hooks: serde_json::Map<String, Value> = HOOK_EVENTS
@@ -202,11 +196,14 @@ fn dux_settings(binary: &Path) -> Value {
     serde_json::json!({ "hooks": hooks })
 }
 
-/// The hook group that runs the helper at `binary`.
+/// The hook group that runs the helper at `binary`. The hook ends quietly
+/// when `binary` is gone, as when an update removed the dux that started the
+/// launch, rather than fail in front of the person; `exec` keeps the helper's
+/// parent Claude's own process.
 fn hook_group(binary: &Path) -> Value {
+    let binary = shell_quoted(&binary.to_string_lossy());
     let command = format!(
-        "{} {} {}",
-        shell_quoted(&binary.to_string_lossy()),
+        "[ -x {binary} ] || exit 0; exec {binary} {} {}",
         super::helper::SUBCOMMAND,
         KnownCli::Claude.as_str()
     );
@@ -220,26 +217,31 @@ fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Why dux could not add its hooks to the person's own `--settings`.
+/// The person's own `--settings` value that dux could not add its hooks to,
+/// and why.
 #[derive(Debug)]
-pub(crate) struct SettingsUnread(String);
-
-impl std::fmt::Display for SettingsUnread {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+pub(crate) struct SettingsUnread {
+    /// Their value, as written.
+    pub(crate) value: String,
+    /// Why, for `dux.log`.
+    pub(crate) why: String,
 }
 
-/// The launch's arguments with dux's `--settings`, the last two, merged into
-/// the person's own: Claude keeps only the last `--settings`. Their value is
-/// JSON or a file, a relative one read from `folder`. When theirs cannot be
-/// read, theirs stay as they are and dux's hooks are left out.
+/// The launch's arguments, `args`, with dux's `--settings` last: dux's hooks
+/// running `binary`, merged into the person's own, because Claude keeps only
+/// the last `--settings`. Their value is JSON or a file, a relative one read
+/// from `folder`; merged with a file, the result is written to
+/// `private_file`, so nothing of theirs reaches the command line. When theirs
+/// cannot be read, theirs stay as they are and dux's hooks are left out. With
+/// no `binary`, the arguments stay as they are.
 pub(super) fn settle_args(
     args: Vec<String>,
     folder: &Path,
+    binary: Option<&Path>,
+    private_file: Option<&Path>,
 ) -> (Vec<String>, Option<SettingsUnread>) {
-    match super::report::report_binary() {
-        Some(binary) => settle_with(args, folder, binary),
+    match binary {
+        Some(binary) => settle_with(args, folder, binary, private_file),
         None => (args, None),
     }
 }
@@ -249,27 +251,74 @@ fn settle_with(
     mut args: Vec<String>,
     folder: &Path,
     binary: &Path,
+    private_file: Option<&Path>,
 ) -> (Vec<String>, Option<SettingsUnread>) {
-    let ours = dux_settings(binary);
-    let ours_text = ours.to_string();
-    let n = args.len();
-    if n < 2 || args[n - 2] != SETTINGS_OPTION || args[n - 1] != ours_text {
+    if let Err(why) = runnable(binary) {
+        crate::logger::warn(&format!(
+            "Claude starts without dux's hooks, so its tab does not follow a switch of \
+             conversation: {why}"
+        ));
         return (args, None);
     }
-    args.truncate(n - 2);
+    let ours = dux_settings(binary);
     let (rest, theirs) = take_settings(&args);
     let Some(theirs) = theirs else {
-        args.extend([SETTINGS_OPTION.to_string(), ours_text]);
+        args.extend([SETTINGS_OPTION.to_string(), ours.to_string()]);
         return (args, None);
     };
-    match read_settings(&theirs, folder).and_then(|value| merged(value, &ours)) {
+    match settings_value(&theirs, folder, &ours, private_file) {
         Ok(value) => {
             let mut settled = rest;
-            settled.extend([SETTINGS_OPTION.to_string(), value.to_string()]);
+            settled.extend([SETTINGS_OPTION.to_string(), value]);
             (settled, None)
         }
-        Err(why) => (args, Some(why)),
+        Err(why) => (args, Some(SettingsUnread { value: theirs, why })),
     }
+}
+
+/// Why the dux at `binary` cannot run, when it cannot.
+fn runnable(binary: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = std::fs::metadata(binary)
+        .map_err(|err| format!("this dux, {}, cannot be found: {err}", binary.display()))?;
+    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+        Ok(())
+    } else {
+        Err(format!("this dux, {}, is not a program", binary.display()))
+    }
+}
+
+/// The one `--settings` value Claude gets: the person's own `theirs` with
+/// `ours` merged in. Merged JSON stays JSON, where the person put theirs; a
+/// merged file goes to `private_file`, which Claude gets in its place.
+fn settings_value(
+    theirs: &str,
+    folder: &Path,
+    ours: &Value,
+    private_file: Option<&Path>,
+) -> Result<String, String> {
+    if is_json(theirs) {
+        let value = serde_json::from_str(theirs)
+            .map_err(|err| format!("they are not JSON dux reads: {err}"))?;
+        return Ok(merged(value, ours)?.to_string());
+    }
+    let private_file = private_file
+        .ok_or_else(|| "dux has no folder of its own to keep the merged settings in".to_string())?;
+    let value = merged(read_settings_file(&folder.join(theirs))?, ours)?;
+    super::launch_files::write_private(private_file, value.to_string().as_bytes()).map_err(
+        |err| {
+            format!(
+                "dux could not write the merged settings to {}: {err}",
+                private_file.display()
+            )
+        },
+    )?;
+    Ok(private_file.to_string_lossy().into_owned())
+}
+
+/// Whether a `--settings` value is JSON rather than a file's path.
+fn is_json(value: &str) -> bool {
+    value.trim_start().starts_with('{')
 }
 
 /// `args` without any `--settings`, and the value of the last one, the one
@@ -293,35 +342,34 @@ fn take_settings(args: &[String]) -> (Vec<String>, Option<String>) {
     (rest, value)
 }
 
-/// The person's settings: `value` itself when it is JSON, else the file it
-/// names, relative to `folder`.
-fn read_settings(value: &str, folder: &Path) -> Result<Value, SettingsUnread> {
+/// The person's settings file at `path`. It is opened without waiting, so a
+/// path that is not a regular file, such as a pipe, is refused rather than
+/// holding the launch.
+fn read_settings_file(path: &Path) -> Result<Value, String> {
     use std::io::Read as _;
-    let text = if value.trim_start().starts_with('{') {
-        value.to_string()
-    } else {
-        let path = folder.join(value);
-        let mut text = String::new();
-        std::fs::File::open(&path)
-            .and_then(|file| file.take(SETTINGS_FILE_LIMIT + 1).read_to_string(&mut text))
-            .map_err(|err| {
-                SettingsUnread(format!("{} could not be read: {err}", path.display()))
-            })?;
-        if u64::try_from(text.len()).unwrap_or(u64::MAX) > SETTINGS_FILE_LIMIT {
-            return Err(SettingsUnread(format!(
-                "{} is larger than dux reads",
-                path.display()
-            )));
-        }
-        text
-    };
-    serde_json::from_str(&text)
-        .map_err(|err| SettingsUnread(format!("they are not JSON dux reads: {err}")))
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let unread = |err: std::io::Error| format!("{} could not be read: {err}", path.display());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)
+        .map_err(unread)?;
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let mut text = String::new();
+    file.take(SETTINGS_FILE_LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(unread)?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > SETTINGS_FILE_LIMIT {
+        return Err(format!("{} is larger than dux reads", path.display()));
+    }
+    serde_json::from_str(&text).map_err(|err| format!("they are not JSON dux reads: {err}"))
 }
 
 /// `theirs` with the hook groups of `ours` appended to theirs, event by event.
-fn merged(mut theirs: Value, ours: &Value) -> Result<Value, SettingsUnread> {
-    let not_table = |what: &str| SettingsUnread(format!("their {what} is not a JSON object"));
+fn merged(mut theirs: Value, ours: &Value) -> Result<Value, String> {
+    let not_table = |what: &str| format!("their {what} is not a JSON object");
     let hooks = theirs
         .as_object_mut()
         .ok_or_else(|| not_table("settings value"))?
@@ -334,11 +382,15 @@ fn merged(mut theirs: Value, ours: &Value) -> Result<Value, SettingsUnread> {
             .entry(event.clone())
             .or_insert_with(|| Value::Array(Vec::new()))
             .as_array_mut()
-            .ok_or_else(|| SettingsUnread(format!("their {event} hooks are not a JSON list")))?;
+            .ok_or_else(|| format!("their {event} hooks are not a JSON list"))?;
         list.extend(groups.as_array().into_iter().flatten().cloned());
     }
     Ok(theirs)
 }
+
+#[cfg(test)]
+#[path = "claude_launch_tests.rs"]
+mod launch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -432,42 +484,58 @@ mod tests {
         );
     }
 
-    fn ours() -> Value {
-        dux_settings(Path::new(BINARY))
-    }
-
     fn groups<'a>(settings: &'a Value, event: &str) -> &'a Vec<Value> {
         settings["hooks"][event].as_array().expect("a list")
     }
 
-    #[test]
-    fn dux_settings_hold_a_synchronous_hook_for_each_followed_event() {
-        let settings = ours();
-        for event in HOOK_EVENTS {
-            let hook = &groups(&settings, event)[0]["hooks"][0];
-            assert_eq!(
-                hook["command"],
-                "'/opt/dux'\\''s/dux' report-conversation claude"
-            );
-            assert_eq!(hook["timeout"], 5);
-            assert!(
-                hook.get("async").is_none(),
-                "Claude ignores an async answer"
-            );
-        }
-    }
-
-    const BINARY: &str = "/opt/dux's/dux";
-
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    /// An agent's folder, a dux whose path needs quoting, and the private
+    /// file a launch may keep.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        binary: std::path::PathBuf,
+        private_file: std::path::PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("dir");
+            std::fs::create_dir_all(dir.path().join("agent")).expect("agent folder");
+            std::fs::create_dir_all(dir.path().join("dux's")).expect("dux folder");
+            let binary = dir.path().join("dux's").join("dux");
+            crate::conversation::test_scripts::write(&binary, "echo \"helper $*\"\n");
+            let private_file = dir
+                .path()
+                .join("dux-home")
+                .join("launch-files")
+                .join("claude-1-1.json");
+            Self {
+                dir,
+                binary,
+                private_file,
+            }
+        }
+
+        fn folder(&self) -> std::path::PathBuf {
+            self.dir.path().join("agent")
+        }
+
+        fn ours(&self) -> Value {
+            dux_settings(&self.binary)
+        }
+
+        fn settle(&self, args: Vec<String>) -> (Vec<String>, Option<SettingsUnread>) {
+            settle_with(args, &self.folder(), &self.binary, Some(&self.private_file))
+        }
     }
 
     /// A launch's arguments: the person's `theirs`, then dux's create line.
     fn launch(theirs: &[&str]) -> Vec<String> {
         let mut args = words(theirs);
         args.extend(words(&["--session-id", "abc"]));
-        args.extend([SETTINGS_OPTION.to_string(), ours().to_string()]);
         args
     }
 
@@ -478,24 +546,88 @@ mod tests {
         (rest, serde_json::from_str(&value).expect("JSON"))
     }
 
+    /// Run `command` as Claude runs a hook's, with `input` on its stdin;
+    /// answers its exit success and everything it printed.
+    fn run_hook(command: &str, input: &str) -> (bool, String) {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", command])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run the hook");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write the input");
+        let output = child.wait_with_output().expect("the hook ends");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), printed)
+    }
+
     #[test]
-    fn without_settings_of_the_persons_own_duxs_pass_as_they_are() {
-        let folder = tempfile::tempdir().expect("folder");
+    fn dux_settings_hold_a_synchronous_hook_for_each_followed_event() {
+        let fixture = Fixture::new();
+        let settings = fixture.ours();
+        for event in HOOK_EVENTS {
+            let hook = &groups(&settings, event)[0]["hooks"][0];
+            let command = hook["command"].as_str().expect("a command");
+            assert_eq!(
+                run_hook(command, "{}"),
+                (true, "helper report-conversation claude\n".to_string())
+            );
+            assert_eq!(hook["timeout"], 5);
+            assert!(
+                hook.get("async").is_none(),
+                "Claude ignores an async answer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hook_whose_dux_is_gone_ends_quietly() {
+        let fixture = Fixture::new();
+        let settings = fixture.ours();
+        let command = groups(&settings, "SessionStart")[0]["hooks"][0]["command"]
+            .as_str()
+            .expect("a command")
+            .to_string();
+        std::fs::remove_file(&fixture.binary).expect("remove dux");
+        assert_eq!(run_hook(&command, "{}"), (true, String::new()));
+    }
+
+    #[test]
+    fn a_launch_whose_dux_is_gone_leaves_its_hooks_out() {
+        let fixture = Fixture::new();
+        std::fs::remove_file(&fixture.binary).expect("remove dux");
         let args = launch(&["--model", "opus"]);
-        let (settled, note) = settle_with(args.clone(), folder.path(), Path::new(BINARY));
+        let (settled, note) = fixture.settle(args.clone());
         assert_eq!(settled, args);
+        assert!(note.is_none(), "nothing of the person's to fix");
+    }
+
+    #[test]
+    fn without_settings_of_the_persons_own_duxs_come_last() {
+        let fixture = Fixture::new();
+        let (settled, note) = fixture.settle(launch(&["--model", "opus"]));
+        let mut expected = launch(&["--model", "opus"]);
+        expected.extend([SETTINGS_OPTION.to_string(), fixture.ours().to_string()]);
+        assert_eq!(settled, expected);
         assert!(note.is_none());
     }
 
     #[test]
     fn the_persons_json_settings_keep_their_own_hooks_beside_duxs() {
-        let folder = tempfile::tempdir().expect("folder");
+        let fixture = Fixture::new();
         let theirs = r#"{"model":"opus","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"mine"}]}],"Stop":[{"hooks":[{"type":"command","command":"stop"}]}]}}"#;
-        let (settled, note) = settle_with(
-            launch(&["--settings", theirs, "--verbose"]),
-            folder.path(),
-            Path::new(BINARY),
-        );
+        let (settled, note) = fixture.settle(launch(&["--settings", theirs, "--verbose"]));
         assert!(note.is_none());
         let (rest, value) = settled_settings(&settled);
         assert_eq!(rest, words(&["--verbose", "--session-id", "abc"]));
@@ -508,64 +640,118 @@ mod tests {
         let start = groups(&value, "SessionStart");
         assert_eq!(start.len(), 2);
         assert_eq!(start[0]["hooks"][0]["command"], "mine");
-        assert_eq!(start[1], ours()["hooks"]["SessionStart"][0]);
+        assert_eq!(start[1], fixture.ours()["hooks"]["SessionStart"][0]);
         assert_eq!(groups(&value, "UserPromptSubmit").len(), 1);
         assert_eq!(groups(&value, "Stop").len(), 1);
+        assert!(!fixture.private_file.exists(), "JSON needs no file");
     }
 
     #[test]
-    fn the_persons_settings_file_is_read_from_the_agents_folder() {
-        let folder = tempfile::tempdir().expect("folder");
-        std::fs::create_dir(folder.path().join("conf")).expect("dir");
-        std::fs::write(folder.path().join("conf/s.json"), r#"{"model":"file"}"#).expect("write");
-        let (settled, note) = settle_with(
-            launch(&[
-                "--settings",
-                r#"{"model":"ignored"}"#,
-                "--settings=conf/s.json",
-            ]),
-            folder.path(),
-            Path::new(BINARY),
-        );
-        assert!(note.is_none());
-        let (rest, value) = settled_settings(&settled);
+    fn the_persons_settings_file_is_merged_into_a_file_only_its_owner_reads() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = Fixture::new();
+        std::fs::create_dir(fixture.folder().join("conf")).expect("dir");
+        std::fs::write(
+            fixture.folder().join("conf/s.json"),
+            r#"{"model":"file","env":{"API_KEY":"sk-secret-1234"}}"#,
+        )
+        .expect("write");
+        let (settled, note) = fixture.settle(launch(&[
+            "--settings",
+            r#"{"model":"ignored"}"#,
+            "--settings=conf/s.json",
+        ]));
+        assert!(note.is_none(), "{note:?}");
+        let (rest, value) = take_settings(&settled);
         assert_eq!(rest, words(&["--session-id", "abc"]));
         assert_eq!(
-            value["model"], "file",
+            value.as_deref(),
+            Some(fixture.private_file.to_str().expect("a path")),
+            "Claude gets dux's file"
+        );
+        assert!(
+            settled.iter().all(|word| !word.contains("sk-secret")),
+            "nothing of theirs is on the command line: {settled:?}"
+        );
+        let merged: Value =
+            serde_json::from_slice(&std::fs::read(&fixture.private_file).expect("the merged file"))
+                .expect("JSON");
+        assert_eq!(
+            merged["model"], "file",
             "Claude keeps the last --settings, so dux does"
         );
+        assert_eq!(merged["env"]["API_KEY"], "sk-secret-1234");
         assert_eq!(
-            groups(&value, "SessionStart"),
-            groups(&ours(), "SessionStart")
+            groups(&merged, "SessionStart"),
+            groups(&fixture.ours(), "SessionStart")
         );
+        let mode = std::fs::metadata(&fixture.private_file)
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_settings_file_with_nowhere_private_to_merge_into_passes_untouched() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.folder().join("s.json"), "{}").expect("write");
+        let args = launch(&["--settings", "s.json"]);
+        let (settled, note) = settle_with(args.clone(), &fixture.folder(), &fixture.binary, None);
+        assert_eq!(settled, args);
+        assert_eq!(note.expect("said").value, "s.json");
     }
 
     #[test]
     fn settings_dux_cannot_read_pass_untouched_without_its_hooks_and_say_why() {
-        let folder = tempfile::tempdir().expect("folder");
+        let fixture = Fixture::new();
         for theirs in [
             "missing.json",
             "{ not json",
             r#"{"hooks":{"SessionStart":{}}}"#,
             "[1]",
         ] {
-            let (settled, note) = settle_with(
-                launch(&["--settings", theirs]),
-                folder.path(),
-                Path::new(BINARY),
+            let (settled, note) = fixture.settle(launch(&["--settings", theirs]));
+            assert_eq!(
+                settled,
+                words(&["--settings", theirs, "--session-id", "abc"])
             );
+            let note = note.expect("said");
+            assert_eq!(note.value, theirs);
+        }
+        let (_, note) = fixture.settle(launch(&["--settings", "missing.json"]));
+        assert!(note.expect("a reason").why.contains("missing.json"));
+    }
+
+    #[test]
+    fn a_settings_path_that_is_not_a_regular_file_never_holds_the_launch() {
+        let fixture = Fixture::new();
+        let fifo = fixture.folder().join("fifo");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .expect("a fifo");
+        std::fs::create_dir(fixture.folder().join("dir")).expect("a folder");
+        for theirs in ["fifo", "dir"] {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let args = launch(&["--settings", theirs]);
+            let folder = fixture.folder();
+            let binary = fixture.binary.clone();
+            let private_file = fixture.private_file.clone();
+            std::thread::spawn(move || {
+                let _ = done_tx.send(settle_with(args, &folder, &binary, Some(&private_file)));
+            });
+            let (settled, note) = done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{theirs} held the launch"));
             assert_eq!(
                 settled,
                 words(&["--settings", theirs, "--session-id", "abc"])
             );
             assert!(note.is_some(), "{theirs} is said");
         }
-        let (_, note) = settle_with(
-            launch(&["--settings", "missing.json"]),
-            folder.path(),
-            Path::new(BINARY),
-        );
-        assert!(note.expect("a reason").to_string().contains("missing.json"));
     }
 
     #[test]
@@ -593,14 +779,38 @@ mod tests {
     }
 
     #[test]
+    fn only_claudes_sentence_about_the_chosen_id_says_it_is_taken() {
+        let id = "bb9c6591-ae2f-450d-9004-873c512a900a";
+        let taken =
+            |list: &[&str]| chosen_id_taken(&ConversationId::parse(id).expect("id"), &words(list));
+        assert!(taken(&[&format!(
+            "Error: Session ID {id} is already in use."
+        )]));
+        assert!(
+            taken(&[
+                "Error: Session ID bb9c6591-ae2f-450d-9004-87",
+                "3c512a900a is already in use."
+            ]),
+            "a line the terminal wrapped"
+        );
+        assert!(
+            !taken(&["Error: port 8080 is already in use"]),
+            "another program's words"
+        );
+        assert!(
+            !taken(&["Error: Session ID 0d7c1c8e-49a5-4a0e-9e1f-7fd1b25d4c11 is already in use."]),
+            "another id"
+        );
+    }
+
+    #[test]
     fn the_in_use_sentence_is_told_apart_from_a_missing_conversation() {
         let lines = |text: &str| vec![text.to_string()];
-        assert!(chosen_id_taken(&lines(
-            "Error: Session ID bb9c6591-ae2f-450d-9004-873c512a900a is already in use."
-        )));
-        assert!(!chosen_id_taken(&lines(
-            "No conversation found with session ID: e9299973-83a6-42d5-987b-52e52e5afd0d"
-        )));
+        let id = ConversationId::parse("e9299973-83a6-42d5-987b-52e52e5afd0d").expect("id");
+        assert!(!chosen_id_taken(
+            &id,
+            &lines("No conversation found with session ID: e9299973-83a6-42d5-987b-52e52e5afd0d")
+        ));
         assert_eq!(
             KnownCli::Claude.missing_wording(&lines(
                 "No conversation found with session ID: e9299973-83a6-42d5-987b-52e52e5afd0d"

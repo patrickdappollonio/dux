@@ -3903,7 +3903,7 @@ impl Engine {
         // A launch that never came up is the tab's last run ending badly, for
         // every kind of launch. The guard is existence, not kind: a failed create
         // and a deleted ghost tab leave nothing to record.
-        if self.owning_session_for_tab(tab_id.as_str()).is_some() {
+        if let Some(owner) = self.owning_session_for_tab(tab_id.as_str()) {
             // No excerpt: nothing ran, so there is no screen to read. The error
             // IS the output here, and it rides the ending itself.
             self.mark_tab_run_failed(
@@ -3913,6 +3913,7 @@ impl Engine {
                 },
                 Vec::new(),
             );
+            self.detach_when_nothing_runs(&owner);
         }
         // A failure reported by agent, not tab: move the records following the
         // failed tab to the agent's failure key now, while this is known to be the
@@ -3930,6 +3931,17 @@ impl Engine {
             );
         }
         outcome
+    }
+
+    /// Mark agent `session_id` stopped once none of its tabs runs or launches:
+    /// a tab that started again at once after its run ended kept its agent
+    /// running, and a launch of it that failed leaves nothing.
+    fn detach_when_nothing_runs(&mut self, session_id: &str) {
+        if !self.any_tab_active(session_id)
+            && self.mark_session_status(session_id, SessionStatus::Detached)
+        {
+            self.update_pr_sync_sessions();
+        }
     }
 
     /// A launch failure for an extra tab closed while launching is not a real

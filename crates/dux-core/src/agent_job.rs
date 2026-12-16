@@ -4045,9 +4045,13 @@ pub fn run_agent_launch_job(
     run_agent_launch_job_with(request, worker_tx, None, gate);
 }
 
-/// Take back the worktree a create's launch `request` made, now that the
-/// launch failed: only a create's, and only one the create made.
-fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollback>) {
+/// Take back what launch `request` made, now that it failed: the file it kept
+/// for itself, and the worktree a create's launch made, only a create's and
+/// only one the create made.
+fn roll_back_failed_launch(request: &AgentLaunchRequest, rollback: Option<&Rollback>) {
+    if let Some(path) = &request.plan.private_file {
+        let _ = std::fs::remove_file(path);
+    }
     // A create's folder that dux created was created by this very create, so
     // the failed launch takes it back, and only while nothing is in it.
     if let AgentLaunchKind::Create { .. } = &request.kind
@@ -4068,9 +4072,14 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
     }
 }
 
+/// The providers and `--settings` values dux has warned about in this process.
+static SETTINGS_WARNED: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// The arguments `request`'s CLI runs with. A tracked launch's are settled on
 /// this worker, which may read the person's files; when dux's part had to be
-/// left out, `dux.log` says why and a status says what it costs.
+/// left out, `dux.log` says why and a status says what it costs, once for each
+/// provider and value.
 fn settled_launch_args(
     request: &AgentLaunchRequest,
     worker_tx: &Sender<WorkerEvent>,
@@ -4079,30 +4088,43 @@ fn settled_launch_args(
     let Some(cli) = request.plan.cli.filter(|_| request.plan.start.is_tracked()) else {
         return launch_args;
     };
-    let (settled, unread) = cli.settle_args(launch_args, Path::new(request.session.directory()));
-    if let Some(why) = unread {
-        logger::warn(&format!(
-            "tab {} of {} runs with the provider's own --settings and without dux's hooks: {why}",
-            request.tab_id, request.session.id
-        ));
-        let _ = worker_tx.send(WorkerEvent::PollerStatus(
-            crate::engine::StatusUpdate::warning(
-                crate::prose::Prose::new()
-                    .text("dux could not read the ")
-                    .name("--settings")
-                    .text(" in the ")
-                    .name("args")
-                    .text(" of ")
-                    .name(request.provider.as_str())
-                    .text(format!(
-                        ", so {} runs with them unchanged and this tab does not follow a switch \
-                         of conversation; dux.log says why. Fix that value to have the tab \
-                         follow its conversation.",
-                        cli.display_name()
-                    )),
-            ),
-        ));
+    let (settled, unread) = cli.settle_args(
+        launch_args,
+        Path::new(request.session.directory()),
+        &request.plan,
+    );
+    let Some(unread) = unread else {
+        return settled;
+    };
+    let first = SETTINGS_WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((request.provider.as_str().to_string(), unread.value));
+    if !first {
+        return settled;
     }
+    logger::warn(&format!(
+        "provider {} runs with its own --settings and without dux's hooks: {}",
+        request.provider.as_str(),
+        unread.why
+    ));
+    let _ = worker_tx.send(WorkerEvent::PollerStatus(
+        crate::engine::StatusUpdate::warning(
+            crate::prose::Prose::new()
+                .text("dux could not add its hooks to the ")
+                .name("--settings")
+                .text(" in the ")
+                .name("args")
+                .text(" of ")
+                .name(request.provider.as_str())
+                .text(format!(
+                    ", so {} runs with them unchanged and its tabs do not follow a switch of \
+                     conversation; dux.log says why. Fix that value to have the tabs follow \
+                     their conversations.",
+                    cli.display_name()
+                )),
+        ),
+    ));
     settled
 }
 
@@ -4130,10 +4152,10 @@ fn run_agent_launch_job_with(
         request.provider_config.supports_session_resume()
     ));
 
-    // Every failure ends the same way: take back what the create made, then
+    // Every failure ends the same way: take back what the launch made, then
     // tell the engine the launch failed.
     let fail = |request: AgentLaunchRequest, message: crate::status_text::StatusText| {
-        roll_back_failed_create(&request, rollback);
+        roll_back_failed_launch(&request, rollback);
         let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
             AgentLaunchFailedData { request, message },
         )));
@@ -5035,7 +5057,7 @@ mod tests {
                 wants_fullscreen: false,
                 status_quiet: crate::statusline::QuietSurfaces::LOUD,
             };
-            roll_back_failed_create(&request, None);
+            roll_back_failed_launch(&request, None);
         }
         assert!(!created.path.exists(), "the empty folder goes");
         assert!(kept.path.join("note").exists(), "a folder with files stays");
