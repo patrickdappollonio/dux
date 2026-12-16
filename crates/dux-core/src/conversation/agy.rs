@@ -2,8 +2,9 @@
 //!
 //! agy chooses a new conversation's id itself, so a new tab starts plain and a used
 //! one reopens with `--conversation`. Each launch gets one `--settings` value, last
-//! on the command line, whose `title` is a command that runs `dux report-conversation
-//! agy`: agy runs it with the state on screen as JSON at each redraw, in its own
+//! on the command line, whose `title` is a command that runs dux's launcher in
+//! `reporters/`, which runs `dux report-conversation agy`, or the person's own title
+//! command when an update removed that dux: agy runs it with the state on screen as JSON at each redraw, in its own
 //! environment, and the helper posts the conversation over the control socket. agy
 //! keeps only the last `--settings`, whole, so dux merges the person's JSON
 //! `--settings` into its value and hands the title command it replaces, theirs or
@@ -339,11 +340,12 @@ enum TitleTrouble {
     NotACommand(Option<PathBuf>),
 }
 
-/// Settle a launch: dux's title runs `dux`; the person's own comes from their last
-/// `--settings`, else agy's settings file. `None` when that `--settings` is not inline JSON.
+/// Settle a launch: dux's title runs `duxs_command`; the person's own comes from their
+/// last `--settings`, else agy's settings file. `None` when that `--settings` is not
+/// inline JSON.
 fn settle(
     persons_args: &[String],
-    dux: &Path,
+    duxs_command: &str,
     home: Option<&Path>,
 ) -> Option<(Settled, Option<TitleTrouble>)> {
     let mut settings = match last_settings(persons_args).map(|(_, value)| settings_value(value)) {
@@ -360,15 +362,7 @@ fn settle(
         (Some(command), object)
     });
     duxs_title.insert("type".to_string(), Value::from("command"));
-    duxs_title.insert(
-        "command".to_string(),
-        Value::from(format!(
-            "{} {} {}",
-            crate::shell_quote::single_quote(&dux.to_string_lossy()),
-            super::helper::SUBCOMMAND,
-            super::KnownCli::Agy.as_str()
-        )),
-    );
+    duxs_title.insert("command".to_string(), Value::from(duxs_command));
     settings.insert(TITLE_KEY.to_string(), Value::Object(duxs_title));
     Some((
         Settled {
@@ -502,8 +496,25 @@ pub(super) fn prepare_launch(
         .find(|(name, _)| name == "HOME")
         .map(|(_, value)| PathBuf::from(value))
         .filter(|home| !home.as_os_str().is_empty());
-    let Some((settled, trouble)) = settle(&request.provider_config.args, dux, home.as_deref())
-    else {
+    let agy = super::KnownCli::Agy.as_str();
+    // The launcher's path stays when an update removes this dux, so agy's title
+    // goes on; without the launcher, the title names this dux.
+    let duxs_command = match super::launcher::launcher_for_user() {
+        Some(launcher) => format!(
+            "{} {agy}",
+            crate::shell_quote::single_quote(&launcher.to_string_lossy())
+        ),
+        None => format!(
+            "{} {} {agy}",
+            crate::shell_quote::single_quote(&dux.to_string_lossy()),
+            super::helper::SUBCOMMAND
+        ),
+    };
+    let Some((settled, trouble)) = settle(
+        &request.provider_config.args,
+        &duxs_command,
+        home.as_deref(),
+    ) else {
         return LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config));
     };
     match &trouble {
@@ -639,10 +650,8 @@ mod tests {
         }
     }
 
-    const DUX: &str = "/opt/my dux/dux";
-
     fn settle_for(persons: &[&str], home: Option<&Path>) -> (Settled, Option<TitleTrouble>) {
-        settle(&args(persons), Path::new(DUX), home).expect("inline settings")
+        settle(&args(persons), DUXS_COMMAND, home).expect("inline settings")
     }
 
     fn settings_of(settled: &Settled) -> Value {
@@ -783,7 +792,7 @@ mod tests {
     #[test]
     fn a_last_settings_that_names_a_file_is_left_as_it_is() {
         assert_eq!(
-            settle(&args(&["--settings", "mine.json"]), Path::new(DUX), None),
+            settle(&args(&["--settings", "mine.json"]), DUXS_COMMAND, None),
             None
         );
     }

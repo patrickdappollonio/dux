@@ -373,6 +373,9 @@ Google's Antigravity CLI, started as `agy`.
   runs it, keeps the title's other settings such as its padding, and shows its title as
   before, without waiting for dux: agy sees its output, its exit status and its end, and
   stops it as it would without dux.
+  dux's command is `reporters/report` in `~/.config/dux` (`~/.dux` on macOS), whose path
+  stays the same when an update removes the dux that started the tab: your title then
+  still shows, and the tab follows your switches again once it starts in the new dux.
   dux only reads that file, takes nothing from it but the title setting, and never writes
   it. If dux cannot read the file, or your title is not a command, the launch goes on
   without your title and dux says so once, with what to change. dux keeps nothing else of
