@@ -34,6 +34,25 @@ struct Logger {
     log: RotatingLog,
 }
 
+/// The most lines held for a log that is not open yet.
+const MAX_HELD_LINES: usize = 256;
+
+/// A line raised before the log opened, with the time it was raised.
+struct HeldLine {
+    at: String,
+    level: LogLevel,
+    message: String,
+}
+
+/// Lines raised before [`init`] opens the log, such as the config load's warnings,
+/// which run first. Taken by the open, so a process that opens no log only fills it
+/// up to [`MAX_HELD_LINES`] and prints nothing.
+static HELD: Mutex<Vec<HeldLine>> = Mutex::new(Vec::new());
+
+fn format_line(at: &str, level: LogLevel, message: &str) -> String {
+    format!("{at} {:<5} {message}\n", level.label())
+}
+
 /// Opens the log file the config names and installs the process-wide logger, with its level,
 /// rotation and panic hook; a file that cannot be opened leaves logging off and is said
 /// on stderr. Returns that sentence too, so the terminal UI's status line holds it.
@@ -46,7 +65,15 @@ pub fn init(config: &LoggingConfig, paths: &DuxPaths) -> Option<String> {
     set_rotation(config);
     let failure = match RotatingLog::open(path.clone(), Arc::clone(&ROTATION)) {
         Ok(log) => {
+            // Held while the lines are written and the logger is set, so a line
+            // another thread raises meanwhile lands after them.
+            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+            let threshold = LogLevel::from_u8(LEVEL.load(Ordering::Relaxed));
+            for line in held.drain(..).filter(|line| line.level <= threshold) {
+                log.write_line(&format_line(&line.at, line.level, &line.message));
+            }
             let _ = LOGGER.set(Logger { log });
+            drop(held);
             info(&format!("logger initialized at {}", path.display()));
             None
         }
@@ -167,19 +194,41 @@ fn log(level: LogLevel, message: &str) {
             lines.push(format!("{} {message}", level.label()));
         }
     });
+    let Some(logger) = LOGGER.get() else {
+        hold(level, message);
+        return;
+    };
     if level > LogLevel::from_u8(LEVEL.load(Ordering::Relaxed)) {
         return;
     }
-    let Some(logger) = LOGGER.get() else {
-        return;
-    };
-    let line = format!(
-        "{} {:<5} {}\n",
-        Utc::now().to_rfc3339(),
-        level.label(),
-        message
-    );
+    let line = format_line(&Utc::now().to_rfc3339(), level, message);
     logger.log.write_line(&line);
+}
+
+/// Keeps a line raised while no log is open, for [`init`] to write; the level it
+/// is judged against is the one the config sets, which is not read yet.
+fn hold(level: LogLevel, message: &str) {
+    if WRITING.with(Cell::get) {
+        return;
+    }
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    // The open may have finished while this waited.
+    if let Some(logger) = LOGGER.get() {
+        drop(held);
+        if level <= LogLevel::from_u8(LEVEL.load(Ordering::Relaxed)) {
+            logger
+                .log
+                .write_line(&format_line(&Utc::now().to_rfc3339(), level, message));
+        }
+        return;
+    }
+    if held.len() < MAX_HELD_LINES {
+        held.push(HeldLine {
+            at: Utc::now().to_rfc3339(),
+            level,
+            message: message.to_string(),
+        });
+    }
 }
 
 /// What the rotation machinery reads on every line written.

@@ -3130,6 +3130,9 @@ fn pty_command_from(
         cmd.arg(arg);
     }
     cmd.cwd(cwd);
+    // The shell that would start the CLI names its folder in PWD; the one dux
+    // inherited names the folder dux started in.
+    cmd.env("PWD", cwd);
     let marks =
         crate::conversation::marks_to_remove(inherited.iter().filter_map(|name| name.to_str()));
     let mut held_back = Vec::new();
@@ -5747,6 +5750,34 @@ mod tests {
             assert_eq!(cmd.get_env(mark), None, "{mark}");
         }
         assert_eq!(held, Vec::<String>::new());
+    }
+
+    #[test]
+    fn pwd_names_the_folder_the_cli_runs_in_and_not_the_one_dux_started_in() {
+        let build = |env: &[(String, String)]| {
+            let mut inherited = CommandBuilder::new("printf");
+            inherited.env("PWD", "/where/dux/started");
+            pty_command_from(
+                inherited,
+                &[],
+                Path::new("/the/worktree"),
+                env,
+                &crate::term_identity::TerminalIdentity::default(),
+                None,
+                &[std::ffi::OsString::from("PWD")],
+            )
+            .0
+        };
+        assert_eq!(
+            build(&[]).get_env("PWD").and_then(|v| v.to_str()),
+            Some("/the/worktree")
+        );
+        let own = [("PWD".to_string(), "/chosen".to_string())];
+        assert_eq!(
+            build(&own).get_env("PWD").and_then(|v| v.to_str()),
+            Some("/chosen"),
+            "a PWD the person sets in [env] still wins"
+        );
     }
 
     #[test]

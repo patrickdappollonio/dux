@@ -5671,6 +5671,61 @@ args = [\"-l\"]
         }
     }
 
+    /// The start reads the config before the log opens, so the warning for a
+    /// table it cannot add is raised first and must still reach dux.log. Run in
+    /// a process of its own, as the log is process-wide.
+    #[test]
+    #[ignore = "run by the test that sets up its folders"]
+    fn helper_start_then_open_the_log() {
+        let (Some(root), Some(log)) = (
+            std::env::var_os("DUX_HELD_WARNING_ROOT"),
+            std::env::var_os("DUX_HELD_WARNING_LOG"),
+        ) else {
+            return;
+        };
+        let paths = agent_environment_paths(Path::new(&root));
+        let config = ensure_config(&paths).expect("starts");
+        let logging = LoggingConfig {
+            path: Path::new(&log).to_string_lossy().into_owned(),
+            ..config.logging
+        };
+        let _ = dux_core::logger::init(&logging, &paths);
+    }
+
+    #[test]
+    fn the_warning_for_a_table_it_cannot_add_reaches_the_log_opened_after_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = dir.path().join("config");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("config.toml"), "[ui]\nleft_width_pct = 30\n").expect("seed");
+        let lock = dux_core::config_write::ConfigFileLock::lock_path(&root.join("config.toml"));
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&lock).is_ok() {
+            // Running as root: every file opens, so there is nothing to show.
+            return;
+        }
+        let log = dir.path().join("dux.log");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "config::tests::helper_start_then_open_the_log",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("DUX_HELD_WARNING_ROOT", &root)
+            .env("DUX_HELD_WARNING_LOG", &log)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let written = fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            written.contains("WARN ") && written.contains("could not add the [agent_environment]"),
+            "{written}"
+        );
+    }
+
     #[test]
     fn ensure_config_refuses_a_file_it_cannot_start_with_and_writes_nothing() {
         let dir = tempfile::TempDir::new().expect("tempdir");

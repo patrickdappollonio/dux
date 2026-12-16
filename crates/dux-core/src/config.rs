@@ -5379,18 +5379,23 @@ fn recover_config_table(doc: toml::Table, raw: &str, report: Report) -> Config {
                     problem_kind(&e)
                 ),
             );
-            // An existing file that cannot be read is still not a new install:
-            // its own table counts when that alone reads.
-            let agent_environment = pruned
-                .get("agent_environment")
-                .cloned()
-                .and_then(|table| table.try_into().ok())
-                .unwrap_or_else(AgentEnvironmentConfig::without_the_table);
-            Config {
-                agent_environment,
-                ..Config::default()
-            }
+            defaults_keeping_the_environment_table(&pruned)
         }
+    }
+}
+
+/// The defaults for a file that cannot be read at all. It is still not a new
+/// install: its own `[agent_environment]` counts when that alone reads, else the
+/// file is read as one from before the table, which passes everything.
+fn defaults_keeping_the_environment_table(doc: &toml::Table) -> Config {
+    let agent_environment = doc
+        .get("agent_environment")
+        .cloned()
+        .and_then(|table| table.try_into().ok())
+        .unwrap_or_else(AgentEnvironmentConfig::without_the_table);
+    Config {
+        agent_environment,
+        ..Config::default()
     }
 }
 
@@ -8298,6 +8303,22 @@ auth = { minimum_password_score = 9 }
                 Vec::<String>::new(),
                 "{own}"
             );
+        }
+    }
+
+    /// No table in the file reaches the last-resort defaults today, so the
+    /// function is read directly: the file's own table, else everything passes.
+    #[test]
+    fn the_last_resort_defaults_keep_the_files_own_environment_table() {
+        let table = |text: &str| text.parse::<toml::Table>().expect("toml");
+        let own = defaults_keeping_the_environment_table(&table(
+            "[agent_environment]\ncli_variables = false\npassthrough = []\n",
+        ));
+        assert!(!own.agent_environment.cli_variables);
+        assert_eq!(own.agent_environment.passthrough, Vec::<String>::new());
+        for text in ["[ui]\nleft_width_pct = 30\n", "agent_environment = 5\n"] {
+            let config = defaults_keeping_the_environment_table(&table(text));
+            assert_eq!(config.agent_environment.passthrough, ["*"], "{text}");
         }
     }
 

@@ -33,7 +33,8 @@ The modes:
 - **`none`** presents nothing: dux neither sets nor removes a terminal identity, so the
   agent sees the identity variables dux itself was started with, alongside whatever else
   [`[agent_environment]`](/docs/configuration#which-variables-an-agent-inherits) lets
-  through. Agents like Claude Code will likely detect an unknown terminal and stay quiet.
+  through. What an agent makes of that depends on the terminal dux was started in: it sees
+  that terminal's identity, or none at all when dux was started outside a terminal.
   Reach for this if a forced identity ever confuses a tool.
 
 > [!NOTE]
