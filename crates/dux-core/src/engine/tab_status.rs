@@ -485,14 +485,18 @@ impl Engine {
             .is_some_and(|reported| reported.counted.is_some())
     }
 
-    /// `tab`, whose reports decide, sent a notification: what it means is its CLI's answer.
-    pub(super) fn tab_noticed(&mut self, tab: &TabIdRef) {
+    /// `tab`, whose reports decide, sent a notification at `now`: what it means is its
+    /// CLI's answer, and a question asked while the person is at the tab is seen.
+    pub(super) fn tab_noticed(&mut self, tab: &TabIdRef, now: Instant) {
         let means = self
             .launched_cli(tab)
             .map_or_default(KnownCli::notice_while_working);
         match means {
             NoticeWhileWorking::DecidesNothing => {}
             NoticeWhileWorking::Question => {
+                if super::attention_engaged(&self.agent_viewed, &self.pty_input, tab, now) {
+                    return;
+                }
                 if let Some(reported) = self.reported_tabs.get_mut(tab) {
                     reported.noticed();
                 }

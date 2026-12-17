@@ -426,6 +426,27 @@ fn a_codex_notification_while_it_works_needs_the_person_until_they_type() {
 }
 
 #[test]
+fn a_codex_question_while_the_person_is_at_the_tab_marks_nothing() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    launched_as(&mut engine, "codex");
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    engine.note_agent_viewed(TAB);
+    say_after(
+        &engine,
+        "\x1b]9;Codex wants your answer\x07",
+        "state=working:app=x",
+    );
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "the person saw the question as it came"
+    );
+}
+
+#[test]
 fn another_clis_notification_while_it_works_decides_nothing() {
     let (mut engine, _tmp) = test_engine();
     engine.config.ui.attention_indicator = true;

@@ -2946,7 +2946,7 @@ impl Engine {
             self.pty_progress.insert(tab_id, report);
         }
         for tab_id in noticed {
-            self.tab_noticed(&tab_id);
+            self.tab_noticed(&tab_id, now);
         }
 
         // Direct field borrows (not a `self` method) so the disjoint mutable
