@@ -148,6 +148,7 @@ once the workspace is seeded.
 | `stop-programs-dialog` | computer, phone | Deleting a worktree no agent holds while a program dux started stands in it asks to stop the program and delete the worktree, on a computer and on a phone, names the program, opens with Keep the worktree focused, and keeping leaves the worktree where it was. |
 | `dialog-editor-buttons` | computer, computer width under a finger | The code editor opened as a dialog draws its status bar's Copy path, encoding, language and Open local editor buttons and the changed-on-disk banner's two actions, in both its changed and its deleted state, as outlined buttons (a drawn border) with no underline, each at the dialog buttons' height: 32px on a computer and 40px under a finger. |
 | `editor-same-count-edit` | computer | A file open in the editor shows an edit on disk that keeps its status and its counts of added and removed lines, without the window gaining focus or a tab switch: a buffer with no unsaved edits shows the new content, and one with unsaved edits shows the changed-on-disk banner. |
+| `providers-dialog-cli-fields` | computer | In the Providers dialog the CLI a command runs, whether its tabs keep their conversations and the Codex hook are saved as chosen and shown again when the provider is opened, and the Codex hook is there only while the provider runs Codex. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses
