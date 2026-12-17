@@ -13,7 +13,7 @@ When a change conflicts with a rule here, the rule wins.
 
 ## Configuration
 
-- Every setting is configurable. The exceptions are the starter `.gitignore` list in `crates/dux-core/src/gitignore_seed.rs`, because it decides what dux writes into new repositories, and `COMMAND_ATTACHMENT_CHAR_LIMITS` in `lib/fileDrop.ts`, because it records a third-party CLI's limit; both change by pull request.
+- Every setting is configurable. The exceptions are the starter `.gitignore` list in `crates/dux-core/src/gitignore_seed.rs`, because it decides what dux writes into new repositories, and each CLI's `attachment_char_limit` in `crates/dux-core/src/known_cli/`, because it records a third-party CLI's limit; both change by pull request.
 - The canonical config explains every setting in an inline comment, so a user never needs another document to understand one.
 - When a setting has a sensible default at first boot, resolve it and write the concrete value into `config.toml`.
 - `[[projects]]` holds portable intent only: id, path, name, default provider, auto-reopen, startup command, environment variables; a leading branch written there is read once into the database and not saved back.
