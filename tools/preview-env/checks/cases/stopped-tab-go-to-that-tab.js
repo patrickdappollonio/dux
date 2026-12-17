@@ -19,7 +19,7 @@ async function selectedTab(page) {
 
 module.exports = {
   protects:
-    "A stopped tab whose conversation another tab has open offers Go to that tab beside Try again and Start a new conversation, apart from each other and at least 32px tall on a computer and 40px on a phone; Go to that tab shows the other tab, and while another device drives the agent the two that start something are disabled with the reason and Go to that tab is not.",
+    "A stopped tab whose conversation another tab has open offers Go to that tab beside Try again and Start a new conversation, apart from each other and at least 32px tall on a computer and 40px on a phone; Go to that tab shows the other tab, and while another device drives the agent, on a computer and at phone width, the two that start something are disabled, with the reason under all three, and Go to that tab is not.",
   async run(ctx, H) {
     const where = await S.stopWithConversationGone(ctx, H)
     await S.blockedByAnotherTab(H, where)
@@ -57,10 +57,15 @@ module.exports = {
       // arrives where this one left it unless it is put back.
       await H.press(dev, { name: FIRST_TAB, selector: '[role="tab"]' })
       await H.until(async () => (await selectedTab(dev.page)) === S.PROVIDER, `the first tab to be selected again on the ${kind}`)
+      await S.untilFirstTabIsRemembered(H)
     }
 
-    // Another device takes the agent over from the second tab; this one, looking at
-    // the first, keeps the card but can no longer start anything.
+    // Another device takes the agent over from the second tab; the computer that
+    // drove it and a phone that has been looking at the first tab keep the card
+    // but can no longer start anything. The phone opens the card before anything
+    // is driven, so it never attaches to the second tab.
+    const phone = await H.device(ctx, "phone")
+    await S.showCard(H, phone, where.sessionId, ACTIONS)
     const first = await H.device(ctx, "computer")
     await H.goto(first, H.agentHash(where.sessionId))
     await H.press(first, { name: SECOND_TAB, selector: '[role="tab"]' })
@@ -70,20 +75,20 @@ module.exports = {
     await H.press(second, { name: SECOND_TAB, selector: '[role="tab"]' })
     await H.takeOver(second)
     await H.press(first, { name: FIRST_TAB, selector: '[role="tab"]' })
-    const card = await S.showCardOpen(H, first, ACTIONS)
-    for (const name of ["Try again", "Start a new conversation"]) {
+    for (const dev of [first, phone]) {
+      const card = await S.showCardOpen(H, dev, ACTIONS)
+      for (const name of ["Try again", "Start a new conversation"]) {
+        H.expect(
+          card.buttons[name].disabled,
+          `on a ${dev.kind} with ${OTHER} driving the agent, "${name}" should be disabled; it is enabled`,
+        )
+      }
       H.expect(
-        card.buttons[name].disabled,
-        `with ${OTHER} driving the agent, "${name}" should be disabled; it is enabled`,
+        !card.buttons["Go to that tab"].disabled,
+        `on a ${dev.kind} with ${OTHER} driving the agent, "Go to that tab" only moves the view and should stay enabled; it is disabled`,
       )
+      S.expectLayout(H, dev, card, ACTIONS)
+      S.expectReasonUnder(H, dev, card, ACTIONS, OTHER)
     }
-    H.expect(
-      !card.buttons["Go to that tab"].disabled,
-      `with ${OTHER} driving the agent, "Go to that tab" only moves the view and should stay enabled; it is disabled`,
-    )
-    H.expect(
-      card.text.includes(`This agent is active on ${OTHER}`),
-      `with ${OTHER} driving the agent, the card should say why its actions are disabled, naming ${OTHER}; the page reads "${card.text.slice(-400)}"`,
-    )
   },
 }

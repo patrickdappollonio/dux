@@ -72,8 +72,8 @@ async function removeScratch() {
     const now = await get("/api/v1/providers")
     if (now.providers.some((p) => p.name === PROVIDER)) await saveProviders(false)
   })
-  await step("removing the stand-in", async () => {
-    containerSh(`rm -f ${STAND_IN}`)
+  await step("removing the stand-in and what it wrote beside itself", async () => {
+    containerSh(`rm -f ${STAND_IN} ${STAND_IN}-last-id`)
   })
   if (failures.length) throw new Error(`cleaning up after ${NAME} failed: ${failures.join("; ")}`)
 }

@@ -17,7 +17,7 @@ const AGENT = "checks-stopped-tab"
 
 // What the stand-in leaves beside itself, which `run.js` need not know: it is
 // overwritten by the next run's install.
-const STAND_IN_FILES = `${STAND_IN} ${STAND_IN}-last-id ${STAND_IN}-reports-as ${STAND_IN}-reported`
+const STAND_IN_FILES = `${STAND_IN} ${STAND_IN}-last-id ${STAND_IN}-reports-as`
 
 // The provider set as dux reports it, written back whole with or without this one.
 async function saveProviders(H, withStandIn) {
@@ -55,6 +55,36 @@ async function restoreConfig(H) {
 
 const agentNow = async (H) => (await H.lib.agents())[AGENT]
 
+// Waits until dux holds the tab's conversation as used: the stand-in's report
+// has reached dux and been taken, which the stand-in cannot say itself, since
+// it only knows it sent the report. dux keeps that in the tab's conversation row.
+async function untilConversationTaken(H, tabId, conversation) {
+  await H.until(
+    () =>
+      H.lib
+        .containerSh(
+          `sqlite3 -readonly ${DUX_HOME}/sessions.sqlite3 "select used from tab_conversations where tab_id = '${tabId}' and provider = '${PROVIDER}' and conversation_id = '${conversation}'"`,
+        )
+        .trim() === "1",
+    `dux to take the report of conversation ${conversation} for tab ${tabId}`,
+    { timeout: 20000, gap: 200 },
+  )
+}
+
+// Waits until the server remembers the agent's first tab as the one on screen,
+// which is where a device that opens the agent next arrives: a page that shows
+// the first tab has told the server so only after its request settles.
+async function untilFirstTabIsRemembered(H) {
+  await H.until(
+    async () => {
+      const agent = await agentNow(H)
+      return !agent.last_focused_tab || agent.last_focused_tab === agent.tabs[0].id
+    },
+    `the server to remember the first tab of ${AGENT} as the one on screen`,
+    { timeout: 5000 },
+  )
+}
+
 // Waits for the tab `index` of the agent to hold the verdict `ending`.
 async function waitForVerdict(H, index, ending) {
   return H.until(
@@ -88,17 +118,15 @@ async function stopWithConversationGone(ctx, H) {
     if (stray) await H.lib.api("DELETE", `/api/v1/sessions/${stray.id}?force_connected=true`)
   })
   await H.lib.createAgent({ kind: "standalone_new_folder", name: AGENT, provider: PROVIDER })
-  // The stand-in's report, which makes dux count the conversation as used, is
-  // out once it leaves its marker.
-  await H.until(
+  const first = await H.until(
     async () => {
       const tab = (await agentNow(H))?.tabs[0]
-      const reported = H.lib.containerSh(`test -e ${STAND_IN}-reported && echo yes || echo no`).trim() === "yes"
-      return tab?.has_live_process && reported
+      return tab?.has_live_process ? tab : null
     },
-    `${AGENT} to run and report its conversation`,
+    `${AGENT} to run`,
     { timeout: 20000, gap: 200 },
   )
+  await untilConversationTaken(H, first.id, H.lib.containerSh(`cat ${STAND_IN}-last-id`).trim())
   const agent = await agentNow(H)
   const tabId = agent.tabs[0].id
   await H.lib.api("POST", `/api/v1/sessions/${agent.id}/kill`)
@@ -113,51 +141,52 @@ async function stopWithConversationGone(ctx, H) {
 async function blockedByAnotherTab(H, { sessionId, tabId }) {
   const conversation = H.lib.containerSh(`cat ${STAND_IN}-last-id`).trim()
   H.expect(conversation, "the stand-in should have left the id of the first tab's conversation; it left none")
-  H.lib.containerSh(`printf %s '${conversation}' > ${STAND_IN}-reports-as; rm -f ${STAND_IN}-reported`)
+  H.lib.containerSh(`printf %s '${conversation}' > ${STAND_IN}-reports-as`)
   const second = await H.lib.api("POST", `/api/v1/sessions/${sessionId}/tabs`, { provider: PROVIDER })
   await H.until(
-    async () => {
-      const tab = (await agentNow(H))?.tabs.find((t) => t.id === second.tab_id)
-      const reported = H.lib.containerSh(`test -e ${STAND_IN}-reported && echo yes || echo no`).trim() === "yes"
-      return tab?.has_live_process && reported
-    },
-    "the second tab to run and report the first tab's conversation",
+    async () => (await agentNow(H))?.tabs.find((t) => t.id === second.tab_id)?.has_live_process,
+    "the second tab to run",
     { timeout: 20000, gap: 200 },
   )
+  await untilConversationTaken(H, second.tab_id, conversation)
   // The server refuses this start and keeps the reason as the tab's verdict.
   await H.lib.api("POST", `/api/v1/sessions/${sessionId}/tabs/${tabId}/start`).catch(() => {})
   await waitForVerdict(H, 0, "conversation_blocked")
-  return { secondTabId: second.tab_id }
 }
 
-// What the page shows of the card, read by what a person sees: the visible
-// text, and each action's box and whether it is disabled.
+// What the page shows of the card, read by what a person sees: the card's own
+// text, each action's box and whether it is disabled, and the reason the actions
+// are disabled with its box. The card is the nearest container that holds the
+// actions and the details sentence, so words elsewhere on the page are not read
+// as the card's. The tabs are the strip's, which lies outside the card.
 async function readCard(page) {
   return page.evaluate((names) => {
+    const box = (el) => {
+      const r = el.getBoundingClientRect()
+      return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom }
+    }
     const shown = (el) => {
       const r = el.getBoundingClientRect()
       return r.width > 0 && r.height > 0
     }
+    const found = [...document.querySelectorAll("button")].filter(
+      (button) => names.includes(window.__checkNameOf(button)) && shown(button),
+    )
+    let card = found[0]?.parentElement ?? null
+    while (card && !card.querySelector('[data-slot="not-running-details"]')) card = card.parentElement
     const buttons = {}
-    for (const button of document.querySelectorAll("button")) {
-      const name = window.__checkNameOf(button)
-      if (!names.includes(name) || !shown(button)) continue
-      const r = button.getBoundingClientRect()
-      buttons[name] = {
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-        right: r.right,
-        bottom: r.bottom,
+    for (const button of found) {
+      if (!card?.contains(button)) continue
+      buttons[window.__checkNameOf(button)] = {
+        ...box(button),
         disabled: button.disabled || button.getAttribute("aria-disabled") === "true",
       }
     }
-    const pane = document.querySelector('[data-testid="terminal-pane"]') || document.body
+    const why = card?.querySelector('[data-slot="start-reason"]')
     return {
       buttons,
-      text: document.body.innerText.replace(/\s+/g, " "),
-      pane: Boolean(pane),
+      text: card ? card.innerText.replace(/\s+/g, " ") : "",
+      reason: why && shown(why) ? { ...box(why), text: why.innerText.replace(/\s+/g, " ") } : null,
       tabs: [...document.querySelectorAll('[role="tablist"] [role="tab"]')]
         .filter(shown)
         .map((t) => ({ name: window.__checkNameOf(t), selected: t.getAttribute("aria-selected") === "true" })),
@@ -189,9 +218,9 @@ async function showCardOpen(H, dev, names) {
   return readCard(dev.page)
 }
 
-// The actions are enabled where they should be, tall enough for the device's
-// pointer, and apart: the gap between two boxes is the larger of their gaps along
-// either axis.
+// The actions stand in their order, side by side on a computer, tall enough for
+// the device's pointer, and apart: the gap between two boxes is the larger of
+// their gaps along either axis.
 function expectLayout(H, dev, card, names) {
   const smallest = dev.phone ? 40 : 32
   for (const name of names) {
@@ -210,8 +239,31 @@ function expectLayout(H, dev, card, names) {
         gap >= 8,
         `on a ${dev.kind} "${names[i]}" and "${names[j]}" should stand at least 8px apart so a loose press cannot hit the wrong one; they are ${Math.round(gap)}px apart`,
       )
+      H.expect(
+        b.y >= a.bottom - 1 || (Math.abs(b.y - a.y) < 2 && b.x >= a.right),
+        `on a ${dev.kind} "${names[j]}" should follow "${names[i]}", to its right or below it; it stands at ${Math.round(b.x)},${Math.round(b.y)} and "${names[i]}" at ${Math.round(a.x)},${Math.round(a.y)}`,
+      )
+      H.expect(
+        dev.phone || Math.abs(b.y - a.y) < 2,
+        `on a computer "${names[i]}" and "${names[j]}" should stand side by side; they are ${Math.round(Math.abs(b.y - a.y))}px apart in height`,
+      )
     }
   }
+}
+
+// The reason the actions are disabled stands apart from them, under the last
+// of them, and says why while a device is driving.
+function expectReasonUnder(H, dev, card, names, driver) {
+  H.expect(card.reason, `on a ${dev.kind} the card should say why its actions are disabled; it shows no reason`)
+  H.expect(
+    card.reason.text.includes(`This agent is active on ${driver}`),
+    `on a ${dev.kind} the reason should name ${driver}; it reads "${card.reason.text}"`,
+  )
+  const lowest = Math.max(...names.map((name) => card.buttons[name].bottom))
+  H.expect(
+    card.reason.y >= lowest + 8,
+    `on a ${dev.kind} the reason should stand at least 8px under the actions (their lowest edge is ${Math.round(lowest)}px); it starts at ${Math.round(card.reason.y)}px`,
+  )
 }
 
 module.exports = {
@@ -219,8 +271,10 @@ module.exports = {
   PROVIDER,
   blockedByAnotherTab,
   expectLayout,
+  expectReasonUnder,
   readCard,
   showCard,
   showCardOpen,
   stopWithConversationGone,
+  untilFirstTabIsRemembered,
 }

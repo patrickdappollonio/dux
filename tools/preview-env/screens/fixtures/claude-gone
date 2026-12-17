@@ -6,10 +6,10 @@
 # dux counts the conversation as used. A reopen ends the way Claude does when the
 # transcript is not there.
 #
-# A check steers it through three files beside the script's own path: a start writes
-# the id it was given to <script>-last-id and, once its report is out, creates
-# <script>-reported; where <script>-reports-as holds an id, the report names that
-# conversation instead, as a Claude does after the person picks another one inside it.
+# A check steers it through two files beside the script's own path: a start writes
+# the id it was given to <script>-last-id; where <script>-reports-as holds an id, the
+# report names that conversation instead, as a Claude does after the person picks
+# another one inside it.
 if [ "$1" = "--version" ]; then
   echo "2.1.348 (Claude Code)"
   exit 0
@@ -42,6 +42,5 @@ if [ -n "$plugin" ] && [ -n "$id" ]; then
   sequence=$(sed -n 's/.*"terminalSequence":"\(.*\)"}.*/\1/p' "$here/out" | sed 's/\\u001b/\\033/g; s/\\u0007/\\007/g')
   rm -rf "$here"
   printf "$sequence"
-  : > "$0-reported"
 fi
 while :; do sleep 60; done
