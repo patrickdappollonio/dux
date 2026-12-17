@@ -900,7 +900,8 @@ pub(crate) enum AgentsSub {
     /// Delete an agent. With no branch flag, only the branch dux made for the
     /// agent goes with the worktree, and only while dux can prove it is still
     /// that branch; every other branch is kept. With no folder flag, a
-    /// standalone agent's folder goes only when dux created it.
+    /// standalone agent's folder goes only when dux created it and no other
+    /// agent uses it.
     #[command(visible_alias = "remove")]
     Rm {
         /// An agent's id or name; a name two agents share is refused with both ids.
@@ -912,7 +913,8 @@ pub(crate) enum AgentsSub {
         /// Only a folder dux created for the agent can be: for a folder you
         /// chose the delete is refused. With neither --delete-folder nor
         /// --keep-folder, a folder dux created goes and a folder you chose
-        /// stays. Not with --keep-folder or --delete-worktree.
+        /// stays. A folder another agent still uses always stays. Not with
+        /// --keep-folder or --delete-worktree.
         #[arg(long, conflicts_with_all = ["keep_folder", "delete_worktree"])]
         delete_folder: bool,
         /// Keep the standalone agent's folder, even one dux created for it.
