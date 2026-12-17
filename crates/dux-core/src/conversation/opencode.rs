@@ -17,12 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
 use crate::worker::AgentLaunchRequest;
 
-use super::{ConversationId, LaunchPreparation, MissingWording, TabStart};
-
-/// Whether an agent that ran it before continues its earlier conversation once.
-pub(super) const CONTINUES_FROM_BEFORE: bool = true;
-
-pub(super) const PICKS_ID: bool = true;
+use super::helper::{HelperAnswer, HelperEnv};
+use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
+use super::{ConversationId, LaunchPreparation, MissingWording, TabStart, UntrackingArg, Version};
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
@@ -30,10 +27,6 @@ pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
 /// What `OpenCode` says when a conversation does not open, and how dux words it.
 /// A missing one opens empty and says nothing, so dux asks before a reopen.
 pub(super) const SENTENCES: &[(&str, MissingWording)] = &[];
-
-/// A reopen counts as opened only once the plugin reports the conversation
-/// dux asked for: a missing one shows the home screen instead.
-pub(super) const FIRST_REPORT_CONFIRMS_REOPEN: bool = true;
 
 /// The option that names the conversation, to make or to open.
 const SESSION_OPTION: &str = "--session";
@@ -511,6 +504,85 @@ fn server_args(args: &[String]) -> Vec<String> {
         }
     }
     picked
+}
+
+/// `OpenCode`.
+#[derive(Debug)]
+pub(super) struct OpenCode;
+
+impl Cli for OpenCode {
+    fn name(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "OpenCode"
+    }
+
+    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+        launch_variables(secret)
+    }
+
+    fn prepare_launch(
+        &self,
+        request: &mut AgentLaunchRequest,
+        launch_env: &[(String, String)],
+    ) -> LaunchPreparation {
+        let args = request.plan.launch_args(&request.provider_config);
+        prepare_launch(args, request, launch_env)
+    }
+
+    fn read_hook(&self, input: &serde_json::Value, env: &HelperEnv) -> HelperAnswer {
+        helper_answer(input, env)
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+}
+
+impl Conversations for OpenCode {
+    fn first_version(&self) -> Version {
+        Version(vec![2, 4, 4])
+    }
+
+    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+        create_args(id)
+    }
+
+    fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+        reopen_args(id)
+    }
+
+    fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+        untracking_arg(args)
+    }
+
+    fn agent_from_before(&self) -> FromBefore {
+        FromBefore::Continues
+    }
+
+    fn new_id(&self) -> Option<ConversationId> {
+        Some(new_id())
+    }
+
+    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+        resume_command_args(id)
+    }
+
+    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+        PLAIN_CONTINUE
+    }
+
+    /// The plugin's first report shows the home screen instead of the
+    /// conversation dux asked for.
+    fn missing_reopen(&self) -> MissingReopen {
+        MissingReopen::StaysOpen
+    }
+
+    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+        SENTENCES
+    }
 }
 
 #[cfg(test)]

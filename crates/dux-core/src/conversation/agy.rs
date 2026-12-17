@@ -22,26 +22,16 @@ use serde_json::{Map, Value};
 
 use crate::worker::AgentLaunchRequest;
 
-use super::helper::{HelperAnswer, HookReport};
+use super::helper::{HelperAnswer, HelperEnv, HookReport};
+use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
 use super::report::SocketEvent;
-use super::{ConversationId, LaunchPreparation, MissingWording};
-
-/// Whether an agent that ran it before continues its earlier conversation once.
-pub(super) const CONTINUES_FROM_BEFORE: bool = true;
-
-/// Whether dux chooses a new conversation's id: agy ignores an id it does not
-/// have.
-pub(super) const PICKS_ID: bool = false;
+use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version};
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
 
 /// What Antigravity says when a conversation does not open, and how dux words it.
 pub(super) const SENTENCES: &[(&str, MissingWording)] = &[("\" not found", MissingWording::Gone)];
-
-/// A reopen counts as opened only once a report names the conversation dux
-/// asked for: a missing one opens empty.
-pub(super) const FIRST_REPORT_CONFIRMS_REOPEN: bool = true;
 
 /// The variable that carries the person's title command, which dux's takes the
 /// place of, to the helper.
@@ -547,6 +537,99 @@ pub(super) fn prepare_launch(
             .collect(),
         said_once: trouble.map(|trouble| title_notice(request.provider.as_str(), &trouble)),
         ..LaunchPreparation::with_args(request.plan.launch_args(&config))
+    }
+}
+
+/// Google Antigravity CLI.
+#[derive(Debug)]
+pub(super) struct Agy;
+
+impl Cli for Agy {
+    fn name(&self) -> &'static str {
+        "agy"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Antigravity"
+    }
+
+    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+        launch_variables(secret)
+    }
+
+    fn prepare_launch(
+        &self,
+        request: &mut AgentLaunchRequest,
+        launch_env: &[(String, String)],
+    ) -> LaunchPreparation {
+        prepare_launch(request, launch_env)
+    }
+
+    fn read_hook(&self, input: &Value, env: &HelperEnv) -> HelperAnswer {
+        helper_answer(input, env)
+    }
+
+    /// agy waits for its title command to exit and its output to close.
+    fn report_runs_apart(&self) -> bool {
+        true
+    }
+
+    fn command_to_become(&self) -> Option<String> {
+        command_to_become()
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+}
+
+impl Conversations for Agy {
+    fn first_version(&self) -> Version {
+        Version(vec![1, 5, 31])
+    }
+
+    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+        create_args(id)
+    }
+
+    fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+        reopen_args(id)
+    }
+
+    fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+        untracking_arg(args)
+    }
+
+    fn agent_from_before(&self) -> FromBefore {
+        FromBefore::Continues
+    }
+
+    /// agy ignores an id it does not have, so it chooses its own.
+    fn new_id(&self) -> Option<ConversationId> {
+        None
+    }
+
+    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+        resume_command_args(id)
+    }
+
+    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+        PLAIN_CONTINUE
+    }
+
+    /// agy opens a missing conversation empty.
+    fn missing_reopen(&self) -> MissingReopen {
+        MissingReopen::StaysOpen
+    }
+
+    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+        SENTENCES
+    }
+
+    /// Its title command reports through dux's helper, which reaches dux only over
+    /// the control socket.
+    fn needs_control_socket(&self) -> bool {
+        true
     }
 }
 

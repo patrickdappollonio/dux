@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
+use super::LaunchPreparation;
 use super::launcher::{LauncherRefused, ReporterFile};
 use crate::prose::Prose;
+use crate::worker::AgentLaunchRequest;
 
 /// Where the CLI looks for a plugin's hooks in its folder.
 pub(super) const PLUGIN_HOOKS_PATH: &str = "hooks/hooks.json";
@@ -40,6 +42,33 @@ pub(super) fn hooks_text(mut hook: Value) -> String {
 /// the first time the CLI starts without it.
 pub(super) type Settled = (Vec<String>, Option<Prose>);
 
+/// How a CLI refuses dux's plugin folder.
+pub(super) struct Refusal {
+    /// What the CLI says when it refuses the folder, found in a run's last lines.
+    pub(super) says: &'static str,
+    /// Why it refuses, as a clause after "because".
+    pub(super) why: fn() -> Prose,
+}
+
+/// What a CLI's tabs do without dux's plugin folder, with the clause that says so
+/// after "Until dux restarts, Claude tabs start without it".
+pub(super) enum WithoutIt {
+    /// dux does not keep their conversations: only the folder's hooks say what a
+    /// tab shows.
+    Untracked(fn() -> Prose),
+    /// dux still follows their conversations another way.
+    StillFollowed(fn() -> Prose),
+}
+
+impl WithoutIt {
+    /// The clause that says what the tabs do.
+    fn clause(&self) -> Prose {
+        match self {
+            Self::Untracked(clause) | Self::StillFollowed(clause) => clause(),
+        }
+    }
+}
+
 /// One CLI's plugin folder and what dux says when the CLI starts without it.
 pub(super) struct PluginFolder {
     /// The folder's name inside the reporters folder.
@@ -53,11 +82,10 @@ pub(super) struct PluginFolder {
     pub(super) options_kept: &'static [&'static str],
     /// The CLI's name as a sentence says it.
     cli_name: &'static str,
-    /// Why the CLI refuses the folder, as a clause after "because".
-    refusal: fn() -> Prose,
-    /// What the CLI's tabs do without the folder, after "Until dux restarts, Claude tabs
-    /// start without it".
-    without_it: fn() -> Prose,
+    /// How the CLI refuses the folder.
+    refusal: Refusal,
+    /// What the CLI's tabs do without the folder.
+    without_it: WithoutIt,
     left_out: AtomicBool,
 }
 
@@ -76,8 +104,8 @@ impl PluginFolder {
         hooks: fn(&Path) -> String,
         options_kept: &'static [&'static str],
         cli_name: &'static str,
-        refusal: fn() -> Prose,
-        without_it: fn() -> Prose,
+        refusal: Refusal,
+        without_it: WithoutIt,
     ) -> Self {
         Self {
             folder,
@@ -129,6 +157,19 @@ impl PluginFolder {
         self.left_out.load(Ordering::Relaxed)
     }
 
+    /// Whether a run's last lines say that the CLI refused the folder.
+    pub(super) fn refused(&self, excerpt: &[String]) -> bool {
+        super::excerpt_says(excerpt, self.refusal.says)
+    }
+
+    /// Whether dux keeps the CLI's conversations only with the folder.
+    pub(super) const fn conversations_need_it(&self) -> bool {
+        match self.without_it {
+            WithoutIt::Untracked(_) => true,
+            WithoutIt::StillFollowed(_) => false,
+        }
+    }
+
     /// Leave the folder out of the CLI's launches while this dux runs, as the CLI
     /// refused it. The first time, the answer is what the person is told, which
     /// `dux.log` gets too.
@@ -138,7 +179,7 @@ impl PluginFolder {
                 "{} refused dux's plugin folder, because ",
                 self.cli_name
             ))
-            .then((self.refusal)())
+            .then((self.refusal.why)())
             .text(".");
         self.leave_out_saying(|| self.what_its_tabs_do(opening))
     }
@@ -160,7 +201,7 @@ impl PluginFolder {
                 " Until dux restarts, {} tabs start without it",
                 self.cli_name
             ))
-            .then((self.without_it)())
+            .then(self.without_it.clause())
     }
 
     /// dux's `args` with its `--plugin-dir` last, or unchanged when the folder is left
@@ -186,6 +227,31 @@ impl PluginFolder {
                 let notice = self.leave_out_saying(|| self.unusable_notice(&why));
                 (args, notice)
             }
+        }
+    }
+
+    /// The launch of `request` with the folder joined to dux's arguments, and what the
+    /// person is told the first time the CLI named `cli` starts without it. A CLI
+    /// whose conversations need the folder runs untracked while it is left out.
+    pub(super) fn prepare_launch(
+        &self,
+        cli: &str,
+        request: &mut AgentLaunchRequest,
+    ) -> LaunchPreparation {
+        let mut notice = None;
+        let mut args = super::settle_duxs_args(request, |_, args| {
+            let (args, said) = self.settle_args(args);
+            notice = said;
+            args
+        });
+        if self.conversations_need_it() && self.left_out() {
+            request.run_untracked();
+            args = request.plan.launch_args(&request.provider_config);
+        }
+        LaunchPreparation {
+            warned_this_run: notice
+                .map(|sentence| (super::without_duxs_options_notice(cli), sentence)),
+            ..LaunchPreparation::with_args(args)
         }
     }
 
@@ -242,8 +308,11 @@ mod tests {
             |_| String::new(),
             &[],
             "Claude",
-            Prose::new,
-            || Prose::new().text("."),
+            Refusal {
+                says: "refused",
+                why: Prose::new,
+            },
+            WithoutIt::StillFollowed(|| Prose::new().text(".")),
         )
     }
 

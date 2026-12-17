@@ -18,14 +18,11 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
-use super::{ConversationId, MissingWording};
+use super::helper::{HelperAnswer, HelperEnv};
+use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
+use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version};
 use crate::config::ProviderCommandConfig;
-
-/// Whether an agent that ran it before continues its earlier conversation once.
-pub(super) const CONTINUES_FROM_BEFORE: bool = true;
-
-/// Whether dux chooses a new conversation's id: Codex chooses its own.
-pub(super) const PICKS_ID: bool = false;
+use crate::worker::AgentLaunchRequest;
 
 /// `resume_args` that are the plain "continue", besides the shipped `resume --last`.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[];
@@ -723,6 +720,89 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
         used,
         approved,
         left,
+    }
+}
+
+/// `OpenAI` Codex.
+#[derive(Debug)]
+pub(super) struct Codex;
+
+impl Cli for Codex {
+    fn name(&self) -> &'static str {
+        "codex"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Codex"
+    }
+
+    fn update_switch(&self) -> UpdateSwitch {
+        UpdateSwitch {
+            args: &["-c", NO_UPDATE_CHECK],
+        }
+    }
+
+    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+        launch_variables(secret)
+    }
+
+    fn prepare_launch(
+        &self,
+        request: &mut AgentLaunchRequest,
+        _launch_env: &[(String, String)],
+    ) -> LaunchPreparation {
+        LaunchPreparation::with_args(super::settle_duxs_args(request, settle_args))
+    }
+
+    fn read_hook(&self, input: &serde_json::Value, env: &HelperEnv) -> HelperAnswer {
+        helper_answer(input, env)
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+}
+
+impl Conversations for Codex {
+    fn first_version(&self) -> Version {
+        Version(vec![0, 177, 4])
+    }
+
+    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+        create_args(id)
+    }
+
+    fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+        reopen_args(id)
+    }
+
+    fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+        untracking_arg(args)
+    }
+
+    fn agent_from_before(&self) -> FromBefore {
+        FromBefore::Continues
+    }
+
+    /// Codex chooses a new conversation's id itself.
+    fn new_id(&self) -> Option<ConversationId> {
+        None
+    }
+
+    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+        resume_command_args(id)
+    }
+
+    fn continue_args(&self) -> Vec<String> {
+        continue_args()
+    }
+
+    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+        PLAIN_CONTINUE
+    }
+
+    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+        SENTENCES
     }
 }
 

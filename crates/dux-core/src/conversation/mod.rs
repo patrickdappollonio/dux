@@ -12,6 +12,7 @@ mod codex_launch_tests;
 pub mod copilot;
 pub mod grok;
 pub mod helper;
+mod interface;
 pub mod launcher;
 pub mod opencode;
 mod plugin_folder;
@@ -19,6 +20,8 @@ pub mod recognise;
 pub mod report;
 
 use std::fmt;
+
+use interface::{Cli, Conversations};
 
 /// A CLI dux knows and builds command lines for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,17 +51,29 @@ impl KnownCli {
         Self::Agy,
     ];
 
+    /// What this CLI answers: the one place that tells the known CLIs apart.
+    fn cli(self) -> &'static dyn Cli {
+        match self {
+            Self::Claude => &claude::Claude,
+            Self::Codex => &codex::Codex,
+            Self::OpenCode => &opencode::OpenCode,
+            Self::Copilot => &copilot::Copilot,
+            Self::Grok => &grok::Grok,
+            Self::Agy => &agy::Agy,
+        }
+    }
+
+    /// How dux keeps this CLI's conversations, which every known CLI says.
+    fn conversations(self) -> &'static dyn Conversations {
+        self.cli()
+            .conversations()
+            .expect("every known CLI says how dux keeps its conversations")
+    }
+
     /// The name a `cli` setting uses for this CLI, which is also its command's
     /// usual file name.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Copilot => "copilot",
-            Self::Grok => "grok",
-            Self::Agy => "agy",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.cli().name()
     }
 
     /// The CLI a `cli` setting names, matched exactly.
@@ -67,39 +82,20 @@ impl KnownCli {
     }
 
     /// The CLI's own name, for a sentence.
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude",
-            Self::Codex => "Codex",
-            Self::OpenCode => "OpenCode",
-            Self::Copilot => "Copilot",
-            Self::Grok => "Grok",
-            Self::Agy => "Antigravity",
-        }
+    pub fn display_name(self) -> &'static str {
+        self.cli().display_name()
     }
 
     /// The oldest version whose conversations dux tracks: the version each CLI's
     /// behaviour was tried on. An older one runs as an untracked command.
     pub fn first_tracked_version(self) -> Version {
-        let parts: &[u32] = match self {
-            Self::Claude => &[2, 1, 348],
-            Self::Codex => &[0, 177, 4],
-            Self::OpenCode => &[2, 4, 4],
-            Self::Copilot => &[1, 0, 127],
-            Self::Grok => &[2, 0, 21],
-            Self::Agy => &[1, 5, 31],
-        };
-        Version(parts.to_vec())
+        self.conversations().first_version()
     }
 
     /// The command-line options that keep this CLI from updating itself.
     /// The CLIs whose switch is a variable return none; see [`UPDATE_SWITCH_VARIABLES`].
-    pub(crate) const fn update_switch_args(self) -> &'static [&'static str] {
-        match self {
-            Self::Codex => &["-c", codex::NO_UPDATE_CHECK],
-            Self::Copilot => &[copilot::NO_UPDATE],
-            Self::Claude | Self::OpenCode | Self::Grok | Self::Agy => &[],
-        }
+    pub(crate) fn update_switch_args(self) -> &'static [&'static str] {
+        self.cli().update_switch().args
     }
 }
 
@@ -759,166 +755,101 @@ impl KnownCli {
         if self == Self::Copilot && test_hooks::COPILOT_CONTINUES.get() {
             return true;
         }
-        match self {
-            Self::Claude => claude::CONTINUES_FROM_BEFORE,
-            Self::Codex => codex::CONTINUES_FROM_BEFORE,
-            Self::OpenCode => opencode::CONTINUES_FROM_BEFORE,
-            Self::Copilot => copilot::CONTINUES_FROM_BEFORE,
-            Self::Grok => grok::CONTINUES_FROM_BEFORE,
-            Self::Agy => agy::CONTINUES_FROM_BEFORE,
-        }
+        self.conversations().agent_from_before().continues()
     }
 
     /// What a person types inside the CLI to pick one of its own earlier
     /// conversations, for a CLI whose agents from before start new.
-    pub(crate) const fn earlier_conversations_command(self) -> Option<&'static str> {
-        match self {
-            Self::Copilot => Some("/resume"),
-            Self::Claude | Self::Codex | Self::OpenCode | Self::Grok | Self::Agy => None,
-        }
-    }
-
-    /// Whether dux chooses a new conversation's id before the CLI starts.
-    pub(crate) const fn picks_id(self) -> bool {
-        match self {
-            Self::Claude => claude::PICKS_ID,
-            Self::Codex => codex::PICKS_ID,
-            Self::OpenCode => opencode::PICKS_ID,
-            Self::Copilot => copilot::PICKS_ID,
-            Self::Grok => grok::PICKS_ID,
-            Self::Agy => agy::PICKS_ID,
-        }
+    pub(crate) fn earlier_conversations_command(self) -> Option<&'static str> {
+        self.conversations().agent_from_before().earlier_list()
     }
 
     /// A new conversation's id, in the shape this CLI takes; `None` for a CLI
     /// that chooses its own.
     pub(crate) fn new_conversation_id(self) -> Option<ConversationId> {
-        if !self.picks_id() {
-            return None;
-        }
-        Some(match self {
-            Self::OpenCode => opencode::new_id(),
-            Self::Claude | Self::Codex | Self::Copilot | Self::Grok | Self::Agy => {
-                ConversationId::new_uuid()
-            }
-        })
+        self.conversations().new_id()
     }
 
     /// Whether every report of this CLI travels over the control socket, so
     /// that without one dux learns nothing of its conversations.
-    pub(crate) const fn reports_only_over_socket(self) -> bool {
-        match self {
-            Self::Agy => true,
-            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => false,
-        }
+    pub(crate) fn reports_only_over_socket(self) -> bool {
+        self.conversations().needs_control_socket()
     }
 
     /// Whether a reopen counts as opened only once a report names the conversation
     /// asked for, because this CLI opens a missing one without failing.
-    pub(crate) const fn first_report_confirms_reopen(self) -> bool {
-        match self {
-            Self::OpenCode => opencode::FIRST_REPORT_CONFIRMS_REOPEN,
-            Self::Grok => grok::FIRST_REPORT_CONFIRMS_REOPEN,
-            Self::Agy => agy::FIRST_REPORT_CONFIRMS_REOPEN,
-            Self::Claude | Self::Codex | Self::Copilot => false,
-        }
+    pub(crate) fn first_report_confirms_reopen(self) -> bool {
+        self.conversations()
+            .missing_reopen()
+            .first_report_confirms()
     }
 
     /// Whether a reopen that finds nothing makes this CLI open another conversation,
     /// which its first report names even after the person typed.
-    pub(crate) const fn missing_reopen_opens_another(self) -> bool {
-        match self {
-            Self::Grok => grok::MISSING_REOPEN_OPENS_ANOTHER,
-            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
-        }
+    pub(crate) fn missing_reopen_opens_another(self) -> bool {
+        self.conversations().missing_reopen().opens_another()
     }
 
     /// dux's arguments for a new conversation, after the person's own.
     pub(crate) fn create_args(self, id: Option<&ConversationId>) -> Vec<String> {
-        match self {
-            Self::Claude => claude::create_args(id),
-            Self::Codex => codex::create_args(id),
-            Self::OpenCode => opencode::create_args(id),
-            Self::Copilot => copilot::create_args(id),
-            Self::Grok => grok::create_args(id),
-            Self::Agy => agy::create_args(id),
-        }
+        self.conversations().create_args(id)
     }
 
     /// dux's arguments to reopen `id`, after the person's own.
     pub(crate) fn reopen_args(self, id: &ConversationId) -> Vec<String> {
-        match self {
-            Self::Claude => claude::reopen_args(id),
-            Self::Codex => codex::reopen_args(id),
-            Self::OpenCode => opencode::reopen_args(id),
-            Self::Copilot => copilot::reopen_args(id),
-            Self::Grok => grok::reopen_args(id),
-            Self::Agy => agy::reopen_args(id),
-        }
+        self.conversations().reopen_args(id)
     }
 
     /// Whether the last lines of a new conversation's run say that `id`, the
     /// id dux chose, already has a conversation, which then opens by that id.
     pub(crate) fn chosen_id_taken(self, id: &ConversationId, excerpt: &[String]) -> bool {
-        match self {
-            Self::Claude => claude::chosen_id_taken(id, excerpt),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
-        }
+        self.conversations().says_id_taken(id, excerpt)
     }
 
     /// Whether a launch with the person's `args` may start again without dux's own
     /// options after the CLI refuses them: none of `args` would meet that refusal, and
     /// this dux has not left them out already.
     pub(crate) fn may_leave_out_duxs_options(self, args: &[String]) -> bool {
-        match self {
-            Self::Claude => claude::may_leave_out_plugin(args),
-            Self::Grok => grok::may_leave_out_plugin(args),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
-        }
+        self.cli()
+            .plugin_folder()
+            .is_some_and(|folder| folder.may_leave_out(args))
     }
 
     /// Whether the last lines of a run say that the CLI refused to start with
     /// options of the kind dux adds.
     pub(crate) fn refused_duxs_options(self, excerpt: &[String]) -> bool {
-        match self {
-            Self::Claude => claude::sideload_refused(excerpt),
-            Self::Grok => grok::plugin_refused(excerpt),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
-        }
+        self.cli()
+            .plugin_folder()
+            .is_some_and(|folder| folder.refused(excerpt))
     }
 
     /// Leave dux's own options out of this CLI's launches while this dux runs; the
     /// first time, what the person is told.
     pub(crate) fn leave_out_duxs_options(self) -> Option<crate::prose::Prose> {
-        match self {
-            Self::Claude => claude::leave_out_plugin(),
-            Self::Grok => grok::leave_out_plugin(),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => None,
-        }
+        self.cli()
+            .plugin_folder()
+            .and_then(plugin_folder::PluginFolder::leave_out)
     }
 
     /// Whether dux keeps this CLI's conversations only with its own options: Claude's
     /// hooks alone say what a tab shows, while Grok's list says it without them.
-    pub(crate) const fn tracked_only_with_duxs_options(self) -> bool {
-        match self {
-            Self::Claude => true,
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => false,
-        }
+    pub(crate) fn tracked_only_with_duxs_options(self) -> bool {
+        self.cli()
+            .plugin_folder()
+            .is_some_and(plugin_folder::PluginFolder::conversations_need_it)
     }
 
     /// Whether this dux leaves its own options out of this CLI's launches.
     pub(crate) fn duxs_options_left_out(self) -> bool {
-        match self {
-            Self::Claude => claude::plugin_left_out(),
-            Self::Grok => grok::plugin_left_out(),
-            Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => false,
-        }
+        self.cli()
+            .plugin_folder()
+            .is_some_and(plugin_folder::PluginFolder::left_out)
     }
 
     /// The name of the notice that this CLI starts without dux's own options,
     /// said once per run.
     pub(crate) fn without_duxs_options_notice(self) -> String {
-        format!("without_duxs_options:{}", self.as_str())
+        without_duxs_options_notice(self.as_str())
     }
 
     /// The per-CLI part of the free `prepare_launch`; may write dux's files and run
@@ -928,45 +859,7 @@ impl KnownCli {
         request: &mut crate::worker::AgentLaunchRequest,
         launch_env: &[(String, String)],
     ) -> LaunchPreparation {
-        match self {
-            Self::Claude => self.settle_plugin_args(request, claude::settle_args),
-            Self::Codex => {
-                LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
-            }
-            Self::Grok => self.settle_plugin_args(request, grok::settle_args),
-            Self::OpenCode => {
-                let args = request.plan.launch_args(&request.provider_config);
-                opencode::prepare_launch(args, request, launch_env)
-            }
-            Self::Agy => agy::prepare_launch(request, launch_env),
-            Self::Copilot => {
-                LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config))
-            }
-        }
-    }
-
-    /// The launch of `request` with dux's plugin folder joined by `settle`, which
-    /// answers too what the person is told the first time the CLI starts without it.
-    /// A CLI tracked only through the folder runs untracked when it is left out.
-    fn settle_plugin_args(
-        self,
-        request: &mut crate::worker::AgentLaunchRequest,
-        settle: fn(Vec<String>) -> plugin_folder::Settled,
-    ) -> LaunchPreparation {
-        let mut notice = None;
-        let mut args = settle_duxs_args(request, |_, args| {
-            let (args, said) = settle(args);
-            notice = said;
-            args
-        });
-        if self.tracked_only_with_duxs_options() && self.duxs_options_left_out() {
-            request.run_untracked();
-            args = request.plan.launch_args(&request.provider_config);
-        }
-        LaunchPreparation {
-            warned_this_run: notice.map(|sentence| (self.without_duxs_options_notice(), sentence)),
-            ..LaunchPreparation::with_args(args)
-        }
+        self.cli().prepare_launch(request, launch_env)
     }
 
     /// For a CLI that keeps a list of its processes' open conversations, the
@@ -975,70 +868,35 @@ impl KnownCli {
         self,
         request: &crate::worker::AgentLaunchRequest,
     ) -> Option<grok::ListFollow> {
-        match self {
-            Self::Grok => Some(grok::follow_list(request)),
-            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Agy => None,
-        }
+        self.cli().follow_list(request)
     }
 
     /// The arguments a person types after the command to open `id` outside dux.
     pub fn resume_command_args(self, id: &ConversationId) -> Vec<String> {
-        match self {
-            Self::Claude => claude::resume_command_args(id),
-            Self::Codex => codex::resume_command_args(id),
-            Self::OpenCode => opencode::resume_command_args(id),
-            Self::Copilot => copilot::resume_command_args(id),
-            Self::Grok => grok::resume_command_args(id),
-            Self::Agy => agy::resume_command_args(id),
-        }
+        self.conversations().resume_command_args(id)
     }
 
     /// dux's variables for a launch whose secret is `secret`, applied last.
     pub(crate) fn launch_variables(self, secret: &str) -> Vec<(String, String)> {
-        match self {
-            Self::Claude => claude::launch_variables(secret),
-            Self::Codex => codex::launch_variables(secret),
-            Self::OpenCode => opencode::launch_variables(secret),
-            Self::Copilot => copilot::launch_variables(secret),
-            Self::Grok => grok::launch_variables(secret),
-            Self::Agy => agy::launch_variables(secret),
-        }
+        self.cli().launch_variables(secret)
     }
 
     /// dux's arguments for continuing an agent's conversation from before once:
     /// after the person's `args` and before the provider's `resume_args`.
     pub(crate) fn continue_args(self) -> Vec<String> {
-        match self {
-            Self::Claude => claude::continue_args(),
-            Self::Codex => codex::continue_args(),
-            Self::OpenCode | Self::Copilot | Self::Grok | Self::Agy => Vec::new(),
-        }
+        self.conversations().continue_args()
     }
 
     /// The first of the person's `args` that chooses a conversation or a mode
     /// without a screen, which turns tracking off for the provider.
     pub(crate) fn untracking_arg(self, args: &[String]) -> Option<UntrackingArg> {
-        match self {
-            Self::Claude => claude::untracking_arg(args),
-            Self::Codex => codex::untracking_arg(args),
-            Self::OpenCode => opencode::untracking_arg(args),
-            Self::Copilot => copilot::untracking_arg(args),
-            Self::Grok => grok::untracking_arg(args),
-            Self::Agy => agy::untracking_arg(args),
-        }
+        self.conversations().untracking_arg(args)
     }
 
     /// The `resume_args` that are the person's plain "continue", besides the
     /// shipped value: anything else turns tracking off once.
     pub(crate) fn plain_continue_args(self) -> &'static [&'static [&'static str]] {
-        match self {
-            Self::Claude => claude::PLAIN_CONTINUE,
-            Self::Codex => codex::PLAIN_CONTINUE,
-            Self::OpenCode => opencode::PLAIN_CONTINUE,
-            Self::Copilot => copilot::PLAIN_CONTINUE,
-            Self::Grok => grok::PLAIN_CONTINUE,
-            Self::Agy => agy::PLAIN_CONTINUE,
-        }
+        self.conversations().plain_continue()
     }
 
     /// What the report helper does with this CLI's hook input: the report it
@@ -1052,50 +910,36 @@ impl KnownCli {
         if let Some(answer) = helper::test_answer(self, input) {
             return answer;
         }
-        match self {
-            Self::Claude => claude::helper_answer(input, env),
-            Self::Codex => codex::helper_answer(input, env),
-            Self::OpenCode => opencode::helper_answer(input, env),
-            Self::Copilot => copilot::helper_answer(input, env),
-            Self::Grok => grok::helper_answer(input, env),
-            Self::Agy => agy::helper_answer(input, env),
-        }
+        self.cli().read_hook(input, env)
     }
 
     /// Whether the CLI waits for its hook's program to exit and its output to close, so the
     /// helper reports from its own process and becomes [`Self::command_to_become`].
     pub(crate) fn report_runs_apart(self) -> bool {
-        match self {
-            Self::Agy => true,
-            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => false,
-        }
+        self.cli().report_runs_apart()
     }
 
     /// The person's own command the report helper becomes, with the same
     /// input, when [`Self::report_runs_apart`].
     pub(crate) fn command_to_become(self) -> Option<String> {
-        match self {
-            Self::Agy => agy::command_to_become(),
-            Self::Claude | Self::Codex | Self::OpenCode | Self::Copilot | Self::Grok => None,
-        }
+        self.cli().command_to_become()
     }
 
     /// How dux words a reopen that ended before it opened, from the run's last
     /// lines.
     pub(crate) fn missing_wording(self, excerpt: &[String]) -> MissingWording {
-        let sentences = match self {
-            Self::Claude => claude::SENTENCES,
-            Self::Codex => codex::SENTENCES,
-            Self::OpenCode => opencode::SENTENCES,
-            Self::Copilot => copilot::SENTENCES,
-            Self::Grok => grok::SENTENCES,
-            Self::Agy => agy::SENTENCES,
-        };
-        sentences
+        self.conversations()
+            .missing_sentences()
             .iter()
             .find(|(text, _)| excerpt_says(excerpt, text))
             .map_or(MissingWording::DidNotOpen, |(_, wording)| *wording)
     }
+}
+
+/// The name of the notice that the CLI named `cli` starts without dux's own
+/// options, said once per run.
+fn without_duxs_options_notice(cli: &str) -> String {
+    format!("without_duxs_options:{cli}")
 }
 
 /// What a launch's worker settled before the CLI starts.
