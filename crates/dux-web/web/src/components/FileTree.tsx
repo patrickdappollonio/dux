@@ -487,7 +487,7 @@ export function FileTree({
       >
         {!rootState || rootState.status === "loading" ? (
           <ListLine>
-            <Spinner kind="ring" size="md" tone="muted" />
+            <Spinner size="md" tone="muted" />
           </ListLine>
         ) : rootState.status === "error" ? (
           <FailedLoad
@@ -540,7 +540,7 @@ export function FileTree({
                     }
                   >
                     {row.state === "loading" ? (
-                      <Spinner kind="ring" size="sm" tone="muted" />
+                      <Spinner size="sm" tone="muted" />
                     ) : (
                       <ChevronRight
                         className={cn(
@@ -597,7 +597,7 @@ export function FileTree({
                 >
                   {/* The spinner stands in the tree's 14px chevron column, so
                       it lines up with the chevrons of the rows above. */}
-                  <Spinner kind="ring" size="sm" />
+                  <Spinner size="sm" />
                   <span className="text-sm">Loading…</span>
                 </div>
               </li>

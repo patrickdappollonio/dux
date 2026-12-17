@@ -159,7 +159,7 @@ export function loadingLead(
   loading: boolean | undefined,
   link = false,
 ): ReactNode {
-  const spinner = <Spinner kind="ring" size={link ? LINK_SPINNER : (iconOnly ? ICON_ONLY_SPINNER : SPINNER)[size]} />
+  const spinner = <Spinner size={link ? LINK_SPINNER : (iconOnly ? ICON_ONLY_SPINNER : SPINNER)[size]} />
   return loading
     ? Icon && !iconOnly
       ? // Marked as the icon it replaces, so the button keeps that icon's padding.
@@ -395,7 +395,7 @@ export function ActionButton(props: ActionButtonProps) {
       )}
       {opensMenu === "working" ? (
         <span data-icon="inline-end" className="contents">
-          <Spinner kind="ring" size={SPINNER[size]} />
+          <Spinner size={SPINNER[size]} />
         </span>
       ) : opensMenu ? (
         <ChevronDown data-icon="inline-end" />
