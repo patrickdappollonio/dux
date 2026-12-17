@@ -1,5 +1,6 @@
 //! What dux asks a CLI it knows. Each CLI answers in its own file, by
 //! implementing [`Cli`], and [`Conversations`] when dux keeps its conversations.
+//! `README.md` beside this file says how to add one.
 
 use serde_json::Value;
 
@@ -12,10 +13,10 @@ use crate::conversation::{
 use crate::worker::AgentLaunchRequest;
 
 /// One CLI dux knows: what dux does differently for it than for any other command.
-/// Only the two names are required. Every default is what dux does for a command it
-/// does not know, but [`Self::version_in`], which dux asks only a command it knows,
-/// and [`Self::launch_variables`], which only a launch whose conversations dux keeps
-/// asks for.
+/// Only the two names, and in a test build [`Self::samples`], are required. Every
+/// default is what dux does for a command it does not know, but [`Self::version_in`],
+/// which dux asks only a command it knows, and [`Self::launch_variables`], which only
+/// a launch whose conversations dux keeps asks for.
 pub(super) trait Cli: std::fmt::Debug + Sync {
     /// The word for it in a `cli` setting, in the database and in its reports; also
     /// its command's usual file name.
@@ -186,6 +187,130 @@ pub(super) trait Cli: std::fmt::Debug + Sync {
     fn withheld_variables(&self) -> &'static [&'static str] {
         &[]
     }
+
+    /// What it sends and writes, recorded from the real CLI, which the conformance
+    /// test reads it with. It has no default, so a CLI without samples does not build
+    /// under `cargo test`.
+    #[cfg(test)]
+    fn samples(&self) -> Samples;
+}
+
+/// What a CLI sends and writes, recorded from the real CLI. Samples prove that dux
+/// reads them; only a run of the CLI proves that it still sends them.
+#[cfg(test)]
+pub(super) struct Samples {
+    /// The first line of its `--version` answer.
+    pub(super) version_line: &'static str,
+    /// The version that line gives.
+    pub(super) version: &'static str,
+    /// Its reports, each with what dux reads from it.
+    pub(super) reports: Vec<ReportSample>,
+    /// Inputs of its hook that dux reads nothing from, such as an event dux does not
+    /// follow or a subagent's.
+    pub(super) unread: Vec<Value>,
+    /// What writes the files it puts into dux's reporters folder in a home, `None`
+    /// for a CLI that puts none there.
+    pub(super) reporters: Option<WritesReporters>,
+}
+
+/// What writes a CLI's files into dux's reporters folder in `home`.
+#[cfg(test)]
+pub(super) type WritesReporters =
+    fn(
+        home: &std::path::Path,
+    ) -> Result<std::path::PathBuf, crate::conversation::launcher::LauncherRefused>;
+
+#[cfg(test)]
+impl Samples {
+    /// The samples of a CLI that sends no report and writes no file: its `--version`
+    /// line and the version it gives.
+    pub(super) fn version(version_line: &'static str, version: &'static str) -> Self {
+        Self {
+            version_line,
+            version,
+            reports: Vec::new(),
+            unread: Vec::new(),
+            reporters: None,
+        }
+    }
+}
+
+/// One report a CLI sends, and what dux reads from it.
+#[cfg(test)]
+pub(super) struct ReportSample {
+    /// What the CLI sends.
+    pub(super) sent: Sent,
+    /// What it says is on screen.
+    pub(super) shows: crate::conversation::ReportEvent,
+    /// Whether it says the person chose the conversation.
+    pub(super) chosen: bool,
+    /// What it says the conversation is doing, when it says.
+    pub(super) status: Option<crate::conversation::report::TurnStatus>,
+}
+
+#[cfg(test)]
+impl ReportSample {
+    /// A report that conversation `id` is on screen and holds a message.
+    pub(super) fn used(sent: Sent, id: &str) -> Self {
+        let id = ConversationId::parse(id).expect("a sample names a valid id");
+        Self::of(
+            sent,
+            crate::conversation::ReportEvent::Showing { id, used: true },
+        )
+    }
+
+    /// A report that conversation `id` is on screen and holds no message yet.
+    pub(super) fn unused(sent: Sent, id: &str) -> Self {
+        let id = ConversationId::parse(id).expect("a sample names a valid id");
+        Self::of(
+            sent,
+            crate::conversation::ReportEvent::Showing { id, used: false },
+        )
+    }
+
+    /// A report that no conversation is on screen.
+    pub(super) fn nothing_open(sent: Sent) -> Self {
+        Self::of(sent, crate::conversation::ReportEvent::NothingOpen)
+    }
+
+    fn of(sent: Sent, shows: crate::conversation::ReportEvent) -> Self {
+        Self {
+            sent,
+            shows,
+            chosen: false,
+            status: None,
+        }
+    }
+
+    /// This report, saying that the person chose the conversation.
+    pub(super) fn chosen(self) -> Self {
+        Self {
+            chosen: true,
+            ..self
+        }
+    }
+
+    /// This report, saying that the conversation is doing `status`.
+    pub(super) fn saying(self, status: crate::conversation::report::TurnStatus) -> Self {
+        Self {
+            status: Some(status),
+            ..self
+        }
+    }
+}
+
+/// How a CLI sends a report.
+#[cfg(test)]
+pub(super) enum Sent {
+    /// The input its hook gives dux's helper, which [`Cli::read_hook`] answers.
+    Hook(Value),
+    /// The text of a title or of its [`Cli::report_osc`] sequence, signed with `secret`.
+    Terminal {
+        /// The text, without the sequence around it.
+        text: String,
+        /// The secret the CLI signed it with.
+        secret: &'static str,
+    },
 }
 
 /// Which of a tab's `OSC 7501` records speaks for the tab itself.

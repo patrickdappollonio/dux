@@ -509,6 +509,42 @@ impl Cli for OpenCode {
     fn turn_end_settles_in(&self) -> Duration {
         TURN_END_SETTLE
     }
+
+    /// Lines its plugin printed under `node`, signed with 32 `x`s.
+    #[cfg(test)]
+    fn samples(&self) -> super::interface::Samples {
+        use super::interface::{ReportSample, Samples, Sent};
+        use crate::conversation::report::TurnStatus;
+        let line = |text: &str| Sent::Terminal {
+            text: text.to_string(),
+            secret: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        };
+        Samples {
+            reports: vec![
+                ReportSample::used(
+                    line("DUX1 opencode 817838 1797493519100 child 1 ab5cabfc1c30ff49b7d2e869f3567051"), "child"),
+                ReportSample::nothing_open(line(
+                    "DUX1 opencode 817838 1797493519400 - 0 8bdddac2a39bfa25423bd051d5e7db68",
+                )),
+                ReportSample::used(
+                    line("DUX1 opencode 817683 1797493516544 root 1 status=idle 6c49b5c9906392ba40146bd028772e1c"), "root")
+                .saying(TurnStatus::Idle),
+                ReportSample::used(
+                    line("DUX1 opencode 817683 1797493516846 root 1 status=working 3fa06255a2241d78453e87cdb072d8df"), "root")
+                .saying(TurnStatus::Working),
+                ReportSample::used(
+                    line("DUX1 opencode 817683 1797493517047 root 1 status=permission 8ba025434af33cd579449a0dd8842069"), "root")
+                .saying(TurnStatus::Permission),
+                ReportSample::used(
+                    line("DUX1 opencode 817683 1797493517548 root 1 status=finished e976e4f14b24718a1514876e0ca3f160"), "root")
+                .saying(TurnStatus::Finished),
+            ],
+            reporters: Some(|home| {
+                crate::conversation::launcher::ensure_reporter_folder(home, PLUGIN_FOLDER, &[PLUGIN])
+            }),
+            ..Samples::version("opencode v2.4.4", "2.4.4")
+        }
+    }
 }
 
 impl Conversations for OpenCode {

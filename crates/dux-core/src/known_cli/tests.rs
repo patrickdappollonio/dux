@@ -1,21 +1,22 @@
 //! A CLI that gives only its two names: the smallest file a new CLI needs.
 
+mod acme;
+mod conformance;
+
 use super::*;
 use crate::conversation::CliIdentity;
 use crate::model::{ConversationStart, ProviderKind};
+use acme::Acme;
 
-/// Acme, which dux knows by name and runs as configured.
-#[derive(Debug)]
-struct Acme;
-
-impl Cli for Acme {
-    fn name(&self) -> &'static str {
-        "acme"
-    }
-
-    fn display_name(&self) -> &'static str {
-        "Acme"
-    }
+#[test]
+fn the_smallest_file_the_contributors_page_shows_is_the_one_the_tests_compile() {
+    let page = include_str!("README.md");
+    let shown = page
+        .split("```rust\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the page shows a file in a rust block");
+    assert_eq!(shown, include_str!("tests/acme.rs"));
 }
 
 /// The launch of the first tab of an agent on provider `acme`, whose command dux

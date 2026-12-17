@@ -584,6 +584,33 @@ impl Cli for Agy {
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
+
+    #[cfg(test)]
+    fn samples(&self) -> super::interface::Samples {
+        use super::interface::{ReportSample, Samples, Sent};
+        let inputs: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/agy_title_inputs.json"))
+                .expect("the fixture reads");
+        let whole = inputs["whole_input"].clone();
+        let mut idle = whole.clone();
+        idle["agent_state"] = Value::from("idle");
+        let mut empty = whole.clone();
+        empty["conversation_id"] = Value::from("");
+        let id = "4d22f7eb-e419-43a0-8ba7-2f38970ca8e2";
+        Samples {
+            reports: vec![
+                ReportSample::used(Sent::Hook(whole), id).saying(TurnStatus::Working),
+                ReportSample::used(Sent::Hook(idle), id).saying(TurnStatus::Idle),
+                ReportSample::nothing_open(Sent::Hook(empty)).saying(TurnStatus::Working),
+            ],
+            unread: inputs["runs"]["trust_question"]
+                .as_array()
+                .expect("a run")
+                .clone(),
+            reporters: Some(crate::conversation::launcher::ensure_launcher),
+            ..Samples::version("1.5.31", "1.5.31")
+        }
+    }
 }
 
 impl Conversations for Agy {
@@ -953,25 +980,17 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_input_gives_only_the_conversation_its_state_and_no_text() {
+    fn the_whole_input_gives_a_report_and_no_text() {
         let all: Value = serde_json::from_str(INPUTS).expect("the fixture reads");
         let env = crate::conversation::helper::HelperEnv {
             token: Some("t".repeat(32)),
             time_ms: 1,
         };
         let answer = Agy.read_hook(&all["whole_input"], &env);
+        assert!(answer.report.is_some());
         assert_eq!(
             answer.output, None,
             "the person's own command prints the title"
-        );
-        assert_eq!(
-            answer.report,
-            Some(HookReport {
-                event: SocketEvent::Used,
-                id: Some("4d22f7eb-e419-43a0-8ba7-2f38970ca8e2".to_string()),
-                transcript_path: None,
-                status: Some(TurnStatus::Working),
-            })
         );
     }
 }

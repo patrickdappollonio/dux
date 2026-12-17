@@ -661,6 +661,31 @@ impl Cli for Grok {
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
+
+    #[cfg(test)]
+    fn samples(&self) -> super::interface::Samples {
+        use super::interface::{ReportSample, Samples, Sent};
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/grok_conversations.json"))
+                .expect("the fixture reads");
+        let hook = |name: &str| fixture["hooks"][name].clone();
+        let parent = "583e913f-ac4e-45f5-a372-1f718ea61663";
+        let mut forged = hook("start");
+        forged["sessionId"] = Value::from("--resume");
+        Samples {
+            reports: vec![
+                ReportSample::used(Sent::Hook(hook("start")), parent),
+                ReportSample::used(Sent::Hook(hook("load")), parent).chosen(),
+                ReportSample::used(Sent::Hook(hook("prompt")), parent).chosen(),
+            ],
+            unread: vec![hook("subagent_prompt"), hook("stop"), forged],
+            reporters: Some(|home| PLUGIN.ensure(home)),
+            ..Samples::version(
+                "grok 2.0.21 (87734434fd21, public 1.0.112) [unified]",
+                "2.0.21",
+            )
+        }
+    }
 }
 
 impl Conversations for Grok {
@@ -721,7 +746,6 @@ mod launch_tests;
 mod tests {
     use super::super::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use super::*;
-    use crate::conversation::helper::HelperEnv;
 
     /// What a person sees of Grok that no other test reads.
     #[test]
@@ -743,41 +767,8 @@ mod tests {
         serde_json::from_str(FIXTURE).expect("the fixture reads")
     }
 
-    fn hook(name: &str) -> Value {
-        fixture()["hooks"][name].clone()
-    }
-
-    fn env() -> HelperEnv {
-        HelperEnv {
-            token: Some("t".repeat(32)),
-            time_ms: 1,
-        }
-    }
-
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|word| (*word).to_string()).collect()
-    }
-
-    #[test]
-    fn each_recorded_hook_reports_its_conversation_a_load_or_message_as_chosen_and_a_subagents_nothing()
-     {
-        let reported = |name: &str| {
-            let answer = Grok.read_hook(&hook(name), &env());
-            assert_eq!(answer.output, None, "{name} prints nothing");
-            answer.report.map(|report| (report.event, report.id))
-        };
-        let parent = Some("583e913f-ac4e-45f5-a372-1f718ea61663".to_string());
-        assert_eq!(reported("start"), Some((SocketEvent::Used, parent.clone())));
-        assert_eq!(
-            reported("load"),
-            Some((SocketEvent::Chosen, parent.clone()))
-        );
-        assert_eq!(reported("prompt"), Some((SocketEvent::Chosen, parent)));
-        assert_eq!(reported("subagent_prompt"), None);
-        assert_eq!(reported("stop"), None);
-        let mut forged = hook("start");
-        forged["sessionId"] = Value::from("--resume");
-        assert_eq!(Grok.read_hook(&forged, &env()).report, None);
     }
 
     #[test]
@@ -819,56 +810,6 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn the_plugin_files_hold_the_same_text_for_every_version() {
-        let home = tempfile::tempdir().expect("home");
-        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
-        let launcher = crate::conversation::launcher::launcher_path(home.path());
-        let hooks = r#"{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "args": [
-              "grok"
-            ],
-            "command": "LAUNCHER",
-            "timeout": 5,
-            "type": "command"
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "args": [
-              "grok"
-            ],
-            "command": "LAUNCHER",
-            "timeout": 5,
-            "type": "command"
-          }
-        ]
-      }
-    ]
-  }
-}
-"#
-        .replace("LAUNCHER", &launcher.to_string_lossy());
-        assert_eq!(
-            std::fs::read_to_string(folder.join(PLUGIN_HOOKS_PATH)).expect("the hooks"),
-            hooks
-        );
-        assert_eq!(
-            std::fs::read_to_string(folder.join("plugin.json")).expect("manifest"),
-            "{\"name\":\"dux\",\"version\":\"1\",\"description\":\"Tells dux which conversation \
-             this tab shows\"}\n"
-        );
     }
 
     #[test]

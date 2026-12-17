@@ -1,0 +1,4 @@
+#!/bin/sh
+[ -x "$DUX_REPORT_BIN" ] && exec "$DUX_REPORT_BIN" report-conversation "$1"
+[ "$1" = agy ] && [ -n "$DUX_REPORT_TITLE_COMMAND" ] && exec sh -c "$DUX_REPORT_TITLE_COMMAND"
+exit 0

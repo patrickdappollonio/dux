@@ -854,6 +854,33 @@ impl Cli for Codex {
         Some(self)
     }
 
+    #[cfg(test)]
+    fn samples(&self) -> super::interface::Samples {
+        use super::interface::{ReportSample, Samples, Sent};
+        let start = serde_json::json!({
+            "session_id": "01a27ace-4615-7cf0-9230-328aef25941b",
+            "transcript_path": "/nowhere/rollout.jsonl",
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+        });
+        let subagent = serde_json::json!({
+            "session_id": "01a27d2a-143c-78f3-99c6-9871acb29662",
+            "transcript_path": concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/codex/session-meta-subagent.jsonl"
+            ),
+        });
+        Samples {
+            reports: vec![ReportSample::used(
+                Sent::Hook(start),
+                "01a27ace-4615-7cf0-9230-328aef25941b",
+            )],
+            unread: vec![subagent, serde_json::json!({ "session_id": "--evil" })],
+            reporters: Some(crate::conversation::launcher::ensure_launcher),
+            ..Samples::version("codex-cli 0.177.4", "0.177.4")
+        }
+    }
+
     /// A question it asks while it works on keeps its record at working and
     /// sends only a notification.
     fn notice_while_working(&self) -> NoticeWhileWorking {
@@ -1093,37 +1120,20 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_reports_its_conversation_as_used_and_a_subagents_not_at_all() {
+    fn the_hook_prints_nothing() {
         let env = crate::conversation::helper::HelperEnv {
             token: Some("t".into()),
             time_ms: 1,
         };
         let input = serde_json::json!({
             "session_id": "01a27ace-4615-7cf0-9230-328aef25941b",
-            "transcript_path": "/nowhere/rollout.jsonl",
             "hook_event_name": "SessionStart",
-            "source": "startup",
         });
         let answer = Codex.read_hook(&input, &env);
-        assert_eq!(answer.output, None, "a SessionStart hook prints nothing");
-        let report = answer.report.expect("a report");
-        assert_eq!(report.event, crate::conversation::report::SocketEvent::Used);
+        assert!(answer.report.is_some());
         assert_eq!(
-            report.id.as_deref(),
-            Some("01a27ace-4615-7cf0-9230-328aef25941b")
-        );
-
-        let subagent = serde_json::json!({
-            "session_id": "01a27d2a-143c-78f3-99c6-9871acb29662",
-            "transcript_path": format!("{FIXTURES}/session-meta-subagent.jsonl"),
-        });
-        assert_eq!(
-            Codex.read_hook(&subagent, &env),
-            crate::conversation::helper::HelperAnswer::default()
-        );
-        assert_eq!(
-            Codex.read_hook(&serde_json::json!({"session_id": "--evil"}), &env),
-            crate::conversation::helper::HelperAnswer::default()
+            answer.output, None,
+            "a SessionStart hook's output becomes text for the model"
         );
     }
 

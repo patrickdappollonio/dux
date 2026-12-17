@@ -222,6 +222,40 @@ impl Cli for Copilot {
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
+
+    #[cfg(test)]
+    fn samples(&self) -> super::interface::Samples {
+        use super::interface::{ReportSample, Samples, Sent};
+        let secret = "duxtrialtoken0123456789abcdefABCD";
+        let recorded = "pid=2985685:time=1797355405:clear=1:\
+             mac=e68b9f254727b9f14f4fb3a3435012bb08c10c468213e153047c0e78b3f1df80";
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        // Only the `--resume=` entry names the conversation.
+        let resumed = format!(
+            "pid=7:time=10:argv={},{},{},{}:cwd={}",
+            b64("/usr/bin/other-program"),
+            b64("--allow-all-tools"),
+            b64("--resume=2e2f60fe-79df-4267-b7f4-6a4c0694a784"),
+            b64("--plugin-dir=/somewhere"),
+            b64("/work"),
+        );
+        Samples {
+            reports: vec![
+                ReportSample::nothing_open(Sent::Terminal {
+                    text: recorded.to_string(),
+                    secret,
+                }),
+                ReportSample::used(
+                    Sent::Terminal {
+                        text: signed_report(&resumed, secret),
+                        secret,
+                    },
+                    "2e2f60fe-79df-4267-b7f4-6a4c0694a784",
+                ),
+            ],
+            ..Samples::version("GitHub Copilot CLI 1.0.127.", "1.0.127")
+        }
+    }
 }
 
 impl Conversations for Copilot {
@@ -320,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn the_recorded_test_vector_is_accepted_and_one_changed_byte_is_not() {
+    fn the_recorded_test_vector_names_its_process_and_time_and_one_changed_byte_is_not_accepted() {
         let payload = format!("{BODY}:mac={MAC}");
         let report = read_report(payload.as_bytes(), SECRET).expect("the vector reads");
         assert_eq!(report.event, ReportEvent::NothingOpen);
@@ -331,30 +365,6 @@ mod tests {
         assert_eq!(
             read_report(forged.as_bytes(), SECRET),
             Err(ReportFault::Signature)
-        );
-        assert_eq!(
-            read_report(payload.as_bytes(), "duxtrialtoken0123456789abcdefABCE"),
-            Err(ReportFault::Signature)
-        );
-    }
-
-    #[test]
-    fn only_the_resume_entry_of_argv_names_the_conversation() {
-        let body = format!(
-            "pid=7:time=10:argv={},{},{},{}:cwd={}",
-            b64("/usr/bin/other-program"),
-            b64("--allow-all-tools"),
-            b64("--resume=2e2f60fe-79df-4267-b7f4-6a4c0694a784"),
-            b64("--plugin-dir=/somewhere"),
-            b64("/work"),
-        );
-        let report = read_report(signed_report(&body, SECRET).as_bytes(), SECRET).expect("reads");
-        assert_eq!(
-            report.event,
-            ReportEvent::Showing {
-                id: ConversationId::parse("2e2f60fe-79df-4267-b7f4-6a4c0694a784").unwrap(),
-                used: true,
-            }
         );
     }
 

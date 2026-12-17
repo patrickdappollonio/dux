@@ -277,6 +277,40 @@ impl Cli for Claude {
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
+
+    #[cfg(test)]
+    fn samples(&self) -> super::interface::Samples {
+        use super::interface::{ReportSample, Samples, Sent};
+        let inputs: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/claude_hook_inputs.json"))
+                .expect("the fixture reads");
+        let hook = |name: &str| Sent::Hook(inputs[name].clone());
+        let changed = |name: &str, key: &str, value: &str| {
+            let mut input = inputs[name].clone();
+            input[key] = Value::from(value);
+            input
+        };
+        let a = "7890f91e-577b-4040-a6d0-140cd8ec1ef3";
+        let b = "64d20be3-f703-449c-81d6-6e2635ad2a42";
+        let c = "ab39b19f-0f2a-42f7-bfed-a753b457bd58";
+        Samples {
+            reports: vec![
+                ReportSample::unused(hook("startup"), a),
+                ReportSample::used(hook("prompt"), a),
+                ReportSample::unused(hook("clear"), b),
+                ReportSample::used(hook("branch"), c),
+                ReportSample::used(hook("resume"), b),
+                ReportSample::unused(hook("compact"), a),
+            ],
+            unread: vec![
+                changed("prompt", "hook_event_name", "Stop"),
+                changed("prompt", "agent_id", "a1b2c3d4"),
+                changed("startup", "session_id", "--resume"),
+            ],
+            reporters: Some(|home| PLUGIN.ensure(home)),
+            ..Samples::version("2.1.348 (Claude Code)", "2.1.348")
+        }
+    }
 }
 
 impl Conversations for Claude {
@@ -329,7 +363,6 @@ mod tests {
     use super::super::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use super::*;
     use crate::conversation::helper::HelperEnv;
-    use crate::conversation::report::read_signed_line;
     use std::path::PathBuf;
 
     /// What a person sees of Claude that no other test reads.
@@ -357,54 +390,8 @@ mod tests {
         }
     }
 
-    /// The conversation the answer to `input` reports, read back as dux reads
-    /// the line Claude writes.
-    fn reported(input: &Value) -> Option<(String, bool)> {
-        let output = terminal_answer(input, &env(), CLAUDE_PID)?;
-        let answer: Value = serde_json::from_str(&output).expect("the answer is JSON");
-        let sequence = answer["terminalSequence"].as_str().expect("a sequence");
-        let line = sequence
-            .strip_prefix("\u{1b}]1;")
-            .and_then(|rest| rest.strip_suffix('\u{7}'))
-            .expect("an icon name");
-        let report = read_signed_line(line.as_bytes(), SECRET, CLI)
-            .expect("signed")
-            .report;
-        assert_eq!(report.pid, Some(CLAUDE_PID), "names Claude's process");
-        match report.event {
-            ReportEvent::Showing { id, used } => Some((id.to_string(), used)),
-            ReportEvent::NothingOpen => None,
-        }
-    }
-
     #[test]
-    fn each_recorded_hook_reports_its_conversation_and_whether_it_holds_a_message() {
-        let a = "7890f91e-577b-4040-a6d0-140cd8ec1ef3";
-        let b = "64d20be3-f703-449c-81d6-6e2635ad2a42";
-        let c = "ab39b19f-0f2a-42f7-bfed-a753b457bd58";
-        assert_eq!(reported(&input("startup")), Some((a.into(), false)));
-        assert_eq!(reported(&input("prompt")), Some((a.into(), true)));
-        assert_eq!(reported(&input("clear")), Some((b.into(), false)));
-        assert_eq!(reported(&input("branch")), Some((c.into(), true)));
-        assert_eq!(reported(&input("resume")), Some((b.into(), true)));
-        assert_eq!(reported(&input("compact")), Some((a.into(), false)));
-    }
-
-    #[test]
-    fn a_subagents_hook_another_event_or_a_launch_without_a_secret_prints_nothing() {
-        let mut subagent = input("prompt");
-        subagent["agent_id"] = Value::from("a1b2c3d4");
-        subagent["agent_type"] = Value::from("general-purpose");
-        assert_eq!(terminal_answer(&subagent, &env(), CLAUDE_PID), None);
-
-        let mut stop = input("prompt");
-        stop["hook_event_name"] = Value::from("Stop");
-        assert_eq!(terminal_answer(&stop, &env(), CLAUDE_PID), None);
-
-        let mut forged = input("startup");
-        forged["session_id"] = Value::from("--resume");
-        assert_eq!(terminal_answer(&forged, &env(), CLAUDE_PID), None);
-
+    fn a_launch_without_a_secret_prints_nothing() {
         let no_secret = HelperEnv {
             token: None,
             time_ms: 1,
@@ -532,50 +519,6 @@ mod tests {
         let (ran, printed) = run_hook(&command, Some(&dux));
         assert!(ran);
         assert_eq!(printed, "");
-    }
-
-    #[test]
-    fn the_plugin_files_hold_the_same_text_for_every_version() {
-        let home = tempfile::tempdir().expect("home");
-        let folder = PLUGIN.ensure(home.path()).expect("the plugin");
-        let launcher = crate::conversation::launcher::launcher_path(home.path());
-        let hooks = r#"{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "command": "[ -x 'LAUNCHER' ] || exit 0; exec 'LAUNCHER' claude",
-            "timeout": 5,
-            "type": "command"
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "command": "[ -x 'LAUNCHER' ] || exit 0; exec 'LAUNCHER' claude",
-            "timeout": 5,
-            "type": "command"
-          }
-        ]
-      }
-    ]
-  }
-}
-"#
-        .replace("LAUNCHER", &launcher.to_string_lossy());
-        assert_eq!(
-            std::fs::read_to_string(folder.join(PLUGIN_HOOKS_PATH)).expect("the hooks"),
-            hooks
-        );
-        assert_eq!(
-            std::fs::read_to_string(folder.join(".claude-plugin/plugin.json")).expect("manifest"),
-            "{\"name\":\"dux\",\"version\":\"1.0.0\",\"description\":\"Tells dux which \
-             conversation its tab shows.\"}\n"
-        );
     }
 
     #[test]
