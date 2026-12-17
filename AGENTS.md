@@ -9,7 +9,7 @@ When a change conflicts with a rule here, the rule wins.
 - `crates/dux-core` is the engine and the model both surfaces render; `crates/dux-tui` is the terminal UI; `crates/dux-web` is the server, and `crates/dux-web/web/` its browser UI (a path written `lib/…` below is under `crates/dux-web/web/src/`); `crates/dux` is the command line; `website/` is the site and docs.
 - User state lives in `~/.dux/` on macOS and in `$XDG_CONFIG_HOME/dux/` (else `~/.config/dux/`) on Linux: `config.toml`, `sessions.sqlite3`, `dux.log`. The `reporters/` folder is in `~/.dux/` or `~/.config/dux/` whatever `XDG_CONFIG_HOME` and `DUX_HOME` say.
 - Targets are macOS and Linux only; Windows users run dux in WSL2, so the code assumes Unix throughout.
-- A provider is any CLI named by `command` in `config.toml` and run in a PTY: no protocol layer, no JSON-RPC. dux knows `claude`, `codex`, `opencode`, `copilot`, `grok` and `agy` and builds their command lines; any other command runs as configured.
+- A provider is any CLI named by `command` in `config.toml` and run in a PTY: no protocol layer, no JSON-RPC. dux builds the command lines of the CLIs in `KnownCli::ALL`; any other command runs as configured.
 
 ## Configuration
 
@@ -34,7 +34,7 @@ When a change conflicts with a rule here, the rule wins.
 - Where no stable form exists, override config with `-c` (`git -c color.diff=false ...`); imperative commands (`worktree add`, `branch -D`, `pull`) are judged by exit status, never by their output.
 - Diffs for display are computed in-process with `similar` and `syntect`, from `git::file_bytes_at_head()` and the working copy; never shell out to `git diff` for display. The exception is a file past the diff size ceiling, shown as the head of git's own patch without highlighting.
 - Files dux keeps for itself are owner-only, decided in `crates/dux-core/src/file_modes.rs`; dux never tightens the mode of user data (worktrees, the lock, user theme directories).
-- dux writes no file in a CLI's own configuration. The `reporters/` folder is dux's: only its owner can write to it, dux never removes anything in it, and the path and text of everything in it are the same for every version and install.
+- dux writes no file in a CLI's own configuration. The `reporters/` folder is dux's: only its owner can write to it, dux never removes anything in it, and the path and text of everything in it are the same for every version and install, with a kept copy under `crates/dux-core/tests/fixtures/reporters/`: a changed text is a new file under a new path.
 - Commit messages are plain sentences: no conventional-commit prefixes, no trailers.
 
 ## Work and status
@@ -46,6 +46,7 @@ When a change conflicts with a rule here, the rule wins.
 - A path that emits a keyed Busy registers that key as live with the controller; never infer liveness by enumerating operation registries. A multi-step web operation never emits an unkeyed Busy.
 - Status messages are full sentences that say what happened and what the user can do next; never "Done." or "Pushed.".
 - A success is confirmed unless the screen shows it unmistakably. A destructive act, a change to a small indicator, an action that found the state already held, and an effect that can look like a no-op are always confirmed, on both surfaces.
+- Whether a tab works, failed or needs the person is read only from `Engine::tab_status`: what its CLI reports, else the screen, the bell and `OSC 9;4`. No such status makes dux type, approve, close or skip a confirmation.
 - The surfaces for status are the TUI's status line and the web's toasts; the command line prints operation records and is not a status surface.
 
 ## Across both surfaces
@@ -96,6 +97,7 @@ When a change conflicts with a rule here, the rule wins.
 
 ## Code
 
+- What dux does differently for one CLI is a method of the traits in `crates/dux-core/src/known_cli/interface.rs`, answered in that CLI's file beside it; no other production code names a CLI, and a new question is answered for every CLI in the change that adds it. `known_cli/README.md` is the contributor's page.
 - Never truncate a user-visible string by bytes (`.len()`, `[..n]`); count and cut by chars.
 - Prove a change with tests, sized to its risk. A test must be able to fail: none that only restates the code. When debugging, write the failing test before the fix.
 - When a change affects anything `README.md` or `website/` describes (features, pane layouts, config paths, provider behavior), update them in the same change.
