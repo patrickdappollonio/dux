@@ -48,6 +48,7 @@ import {
   scrollModeOf,
   shippedFieldNote,
   shouldShowProviderErrors,
+  statusSourceLabel,
   trackingLabel,
   unknownCliNote,
   updateProvider,
@@ -866,6 +867,36 @@ function ProviderFields({
               { value: "off", label: trackingLabel(false) },
             ]}
             onChange={(choice) => onChange({ trackConversations: choice === "on" })}
+            width={phone ? "full" : "fit"}
+          />
+        )}
+      </FormGroup>
+
+      <FormGroup
+        layout="stacked"
+        control="group"
+        label="Status"
+        changed={changedFor("track_status")}
+        notes={[
+          {
+            words: item.trackStatus
+              ? "dux shows each tab's status (working, needs you, failed or idle) as its CLI reports it, and works it out from the screen when the CLI reports none."
+              : "dux shows only the status it works out from the screen.",
+          },
+          { words: "A change applies to a tab at its next start." },
+          ...shippedNotesFor(item, "track_status"),
+        ]}
+      >
+        {(field) => (
+          <SegmentedChoice
+            field={field}
+            value={item.trackStatus ? "on" : "off"}
+            disabled={disabled}
+            options={[
+              { value: "on", label: statusSourceLabel(true) },
+              { value: "off", label: statusSourceLabel(false) },
+            ]}
+            onChange={(choice) => onChange({ trackStatus: choice === "on" })}
             width={phone ? "full" : "fit"}
           />
         )}

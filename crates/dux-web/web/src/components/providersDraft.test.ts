@@ -45,6 +45,7 @@ const CLAUDE_SHIPPED: ProviderSettings = {
   web_dragdrop_paste: "bare",
   cli: null,
   track_conversations: true,
+  track_status: true,
   approval_hook: true,
 }
 
@@ -58,6 +59,7 @@ const CODEX_SHIPPED: ProviderSettings = {
   web_dragdrop_paste: "single_quoted",
   cli: null,
   track_conversations: true,
+  track_status: true,
   approval_hook: true,
 }
 
@@ -92,6 +94,7 @@ function makeSnapshot(overrides?: Partial<ProvidersSnapshot>): ProvidersSnapshot
         web_dragdrop_paste: "bare",
         cli: null,
         track_conversations: true,
+        track_status: true,
         approval_hook: true,
       },
       shipped: null,
@@ -143,6 +146,23 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
       cli: null,
       trackConversations: true,
     })
+  })
+
+  it("counts, saves and resets the status setting for any provider, a custom one included", () => {
+    const edit = savedProvidersEdit(makeSnapshot())
+    const custom = edit.items.find((item) => !item.built_in)!
+    const items = updateProvider(edit.items, custom.key, { trackStatus: false })
+    expect(changeCount({ ...edit, items })).toBe(1)
+    const saved = buildSaveRequest({ ...edit, items }).providers
+    expect(saved.find((entry) => entry.name === custom.name)!.settings.track_status).toBe(false)
+    expect(saved.filter((entry) => !entry.settings.track_status)).toHaveLength(1)
+
+    const claude = updateProvider(edit.items, edit.items[0].key, { trackStatus: false })[0]
+    expect(fieldDiffersFromShipped(claude, "track_status")).toBe(true)
+    expect(proseText(shippedFieldNote(claude, "track_status")!)).toBe(
+      "dux ships As the CLI reports it for this provider.",
+    )
+    expect(resetToShipped([claude], claude.key)[0].trackStatus).toBe(true)
   })
 
   it("saves the Codex hook setting and offers it only for a provider that runs Codex", () => {

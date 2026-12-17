@@ -5310,6 +5310,7 @@ impl App {
             pty_pointer: HashMap::new(),
             pty_used: HashSet::new(),
             needs_attention: HashSet::new(),
+            reported_tabs: HashMap::new(),
             failed_tab_runs: HashMap::new(),
             pty_progress: HashMap::new(),
             agent_viewed: HashMap::new(),

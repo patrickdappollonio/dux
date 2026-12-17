@@ -315,15 +315,19 @@ export interface StateWord {
   className: string
 }
 
+const FAILED: StateWord = { label: "Failed", className: "text-destructive" }
+
 export function stateWord(session: SessionView): StateWord {
   // Priority order mirrors `dux_core::row_state::agent_row_state` (pinned by shared test vectors).
   if (session.needs_attention) return { label: "Needs you", className: "text-cyan-100" }
+  if (session.turn_failed_unseen) return FAILED
   if (session.status === "active" && session.typing) {
     return { label: "Typing", className: "text-dux-typing" }
   }
   if (session.status === "active" && session.working) {
     return { label: "Working", className: "text-dux-working" }
   }
+  if (session.status === "active" && session.turn_failed) return FAILED
   if (session.status === "active") {
     return { label: "Idle", className: "text-muted-foreground" }
   }

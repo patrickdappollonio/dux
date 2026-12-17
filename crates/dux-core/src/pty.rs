@@ -854,6 +854,8 @@ pub struct PtyClient {
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
     /// Conversation reports the reader found, for the engine to check.
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
+    /// The program status records this launch's program reported.
+    program_status: crate::program_status::SharedProgramStatus,
     /// The child's pid until dux begins to reap it, then 0.
     unreaped_child: Arc<AtomicU32>,
     /// Run once the child is gone, at the end of `Drop`: the engine records what is
@@ -936,12 +938,26 @@ struct ReaderLoopState {
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// Whether the scanner reads conversation reports at all.
     reads_conversation_reports: bool,
+    /// The program status records, kept apart from the terminal so reading them
+    /// never waits on a parse.
+    program_status: crate::program_status::SharedProgramStatus,
+    /// Whether the program's `OSC 7501` support question is answered.
+    answers_status_question: bool,
     /// The child's pid until dux begins to reap it, then 0.
     unreaped_child: Arc<AtomicU32>,
 }
 
+/// A reply the emulator cannot give, owed for a query that ends `after` bytes into
+/// the read.
+struct OwedAnswer {
+    after: usize,
+    bytes: Vec<u8>,
+}
+
 impl ReaderLoopState {
     fn mark_eof(&self) {
+        self.program_status
+            .update(crate::program_status::ProgramStatus::end_running);
         // Publish the timestamp before the release-store so an observer that
         // sees `exited` also sees `exited_at`.
         let _ = self.exited_at.set(Instant::now());
@@ -960,14 +976,15 @@ impl ReaderLoopState {
         self.mark_eof();
     }
 
+    /// Scan a read for agent signals, returning the answers owed for its queries.
     fn scan_signals(
         &self,
         scanner: &mut crate::attention::AttentionScanner,
         overflow_seen: &mut u64,
         data: &[u8],
-    ) {
+    ) -> Vec<OwedAnswer> {
         if !self.track_agent_signals {
-            return;
+            return Vec::new();
         }
         let mut captures = Vec::new();
         for event in scanner.scan_full(data, Some(&mut captures)) {
@@ -1011,6 +1028,36 @@ impl ReaderLoopState {
             logger::debug("attention scanner dropped an over-long unterminated escape sequence");
         }
         self.store_passthrough(captures);
+        self.apply_status(scanner.take_status())
+    }
+
+    fn apply_status(&self, signals: Vec<crate::program_status::StatusSignal>) -> Vec<OwedAnswer> {
+        use crate::program_status::StatusSignal;
+        let mut answers = Vec::new();
+        if signals.is_empty() {
+            return answers;
+        }
+        self.program_status.update(|status| {
+            for signal in signals {
+                match signal {
+                    StatusSignal::Report(report) => status.apply(report),
+                    StatusSignal::FullReset => status.full_reset(),
+                    StatusSignal::PromptStart => status.end_running(),
+                    StatusSignal::SupportQuestion {
+                        ends_at,
+                        terminator,
+                    } => {
+                        if self.answers_status_question {
+                            answers.push(OwedAnswer {
+                                after: ends_at,
+                                bytes: crate::program_status::support_reply(terminator),
+                            });
+                        }
+                    }
+                }
+            }
+        });
+        answers
     }
 
     fn store_passthrough(&self, captures: Vec<crate::attention::CapturedSeq>) {
@@ -1041,7 +1088,7 @@ impl ReaderLoopState {
         }
     }
 
-    fn ingest(&self, data: &[u8]) {
+    fn ingest(&self, data: &[u8], answers: &[OwedAnswer]) {
         #[cfg(test)]
         let _queued = resize_test_gate_reader_waiting(&self.terminal);
         // Fanout and grid parsing share this lock so a reconnect sees each byte
@@ -1051,7 +1098,7 @@ impl ReaderLoopState {
             return;
         };
         fan_out_to_subscribers(&self.subscribers, data);
-        let replies = terminal.process(data);
+        let replies = terminal.process_answering(data, answers);
         self.dirty.store(true, Ordering::Release);
         // Only an active-grid mutation counts as content activity; parser-only
         // status sequences still make the terminal dirty for rendering.
@@ -1163,6 +1210,7 @@ impl PtyClient {
                 env,
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -1259,10 +1307,9 @@ while read -r _; do :; done"#;
     ) -> Result<Self> {
         let PtySpawnOptions {
             env,
-            track_agent_signals,
-            reads_conversation_reports,
             identity,
             agent_environment,
+            ..
         } = opts;
         // Test builds only: exec nothing but the harmless stand-ins, so no test
         // can reach a developer's real agent CLI.
@@ -1309,6 +1356,7 @@ while read -r _; do :; done"#;
         let passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>> =
             Arc::new(Mutex::new(VecDeque::new()));
         let conversation_reports = Arc::new(Mutex::new(VecDeque::new()));
+        let program_status = crate::program_status::SharedProgramStatus::default();
         let unreaped_child = Arc::new(AtomicU32::new(child.process_id().unwrap_or(0)));
 
         let reader_state = ReaderLoopState {
@@ -1327,9 +1375,11 @@ while read -r _; do :; done"#;
             attention_notify: Arc::clone(&attention_notify),
             progress: Arc::clone(&progress),
             passthrough: Arc::clone(&passthrough),
-            track_agent_signals,
+            track_agent_signals: opts.track_agent_signals,
             conversation_reports: Arc::clone(&conversation_reports),
-            reads_conversation_reports,
+            reads_conversation_reports: opts.reads_conversation_reports,
+            program_status: program_status.clone(),
+            answers_status_question: opts.answers_status_question,
             unreaped_child: Arc::clone(&unreaped_child),
         };
         let reader_thread = thread::spawn(move || Self::reader_loop(reader, &reader_state));
@@ -1360,6 +1410,7 @@ while read -r _; do :; done"#;
             progress,
             passthrough,
             conversation_reports,
+            program_status,
             unreaped_child,
             leader_exit_hook: Mutex::new(None),
             recording: Mutex::new(None),
@@ -1489,7 +1540,8 @@ while read -r _; do :; done"#;
             crate::attention::AttentionScanner::reading_reports()
         } else {
             crate::attention::AttentionScanner::new()
-        };
+        }
+        .reading_status();
         let mut overflow_seen = 0u64;
         loop {
             match crate::io_retry::retry_on_interrupt(|| reader.read(&mut buf)) {
@@ -1499,12 +1551,12 @@ while read -r _; do :; done"#;
                 }
                 Ok(n) => {
                     let data = &buf[..n];
-                    state.scan_signals(&mut scanner, &mut overflow_seen, data);
+                    let answers = state.scan_signals(&mut scanner, &mut overflow_seen, data);
 
                     // Ingest holds the terminal lock across grid parsing and fanout,
                     // so a reconnect snapshot cannot contain bytes that its live
                     // stream also receives.
-                    state.ingest(data);
+                    state.ingest(data, &answers);
                 }
                 Err(err) => {
                     state.mark_dead_after_read_error(&err);
@@ -1831,6 +1883,17 @@ while read -r _; do :; done"#;
     /// non-consuming read, with staleness left to the engine.
     pub(crate) fn progress_report(&self) -> Option<ProgressReport> {
         self.progress.lock().ok().and_then(|slot| *slot)
+    }
+
+    /// What this launch's program has told its terminal through `OSC 7501`.
+    pub fn program_status(&self) -> crate::program_status::ProgramStatus {
+        self.program_status.current()
+    }
+
+    /// [`Self::program_status`] when its generation is no longer `seen`; `None`
+    /// copies nothing.
+    pub fn program_status_since(&self, seen: u64) -> Option<crate::program_status::ProgramStatus> {
+        self.program_status.changed_since(seen)
     }
 
     /// Whether the child enabled any mouse tracking mode (DECSET 1000/1002/1003), in
@@ -2498,8 +2561,23 @@ impl TerminalState {
         changed
     }
 
+    #[cfg(test)]
     fn process(&mut self, data: &[u8]) -> Vec<u8> {
-        self.parser.advance(&mut self.term, data);
+        self.process_answering(data, &[])
+    }
+
+    /// Parse `data` and return the replies owed, each owed answer placed after
+    /// the bytes before its offset, among the emulator's own replies.
+    fn process_answering(&mut self, data: &[u8], answers: &[OwedAnswer]) -> Vec<u8> {
+        let mut parsed = 0;
+        for answer in answers {
+            let end = answer.after.clamp(parsed, data.len());
+            self.parser.advance(&mut self.term, &data[parsed..end]);
+            self.event_proxy
+                .push(PendingReply::Bytes(answer.bytes.clone()));
+            parsed = end;
+        }
+        self.parser.advance(&mut self.term, &data[parsed..]);
         self.clamp_display_offset_to_history();
         // The same bytes, through a second parser that watches only the scrolling
         // region. Both parsers keep their own sync buffer, but every release is a
@@ -3093,6 +3171,9 @@ pub(crate) struct PtySpawnOptions<'a> {
     /// Whether the scanner also reads conversation reports: only for a launch
     /// whose conversation dux tracks.
     pub(crate) reads_conversation_reports: bool,
+    /// Whether the program's `OSC 7501` support question is answered: an agent
+    /// tab's launch that listens to its status, never a companion terminal.
+    pub(crate) answers_status_question: bool,
     /// The terminal-identity env mutation to apply before the caller env.
     pub identity: &'a crate::term_identity::TerminalIdentity,
     /// What an agent's CLI may inherit; `None` for a companion shell, which gets
@@ -3477,6 +3558,7 @@ mod tests {
             env: &env,
             track_agent_signals: false,
             reads_conversation_reports: false,
+            answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
         };
@@ -3526,6 +3608,7 @@ exec /bin/sleep 30"#;
             env: &env,
             track_agent_signals: false,
             reads_conversation_reports: false,
+            answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
         };
@@ -3860,6 +3943,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3892,6 +3976,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: true,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3935,6 +4020,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: true,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3975,6 +4061,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4008,6 +4095,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: false,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4041,6 +4129,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4087,6 +4176,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4117,6 +4207,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: false,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -5957,7 +6048,7 @@ exec /bin/sleep 30"#;
     fn reader_loop_probe() -> ReaderLoopProbe {
         let exited = Arc::new(AtomicBool::new(false));
         let read_error: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
-        let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel(1);
+        let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel(64);
         let state = ReaderLoopState {
             terminal: Arc::new(Mutex::new(TerminalState::new(24, 80, 100))),
             writer_tx,
@@ -5976,6 +6067,8 @@ exec /bin/sleep 30"#;
             track_agent_signals: true,
             conversation_reports: Arc::new(Mutex::new(VecDeque::new())),
             reads_conversation_reports: false,
+            program_status: crate::program_status::SharedProgramStatus::default(),
+            answers_status_question: false,
             unreaped_child: Arc::new(AtomicU32::new(0)),
         };
         // The receiver is handed back so the writer channel is not hung up under
@@ -6009,6 +6102,236 @@ exec /bin/sleep 30"#;
             read_error.get(),
             None,
             "an ordinary end of input is not an error and must not read as one"
+        );
+    }
+
+    /// A reader that hands out one chunk per read, then reaches end of input.
+    struct ChunkReader(VecDeque<Vec<u8>>);
+
+    impl std::io::Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(chunk) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            buf[..chunk.len()].copy_from_slice(&chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    /// Run the reader loop over `chunks` and return what it wrote back to the
+    /// program, and the records it kept.
+    fn run_reader(
+        chunks: &[&[u8]],
+        configure: impl FnOnce(&mut ReaderLoopState),
+    ) -> (String, crate::program_status::ProgramStatus) {
+        let (mut state, _exited, _read_error, writer_rx) = reader_loop_probe();
+        configure(&mut state);
+        let reader = ChunkReader(chunks.iter().map(|chunk| chunk.to_vec()).collect());
+        PtyClient::reader_loop(Box::new(reader), &state);
+        let mut written = Vec::new();
+        for message in writer_rx.try_iter() {
+            if let PtyWriteMsg::Bytes(bytes) = message {
+                written.extend(bytes);
+            }
+        }
+        (
+            String::from_utf8_lossy(&written).into_owned(),
+            state.program_status.current(),
+        )
+    }
+
+    fn answering(state: &mut ReaderLoopState) {
+        state.answers_status_question = true;
+    }
+
+    const SUPPORT_REPLY: &str =
+        "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth";
+
+    /// A program that asks whether the terminal speaks OSC 7501 sends a device
+    /// attributes query right after: if that answer comes first, it concludes the
+    /// terminal does not. So the 7501 answer must leave before it, in the same
+    /// write when they came in the same read, and replies to queries before the
+    /// question keep their place. An open synchronized update (`CSI ? 2026 h`)
+    /// holds the emulator's own answers back until it ends; the 7501 answer does
+    /// not wait for it. A question in a tmux envelope is answered too, since the
+    /// emulator answers the wrapped queries beside it.
+    #[test]
+    fn the_status_question_is_answered_in_arrival_order() {
+        let cases: &[(&[&[u8]], String)] = &[
+            (
+                &[b"\x1b]7501;?\x1b\\\x1b[c"],
+                format!("{SUPPORT_REPLY}\x1b\\\x1b[?6c"),
+            ),
+            (
+                &[b"\x1b[?2026h\x1b[c\x1b]7501;?\x07\x1b[?2026l"],
+                format!("{SUPPORT_REPLY}\x07\x1b[?6c"),
+            ),
+            (
+                &[b"\x1bPtmux;\x1b\x1b[c\x1b\x1b]7501;?\x07\x1b\x1b[6n\x1b\\"],
+                format!("\x1b[?6c{SUPPORT_REPLY}\x07\x1b[1;1R"),
+            ),
+            (
+                &[b"\x1b[c\x1b]7501;?\x07\x1b[6n"],
+                format!("\x1b[?6c{SUPPORT_REPLY}\x07\x1b[1;1R"),
+            ),
+            (
+                &[b"\x1b]75", b"01;?\x1b", b"\\\x1b[c"],
+                format!("{SUPPORT_REPLY}\x1b\\\x1b[?6c"),
+            ),
+        ];
+        for (chunks, expected) in cases {
+            assert_eq!(&run_reader(chunks, answering).0, expected, "{chunks:?}");
+        }
+    }
+
+    #[test]
+    fn the_status_question_goes_unanswered_unless_the_spawn_chose_to() {
+        assert_eq!(
+            run_reader(&[b"\x1b]7501;?\x07\x1b[c"], |_| {}).0,
+            "\x1b[?6c"
+        );
+    }
+
+    #[test]
+    fn a_report_is_kept_and_nothing_of_it_is_written_back() {
+        let report = b"\x1b]7501;state=done:app=grok:msg=VHVybiBjb21wbGV0ZSBpbiAwLjNzLg==\x1b\\";
+        let (written, status) = run_reader(&[report], answering);
+        assert_eq!(written, "");
+        let record = status.get(None).expect("the root record");
+        assert_eq!(
+            record
+                .msg()
+                .map(crate::program_status::ReportedText::as_str),
+            Some("Turn complete in 0.3s.")
+        );
+        assert_eq!(status.app_of(None), Some("grok"));
+    }
+
+    #[test]
+    fn the_end_of_input_ends_running_records_and_a_split_reset_empties_them() {
+        let (_, status) = run_reader(
+            &[
+                b"\x1b]7501;state=working:id=w\x07",
+                b"\x1b]7501;state=blocked:id=b\x07\x1b]7501;state=done:id=d\x07",
+            ],
+            |_| {},
+        );
+        let left: Vec<_> = status
+            .records()
+            .map(crate::program_status::ProgramRecord::id)
+            .collect();
+        assert_eq!(left, vec![Some("d")]);
+
+        let (_, status) = run_reader(&[b"\x1b]7501;state=done\x07\x1b", b"c"], |_| {});
+        assert!(status.is_empty());
+        assert!(status.has_reported());
+    }
+
+    /// A prompt start between other output ends the working and blocked records
+    /// it follows and none that come after it, with the program still running.
+    #[test]
+    fn a_prompt_start_in_the_middle_of_the_output_ends_running_records() {
+        let (state, _exited, _read_error, _writer_rx) = reader_loop_probe();
+        let mut scanner = crate::attention::AttentionScanner::new().reading_status();
+        let mut overflow_seen = 0;
+        let read: &[u8] =
+            b"out\x1b]7501;state=working:id=w\x07more\x1b]7501;state=blocked:id=b\x07\
+            text\x1b]133;A\x07$ \x1b]7501;state=working:id=after\x07tail";
+        let answers = state.scan_signals(&mut scanner, &mut overflow_seen, read);
+        assert!(answers.is_empty());
+        let status = state.program_status.current();
+        let left: Vec<_> = status
+            .records()
+            .map(crate::program_status::ProgramRecord::id)
+            .collect();
+        assert_eq!(left, vec![Some("after")]);
+    }
+
+    /// The spawn decides whether the support question is answered: an agent
+    /// tab's terminal echoes the answer it got, a companion terminal's has none.
+    #[test]
+    fn the_spawn_options_decide_whether_the_status_question_is_answered() {
+        let echoed = |answers: bool| {
+            let args = vec![
+                "-c".to_string(),
+                "printf '\\033]7501;?\\007\\033[c'; sleep 5".to_string(),
+            ];
+            let client = PtyClient::spawn_with_env_opts(
+                "/bin/sh",
+                &args,
+                Path::new("."),
+                5,
+                120,
+                100,
+                PtySpawnOptions {
+                    env: &[],
+                    track_agent_signals: true,
+                    reads_conversation_reports: false,
+                    answers_status_question: answers,
+                    identity: &crate::term_identity::TerminalIdentity::default(),
+                    agent_environment: None,
+                },
+            )
+            .expect("spawn pty");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let screen = client.visible_text_excerpt(usize::MAX);
+                if screen.contains("6c") {
+                    break screen.contains("states=idle");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no answer was echoed: {screen:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert!(echoed(true), "an agent tab answers");
+        assert!(!echoed(false), "a companion terminal does not");
+    }
+
+    fn spawn_status_reporter(script: &str) -> PtyClient {
+        let args = vec!["-c".to_string(), script.to_string()];
+        PtyClient::spawn_with_env("/bin/sh", &args, Path::new("."), 5, 40, 100, &[])
+            .expect("spawn pty")
+    }
+
+    /// Each launch keeps its own records, read without waiting on the terminal,
+    /// and copied only when they changed.
+    #[test]
+    fn a_launch_reports_its_status_to_a_reader_that_never_waits_on_the_screen() {
+        let client = spawn_status_reporter(
+            "printf '\\033]7501;state=working:app=opencode\\033\\\\'; sleep 5",
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = client.program_status_since(0) {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "no status arrived");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.app_of(None), Some("opencode"));
+        assert_eq!(client.program_status_since(status.generation()), None);
+
+        let terminal = Arc::clone(&client.terminal);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder = thread::spawn(move || {
+            let _guard = terminal.lock().expect("terminal lock");
+            held_tx.send(()).expect("the test waits");
+            thread::sleep(Duration::from_secs(2));
+        });
+        held_rx.recv().expect("the holder took the lock");
+        let started = Instant::now();
+        assert!(client.program_status().has_reported());
+        assert!(client.program_status_since(0).is_some());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        holder.join().expect("holder thread");
+
+        let next = spawn_status_reporter("sleep 5");
+        assert_eq!(
+            next.program_status(),
+            crate::program_status::ProgramStatus::default()
         );
     }
 

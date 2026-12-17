@@ -22,6 +22,9 @@
 //!   progress, an ambiguity inherent to the shared OSC 9 prefix.
 //! - For a launch whose conversation dux tracks, a conversation report: `OSC 7577`,
 //!   an `OSC 0`, `1` or `2` text starting `DUX1 `, or an `OSC 0` or `2` Codex title.
+//! - For an agent's terminal, what changes its program status records: an `OSC 7501`
+//!   report or support question, a full reset (`ESC c`) and a prompt start
+//!   (`OSC 133 ; A`), in the order they arrived; see [`crate::program_status`].
 //! - tmux passthrough, `ESC P tmux ; <payload with every ESC doubled> ESC \`:
 //!   unwrapped, and the inner content scanned.
 //! - A sequence split across reads: the unterminated tail is carried to the next
@@ -49,6 +52,16 @@ const MAX_CARRY: usize = 4096;
 const MAX_REPORT_CARRY: usize = 64 * 1024;
 
 const REPORT_OSC: &[u8] = b"7577;";
+
+/// What a DCS payload starts with when it is a tmux envelope.
+const TMUX_PREFIX: &[u8] = b"tmux;";
+
+/// How a tmux envelope starts when it carries an `OSC 7501`.
+const TMUX_STATUS_START: &[u8] = b"\x1bPtmux;\x1b\x1b]7501;";
+
+/// Most bytes retained for an `OSC 7501` in a tmux envelope: the longest sequence
+/// the protocol allows, plus `ESC P tmux ;`, the two ESCs doubled and `ESC \`.
+const MAX_TMUX_STATUS_CARRY: usize = crate::program_status::MAX_SEQUENCE_LEN + 11;
 
 /// A signal extracted from an agent's raw output stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +157,10 @@ pub(crate) struct AttentionScanner {
     /// The reports found and not yet taken: the bytes after `7577;`, or the text
     /// of a signed title line.
     reports: Vec<Vec<u8>>,
+    /// Whether this run's program status signals are read.
+    reads_status: bool,
+    /// The program status signals found and not yet taken, in arrival order.
+    status: Vec<crate::program_status::StatusSignal>,
 }
 
 impl AttentionScanner {
@@ -165,6 +182,18 @@ impl AttentionScanner {
         std::mem::take(&mut self.reports)
     }
 
+    /// This scanner, also reading program status signals.
+    pub(crate) fn reading_status(mut self) -> Self {
+        self.reads_status = true;
+        self
+    }
+
+    /// The program status signals found since the last call, in the order they
+    /// arrived. A support question's `ends_at` is an offset in the chunk last scanned.
+    pub(crate) fn take_status(&mut self) -> Vec<crate::program_status::StatusSignal> {
+        std::mem::take(&mut self.status)
+    }
+
     /// Scan the next chunk of raw output and return every complete signal found.
     /// Any trailing partial sequence is carried to the next call.
     #[cfg(test)]
@@ -184,16 +213,26 @@ impl AttentionScanner {
 
         let mut buf = std::mem::take(&mut self.carry);
         let resume = self.resume.take();
+        let carried = buf.len();
         buf.extend_from_slice(data);
 
         let reports = self.reads_reports.then_some(&mut self.reports);
-        let (consumed, carry_state) = scan_buf(&buf, &mut events, resume, capture, reports);
+        let found_before = self.status.len();
+        let status = self.reads_status.then_some(&mut self.status);
+        let (consumed, carry_state) = scan_buf(&buf, &mut events, resume, capture, reports, status);
+        for signal in &mut self.status[found_before..] {
+            if let crate::program_status::StatusSignal::SupportQuestion { ends_at, .. } = signal {
+                *ends_at = ends_at.saturating_sub(carried);
+            }
+        }
         let tail = &buf[consumed..];
 
         // Retain the unconsumed tail as the new carry unless it passed the cap (a
         // runaway unterminated sequence): drop it; the next real `ESC` resyncs.
         let limit = if self.reads_reports && starts_a_report(tail) {
             MAX_REPORT_CARRY
+        } else if self.reads_status && tail.starts_with(TMUX_STATUS_START) {
+            MAX_TMUX_STATUS_CARRY
         } else {
             MAX_CARRY
         };
@@ -227,6 +266,7 @@ fn scan_buf(
     resume: Option<CarryResume>,
     mut capture: Option<&mut Vec<CapturedSeq>>,
     mut reports: Option<&mut Vec<Vec<u8>>>,
+    mut status: Option<&mut Vec<crate::program_status::StatusSignal>>,
 ) -> (usize, Option<CarryResume>) {
     let mut i = 0;
     while i < buf.len() {
@@ -267,6 +307,9 @@ fn scan_buf(
                             cap.push(seq);
                         }
                         i += 2 + payload_len + term_len;
+                        if let Some(found) = status.as_deref_mut() {
+                            found.extend(status_in_osc(payload, term_len, i));
+                        }
                     }
                     TermScan::Incomplete { safe_offset } => {
                         return (
@@ -292,13 +335,18 @@ fn scan_buf(
                             // terminator), so scan it fully and ignore its carry. Capture
                             // from the unwrapped bytes: what is recorded is canonical, and
                             // dux re-wraps on forward.
+                            let mut nested = status.as_ref().map(|_| Vec::new());
                             scan_buf(
                                 &unwrapped,
                                 events,
                                 None,
                                 capture.as_deref_mut(),
                                 reports.as_deref_mut(),
+                                nested.as_mut(),
                             );
+                            if let Some(found) = status.as_deref_mut() {
+                                found.extend(from_envelope(nested, inner, i));
+                            }
                         }
                         i += 2 + inner_len + term_len;
                     }
@@ -313,12 +361,76 @@ fn scan_buf(
                     }
                 }
             }
+            b'c' => {
+                if let Some(found) = status.as_deref_mut() {
+                    found.push(crate::program_status::StatusSignal::FullReset);
+                }
+                i += 2;
+            }
             // Any other escape sequence is irrelevant: skip the ESC and resync on
             // the next byte.
             _ => i += 1,
         }
     }
     (buf.len(), None)
+}
+
+/// The program status signal an OSC carries, given its terminator's length and
+/// where the sequence ends.
+fn status_in_osc(
+    payload: &[u8],
+    term_len: usize,
+    ends_at: usize,
+) -> Option<crate::program_status::StatusSignal> {
+    use crate::program_status::Terminator;
+    let terminator = if term_len == 1 {
+        Terminator::Bel
+    } else {
+        Terminator::St
+    };
+    crate::program_status::signal_in_osc(payload, terminator, ends_at)
+}
+
+/// The status signals found in the unwrapped payload of the tmux envelope
+/// `inner`, whose DCS starts at `dcs_at`. The emulator acts on the doubled
+/// escapes too: it answers a wrapped query and resets on a wrapped `ESC c`. So
+/// every signal counts, and a support question ends where its wrapped bytes end.
+fn from_envelope(
+    nested: Option<Vec<crate::program_status::StatusSignal>>,
+    inner: &[u8],
+    dcs_at: usize,
+) -> impl Iterator<Item = crate::program_status::StatusSignal> {
+    use crate::program_status::StatusSignal;
+    let wrapped = &inner[TMUX_PREFIX.len()..];
+    let wrapped_at = dcs_at + 2 + TMUX_PREFIX.len();
+    nested
+        .into_iter()
+        .flatten()
+        .map(move |signal| match signal {
+            StatusSignal::SupportQuestion {
+                ends_at,
+                terminator,
+            } => StatusSignal::SupportQuestion {
+                ends_at: wrapped_at + wrapped_len_of(wrapped, ends_at),
+                terminator,
+            },
+            other => other,
+        })
+}
+
+/// How many bytes of `wrapped` hold its first `unwrapped` bytes once every
+/// doubled ESC is read as one, as [`tmux_unwrap`] reads them.
+fn wrapped_len_of(wrapped: &[u8], unwrapped: usize) -> usize {
+    let (mut j, mut taken) = (0, 0);
+    while taken < unwrapped && j < wrapped.len() {
+        j += if wrapped[j] == ESC && wrapped.get(j + 1) == Some(&ESC) {
+            2
+        } else {
+            1
+        };
+        taken += 1;
+    }
+    j
 }
 
 /// The conversation report an OSC payload carries: the bytes after `7577;`, or the text of a title
@@ -424,7 +536,7 @@ fn find_st(s: &[u8], start: usize) -> TermScan {
 /// Strips the prefix and un-doubles the escapes; `None` when `inner` is not a tmux
 /// passthrough.
 fn tmux_unwrap(inner: &[u8]) -> Option<Vec<u8>> {
-    let payload = inner.strip_prefix(b"tmux;")?;
+    let payload = inner.strip_prefix(TMUX_PREFIX)?;
     let mut out = Vec::with_capacity(payload.len());
     let mut j = 0;
     while j < payload.len() {
@@ -702,6 +814,119 @@ mod tests {
         let mut scanner = AttentionScanner::new();
         scanner.scan(b"\x1b]7577;argv=x\x07");
         assert_eq!(scanner.take_reports(), Vec::<Vec<u8>>::new());
+    }
+
+    use crate::program_status::{StatusSignal, Terminator};
+
+    /// Feed `chunks` to a status-reading scanner; a question's end is made an
+    /// offset in the whole stream.
+    fn status_from(chunks: &[&[u8]]) -> Vec<StatusSignal> {
+        let mut scanner = AttentionScanner::new().reading_status();
+        let mut found = Vec::new();
+        let mut start = 0;
+        for chunk in chunks {
+            scanner.scan(chunk);
+            for mut signal in scanner.take_status() {
+                if let StatusSignal::SupportQuestion { ends_at, .. } = &mut signal {
+                    *ends_at += start;
+                }
+                found.push(signal);
+            }
+            start += chunk.len();
+        }
+        found
+    }
+
+    fn status_report(payload: &[u8]) -> StatusSignal {
+        crate::program_status::signal_in_osc(payload, Terminator::Bel, 0).expect("a report")
+    }
+
+    #[test]
+    fn status_signals_split_at_every_byte_come_out_whole_and_in_order() {
+        // Copilot's report in a tmux envelope, OpenCode's and Codex's plain, as recorded.
+        let mut stream =
+            b"a\x1bPtmux;\x1b\x1b]7501;state=idle:app=copilot\x1b\x1b\\\x1b\\".to_vec();
+        stream.extend_from_slice(b"\x1b]7501;state=clear:id=ses_trial0000000000000000000001\x1b\\");
+        stream.extend_from_slice(b"c\x1bc\x1b]133;A;cl=m\x07");
+        stream.extend_from_slice(
+            b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x07",
+        );
+        stream.extend_from_slice(b"\x1b]7501;?\x1b\\");
+        let question_end = stream.len();
+        stream.extend_from_slice(b"\x1b[c\x1b]7501;?\x07");
+        let expected = vec![
+            status_report(b"7501;state=idle:app=copilot"),
+            status_report(b"7501;state=clear:id=ses_trial0000000000000000000001"),
+            StatusSignal::FullReset,
+            StatusSignal::PromptStart,
+            status_report(b"7501;state=blocked:app=codex:kind=permission:id=startup/trust"),
+            StatusSignal::SupportQuestion {
+                ends_at: question_end,
+                terminator: Terminator::St,
+            },
+            StatusSignal::SupportQuestion {
+                ends_at: stream.len(),
+                terminator: Terminator::Bel,
+            },
+        ];
+        assert_eq!(status_from(&[&stream]), expected);
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(status_from(&[head, tail]), expected, "split at {cut}");
+        }
+        let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(status_from(&bytes), expected);
+    }
+
+    /// The emulator answers a query and resets inside a tmux envelope as it does
+    /// outside one, so a wrapped question ends where its wrapped bytes end. When
+    /// a later read completes the envelope, the emulator saw the question in the
+    /// read before, so its answer goes first in the read that completes it.
+    #[test]
+    fn a_wrapped_question_and_reset_count_as_plain_ones() {
+        let stream: &[u8] = b"\x1bPtmux;\x1b\x1b]7501;?\x1b\x1b\\\x1b\x1bc\x1b\x1b]133;A\x07\x1b\\";
+        let question_end = b"\x1bPtmux;\x1b\x1b]7501;?\x1b\x1b\\".len();
+        for cut in 0..=stream.len() {
+            let ends_at = if (question_end..stream.len()).contains(&cut) {
+                cut
+            } else {
+                question_end
+            };
+            let expected = vec![
+                StatusSignal::SupportQuestion {
+                    ends_at,
+                    terminator: Terminator::St,
+                },
+                StatusSignal::FullReset,
+                StatusSignal::PromptStart,
+            ];
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(status_from(&[head, tail]), expected, "split at {cut}");
+        }
+    }
+
+    #[test]
+    fn the_longest_report_split_in_two_is_read_plain_and_wrapped() {
+        let mut payload = b"7501;state=idle:pad=".to_vec();
+        payload.resize(crate::program_status::MAX_SEQUENCE_LEN - 4, b'x');
+        let plain = [&b"\x1b]"[..], &payload, b"\x1b\\"].concat();
+        let wrapped = [&b"\x1bPtmux;\x1b\x1b]"[..], &payload, b"\x1b\x1b\\\x1b\\"].concat();
+        for stream in [plain, wrapped] {
+            let (head, tail) = stream.split_at(stream.len() - 1);
+            assert_eq!(
+                status_from(&[head, tail]),
+                vec![status_report(&payload)],
+                "{} bytes",
+                stream.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_scanner_not_reading_status_finds_none() {
+        let mut scanner = AttentionScanner::new();
+        scanner.scan(b"\x1b]7501;state=idle\x07\x1bc\x1b]7501;?\x07");
+        assert_eq!(scanner.take_status(), Vec::new());
     }
 
     fn scan_once(bytes: &[u8]) -> Vec<AttentionEvent> {

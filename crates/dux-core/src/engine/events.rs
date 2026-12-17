@@ -3041,6 +3041,7 @@ impl Engine {
         // Attention/progress state goes with the tab so a detach, relaunch or
         // delete cannot leave a stale flag or a stuck "working" override.
         self.needs_attention.remove(tab_id);
+        self.reported_tabs.remove(tab_id);
         self.pty_progress.remove(tab_id);
         self.agent_viewed.remove(tab_id);
         // Every other caller is a deliberate end; the non-zero-exit prune records

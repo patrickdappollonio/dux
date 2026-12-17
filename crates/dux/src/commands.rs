@@ -1569,6 +1569,11 @@ pub(crate) struct ProviderSettingsArgs {
     /// the CLI runs like any other command.
     #[arg(long, value_name = "YES_OR_NO", value_parser = ["yes", "no"])]
     pub track_conversations: Option<String>,
+    /// Whether dux shows the status each tab's CLI reports (working, needs you,
+    /// failed, idle); with no, it keeps the status it works out from the screen.
+    /// Applies to a tab at its next start.
+    #[arg(long, value_name = "YES_OR_NO", value_parser = ["yes", "no"])]
+    pub track_status: Option<String>,
     /// Codex only: whether dux passes Codex its conversation hook, which Codex
     /// asks once to approve; yes after a decline makes Codex ask again.
     #[arg(long, value_name = "YES_OR_NO", value_parser = ["yes", "no"])]
@@ -1607,6 +1612,7 @@ impl ProviderSettingsArgs {
                 .track_conversations
                 .as_deref()
                 .map(|answer| answer == "yes"),
+            track_status: self.track_status.as_deref().map(|answer| answer == "yes"),
             approval_hook: self.approval_hook.as_deref().map(|answer| answer == "yes"),
         }
     }
@@ -1644,6 +1650,7 @@ pub(crate) struct AddProviderArgs {
             "file_drop_paste",
             "cli",
             "track_conversations",
+            "track_status",
             "approval_hook",
         ])
         .required(true)
@@ -2575,6 +2582,7 @@ these exit codes:
                 file_drop_paste: Some("double_quoted".into()),
                 cli: Some(None),
                 track_conversations: Some(false),
+                track_status: None,
                 approval_hook: None,
             }
         );
@@ -2629,6 +2637,22 @@ these exit codes:
         ] {
             assert!(parse(accepted).is_ok(), "{accepted:?}");
         }
+    }
+
+    #[test]
+    fn track_status_is_read_as_typed_and_counts_as_a_setting_to_edit() {
+        assert_eq!(
+            provider_settings(&["edit", "mine", "--track-status", "no"]).track_status,
+            Some(false)
+        );
+        assert_eq!(
+            provider_settings(&["add", "mine", "--command", "x", "--track-status", "yes"])
+                .track_status,
+            Some(true)
+        );
+        let error = parse(&["providers", "edit", "mine", "--track-status", "maybe"])
+            .expect_err("only yes or no");
+        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]

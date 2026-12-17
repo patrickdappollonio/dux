@@ -2614,6 +2614,16 @@ fn patch_table_string_array(doc: &mut DocumentMut, section: &str, key: &str, val
     table[key] = toml_edit::value(arr);
 }
 
+/// Writes `key` as a bool, or removes it when the setting is absent.
+fn set_optional_bool(tbl: &mut Table, key: &str, value: Option<bool>) {
+    match value {
+        Some(value) => tbl[key] = toml_edit::value(value),
+        None => {
+            tbl.remove(key);
+        }
+    }
+}
+
 fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
     let providers_table = ensure_table(doc, "providers");
 
@@ -2696,18 +2706,9 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
                 tbl.remove("cli");
             }
         }
-        match config.track_conversations {
-            Some(value) => tbl["track_conversations"] = toml_edit::value(value),
-            None => {
-                tbl.remove("track_conversations");
-            }
-        }
-        match config.approval_hook {
-            Some(value) => tbl["approval_hook"] = toml_edit::value(value),
-            None => {
-                tbl.remove("approval_hook");
-            }
-        }
+        set_optional_bool(tbl, "track_conversations", config.track_conversations);
+        set_optional_bool(tbl, "track_status", config.track_status);
+        set_optional_bool(tbl, "approval_hook", config.approval_hook);
     }
 
     // Order keys and section positions to match `providers.commands` so
@@ -4325,13 +4326,13 @@ surface = \"both\"
     }
 
     #[test]
-    fn patch_writes_and_removes_cli_and_track_conversations() {
+    fn patch_writes_and_removes_cli_and_tracking_settings() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let config_path = dir.path().join("config.toml");
         fs::write(
             &config_path,
             "[providers.mine]\ncommand = \"work-claude\"\ncli = \"claude\"\n\
-             track_conversations = false\n",
+             track_conversations = false\ntrack_status = false\n",
         )
         .expect("write initial");
 
@@ -4342,6 +4343,7 @@ surface = \"both\"
                 command: "work-claude".to_string(),
                 cli: Some(" codex ".to_string()),
                 track_conversations: Some(true),
+                track_status: Some(true),
                 ..Default::default()
             },
         );
@@ -4351,10 +4353,12 @@ surface = \"both\"
         let mine = &saved.providers.commands["mine"];
         assert_eq!(mine.cli.as_deref(), Some("codex"), "written trimmed");
         assert_eq!(mine.track_conversations, Some(true));
+        assert_eq!(mine.track_status, Some(true), "overwrites the pinned false");
 
         let mine = config.providers.commands.get_mut("mine").unwrap();
         mine.cli = Some("  ".to_string());
         mine.track_conversations = None;
+        mine.track_status = None;
         patch_config_file(&config_path, &config).expect("patch");
         let raw: toml::Table =
             toml::from_str(&fs::read_to_string(&config_path).expect("read")).expect("reparse");
@@ -4366,6 +4370,10 @@ surface = \"both\"
         assert!(
             !mine.contains_key("track_conversations"),
             "an unset value is removed: {mine:?}"
+        );
+        assert!(
+            !mine.contains_key("track_status"),
+            "an unset status value is removed: {mine:?}"
         );
         assert_eq!(mine["command"].as_str(), Some("work-claude"));
     }

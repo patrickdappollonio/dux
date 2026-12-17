@@ -116,6 +116,7 @@ fn running_tab(engine: &mut Engine, folder: &Path) -> (TabStart, ListWatch, u32)
             env: &[],
             track_agent_signals: true,
             reads_conversation_reports: true,
+            answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
         },
     )

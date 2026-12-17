@@ -399,6 +399,29 @@ describe("stateWord", () => {
     expect(stateWord(makeSession({ id: "a", status: "exited" })).label).toBe("Exited")
   })
 
+  // The other half of `a_failed_turn_sits_on_its_two_rungs` in dux-core's row_state.rs.
+  it("puts an unseen failure below needs-you and above typing and working", () => {
+    const unseen = { turn_failed: true, turn_failed_unseen: true }
+    const word = stateWord(makeSession({ id: "a", ...unseen }))
+    expect(word).toEqual({ label: "Failed", className: "text-destructive" })
+    expect(stateWord(makeSession({ id: "a", ...unseen, needs_attention: true })).label).toBe(
+      "Needs you",
+    )
+    expect(
+      stateWord(makeSession({ id: "a", ...unseen, typing: true, working: true })).label,
+    ).toBe("Failed")
+  })
+
+  it("puts a seen failure below typing and working and above idle", () => {
+    const seen = { turn_failed: true }
+    expect(stateWord(makeSession({ id: "a", ...seen })).label).toBe("Failed")
+    expect(stateWord(makeSession({ id: "a", ...seen, working: true })).label).toBe("Working")
+    expect(stateWord(makeSession({ id: "a", ...seen, typing: true })).label).toBe("Typing")
+    expect(stateWord(makeSession({ id: "a", ...seen, status: "detached" })).label).toBe(
+      "Detached",
+    )
+  })
+
   it("ignores typing/working for a non-active agent (detached/exited unaffected)", () => {
     expect(
       stateWord(makeSession({ id: "a", status: "detached", typing: true })).label,

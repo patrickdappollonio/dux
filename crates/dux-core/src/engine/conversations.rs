@@ -1331,6 +1331,20 @@ impl Engine {
         self.stop_waiting_start(tab_id);
     }
 
+    /// The CLI the tracked launch of `tab_id` runs; `None` when dux tracks no
+    /// launch there.
+    pub(super) fn tracked_cli(&self, tab_id: &TabIdRef) -> Option<KnownCli> {
+        self.conversations
+            .launches
+            .get(tab_id)
+            .map(|launch| launch.cli)
+    }
+
+    /// The conversation the record of the tracked launch in `tab_id` names.
+    pub(super) fn launch_conversation(&mut self, tab_id: &TabIdRef) -> Option<String> {
+        self.launch_record(tab_id)?.conversation_id
+    }
+
     /// Forget the tracked launch of `tab_id`, with its secret.
     fn drop_tracked_launch(&mut self, tab_id: &TabIdRef) {
         if let Some(launch) = self.conversations.launches.remove(tab_id)
@@ -2788,6 +2802,7 @@ mod tests {
                 env,
                 track_agent_signals: true,
                 reads_conversation_reports: true,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
             },
         )

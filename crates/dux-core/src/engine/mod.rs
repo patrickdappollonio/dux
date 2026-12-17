@@ -42,6 +42,7 @@ pub use reload_origin::{ReloadOrigin, ReloadSlot};
 #[cfg(any(test, feature = "test-support"))]
 pub use spawn_worker::fail_next_worker_spawn;
 pub mod status_op;
+pub mod tab_status;
 
 #[cfg(test)]
 mod agy_conversation_tests;
@@ -101,6 +102,8 @@ mod switch_overwrite_tests;
 mod switch_removal_tests;
 #[cfg(test)]
 mod switch_tracked_link_tests;
+#[cfg(test)]
+mod tab_status_tests;
 #[cfg(test)]
 mod terminal_in_worktree_removal_tests;
 #[cfg(test)]
@@ -1098,6 +1101,9 @@ pub struct Engine {
     /// Tabs that raised a "needs attention" signal not yet looked at; populated by
     /// [`Engine::poll_agent_signals`] and cleared when the user looks at or tears down the tab.
     pub needs_attention: HashSet<TabId>,
+    /// What each running tab's program reported through `OSC 7501`, as
+    /// [`Engine::tab_status`] reads it. Dropped on tab teardown.
+    pub reported_tabs: HashMap<TabId, tab_status::ReportedTab>,
     /// Tabs whose last run ended badly, with its verdict (how it ended, when, the
     /// last lines on screen). It stops a surface from relaunching a dormant tab on selection alone.
     pub failed_tab_runs: HashMap<TabId, crate::tab_verdict::TabRunVerdict>,
@@ -2832,9 +2838,15 @@ impl Engine {
         self.pty_pointer.get(id).is_some_and(PointerStamp::is_fresh)
     }
 
-    /// Whether the tab's agent should read as "working": real PTY output wins over
-    /// the agent's own `OSC 9;4` progress report, then idle. Keyed by tab id, never session id.
+    /// Whether the agent tab reads as "working", as [`Engine::tab_status`]
+    /// answers it. Keyed by tab id, never session id.
     pub fn is_agent_streaming(&self, tab_id: &str) -> bool {
+        self.tab_status(tab_id).working
+    }
+
+    /// dux's guess whether a PTY is working: real output wins over the program's
+    /// own `OSC 9;4` progress report, then idle.
+    fn screen_says_working(&self, tab_id: &str) -> bool {
         // TEXT WINS: a visible content change is ground truth that the agent is
         // working, and it overrides the agent's own OSC claims; only keystroke echo is discounted.
         let streaming = self
@@ -2876,7 +2888,7 @@ impl Engine {
         if self.is_typing(terminal_id) {
             return false;
         }
-        if self.is_agent_streaming(terminal_id) {
+        if self.screen_says_working(terminal_id) {
             return true;
         }
         self.companion_terminals
@@ -2903,6 +2915,7 @@ impl Engine {
 
         // Conversation reports ride the same output and are taken on the same tick.
         self.poll_conversation_reports();
+        self.poll_program_status(now);
         // Collect first: iterating `providers` borrows it immutably, so the
         // per-tab map mutations below must happen after the loop.
         let mut progress_updates: Vec<(TabId, ProgressReport)> = Vec::new();
@@ -2913,11 +2926,13 @@ impl Engine {
             }
             // Always drain (consume) the flag so a toggle can't replay a stale
             // signal; only record the hit while the feature is enabled.
+            // A tab whose reports decide raises nothing from its bell or notifications.
             if provider.take_attention(if count_bell {
                 crate::pty::BellPolicy::Counts
             } else {
                 crate::pty::BellPolicy::Ignored
             }) && enabled
+                && !self.tab_reports_status(tab_id)
             {
                 fired.push(tab_id.clone());
             }
@@ -3003,6 +3018,7 @@ impl Engine {
     pub fn note_agent_viewed(&mut self, tab_id: &str) {
         self.agent_viewed.insert(TabId::new(tab_id), Instant::now());
         self.needs_attention.remove(TabIdRef::new(tab_id));
+        self.tab_looked_at(TabIdRef::new(tab_id));
     }
 
     /// [`Engine::note_agent_viewed`], but only when `tab_id` resolves to a real agent
@@ -3013,10 +3029,10 @@ impl Engine {
         }
     }
 
-    /// Whether the given tab currently has an unacknowledged attention signal.
-    /// Keyed by TAB id; the sidebar rolls this up across an agent's tabs.
+    /// Whether the given tab needs the person, as [`Engine::tab_status`] answers
+    /// it. Keyed by TAB id; the sidebar rolls this up across an agent's tabs.
     pub fn tab_needs_attention(&self, tab_id: &str) -> bool {
-        self.needs_attention.contains(TabIdRef::new(tab_id))
+        self.tab_status(tab_id).needs_you
     }
 
     /// Whether this tab's LAST run ended badly (a failed launch, or a non-zero
@@ -3077,9 +3093,6 @@ impl Engine {
     /// Whether any tab of the session currently needs attention, the rollup the
     /// sidebar row uses, mirroring how `working` rolls up.
     pub fn session_needs_attention(&self, session_id: &str) -> bool {
-        if self.needs_attention.is_empty() {
-            return false;
-        }
         self.any_tab(session_id, |tab_id| self.tab_needs_attention(tab_id))
     }
 
@@ -11254,6 +11267,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -11358,6 +11372,7 @@ mod tests {
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },

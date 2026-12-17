@@ -253,6 +253,9 @@ pub struct ProviderSettingsView {
     /// Whether each tab of a known CLI keeps its own conversation.
     #[serde(default = "crate::config::default_true")]
     pub track_conversations: bool,
+    /// Whether dux shows the status the CLI reports for each tab.
+    #[serde(default = "crate::config::default_true")]
+    pub track_status: bool,
     /// Codex only: whether dux passes its conversation hook.
     #[serde(default = "crate::config::default_true")]
     pub approval_hook: bool,
@@ -274,6 +277,7 @@ impl ProviderSettingsView {
                 .unwrap_or_else(|| crate::config::WebDragDropPaste::Bare.as_str().to_string()),
             cli: normalized.cli,
             track_conversations: cfg.tracks_conversations(),
+            track_status: cfg.tracks_status(),
             approval_hook: cfg.approves_hook(),
         }
     }
@@ -292,6 +296,7 @@ impl From<&ProviderSettingsView> for crate::wire::WireProviderSettings {
             web_dragdrop_paste: Some(view.web_dragdrop_paste.clone()),
             cli: view.cli.clone(),
             track_conversations: view.track_conversations,
+            track_status: view.track_status,
             approval_hook: view.approval_hook,
         }
     }
@@ -697,6 +702,11 @@ pub struct SessionView {
     /// Whether any of this agent's tabs needs attention the user has not looked at;
     /// rolled up any-tab like `working`.
     pub needs_attention: bool,
+    /// Whether the last turn of any of this agent's tabs failed, and its CLI has
+    /// reported nothing else since.
+    pub turn_failed: bool,
+    /// Whether such a failure is one nobody has looked at yet.
+    pub turn_failed_unseen: bool,
     /// Session creation time, RFC 3339, so both surfaces can compute the same
     /// "recently created" order.
     pub created_at: String,
@@ -933,6 +943,11 @@ pub struct AgentTabView {
     /// Whether this specific tab needs attention (unacknowledged). The tab strip
     /// marks the flagged tab's pill; the sidebar rolls this up across tabs.
     pub needs_attention: bool,
+    /// Whether this tab's last turn failed, and its CLI has reported nothing
+    /// else since.
+    pub turn_failed: bool,
+    /// Whether that failure is one nobody has looked at yet.
+    pub turn_failed_unseen: bool,
     /// Whether this tab's PTY has emitted any output yet.
     pub has_output: bool,
     /// Whether a live PTY exists for this tab right now; a dormant tab has none, and
@@ -1529,16 +1544,15 @@ impl Engine {
                     .get(id)
                     .is_some_and(super::pty::PtyClient::has_output)
             });
-        let working = std::iter::once(s.slot_tab_id())
+        // Every fact rolls up any-tab: the sidebar row shows the agent's highest tab.
+        let status = std::iter::once(s.slot_tab_id())
             .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
-            .any(|id| self.is_agent_streaming(id.as_str()));
+            .fold(
+                crate::engine::tab_status::TabStatus::default(),
+                |status, id| status.or(self.tab_status(id.as_str())),
+            );
         // Typing rolls up any-tab too, and is disjoint from `working`, which excludes it.
         let typing = self.session_is_typing(&s.id);
-        // Attention rolls up any-tab, exactly like `working`: the sidebar row
-        // marks the agent if any of its tabs (session-slot or extra) is flagged.
-        let needs_attention = std::iter::once(s.slot_tab_id())
-            .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
-            .any(|id| self.tab_needs_attention(id.as_str()));
         let tabs = self.strip_tab_views(s, extra_tabs);
         let conversation = if self.provider_continues(&s.provider) {
             ConversationResume::Resumes
@@ -1603,9 +1617,11 @@ impl Engine {
             detachable: self.is_detachable(&s.id),
             tabs,
             has_output,
-            working,
+            working: status.working,
             typing,
-            needs_attention,
+            needs_attention: status.needs_you,
+            turn_failed: status.turn_failed(),
+            turn_failed_unseen: status.turn_failed_unseen(),
             created_at: s.created_at.to_rfc3339(),
             updated_at: s.updated_at.to_rfc3339(),
             last_focused_tab: s.last_focused_tab.clone(),
@@ -1656,6 +1672,7 @@ impl Engine {
         provider: &ProviderKind,
         order: u32,
     ) -> AgentTabView {
+        let status = self.tab_status(id.as_str());
         AgentTabView {
             // The wire keeps plain strings: an id leaving the engine is bytes a
             // browser stores, not an id dux is still reasoning about.
@@ -1663,9 +1680,11 @@ impl Engine {
             provider: provider.as_str().to_string(),
             order,
             created_at_ms: self.tab_created_ms(s, id),
-            working: self.is_agent_streaming(id.as_str()),
+            working: status.working,
             typing: self.is_typing(id.as_str()),
-            needs_attention: self.tab_needs_attention(id.as_str()),
+            needs_attention: status.needs_you,
+            turn_failed: status.turn_failed(),
+            turn_failed_unseen: status.turn_failed_unseen(),
             has_output: self
                 .providers
                 .get(id)
@@ -2803,6 +2822,7 @@ mod tests {
             100,
             crate::pty::PtySpawnOptions {
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
@@ -2817,6 +2837,55 @@ mod tests {
         let json = serde_json::to_string(&engine.spine().sessions[0].tabs[0]).expect("json");
         assert!(json.contains("CARGO_MANIFEST_DIR"), "{json}");
         assert!(!json.contains(&value), "names only: {json}");
+    }
+
+    /// A failed turn reaches the wire as its two halves, on the tab and on its
+    /// agent, and nothing of the text the report carried does.
+    #[test]
+    fn a_failed_turn_reaches_the_wire_without_the_reports_text() {
+        let (mut engine, _tmp) = test_engine();
+        engine.config.ui.attention_indicator = true;
+        engine.projects.push(sample_project("p1", "/repo"));
+        engine.sessions.push(sample_session("s1", "p1", "feature"));
+        let dir = tempfile::tempdir().expect("dir");
+        // The message reads "secret plan".
+        let script = "printf '\\033]7501;state=error:msg=c2VjcmV0IHBsYW4=\\033\\\\'; sleep 5";
+        let client = crate::pty::PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            dir.path(),
+            5,
+            40,
+            100,
+            crate::pty::PtySpawnOptions {
+                reads_conversation_reports: false,
+                answers_status_question: true,
+                env: &[],
+                track_agent_signals: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
+            },
+        )
+        .expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while client.program_status().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no report arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        engine
+            .providers
+            .insert(crate::ids::TabId::new("s1-slot"), client);
+        engine.poll_agent_signals();
+
+        let session = &engine.spine().sessions[0];
+        for json in [
+            serde_json::to_string(session).expect("json"),
+            serde_json::to_string(&session.tabs[0]).expect("json"),
+        ] {
+            assert!(json.contains(r#""turn_failed":true"#), "{json}");
+            assert!(json.contains(r#""turn_failed_unseen":true"#), "{json}");
+            assert!(!json.contains("secret"), "{json}");
+        }
     }
 
     #[test]
@@ -3964,6 +4033,7 @@ mod tests {
                 web_dragdrop_paste: None,
                 cli: None,
                 track_conversations: None,
+                track_status: None,
                 approval_hook: None,
             },
         );
@@ -3979,6 +4049,7 @@ mod tests {
                 web_dragdrop_paste: None,
                 cli: None,
                 track_conversations: None,
+                track_status: None,
                 approval_hook: None,
             },
         );

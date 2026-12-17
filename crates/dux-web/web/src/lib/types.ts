@@ -139,6 +139,10 @@ export interface AgentTabView {
   /** This tab needs attention (a permission prompt, a finished turn) the user has
    * not yet looked at. Rolled up any-tab into `SessionView.needs_attention`. */
   needs_attention: boolean
+  /** This tab's last turn failed and its CLI has reported nothing else since. */
+  turn_failed?: boolean
+  /** That failure, and nobody has looked at the tab since. */
+  turn_failed_unseen?: boolean
   has_output: boolean
   has_live_process: boolean
   /** Names of the inherited variables dux held back from this tab's live process; never values.
@@ -254,6 +258,10 @@ export interface SessionView {
   /** Any-tab rollup of `needs_attention` (drives sidebar dot, tab count, and favicon);
    * missing normalizes to `false`. */
   needs_attention: boolean
+  /** Any-tab rollup of `AgentTabView.turn_failed`. */
+  turn_failed?: boolean
+  /** Any-tab rollup of `AgentTabView.turn_failed_unseen`. */
+  turn_failed_unseen?: boolean
   /** RFC 3339 / ISO 8601 creation time. Backs the sort-by-creation command. */
   created_at: string
   /** RFC 3339 / ISO 8601 last-update time. Backs the sort-by-last-update command. */

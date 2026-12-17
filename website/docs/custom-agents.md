@@ -96,6 +96,10 @@ web_dragdrop_paste = "bare"
 # resume_args, which continue the folder's last conversation. A CLI older than the
 # first version dux tracks also runs that way. Absent means true.
 track_conversations = true
+# Whether dux shows each tab's status as its CLI reports it: working, needs you,
+# failed or idle. false keeps only the status dux works out from the screen.
+# Applies to a tab at its next start. Absent means true.
+track_status = true
 ```
 
 `cli` and `track_conversations` matter only for the six CLIs dux knows. dux recognises
