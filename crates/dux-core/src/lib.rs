@@ -79,6 +79,7 @@ pub mod poller_status;
 pub mod pr_list;
 pub mod pr_reference;
 pub mod process_sessions;
+pub mod program_status;
 pub mod project_browser;
 pub mod project_order;
 pub mod project_prose;
