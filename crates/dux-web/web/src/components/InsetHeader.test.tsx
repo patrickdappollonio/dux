@@ -162,7 +162,7 @@ describe("InsetHeader agent chips", () => {
     expect(screen.queryByText(/project:/)).toBeNull()
   })
 
-  it("draws the agent's tool mark in the agent chip, from its configured program", () => {
+  it("draws the robot in the agent chip and the CLI's mark in the assistant chip", () => {
     const marked = stateFor("main", "main")
     marked.bootstrap = {
       provider_drop_paste: {
@@ -172,8 +172,51 @@ describe("InsetHeader agent chips", () => {
     mockState = marked
     render(<InsetHeader />)
     const agent = chip("agent")!
-    expect(agent.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
-    expect(agent.querySelector('[data-provider-mark="robot"]')).toBeNull()
+    expect(agent.querySelector('[data-provider-mark="robot"]')).toBeTruthy()
+    expect(agent.querySelector('[data-provider-mark="claude"]')).toBeNull()
+    const assistant = chip("assistant")!
+    expect(assistant.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(assistant.querySelector("svg.lucide-cpu")).toBeNull()
+  })
+
+  it("draws the mark of the tab on screen in the assistant chip, not the first tab's", () => {
+    const marked = stateFor("main", "main")
+    marked.bootstrap = {
+      provider_drop_paste: {
+        claude: { form: "bare", command_name: "claude" },
+        codex: { form: "bare", command_name: "codex" },
+      },
+    } as unknown as DuxState["bootstrap"]
+    marked.spine!.sessions[0].tabs.push({
+      id: "s1-2",
+      provider: "codex",
+      order: 1,
+      working: false,
+      has_output: false,
+      has_live_process: true,
+    } as never)
+    marked.selectedTarget = { kind: "agent", sessionId: "s1", tabId: "s1-2" }
+    mockState = marked
+    render(<InsetHeader />)
+    expect(chipValue("assistant")).toBe("codex")
+    const assistant = chip("assistant")!
+    expect(assistant.querySelector('[data-provider-mark="codex"]')).toBeTruthy()
+    expect(assistant.querySelector('[data-provider-mark="claude"]')).toBeNull()
+    expect(chip("agent")!.querySelector('[data-provider-mark="robot"]')).toBeTruthy()
+  })
+
+  it("keeps the processor icon for a CLI with no mark, so the chips never share the robot", () => {
+    const unmarked = stateFor("main", "main")
+    unmarked.bootstrap = {
+      provider_drop_paste: {
+        claude: { form: "bare", command_name: "my-own-cli" },
+      },
+    } as unknown as DuxState["bootstrap"]
+    mockState = unmarked
+    render(<InsetHeader />)
+    expect(chip("assistant")!.querySelector("svg.lucide-cpu")).toBeTruthy()
+    expect(chip("assistant")!.querySelector("[data-provider-mark]")).toBeNull()
+    expect(chip("agent")!.querySelector('[data-provider-mark="robot"]')).toBeTruthy()
   })
 
   it("orders the chips project, agent, branch, terminals, assistant", () => {

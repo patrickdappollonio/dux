@@ -361,6 +361,7 @@ When an agent needs you (a permission prompt, a finished turn), its sidebar icon
 and pulses, its tab-strip pill gains a small cyan dot, the browser tab title gains a count
 like `(2) dux`, and the favicon grows a small blinking cyan dot. The sidebar icon is the
 tool's own mark when dux recognises the program the provider runs, and the robot otherwise.
+The header above the terminal does it the other way round: the robot stands for the agent, and the tool's own mark sits beside the tool's name.
 The flag clears the moment you look at that agent. The whole model, and how to make sure
 your agents emit the signal, is in
 [Attention indicators](/docs/attention-indicators).

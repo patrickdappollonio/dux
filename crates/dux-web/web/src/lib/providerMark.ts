@@ -78,3 +78,14 @@ export function providerMarkForSession(
   if (slot !== undefined) return providerMarkForTab(configured, slot)
   return providerMarkForProvider(configured, session.provider)
 }
+
+/** The mark of the tab a header's assistant chip names; with no such tab, the session's own. */
+export function providerMarkForShownTab(
+  configured: ConfiguredDropPaste,
+  session: SessionView,
+  shownTab: AgentTabView | undefined,
+  pendingSlotTab: Record<string, PendingSlotTab> = {},
+): ProviderMark | null {
+  if (shownTab !== undefined) return providerMarkForTab(configured, shownTab)
+  return providerMarkForSession(configured, session, pendingSlotTab)
+}

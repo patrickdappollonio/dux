@@ -10,7 +10,7 @@ import type { TerminalTarget } from "@/lib/editorRoot"
 import type { DuxState, SelectedTarget } from "@/lib/store"
 import { matchOwner, ownerSessionId } from "@/lib/terminalOwner"
 import { terminalsForOwner, terminalTitle } from "@/lib/terminals"
-import type { SessionView, TerminalView } from "@/lib/types"
+import type { AgentTabView, SessionView, TerminalView } from "@/lib/types"
 import {
   managedWorkspace,
   sessionLabel,
@@ -101,6 +101,16 @@ function terminalChips(spine: Spine, focused: TerminalTarget): HeaderChip[] {
   ]
 }
 
+/** The tab the header's assistant chip names: the one the selection points at, else the one on screen. */
+export function insetHeaderShownTab(
+  session: SessionView,
+  selectedTarget: SelectedTarget | null,
+  shownTabId?: string,
+): AgentTabView | undefined {
+  const tabOnTop = selectedTarget?.kind === "agent" ? selectedTarget.tabId : shownTabId
+  return session.tabs.find((t) => t.id === tabOnTop)
+}
+
 /** Chips for the selected list row (a session terminal still shows its agent).
  * `shownTabId` supplies the visible tab while the dock has focus; `terminalsHidden` omits the terminal count for non-drivers. */
 export function insetHeaderChips(
@@ -119,8 +129,7 @@ export function insetHeaderChips(
   }
   if (!session) return []
   // Extra tabs can run a different provider than `session.provider`.
-  const tabOnTop = selectedTarget?.kind === "agent" ? selectedTarget.tabId : shownTabId
-  const focusedTabProvider = session.tabs.find((t) => t.id === tabOnTop)?.provider
+  const focusedTabProvider = insetHeaderShownTab(session, selectedTarget, shownTabId)?.provider
   const sessionTerminals = terminalsForOwner(spine?.terminals ?? [], {
     kind: "session",
     sessionId: session.id,

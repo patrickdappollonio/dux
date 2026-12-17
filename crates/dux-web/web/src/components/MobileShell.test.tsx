@@ -1873,12 +1873,12 @@ describe("MobileShell agent header lanes", () => {
     return el
   }
 
-  it("draws the agent's tool mark beside the name in lane one", () => {
+  it("draws the robot beside the name in lane one", () => {
     mockState = laneState()
     render(<MobileShell />)
     const lead = screen.getByText("main").parentElement
-    expect(lead?.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
-    expect(lead?.querySelector('[data-provider-mark="robot"]')).toBeNull()
+    expect(lead?.querySelector('[data-provider-mark="robot"]')).toBeTruthy()
+    expect(lead?.querySelector('[data-provider-mark="claude"]')).toBeNull()
   })
 
   it("draws folder+project and chip+assistant in lane two", () => {
@@ -1887,7 +1887,40 @@ describe("MobileShell agent header lanes", () => {
     const project = screen.getByText("Repo").parentElement
     const assistant = screen.getByText("claude").parentElement
     expect(project?.querySelector("svg.lucide-folder")).toBeTruthy()
+    expect(assistant?.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(assistant?.querySelector("svg.lucide-cpu")).toBeNull()
+  })
+
+  it("draws the mark of the tab on screen in lane two, not the first tab's", () => {
+    const state = laneState()
+    state.spine!.sessions[0].tabs[1] = {
+      ...state.spine!.sessions[0].tabs[0],
+      id: "extra-1",
+      provider: "codex",
+      order: 1,
+    }
+    state.bootstrap!.provider_drop_paste = {
+      claude: { form: "bare", command_name: "claude" },
+      codex: { form: "bare", command_name: "codex" },
+    } as never
+    state.selectedTarget = { kind: "agent", sessionId: "s1", tabId: "extra-1" }
+    mockState = state
+    render(<MobileShell />)
+    const assistant = within(header()).getByText("codex").parentElement
+    expect(assistant?.querySelector('[data-provider-mark="codex"]')).toBeTruthy()
+    expect(assistant?.querySelector('[data-provider-mark="claude"]')).toBeNull()
+  })
+
+  it("keeps the processor icon in lane two for a CLI with no mark", () => {
+    const state = laneState()
+    state.bootstrap!.provider_drop_paste = {
+      claude: { form: "bare", command_name: "my-own-cli" },
+    } as never
+    mockState = state
+    render(<MobileShell />)
+    const assistant = screen.getByText("claude").parentElement
     expect(assistant?.querySelector("svg.lucide-cpu")).toBeTruthy()
+    expect(assistant?.querySelector("[data-provider-mark]")).toBeNull()
   })
 
   it("renders lane two at 11px in the muted tone", () => {

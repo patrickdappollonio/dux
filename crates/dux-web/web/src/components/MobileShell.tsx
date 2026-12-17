@@ -39,7 +39,7 @@ import { topChromeHidden } from "@/lib/theater"
 import { flapMounted, flapVisible, flightAtRest, pillMounted } from "@/lib/theaterFlight"
 import { readStackMemory } from "@/lib/stackMemory"
 import { directoryChip, mobileHeaderLanes } from "@/lib/headerSubject"
-import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
+import { providerMarkForShownTab, type ProviderMark } from "@/lib/providerMark"
 import { resolveInstanceTitle } from "@/lib/instanceTitle"
 import {
   navigateUp,
@@ -237,12 +237,12 @@ function MobileHeaderLanes({
   session,
   provider,
   projectName,
-  agentMark,
+  assistantMark,
 }: {
   session: SessionView
   provider: string
   projectName?: string | null
-  agentMark: ProviderMark | null
+  assistantMark: ProviderMark | null
 }) {
   const { lead, rest } = mobileHeaderLanes({
     name: sessionLabel(session),
@@ -256,7 +256,7 @@ function MobileHeaderLanes({
       <div className="flex min-w-0 items-center gap-1.5">
         <HeaderChipGlyph
           kind={lead.kind}
-          mark={agentMark}
+          mark={assistantMark}
           className="size-3.5 shrink-0 text-muted-foreground"
         />
         <span className="truncate text-sm leading-tight font-medium">
@@ -269,7 +269,7 @@ function MobileHeaderLanes({
             <span key={chip.kind} className="flex min-w-0 items-center gap-1">
               <HeaderChipGlyph
                 kind={chip.kind}
-                mark={agentMark}
+                mark={assistantMark}
                 className="size-3 shrink-0"
               />
               <span className="truncate">{chip.value}</span>
@@ -299,7 +299,7 @@ interface TerminalHeaderProps {
   session: SessionView
   focusedTab: AgentTabView | undefined
   projectName: string | undefined
-  agentMark: ProviderMark | null
+  assistantMark: ProviderMark | null
   flapToggleStill: boolean
 }
 
@@ -307,7 +307,7 @@ function TerminalHeader({
   session,
   focusedTab,
   projectName,
-  agentMark,
+  assistantMark,
   flapToggleStill,
 }: TerminalHeaderProps) {
   return (
@@ -320,7 +320,7 @@ function TerminalHeader({
           session={session}
           provider={focusedTab?.provider ?? session.provider}
           projectName={projectName}
-          agentMark={agentMark}
+          assistantMark={assistantMark}
         />
       </div>
       {session.pr ? <HeaderPrChip session={session} /> : null}
@@ -434,9 +434,10 @@ function AgentTerminalScreen({
   const projectName = spine?.projects.find(
     (project) => project.id === workspaceProjectId(session.workspace),
   )?.name
-  const agentMark = providerMarkForSession(
+  const assistantMark = providerMarkForShownTab(
     bootstrap?.provider_drop_paste,
     session,
+    model.tab,
     duxState.pendingSlotTab,
   )
   // Watchers under a take-over card see only the agent strip, hiding dock terminals.
@@ -468,7 +469,7 @@ function AgentTerminalScreen({
           session={session}
           focusedTab={model.tab}
           projectName={projectName}
-          agentMark={agentMark}
+          assistantMark={assistantMark}
           flapToggleStill={!chromeHidden && flightAtRest(flight)}
         />
         {strip}

@@ -9,6 +9,7 @@ import { HeaderChipGlyph } from "@/components/headerChipGlyphs"
 import {
   insetHeaderChips,
   insetHeaderPaneSubject,
+  insetHeaderShownTab,
 } from "@/components/insetHeaderView"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { NewTabButton, StackNewDialog } from "@/components/StackNewDialog"
@@ -29,7 +30,7 @@ import {
   headerChipTooltip,
   type HeaderChip,
 } from "@/lib/headerSubject"
-import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
+import { providerMarkForShownTab, type ProviderMark } from "@/lib/providerMark"
 import type { SessionView } from "@/lib/types"
 import { changesSummary } from "@/lib/changesSummary"
 import { formatRegularCount } from "@/lib/formatRegularCount"
@@ -90,20 +91,24 @@ export function InsetHeader() {
   const dux = useDux()
   const { spine, selectedSessionId, selectedTarget } = dux
   const session = spine?.sessions.find((s) => s.id === selectedSessionId)
+  const shownTabId = session
+    ? (dux.stackTabs[session.id] ?? readStackMemory(session.id).tab ?? undefined)
+    : undefined
   const chips = insetHeaderChips(
     spine,
     session,
     selectedTarget,
-    session ? (dux.stackTabs[session.id] ?? readStackMemory(session.id).tab ?? undefined) : undefined,
+    shownTabId,
     // Under the take-over card nothing says the agent has terminals.
     useAgentRowWatch(session?.id).watched,
   )
 
   const paneSubject = insetHeaderPaneSubject(spine, session, selectedTarget)
-  const agentMark = session
-    ? providerMarkForSession(
+  const assistantMark = session
+    ? providerMarkForShownTab(
         dux.bootstrap?.provider_drop_paste,
         session,
+        insetHeaderShownTab(session, selectedTarget, shownTabId),
         dux.pendingSlotTab,
       )
     : null
@@ -164,7 +169,7 @@ export function InsetHeader() {
             <Chip
               key={chip.kind}
               chip={chip}
-              mark={chip.kind === "agent" ? agentMark : undefined}
+              mark={chip.kind === "assistant" ? assistantMark : undefined}
             />
           ))}
         </div>
