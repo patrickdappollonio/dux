@@ -38,6 +38,8 @@ pub struct Settings {
     pub cli: Option<Option<String>>,
     /// Whether each tab of a known CLI keeps its own conversation.
     pub track_conversations: Option<bool>,
+    /// Whether dux shows the status each tab's CLI reports.
+    pub track_status: Option<bool>,
     /// Codex only: whether dux passes its conversation hook.
     pub approval_hook: Option<bool>,
 }
@@ -70,6 +72,9 @@ impl Settings {
         }
         if let Some(track) = self.track_conversations {
             settings.track_conversations = track;
+        }
+        if let Some(track) = self.track_status {
+            settings.track_status = track;
         }
         if let Some(hook) = self.approval_hook {
             settings.approval_hook = hook;
@@ -265,6 +270,7 @@ fn plan_add(
         web_dragdrop_paste: None,
         cli: None,
         track_conversations: true,
+        track_status: true,
         approval_hook: true,
     };
     settings.apply_to(&mut new);

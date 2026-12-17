@@ -445,6 +445,7 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
         web_dragdrop_paste: None,
         cli: None,
         track_conversations: None,
+        track_status: None,
         approval_hook: None,
     }
 }
@@ -498,6 +499,7 @@ fn table_matches_provider_config(table: &Table, stock: &ProviderCommandConfig) -
         && user.web_dragdrop_paste == stock.web_dragdrop_paste
         && user.cli == stock.cli
         && user.track_conversations == stock.track_conversations
+        && user.track_status == stock.track_status
 }
 
 #[cfg(test)]

@@ -1304,6 +1304,10 @@ pub struct ProviderCommandConfig {
     /// Whether dux keeps each tab's own conversation for a known CLI. `None`
     /// (key absent) means true; false runs the CLI as any other command.
     pub track_conversations: Option<bool>,
+    /// Whether dux shows the status the CLI reports for each tab (working, needs you, failed,
+    /// idle). `None` (key absent) means true; false keeps only the status dux works out from
+    /// the screen. Applies to a tab at its next start.
+    pub track_status: Option<bool>,
     /// Codex only: whether dux passes its conversation hook. `None` (key absent) means
     /// true; dux writes false when the person declines, and true makes Codex ask again.
     pub approval_hook: Option<bool>,
@@ -2099,6 +2103,12 @@ impl ProviderCommandConfig {
         self.track_conversations.unwrap_or(true)
     }
 
+    /// Whether dux shows the status the CLI reports for this provider's tabs; true when the
+    /// setting is absent, whatever the command is.
+    pub fn tracks_status(&self) -> bool {
+        self.track_status.unwrap_or(true)
+    }
+
     /// Whether dux passes Codex its conversation hook; true when the setting is absent.
     pub fn approves_hook(&self) -> bool {
         self.approval_hook.unwrap_or(true)
@@ -2132,6 +2142,7 @@ impl ProviderCommandConfig {
             web_dragdrop_paste: Some(self.resolved_web_dragdrop_paste().as_str().to_string()),
             cli: self.cli_setting().map(str::to_string),
             track_conversations: Some(self.tracks_conversations()),
+            track_status: Some(self.tracks_status()),
             approval_hook: self.approval_hook,
         }
     }
@@ -2308,6 +2319,9 @@ impl ProvidersConfig {
                     if entry.get().track_conversations.is_none() {
                         entry.get_mut().track_conversations = config.track_conversations;
                     }
+                    if entry.get().track_status.is_none() {
+                        entry.get_mut().track_status = config.track_status;
+                    }
                     if entry.get().approval_hook.is_none() {
                         entry.get_mut().approval_hook = config.approval_hook;
                     }
@@ -2363,6 +2377,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                track_status: Some(true),
                 approval_hook: None,
             },
         ),
@@ -2380,6 +2395,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::SingleQuoted.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                track_status: Some(true),
                 approval_hook: Some(true),
             },
         ),
@@ -2396,6 +2412,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                track_status: Some(true),
                 approval_hook: None,
             },
         ),
@@ -2415,6 +2432,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                track_status: Some(true),
                 approval_hook: None,
             },
         ),
@@ -2434,6 +2452,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                track_status: Some(true),
                 approval_hook: None,
             },
         ),
@@ -2450,6 +2469,7 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6]
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
                 cli: None,
                 track_conversations: Some(true),
+                track_status: Some(true),
                 approval_hook: None,
             },
         ),
@@ -9761,6 +9781,30 @@ mod agent_tabs_cap_tests {
         assert!(!commands["off"].tracks_conversations());
         assert_eq!(commands["off"].cli_setting(), Some("claude"));
         assert_eq!(commands["mine"].cli_setting(), None);
+    }
+
+    #[test]
+    fn status_is_tracked_for_any_command_unless_a_provider_says_otherwise() {
+        let mut config: Config = toml::from_str(
+            "[providers.codex]\ncommand = \"codex\"\n\
+             [providers.mine]\ncommand = \"mine\"\n\
+             [providers.off]\ncommand = \"mine\"\ntrack_status = false\n",
+        )
+        .expect("parse config");
+        config.providers.ensure_defaults();
+        let commands = &config.providers.commands;
+        assert_eq!(
+            commands["codex"].track_status,
+            Some(true),
+            "a shipped block written before the setting gets it written"
+        );
+        assert_eq!(commands["mine"].track_status, None);
+        assert!(commands["mine"].tracks_status());
+        assert!(!commands["off"].tracks_status());
+        assert_eq!(
+            commands["off"].normalized_for_display().track_status,
+            Some(false)
+        );
     }
 
     #[test]

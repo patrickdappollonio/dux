@@ -146,6 +146,7 @@ fn build_provider_config(
         web_dragdrop_paste,
         cli: saved_cli(name, settings, existing)?,
         track_conversations: saved_tracking(settings, existing, shipped.as_ref()),
+        track_status: saved_status_tracking(settings, existing, shipped.as_ref()),
         approval_hook: saved_approval_hook(settings, existing, shipped.as_ref()),
     })
 }
@@ -197,6 +198,23 @@ fn saved_tracking(
         prev.track_conversations
     } else if shipped.is_some() || !settings.track_conversations {
         Some(settings.track_conversations)
+    } else {
+        None
+    }
+}
+
+/// The `track_status` a save writes, by the same rule as `track_conversations`.
+fn saved_status_tracking(
+    settings: &WireProviderSettings,
+    existing: Option<&ProviderCommandConfig>,
+    shipped: Option<&ProviderCommandConfig>,
+) -> Option<bool> {
+    if let Some(prev) = existing
+        && prev.tracks_status() == settings.track_status
+    {
+        prev.track_status
+    } else if shipped.is_some() || !settings.track_status {
+        Some(settings.track_status)
     } else {
         None
     }
@@ -1384,6 +1402,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        track_status: true,
                         approval_hook: true,
                     },
                 }
@@ -1438,6 +1457,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        track_status: true,
                         approval_hook: true,
                     },
                 }
@@ -2112,6 +2132,31 @@ mod tests {
     }
 
     #[test]
+    fn a_save_writes_track_status_for_any_command_only_when_it_is_false_or_shipped() {
+        let settings = |track: bool| WireProviderSettings {
+            command: "mytool".to_string(),
+            track_status: track,
+            ..Default::default()
+        };
+        let existing = ProviderCommandConfig {
+            command: "mytool".to_string(),
+            ..Default::default()
+        };
+        let same = build_provider_config("mine", &settings(true), Some(&existing)).expect("save");
+        assert_eq!(same.track_status, None, "absent already means true");
+        let off = build_provider_config("mine", &settings(false), Some(&existing)).expect("save");
+        assert_eq!(off.track_status, Some(false));
+        assert!(!off.tracks_status());
+
+        let shipped = build_provider_config("claude", &settings(true), None).expect("save");
+        assert_eq!(
+            shipped.track_status,
+            Some(true),
+            "a shipped provider carries it"
+        );
+    }
+
+    #[test]
     fn a_cli_value_dux_does_not_know_stays_while_it_is_unchanged_and_is_refused_when_typed() {
         let existing = ProviderCommandConfig {
             command: "work-gemini".to_string(),
@@ -2533,6 +2578,7 @@ mod tests {
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: true,
+            track_status: true,
             approval_hook: true,
         };
         let entry = |name: &str, renamed_from: Option<&str>| WireProviderEntry {
