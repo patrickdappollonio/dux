@@ -2920,26 +2920,33 @@ impl Engine {
         // per-tab map mutations below must happen after the loop.
         let mut progress_updates: Vec<(TabId, ProgressReport)> = Vec::new();
         let mut fired: Vec<TabId> = Vec::new();
+        let mut noticed: Vec<TabId> = Vec::new();
         for (tab_id, provider) in &self.providers {
             if let Some(report) = provider.progress_report() {
                 progress_updates.push((tab_id.clone(), report));
             }
             // Always drain (consume) the flag so a toggle can't replay a stale
             // signal; only record the hit while the feature is enabled.
-            // A tab whose reports decide raises nothing from its bell or notifications.
             if provider.take_attention(if count_bell {
                 crate::pty::BellPolicy::Counts
             } else {
                 crate::pty::BellPolicy::Ignored
             }) && enabled
-                && !self.tab_reports_status(tab_id)
             {
-                fired.push(tab_id.clone());
+                // A tab whose reports decide raises only what its CLI says a notification means.
+                if self.tab_reports_status(tab_id) {
+                    noticed.push(tab_id.clone());
+                } else {
+                    fired.push(tab_id.clone());
+                }
             }
         }
 
         for (tab_id, report) in progress_updates {
             self.pty_progress.insert(tab_id, report);
+        }
+        for tab_id in noticed {
+            self.tab_noticed(&tab_id);
         }
 
         // Direct field borrows (not a `self` method) so the disjoint mutable

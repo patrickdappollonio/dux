@@ -673,6 +673,7 @@ mod tests {
                 id: Some(id.to_string()),
                 time_ms,
                 transcript_path: None,
+                status: None,
             })
             .expect("accepted");
     }

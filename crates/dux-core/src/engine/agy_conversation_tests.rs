@@ -142,6 +142,7 @@ fn post(engine: &mut Engine, input: &serde_json::Value, time_ms: u64) {
         id: report.id,
         time_ms,
         transcript_path: report.transcript_path,
+        status: report.status.map(|status| status.word().to_string()),
     });
 }
 

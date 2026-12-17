@@ -12256,6 +12256,7 @@ mod tests {
                         id: None,
                         time_ms: 0,
                         transcript_path: None,
+                        status: None,
                     },
                 )),
                 false,

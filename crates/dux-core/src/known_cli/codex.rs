@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 
 use super::KnownCli;
 use super::interface::{
-    AskedAs, Cli, Conversations, FromBefore, OwnBlock, ShippedProvider, TerminalReport,
-    UpdateSwitch,
+    AskedAs, Cli, Conversations, FromBefore, NoticeWhileWorking, OwnBlock, ShippedProvider,
+    TerminalReport, UpdateSwitch,
 };
 use crate::config::{ProviderCommandConfig, WebDragDropPaste};
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
@@ -766,6 +766,7 @@ impl Cli for Codex {
                 event: crate::conversation::report::SocketEvent::Used,
                 id: Some(id.as_str().to_string()),
                 transcript_path: transcript.map(str::to_string),
+                status: None,
             }),
             output: None,
         }
@@ -773,6 +774,12 @@ impl Cli for Codex {
 
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
+    }
+
+    /// A question it asks while it works on keeps its record at working and
+    /// sends only a notification.
+    fn notice_while_working(&self) -> NoticeWhileWorking {
+        NoticeWhileWorking::Question
     }
 }
 

@@ -203,6 +203,7 @@ fn report_of(input: &Value) -> Option<HookReport> {
         event,
         id,
         transcript_path: None,
+        status: None,
     })
 }
 
@@ -936,6 +937,7 @@ mod tests {
                 event: SocketEvent::Used,
                 id: Some("4d22f7eb-e419-43a0-8ba7-2f38970ca8e2".to_string()),
                 transcript_path: None,
+                status: None,
             })
         );
     }

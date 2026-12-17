@@ -704,3 +704,153 @@ fn an_opencode_tab_counts_only_the_records_of_the_conversation_it_reported() {
     );
     stop(&mut engine);
 }
+
+/// An echoing program in the tab of a tracked launch, whose output is read for
+/// the plugin's lines; answers the launch's id.
+fn echoing_tracked_tab(engine: &mut Engine, folder: &Path) -> u64 {
+    let request = launch_request(engine);
+    assert!(engine.begin_tracked_launch(&request).is_none());
+    engine.set_launch_secret_for_tests(TAB, SECRET);
+    let client = PtyClient::spawn_with_env_opts(
+        "sh",
+        &[
+            "-c".to_string(),
+            "stty -echo; printf ready; exec cat".to_string(),
+        ],
+        folder,
+        24,
+        80,
+        100,
+        crate::pty::PtySpawnOptions {
+            agent_environment: None,
+            env: &[],
+            track_agent_signals: true,
+            conversation_reports_of: Some(crate::known_cli::opencode::CLI),
+            answers_status_question: true,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+        },
+    )
+    .expect("spawn sh");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !client.has_output() {
+        assert!(Instant::now() < deadline, "the program never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.providers.insert(TabId::new(TAB), client);
+    request.plan.launch_id
+}
+
+/// Have the program in the tab print the plugin's line that the conversation
+/// shows `status`, or none, at `time_ms`, and take it.
+fn plugin_says(
+    engine: &mut Engine,
+    status: Option<crate::conversation::report::TurnStatus>,
+    time_ms: u64,
+) {
+    let client = engine
+        .providers
+        .get(TabIdRef::new(TAB))
+        .expect("the tab runs");
+    let pid = client.child_process_id().expect("a pid");
+    let event = crate::conversation::ReportEvent::Showing {
+        id: crate::conversation::ConversationId::parse(ID).expect("an id"),
+        used: true,
+    };
+    let cli = crate::known_cli::opencode::CLI;
+    let line = match status {
+        Some(status) => crate::conversation::report::signed_line_saying(
+            cli, pid, time_ms, &event, status, SECRET,
+        ),
+        None => crate::conversation::report::signed_line(cli, pid, time_ms, &event, SECRET),
+    };
+    client
+        .write_bytes(format!("\x1b]1;{line}\x07\n").as_bytes())
+        .expect("type into the program");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        engine.poll_agent_signals();
+        if engine.launch_took_report_for_tests(TAB)
+            && engine.told_time_for_tests(TAB) == Some(time_ms)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the line at {time_ms} never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_plugins_status_comes_before_the_conversations_record() {
+    use crate::conversation::report::TurnStatus;
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    engine.config.ui.attention_indicator = true;
+    echoing_tracked_tab(&mut engine, folder.path());
+    plugin_says(&mut engine, Some(TurnStatus::Working), 100);
+    say(&engine, &format!("state=working:id={ID}"));
+    engine.poll_agent_signals();
+    assert!(engine.is_agent_streaming(TAB));
+
+    plugin_says(&mut engine, Some(TurnStatus::Permission), 200);
+    std::thread::sleep(crate::engine::tab_status::BLOCKED_SETTLE);
+    engine.poll_agent_signals();
+    assert!(
+        engine.tab_needs_attention(TAB),
+        "the plugin sees the permission"
+    );
+
+    plugin_says(&mut engine, Some(TurnStatus::Working), 300);
+    plugin_says(&mut engine, Some(TurnStatus::Interrupted), 400);
+    std::thread::sleep(Duration::from_millis(300));
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB) && !engine.is_agent_streaming(TAB),
+        "an interrupted turn raises nothing, whatever the record says"
+    );
+
+    plugin_says(&mut engine, Some(TurnStatus::Working), 500);
+    plugin_says(&mut engine, Some(TurnStatus::Failed), 600);
+    assert!(engine.tab_status(TAB).turn_failed_unseen());
+
+    plugin_says(&mut engine, None, 700);
+    assert!(
+        engine.is_agent_streaming(TAB),
+        "a line that cannot tell leaves the record, which says working"
+    );
+    stop(&mut engine);
+}
+
+#[test]
+fn an_opencode_turn_ends_only_once_its_record_stayed_away_for_a_moment() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    engine.config.ui.attention_indicator = true;
+    echoing_tracked_tab(&mut engine, folder.path());
+    plugin_says(&mut engine, None, 100);
+    say(&engine, &format!("state=working:id={ID}"));
+    engine.poll_agent_signals();
+    say(&engine, &format!("state=clear:id={ID}"));
+    engine.poll_agent_signals();
+    say(&engine, &format!("state=working:id={ID}"));
+    engine.poll_agent_signals();
+    std::thread::sleep(Duration::from_millis(300));
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "the parent woke before the end lasted"
+    );
+
+    say(&engine, &format!("state=clear:id={ID}"));
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB), "not yet lasted");
+    std::thread::sleep(Duration::from_millis(300));
+    engine.poll_agent_signals();
+    assert!(
+        engine.tab_needs_attention(TAB),
+        "a turn that ended with nobody at the tab, though OpenCode never says finished"
+    );
+    stop(&mut engine);
+}

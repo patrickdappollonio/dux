@@ -22,7 +22,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::report::{REPORT_ROUTE, SOCKET_VARIABLE, SocketEvent, SocketReport, TOKEN_VARIABLE};
+use super::report::{
+    REPORT_ROUTE, SOCKET_VARIABLE, SocketEvent, SocketReport, TOKEN_VARIABLE, TurnStatus,
+};
 use crate::known_cli::KnownCli;
 
 /// The hidden subcommand that runs the helper.
@@ -65,6 +67,8 @@ pub(crate) struct HookReport {
     pub id: Option<String>,
     /// The file the CLI keeps it in, when the hook names one.
     pub transcript_path: Option<String>,
+    /// What the conversation on screen is doing, when the hook says it.
+    pub status: Option<TurnStatus>,
 }
 
 /// Run the helper with the words after the subcommand, and exit 0; for a CLI
@@ -205,6 +209,7 @@ fn answer(
             id: report.id,
             time_ms: env.time_ms,
             transcript_path: report.transcript_path,
+            status: report.status.map(|status| status.word().to_string()),
         });
     (answer.output, report)
 }
@@ -229,6 +234,7 @@ pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<He
             event: SocketEvent::Used,
             id: Some(id),
             transcript_path: None,
+            status: None,
         }),
     })
 }
@@ -310,6 +316,7 @@ mod tests {
             event: SocketEvent::Used,
             id: Some("abc".to_string()),
             time_ms: 1,
+            status: None,
             transcript_path: None,
         }
     }

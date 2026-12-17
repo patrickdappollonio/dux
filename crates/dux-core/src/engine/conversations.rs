@@ -1752,12 +1752,16 @@ impl Engine {
             .ok_or(ReportRejection::NoLaunch)?;
         let signed_line =
             payload.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes());
-        let report = if signed_line {
-            crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
-                .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
+        let (report, status) = if signed_line {
+            let line =
+                crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
+                    .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?;
+            (line.report, Some(line.status))
         } else {
             match launch.cli.read_report(payload, &launch.secret) {
-                TerminalReport::Read(report) => report.map_err(ReportRejection::Unreadable)?,
+                TerminalReport::Read(report) => {
+                    (report.map_err(ReportRejection::Unreadable)?, None)
+                }
                 TerminalReport::Title => return self.follow_codex_title(tab_id, payload),
                 TerminalReport::Unread => {
                     return Err(ReportRejection::Unreadable(format!(
@@ -1777,7 +1781,15 @@ impl Engine {
             }
         }
         let launch_id = launch.launch_id;
-        self.accept_conversation_report(tab_id, launch_id, report)
+        let Some(status) = status else {
+            return self.accept_conversation_report(tab_id, launch_id, report);
+        };
+        self.tab_told(tab_id, told(&report, status));
+        // A line that changes only the status repeats its conversation's report.
+        match self.accept_conversation_report(tab_id, launch_id, report) {
+            Err(ReportRejection::Repeat) => Ok(()),
+            accepted => accepted,
+        }
     }
 
     /// Accept a report a hook posted over the control socket: its secret names
@@ -1828,7 +1840,15 @@ impl Engine {
                 }
                 _ => Ok(report),
             })
-            .and_then(|report| self.accept_report_of(&tab_id, launch_id, report, chosen));
+            .and_then(|report| {
+                let status = body.turn_status();
+                self.tab_told(&tab_id, told(&report, status));
+                match self.accept_report_of(&tab_id, launch_id, report, chosen) {
+                    // A report that changes only the status repeats its conversation's.
+                    Err(ReportRejection::Repeat) if status.is_some() => Ok(()),
+                    accepted => accepted,
+                }
+            });
         if let Err(rejection) = &accepted {
             self.log_refused_report(&format!(
                 "a conversation report for tab {tab_id} over the control socket changed nothing: {rejection}"
@@ -2285,6 +2305,21 @@ impl Engine {
             .launches
             .get(TabIdRef::new(tab_id))
             .is_some_and(|launch| !launch.last.is_empty())
+    }
+}
+
+/// What a checked `report` that carried `status` tells the tab's status.
+fn told(
+    report: &Report,
+    status: Option<crate::conversation::report::TurnStatus>,
+) -> super::tab_status::Told {
+    super::tab_status::Told {
+        conversation: match &report.event {
+            ReportEvent::Showing { id, .. } => Some(id.as_str().to_string()),
+            ReportEvent::NothingOpen => None,
+        },
+        status,
+        time_ms: report.time_ms,
     }
 }
 
@@ -2985,6 +3020,7 @@ mod tests {
             id: id.map(str::to_string),
             time_ms,
             transcript_path: None,
+            status: None,
         };
         engine
             .judge_socket_report(&report(SECRET, "copilot", Some("first"), 100))
@@ -3034,6 +3070,7 @@ mod tests {
             event: SocketEvent::Used,
             id: Some("abc".to_string()),
             time_ms: 100,
+            status: None,
             transcript_path: None,
         };
         let wild = format!(
@@ -3057,6 +3094,7 @@ mod tests {
                 cli: "claude".to_string(),
                 event: SocketEvent::Used,
                 id: Some("abc".to_string()),
+                status: None,
                 time_ms: 100,
                 transcript_path: None,
             });

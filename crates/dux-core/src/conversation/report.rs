@@ -2,10 +2,13 @@
 //! tab shows: a signed line in the terminal, or a report over the control socket.
 //!
 //! **The signed line** is the text of an `OSC 0`, `1` or `2` (a title or icon
-//! name): `DUX1 <cli> <pid> <unix ms> <id or -> <used 0|1> <mac>`, where `<mac>`
-//! is the first 32 hex digits of the SHA-256 of the text before it, without the
-//! space, then `:` and the launch's secret. A hook whose output Claude writes to
-//! the terminal, or a plugin running in the terminal's own process, prints it.
+//! name): `DUX1 <cli> <pid> <unix ms> <id or -> <used 0|1> [<name>=<value> …] <mac>`,
+//! where `<mac>` is the first 32 hex digits of the SHA-256 of the text before it,
+//! without the space, then `:` and the launch's secret. A hook whose output Claude
+//! writes to the terminal, or a plugin running in the terminal's own process, prints
+//! it. Each `<name>=<value>` word says one more thing: `status=<word>` is the
+//! [`TurnStatus`] of the conversation on screen. A word whose name or value this dux
+//! does not know is left unread, and so is any word without `=`.
 //!
 //! **The socket report** is a JSON body posted to `/api/v1/conversation-reports`
 //! on the control socket, carrying the launch's secret itself, for a hook that
@@ -61,6 +64,88 @@ pub fn signed_line(
     format!("{body} {mac}")
 }
 
+/// The name of the signed line's word that carries a [`TurnStatus`].
+const STATUS_WORD: &str = "status";
+
+/// What dux's own plugin or hook says the conversation on screen is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnStatus {
+    /// A turn is running.
+    Working,
+    /// It waits for the person to allow something.
+    Permission,
+    /// It waits for the person's answer.
+    Question,
+    /// Its last turn finished.
+    Finished,
+    /// Its last turn was stopped before it finished.
+    Interrupted,
+    /// Its last turn failed.
+    Failed,
+    /// No turn has run since it opened.
+    Idle,
+}
+
+impl TurnStatus {
+    /// Every status.
+    const ALL: [Self; 7] = [
+        Self::Working,
+        Self::Permission,
+        Self::Question,
+        Self::Finished,
+        Self::Interrupted,
+        Self::Failed,
+        Self::Idle,
+    ];
+
+    /// Its word in a signed line or a socket report.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Permission => "permission",
+            Self::Question => "question",
+            Self::Finished => "finished",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+            Self::Idle => "idle",
+        }
+    }
+
+    /// The status `word` names; `None` for a word this dux does not know.
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|status| status.word() == word)
+    }
+}
+
+/// A signed line, once checked: the report of its conversation, and the status its
+/// words gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SignedLine {
+    /// What it says is on screen.
+    pub(crate) report: Report,
+    /// What the conversation on screen is doing, when the line said it.
+    pub(crate) status: Option<TurnStatus>,
+}
+
+/// [`signed_line`] with a [`TurnStatus`] word, as dux's `OpenCode` plugin writes it.
+#[cfg(test)]
+pub(crate) fn signed_line_saying(
+    cli: KnownCli,
+    pid: u32,
+    time_ms: u64,
+    event: &ReportEvent,
+    status: TurnStatus,
+    secret: &str,
+) -> String {
+    let unsigned = signed_line(cli, pid, time_ms, event, secret);
+    let (body, _) = unsigned
+        .rsplit_once(' ')
+        .expect("a signed line ends in its mac");
+    let body = format!("{body} {STATUS_WORD}={}", status.word());
+    let mac = line_signature(&body, secret);
+    format!("{body} {mac}")
+}
+
 /// Why a signed line was not accepted. Never carries the secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineFault {
@@ -91,7 +176,7 @@ pub(crate) fn read_signed_line(
     line: &[u8],
     secret: &str,
     cli: KnownCli,
-) -> Result<Report, LineFault> {
+) -> Result<SignedLine, LineFault> {
     let text = std::str::from_utf8(line).map_err(|_| LineFault::Malformed)?;
     let (body, mac) = text.rsplit_once(' ').ok_or(LineFault::Malformed)?;
     if !same_text(&line_signature(body, secret), &mac.to_ascii_lowercase()) {
@@ -102,7 +187,7 @@ pub(crate) fn read_signed_line(
         .ok_or(LineFault::Malformed)?
         .split(' ')
         .collect();
-    let [named, pid, time_ms, id, used] = fields.as_slice() else {
+    let [named, pid, time_ms, id, used, words @ ..] = fields.as_slice() else {
         return Err(LineFault::Malformed);
     };
     if KnownCli::by_name(named) != Some(cli) {
@@ -123,11 +208,19 @@ pub(crate) fn read_signed_line(
             used,
         }
     };
-    Ok(Report {
-        origin: ReportOrigin::Feature,
-        time_ms,
-        pid: Some(pid),
-        event,
+    let status = words
+        .iter()
+        .filter_map(|word| word.split_once('='))
+        .filter(|(name, _)| *name == STATUS_WORD)
+        .find_map(|(_, value)| TurnStatus::from_word(value));
+    Ok(SignedLine {
+        report: Report {
+            origin: ReportOrigin::Feature,
+            time_ms,
+            pid: Some(pid),
+            event,
+        },
+        status,
     })
 }
 
@@ -228,6 +321,10 @@ pub struct SocketReport {
     /// The file the CLI keeps the conversation in, when its hook names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
+    /// What the conversation on screen is doing, as a [`TurnStatus`] word, when
+    /// the hook says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 impl std::fmt::Display for SocketEvent {
@@ -242,6 +339,12 @@ impl std::fmt::Display for SocketEvent {
 }
 
 impl SocketReport {
+    /// What the report says the conversation on screen is doing; `None` when it
+    /// says nothing this dux knows.
+    pub(crate) fn turn_status(&self) -> Option<TurnStatus> {
+        self.status.as_deref().and_then(TurnStatus::from_word)
+    }
+
     /// The report, once checked against the launch that runs `cli`, as the
     /// engine accepts it; `Err` names what is wrong.
     pub(crate) fn read(&self, cli: KnownCli) -> Result<Report, LineFault> {
@@ -397,8 +500,10 @@ mod tests {
             &showing("abc-1"),
             SECRET,
         );
-        let report =
+        let read =
             read_signed_line(line.as_bytes(), SECRET, crate::known_cli::claude::CLI).unwrap();
+        assert_eq!(read.status, None);
+        let report = read.report;
         assert_eq!(report.event, showing("abc-1"));
         assert_eq!(report.pid, Some(4242));
         assert_eq!(report.time_ms, 1_797_355_405_123);
@@ -439,7 +544,53 @@ mod tests {
         assert_eq!(mac, &full[..32]);
         let report =
             read_signed_line(line.as_bytes(), SECRET, crate::known_cli::opencode::CLI).unwrap();
-        assert_eq!(report.event, ReportEvent::NothingOpen);
+        assert_eq!(report.report.event, ReportEvent::NothingOpen);
+    }
+
+    /// A line the plugin wrote with `words` after the used field, signed.
+    fn line_with_words(words: &str) -> String {
+        let body = format!("DUX1 opencode 7 10 ses_a 1{words}");
+        format!("{body} {}", line_signature(&body, SECRET))
+    }
+
+    #[test]
+    fn a_status_word_is_read_and_a_word_this_dux_does_not_know_is_left_unread() {
+        let read = |words: &str| {
+            read_signed_line(
+                line_with_words(words).as_bytes(),
+                SECRET,
+                crate::known_cli::opencode::CLI,
+            )
+        };
+        for status in TurnStatus::ALL {
+            let line = read(&format!(" status={}", status.word())).expect("read");
+            assert_eq!(line.status, Some(status));
+            assert_eq!(line.report.event, showing("ses_a"));
+        }
+        for unknown in [
+            " status=dreaming",
+            " mood=working",
+            " working",
+            " later=1 status=nope",
+        ] {
+            let line = read(unknown).expect("an unknown word is no fault");
+            assert_eq!(line.status, None, "{unknown}");
+            assert_eq!(line.report.event, showing("ses_a"), "{unknown}");
+        }
+        assert_eq!(
+            read(" later=1 status=question").expect("read").status,
+            Some(TurnStatus::Question),
+            "a word added before it leaves it read"
+        );
+    }
+
+    #[test]
+    fn a_status_word_is_covered_by_the_signature() {
+        let line = line_with_words(" status=working").replace("status=working", "status=failed");
+        assert_eq!(
+            read_signed_line(line.as_bytes(), SECRET, crate::known_cli::opencode::CLI),
+            Err(LineFault::Signature)
+        );
     }
 
     #[test]
@@ -473,6 +624,7 @@ mod tests {
             id: id.map(str::to_string),
             time_ms: 5,
             transcript_path: None,
+            status: None,
         };
         assert_eq!(
             report(SocketEvent::Used, Some("abc"), "codex")

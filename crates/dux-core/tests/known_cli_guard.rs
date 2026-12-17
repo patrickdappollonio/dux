@@ -86,13 +86,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         CODEX_FOLLOW_STATE,
     ),
-    (
-        "dux-core/src/engine/tab_status.rs",
-        "Some(cli) if cli == crate::known_cli::opencode::CLI => OwnRecord::Conversation,",
-        1,
-        "which of an OpenCode tab's status records speaks for it belongs to the status \
-         engine, which another change brings behind the CLI's answers",
-    ),
 ];
 
 /// Whether `code` names the CLI called `name`: its module, or its word in quotes.

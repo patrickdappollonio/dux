@@ -1,11 +1,12 @@
-//! What each agent tab is doing: what its CLI reports through OSC 7501 once
-//! one of its records counts, else dux's guess from the screen, `OSC 9;4`, the
-//! bell and notifications.
+//! What each agent tab is doing: what its CLI reports through OSC 7501, or what
+//! dux's own plugin or hook reports for it, once one of them counts; else dux's
+//! guess from the screen, `OSC 9;4`, the bell and notifications.
 
 use std::time::{Duration, Instant};
 
+use crate::conversation::report::TurnStatus;
 use crate::ids::{SessionIdRef, TabId, TabIdRef};
-use crate::known_cli::KnownCli;
+use crate::known_cli::{KnownCli, NoticeWhileWorking, OwnRecord, ToldStatus};
 use crate::program_status::{ProgramRecord, ProgramState, ProgramStatus};
 
 use super::{AttentionIndicator, Engine};
@@ -65,7 +66,7 @@ enum Presence {
     Away,
 }
 
-/// What a tab's records say of it, as one state.
+/// What a tab's records, or dux's own plugin or hook, say of it, as one state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Said {
     Idle,
@@ -73,6 +74,8 @@ pub(crate) enum Said {
     Done,
     Blocked,
     Error,
+    /// The last turn was stopped by somebody, so its end raises nothing.
+    Interrupted,
 }
 
 impl From<ProgramState> for Said {
@@ -87,23 +90,16 @@ impl From<ProgramState> for Said {
     }
 }
 
-/// Which of a tab's records speaks for the tab itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OwnRecord {
-    /// The record without an id; every record counts.
-    Root,
-    /// The record whose id is the tab's conversation, and the records beneath
-    /// that id: no other record speaks for the tab.
-    Conversation,
-}
-
-/// Which of its records speaks for a tab whose launch runs `cli`.
-pub(crate) fn own_record(cli: Option<KnownCli>) -> OwnRecord {
-    match cli {
-        // Its records are of every conversation open in the folder, and the
-        // record without an id sums them up.
-        Some(cli) if cli == crate::known_cli::opencode::CLI => OwnRecord::Conversation,
-        _ => OwnRecord::Root,
+impl From<TurnStatus> for Said {
+    fn from(status: TurnStatus) -> Self {
+        match status {
+            TurnStatus::Working => Self::Working,
+            TurnStatus::Permission | TurnStatus::Question => Self::Blocked,
+            TurnStatus::Finished => Self::Done,
+            TurnStatus::Interrupted => Self::Interrupted,
+            TurnStatus::Failed => Self::Error,
+            TurnStatus::Idle => Self::Idle,
+        }
     }
 }
 
@@ -136,7 +132,7 @@ pub(crate) fn reading(
         match Said::from(record.state()) {
             Said::Blocked => return Some(Said::Blocked),
             Said::Working => working = true,
-            Said::Idle | Said::Done | Said::Error => {}
+            Said::Idle | Said::Done | Said::Error | Said::Interrupted => {}
         }
     }
     if let Some(record) = status.get(own_id) {
@@ -145,19 +141,84 @@ pub(crate) fn reading(
     Some(if working { Said::Working } else { Said::Idle })
 }
 
+/// What dux's own plugin or hook last said of a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Told {
+    /// The conversation it spoke of, when it named one.
+    pub(crate) conversation: Option<String>,
+    /// What that conversation is doing; `None` when it could not tell.
+    pub(crate) status: Option<TurnStatus>,
+    /// When it said it, in milliseconds since the Unix epoch.
+    pub(crate) time_ms: u64,
+}
+
+/// Which of a tab's sources speaks for it, and how it reads its records.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Listening<'tab> {
+    /// Which record is the tab's own.
+    pub(crate) own: OwnRecord,
+    /// Where the plugin's or hook's status stands against the records.
+    pub(crate) told: ToldStatus,
+    /// The tab's conversation, as dux keeps it.
+    pub(crate) conversation: Option<&'tab str>,
+    /// The conversation whose own record the tab has had.
+    pub(crate) had_own: Option<&'tab str>,
+}
+
+/// What a tab's `records` and its plugin's or hook's word `told` say of it, `None`
+/// while neither counts.
+pub(crate) fn said(
+    records: &ProgramStatus,
+    told: Option<&Told>,
+    listening: Listening<'_>,
+) -> Option<Said> {
+    let told = told
+        .filter(|told| match listening.own {
+            OwnRecord::Root => true,
+            OwnRecord::Conversation => {
+                listening.conversation.is_some()
+                    && told.conversation.as_deref() == listening.conversation
+            }
+        })
+        .and_then(|told| told.status)
+        .map(Said::from);
+    let read = || {
+        reading(
+            records,
+            listening.own,
+            listening.conversation,
+            listening.had_own,
+        )
+    };
+    match listening.told {
+        ToldStatus::BeforeRecords => told.or_else(read),
+        ToldStatus::WithoutRecords if records.has_reported() => read(),
+        ToldStatus::WithoutRecords => told,
+    }
+}
+
 /// What dux keeps of one tab's reports between ticks.
 #[derive(Debug, Clone, Default)]
 pub struct ReportedTab {
     /// The records as last copied from the tab's terminal.
     records: ProgramStatus,
-    /// What counts now; `None` while no record does, and dux guesses.
+    /// What dux's own plugin or hook said last.
+    told: Option<Told>,
+    /// What the tab's sources said at the last tick.
+    said: Option<Said>,
+    /// What counts now; `None` while nothing does, and dux guesses.
     counted: Option<Said>,
     /// The conversation whose own record the tab has had.
     had_own: Option<String>,
     /// Since when the records have said blocked, which counts only once it lasted.
     blocked_since: Option<Instant>,
+    /// Since when a turn's end has stood with nobody at the tab; it is a finished
+    /// turn once it lasted the CLI's settle time.
+    ending_since: Option<Instant>,
     /// A finished turn nobody has looked at.
     finished_unseen: bool,
+    /// A question the CLI asks while it works on, which nobody has looked at.
+    asking: bool,
     /// The last turn's failure.
     failed: Option<TurnFailure>,
 }
@@ -174,15 +235,17 @@ impl ReportedTab {
         }
     }
 
-    /// Take what the records say at `now`, `presence` saying whether the person
-    /// looks at the tab or types into it.
+    /// Take what the tab's sources say at `now`, `presence` saying whether the person
+    /// looks at the tab or types into it; a turn's end counts once it lasted `settle`.
     fn observe(
         &mut self,
         said: Option<Said>,
         now: Instant,
         presence: Presence,
         indicator: AttentionIndicator,
+        settle: Duration,
     ) {
+        self.said = said;
         let counted = if said == Some(Said::Blocked) {
             let since = *self.blocked_since.get_or_insert(now);
             if now.duration_since(since) >= BLOCKED_SETTLE {
@@ -196,14 +259,21 @@ impl ReportedTab {
         };
         let raises = indicator == AttentionIndicator::On && presence == Presence::Away;
         if counted != self.counted {
+            let was_working = self.counted == Some(Said::Working);
+            self.ending_since = None;
             match counted {
-                None => {
-                    self.finished_unseen = false;
+                // Working, then idle or no record, with nobody at the tab: the turn ended.
+                None | Some(Said::Idle) => {
                     self.failed = None;
+                    if was_working && raises {
+                        self.ending_since = Some(now);
+                    }
                 }
                 Some(Said::Done) => {
-                    self.finished_unseen |= raises;
                     self.failed = None;
+                    if raises {
+                        self.ending_since = Some(now);
+                    }
                 }
                 Some(Said::Error) => {
                     self.failed = Some(if raises {
@@ -217,18 +287,49 @@ impl ReportedTab {
                     self.finished_unseen = false;
                     self.failed = None;
                 }
-                Some(Said::Idle | Said::Blocked) => self.failed = None,
+                Some(Said::Blocked | Said::Interrupted) => self.failed = None,
+            }
+            if counted != Some(Said::Working) {
+                self.asking = false;
             }
             self.counted = counted;
+        }
+        if let Some(since) = self.ending_since
+            && now.duration_since(since) >= settle
+        {
+            self.ending_since = None;
+            self.finished_unseen |= raises;
         }
         if presence == Presence::Engaged || indicator == AttentionIndicator::Off {
             self.looked();
         }
     }
 
+    /// The CLI's program ended: nothing it said counts any more.
+    fn ended(&mut self) {
+        *self = Self {
+            records: std::mem::take(&mut self.records),
+            ..Self::default()
+        };
+    }
+
+    /// The CLI sent a notification: a question while its sources say it works on.
+    fn noticed(&mut self) {
+        if self.said == Some(Said::Working) && self.counted == Some(Said::Working) {
+            self.asking = true;
+        }
+    }
+
+    /// The finished turn nobody has looked at, taken while nothing counts, so the
+    /// guess's flag carries it.
+    fn take_unseen_end(&mut self) -> bool {
+        self.counted.is_none() && std::mem::take(&mut self.finished_unseen)
+    }
+
     /// The person looked at the tab: what they had not seen, they have.
     fn looked(&mut self) {
         self.finished_unseen = false;
+        self.asking = false;
         self.failed = self.failed.map(|_| TurnFailure::Seen);
     }
 
@@ -238,7 +339,7 @@ impl ReportedTab {
         let on = indicator == AttentionIndicator::On;
         Some(TabStatus {
             working: counted == Said::Working,
-            needs_you: on && (counted == Said::Blocked || self.finished_unseen),
+            needs_you: on && (counted == Said::Blocked || self.finished_unseen || self.asking),
             failed: self
                 .failed
                 .map(|failure| if on { failure } else { TurnFailure::Seen }),
@@ -291,7 +392,7 @@ impl Engine {
     }
 
     /// Copy each tab's records that changed, at most once per tick, and take
-    /// what they say now.
+    /// what its sources say now.
     pub(super) fn poll_program_status(&mut self, now: Instant) {
         let providers = &self.providers;
         self.reported_tabs
@@ -310,35 +411,41 @@ impl Engine {
             {
                 self.reported_tabs.entry(tab.clone()).or_default().records = records;
             }
-            let Some(said) = self.said_by(&tab) else {
+            let listens = self
+                .providers
+                .get(&tab)
+                .is_some_and(crate::pty::PtyClient::listens_to_status);
+            if !listens || !self.program_runs(&tab) {
                 if let Some(reported) = self.reported_tabs.get_mut(&tab) {
-                    reported.observe(None, now, Presence::Away, indicator);
+                    reported.ended();
                 }
                 continue;
-            };
+            }
+            let cli = self.launched_cli(&tab);
+            let said = self.said_by(&tab, cli);
             let presence =
                 if super::attention_engaged(&self.agent_viewed, &self.pty_input, &tab, now) {
                     Presence::Engaged
                 } else {
                     Presence::Away
                 };
-            let reported = self.reported_tabs.entry(tab.clone()).or_default();
-            reported.observe(Some(said), now, presence, indicator);
+            let Some(reported) = self.reported_tabs.get_mut(&tab) else {
+                continue;
+            };
+            let settle = cli.map_or_default(KnownCli::turn_end_settles_in);
+            reported.observe(said, now, presence, indicator, settle);
             if reported.counted.is_some() {
                 // From here the reports decide, so the guess's flag goes.
                 self.needs_attention.remove(&tab);
+            } else if reported.take_unseen_end() {
+                self.needs_attention.insert(tab);
             }
         }
     }
 
-    /// What the records of `tab` say of it, `None` while none counts, its
-    /// program has ended or its launch does not listen to its status.
-    fn said_by(&mut self, tab: &TabIdRef) -> Option<Said> {
-        let client = self.providers.get(tab)?;
-        if !client.listens_to_status() || !self.program_runs(tab) {
-            return None;
-        }
-        let own = own_record(self.launched_cli(tab));
+    /// What the sources of `tab`, launched as `cli`, say of it, `None` while none counts.
+    fn said_by(&mut self, tab: &TabIdRef, cli: Option<KnownCli>) -> Option<Said> {
+        let own = cli.map_or_default(KnownCli::own_record);
         let conversation = match own {
             OwnRecord::Root => None,
             OwnRecord::Conversation => self.reported_conversation(tab),
@@ -349,11 +456,15 @@ impl Engine {
         {
             reported.had_own = Some(id.clone());
         }
-        reading(
+        said(
             &reported.records,
-            own,
-            conversation.as_deref(),
-            reported.had_own.as_deref(),
+            reported.told.as_ref(),
+            Listening {
+                own,
+                told: cli.map_or_default(KnownCli::told_status),
+                conversation: conversation.as_deref(),
+                had_own: reported.had_own.as_deref(),
+            },
         )
     }
 
@@ -374,11 +485,58 @@ impl Engine {
             .is_some_and(|reported| reported.counted.is_some())
     }
 
-    /// The person looked at `tab`: a finished turn and a failure are seen.
+    /// `tab`, whose reports decide, sent a notification: what it means is its CLI's answer.
+    pub(super) fn tab_noticed(&mut self, tab: &TabIdRef) {
+        let means = self
+            .launched_cli(tab)
+            .map_or_default(KnownCli::notice_while_working);
+        match means {
+            NoticeWhileWorking::DecidesNothing => {}
+            NoticeWhileWorking::Question => {
+                if let Some(reported) = self.reported_tabs.get_mut(tab) {
+                    reported.noticed();
+                }
+            }
+        }
+    }
+
+    /// What dux's own plugin or hook in `tab` said; one older than the last it
+    /// said changes nothing.
+    pub(super) fn tab_told(&mut self, tab: &TabIdRef, told: Told) {
+        if !self.providers.contains_key(tab) {
+            return;
+        }
+        let reported = self.reported_tabs.entry(tab.to_owned()).or_default();
+        if reported
+            .told
+            .as_ref()
+            .is_some_and(|last| told.time_ms < last.time_ms)
+        {
+            return;
+        }
+        reported.told = Some(told);
+    }
+
+    /// The person looked at `tab`: a finished turn, a question and a failure are seen.
     pub(super) fn tab_looked_at(&mut self, tab: &TabIdRef) {
         if let Some(reported) = self.reported_tabs.get_mut(tab) {
             reported.looked();
         }
+    }
+
+    /// When dux's own plugin or hook in `tab` last spoke, as a test waits for it.
+    #[cfg(test)]
+    pub(crate) fn told_time_for_tests(&self, tab: &str) -> Option<u64> {
+        self.reported_tabs
+            .get(TabIdRef::new(tab))?
+            .told
+            .as_ref()
+            .map(|told| told.time_ms)
+    }
+
+    /// A new run of `tab` starts: nothing a run before it said counts.
+    pub(super) fn tab_relaunched(&mut self, tab: &TabIdRef) {
+        self.reported_tabs.remove(tab);
     }
 }
 
@@ -425,10 +583,6 @@ mod tests {
             None,
             "nothing left counts"
         );
-        assert_eq!(
-            own_record(Some(crate::known_cli::claude::CLI)),
-            OwnRecord::Root
-        );
     }
 
     #[test]
@@ -436,7 +590,7 @@ mod tests {
         let opencode = |payloads: &[&str], conversation, had_own| {
             reading(
                 &records(payloads),
-                own_record(Some(crate::known_cli::opencode::CLI)),
+                OwnRecord::Conversation,
                 conversation,
                 had_own,
             )
@@ -510,12 +664,14 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         tab.observe(
             Some(Said::Error),
             start,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let failed = tab.status(AttentionIndicator::On).expect("reported");
         assert!(failed.turn_failed() && failed.turn_failed_unseen() && !failed.needs_you);
@@ -525,6 +681,7 @@ mod tests {
             start,
             Presence::Engaged,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let seen = tab.status(AttentionIndicator::On).expect("reported");
         assert!(seen.turn_failed() && !seen.turn_failed_unseen());
@@ -534,6 +691,7 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         assert_eq!(
             tab.status(AttentionIndicator::On),
@@ -550,35 +708,317 @@ mod tests {
             start,
             Presence::Engaged,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let status = tab.status(AttentionIndicator::On).expect("reported");
         assert!(status.turn_failed() && !status.turn_failed_unseen());
     }
 
+    /// Take `said` at `at`, with the indicator on and a turn's end settling in `settle`.
+    fn see(
+        tab: &mut ReportedTab,
+        said: Option<Said>,
+        at: Instant,
+        presence: Presence,
+        settle: Duration,
+    ) {
+        tab.observe(said, at, presence, AttentionIndicator::On, settle);
+    }
+
+    fn needs_you(tab: &ReportedTab) -> bool {
+        tab.status(AttentionIndicator::On)
+            .is_some_and(|status| status.needs_you)
+    }
+
     #[test]
-    fn idle_after_working_raises_nothing() {
+    fn working_then_idle_with_nobody_at_the_tab_is_a_finished_turn() {
         let start = Instant::now();
+        for presence in [Presence::Away, Presence::Engaged] {
+            let mut tab = ReportedTab::default();
+            see(
+                &mut tab,
+                Some(Said::Working),
+                start,
+                presence,
+                Duration::ZERO,
+            );
+            assert!(
+                tab.status(AttentionIndicator::On)
+                    .expect("reported")
+                    .working
+            );
+            see(&mut tab, Some(Said::Idle), start, presence, Duration::ZERO);
+            assert_eq!(
+                needs_you(&tab),
+                presence == Presence::Away,
+                "{presence:?}: somebody at the tab interrupted it or saw it end"
+            );
+        }
+
         let mut tab = ReportedTab::default();
-        tab.observe(
-            Some(Said::Working),
+        see(
+            &mut tab,
+            Some(Said::Done),
             start,
-            Presence::Away,
-            AttentionIndicator::On,
+            Presence::Engaged,
+            Duration::ZERO,
         );
-        assert!(
-            tab.status(AttentionIndicator::On)
-                .expect("reported")
-                .working
-        );
-        tab.observe(
+        see(
+            &mut tab,
             Some(Said::Idle),
             start,
             Presence::Away,
-            AttentionIndicator::On,
+            Duration::ZERO,
+        );
+        assert!(
+            !needs_you(&tab),
+            "idle after anything but working is no turn's end"
+        );
+    }
+
+    #[test]
+    fn a_turn_end_counts_once_it_lasted_the_clis_settle_time() {
+        let settle = Duration::from_millis(300);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut tab = ReportedTab::default();
+        see(&mut tab, Some(Said::Working), at(0), Presence::Away, settle);
+        see(&mut tab, Some(Said::Idle), at(10), Presence::Away, settle);
+        see(&mut tab, Some(Said::Idle), at(200), Presence::Away, settle);
+        assert!(!needs_you(&tab), "not yet lasted");
+        see(
+            &mut tab,
+            Some(Said::Working),
+            at(250),
+            Presence::Away,
+            settle,
+        );
+        see(&mut tab, Some(Said::Idle), at(400), Presence::Away, settle);
+        see(&mut tab, Some(Said::Idle), at(650), Presence::Away, settle);
+        assert!(!needs_you(&tab), "the settle time starts again at each end");
+        see(&mut tab, Some(Said::Idle), at(700), Presence::Away, settle);
+        assert!(needs_you(&tab));
+
+        let mut done = ReportedTab::default();
+        see(
+            &mut done,
+            Some(Said::Working),
+            at(0),
+            Presence::Away,
+            settle,
+        );
+        see(&mut done, Some(Said::Done), at(10), Presence::Away, settle);
+        assert!(!needs_you(&done), "a finish waits for it too");
+        see(&mut done, Some(Said::Done), at(310), Presence::Away, settle);
+        assert!(needs_you(&done));
+
+        let mut looked = ReportedTab::default();
+        see(
+            &mut looked,
+            Some(Said::Working),
+            at(0),
+            Presence::Away,
+            settle,
+        );
+        see(
+            &mut looked,
+            Some(Said::Idle),
+            at(10),
+            Presence::Away,
+            settle,
+        );
+        see(
+            &mut looked,
+            Some(Said::Idle),
+            at(310),
+            Presence::Engaged,
+            settle,
+        );
+        assert!(
+            !needs_you(&looked),
+            "the person came back before it counted"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_turn_raises_nothing() {
+        let start = Instant::now();
+        let mut tab = ReportedTab::default();
+        see(
+            &mut tab,
+            Some(Said::Working),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        see(
+            &mut tab,
+            Some(Said::Interrupted),
+            start,
+            Presence::Away,
+            Duration::ZERO,
         );
         assert_eq!(
             tab.status(AttentionIndicator::On),
             Some(TabStatus::default())
+        );
+    }
+
+    #[test]
+    fn a_notice_while_working_is_a_question_until_looked_at_or_another_state() {
+        let start = Instant::now();
+        let mut tab = ReportedTab::default();
+        see(
+            &mut tab,
+            Some(Said::Working),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        tab.noticed();
+        let asking = tab.status(AttentionIndicator::On).expect("reported");
+        assert!(
+            asking.needs_you && asking.working,
+            "it works on while it asks"
+        );
+        see(
+            &mut tab,
+            Some(Said::Working),
+            start,
+            Presence::Engaged,
+            Duration::ZERO,
+        );
+        assert!(!needs_you(&tab), "looked at or typed into");
+
+        tab.noticed();
+        see(
+            &mut tab,
+            Some(Said::Idle),
+            start,
+            Presence::Engaged,
+            Duration::ZERO,
+        );
+        see(
+            &mut tab,
+            Some(Said::Working),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        assert!(!needs_you(&tab), "another state ended the question");
+
+        see(
+            &mut tab,
+            Some(Said::Done),
+            start,
+            Presence::Engaged,
+            Duration::ZERO,
+        );
+        see(
+            &mut tab,
+            Some(Said::Done),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        tab.noticed();
+        assert!(!needs_you(&tab), "a notice beside a finish asks nothing");
+
+        let mut blocked = ReportedTab::default();
+        see(
+            &mut blocked,
+            Some(Said::Working),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        see(
+            &mut blocked,
+            Some(Said::Blocked),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        blocked.noticed();
+        let waiting = blocked.status(AttentionIndicator::On).expect("reported");
+        assert!(
+            waiting.working && !waiting.needs_you,
+            "a notice beside a block that has not lasted asks nothing"
+        );
+    }
+
+    fn told(conversation: Option<&str>, status: Option<TurnStatus>) -> Told {
+        Told {
+            conversation: conversation.map(str::to_string),
+            status,
+            time_ms: 1,
+        }
+    }
+
+    #[test]
+    fn a_word_before_records_wins_while_it_says_something_of_the_tabs_conversation() {
+        let working = records(&["state=working:id=ses_a"]);
+        let listening = Listening {
+            own: OwnRecord::Conversation,
+            told: ToldStatus::BeforeRecords,
+            conversation: Some("ses_a"),
+            had_own: None,
+        };
+        let finished = told(Some("ses_a"), Some(TurnStatus::Finished));
+        assert_eq!(said(&working, Some(&finished), listening), Some(Said::Done));
+        assert_eq!(
+            said(&working, Some(&told(Some("ses_a"), None)), listening),
+            Some(Said::Working),
+            "a plugin that cannot tell leaves the record"
+        );
+        assert_eq!(
+            said(
+                &working,
+                Some(&told(Some("ses_b"), Some(TurnStatus::Question))),
+                listening
+            ),
+            Some(Said::Working),
+            "another conversation's word is not the tab's"
+        );
+        assert_eq!(
+            said(
+                &working,
+                Some(&finished),
+                Listening {
+                    conversation: None,
+                    ..listening
+                }
+            ),
+            None,
+            "with no conversation known, neither counts"
+        );
+    }
+
+    #[test]
+    fn a_word_without_records_counts_only_until_the_first_record_came() {
+        let listening = Listening {
+            own: OwnRecord::Root,
+            told: ToldStatus::WithoutRecords,
+            conversation: None,
+            had_own: None,
+        };
+        let permission = told(Some("any"), Some(TurnStatus::Permission));
+        assert_eq!(
+            said(&ProgramStatus::default(), Some(&permission), listening),
+            Some(Said::Blocked)
+        );
+        assert_eq!(
+            said(&records(&["state=working"]), Some(&permission), listening),
+            Some(Said::Working)
+        );
+        assert_eq!(
+            said(
+                &records(&["state=idle", "state=clear"]),
+                Some(&permission),
+                listening
+            ),
+            None,
+            "a record that came and went still came"
         );
     }
 
@@ -591,6 +1031,7 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let later = start + Duration::from_secs(3600);
         tab.observe(
@@ -598,6 +1039,7 @@ mod tests {
             later,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         assert!(
             tab.status(AttentionIndicator::On)
@@ -615,12 +1057,14 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         tab.observe(
             Some(Said::Blocked),
             start,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let just_before = start + BLOCKED_SETTLE.saturating_sub(Duration::from_millis(1));
         tab.observe(
@@ -628,6 +1072,7 @@ mod tests {
             just_before,
             Presence::Away,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let waiting = tab.status(AttentionIndicator::On).expect("reported");
         assert!(waiting.working && !waiting.needs_you);
@@ -636,6 +1081,7 @@ mod tests {
             start + BLOCKED_SETTLE,
             Presence::Engaged,
             AttentionIndicator::On,
+            Duration::ZERO,
         );
         let blocked = tab.status(AttentionIndicator::On).expect("reported");
         assert!(blocked.needs_you && !blocked.working);
@@ -650,6 +1096,7 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::Off,
+            Duration::ZERO,
         );
         assert_eq!(
             tab.status(AttentionIndicator::Off),
@@ -660,6 +1107,7 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::Off,
+            Duration::ZERO,
         );
         let failed = tab.status(AttentionIndicator::Off).expect("reported");
         assert!(failed.turn_failed() && !failed.turn_failed_unseen());
@@ -668,12 +1116,14 @@ mod tests {
             start,
             Presence::Away,
             AttentionIndicator::Off,
+            Duration::ZERO,
         );
         tab.observe(
             Some(Said::Blocked),
             start + BLOCKED_SETTLE,
             Presence::Away,
             AttentionIndicator::Off,
+            Duration::ZERO,
         );
         assert!(
             !tab.status(AttentionIndicator::Off)
@@ -689,27 +1139,40 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_whose_records_are_gone_is_guessed_and_keeps_nothing() {
+    fn a_tab_whose_records_are_gone_hands_its_unseen_end_to_the_guess() {
         let start = Instant::now();
         let mut tab = ReportedTab::default();
-        tab.observe(
+        see(
+            &mut tab,
             Some(Said::Done),
             start,
             Presence::Away,
-            AttentionIndicator::On,
+            Duration::ZERO,
         );
-        tab.observe(None, start, Presence::Away, AttentionIndicator::On);
+        see(&mut tab, None, start, Presence::Away, Duration::ZERO);
         assert_eq!(tab.status(AttentionIndicator::On), None);
-        tab.observe(
+        assert!(tab.take_unseen_end(), "the guess's flag carries it");
+        see(
+            &mut tab,
             Some(Said::Idle),
             start,
             Presence::Away,
-            AttentionIndicator::On,
+            Duration::ZERO,
         );
+        assert!(!needs_you(&tab), "and the reports keep nothing of it");
+
+        let mut working = ReportedTab::default();
+        see(
+            &mut working,
+            Some(Said::Working),
+            start,
+            Presence::Away,
+            Duration::ZERO,
+        );
+        see(&mut working, None, start, Presence::Away, Duration::ZERO);
         assert!(
-            !tab.status(AttentionIndicator::On)
-                .expect("reported")
-                .needs_you
+            working.take_unseen_end(),
+            "its own record gone ends the turn"
         );
     }
 }

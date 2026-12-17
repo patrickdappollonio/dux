@@ -2387,6 +2387,7 @@ impl Engine {
                 );
             }
         }
+        self.tab_relaunched(tab_id);
         self.providers.insert(tab_id.clone(), client);
         LaunchedProviderInsert::Kept
     }
@@ -10989,6 +10990,75 @@ mod tests {
             running_pid,
             "the live child must survive a launch that landed on top of it"
         );
+    }
+
+    /// A program that prints back what it reads, listening to its status as an
+    /// agent's launch does.
+    fn status_echo(dir: &std::path::Path) -> crate::pty::PtyClient {
+        let client = crate::pty::PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                "stty -echo; printf ready; exec cat".to_string(),
+            ],
+            dir,
+            24,
+            80,
+            100,
+            crate::pty::PtySpawnOptions {
+                env: &[],
+                track_agent_signals: true,
+                conversation_reports_of: None,
+                answers_status_question: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
+            },
+        )
+        .expect("spawn sh");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !client.has_output() {
+            assert!(std::time::Instant::now() < deadline, "it never started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        client
+    }
+
+    #[test]
+    fn a_relaunched_tab_starts_with_nothing_its_run_before_reported() {
+        let (mut engine, _tmp) = test_engine();
+        let dir = tempfile::tempdir().expect("dir");
+        let tab = TabId::new("s1-slot");
+        let first = status_echo(dir.path());
+        let seen = first.program_status().generation();
+        first
+            .write_bytes(b"\x1b]7501;state=working\x07\n")
+            .expect("type");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while first.program_status().generation() == seen {
+            assert!(std::time::Instant::now() < deadline, "no report");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        engine.providers.insert(tab.clone(), first);
+        engine.poll_agent_signals();
+        assert!(engine.is_agent_streaming(tab.as_str()));
+
+        let first = engine.providers.get_mut(&tab).expect("the first run");
+        first.write_bytes(b"\x04").expect("end its input");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !first.is_exited() {
+            assert!(std::time::Instant::now() < deadline, "it never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let inserted = engine.insert_launched_provider(&tab, status_echo(dir.path()));
+        assert_eq!(inserted, LaunchedProviderInsert::Kept);
+        engine.note_agent_viewed(tab.as_str());
+        assert!(
+            !engine.is_agent_streaming(tab.as_str()),
+            "the run before said working; the new one has said nothing"
+        );
+        if let Some(client) = engine.providers.remove(&tab) {
+            client.terminate();
+        }
     }
 
     /// An agent retargeted while its launch is in flight runs what the launch

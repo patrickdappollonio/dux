@@ -16,7 +16,9 @@ use crate::config::ProviderCommandConfig;
 use crate::conversation::{
     ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version, excerpt_says, helper,
 };
-pub(crate) use interface::{AskedAs, Follow, TerminalReport};
+pub(crate) use interface::{
+    AskedAs, Follow, NoticeWhileWorking, OwnRecord, TerminalReport, ToldStatus,
+};
 use interface::{Cli, Conversations, OwnBlock};
 
 /// A CLI dux knows and builds command lines for: a pointer to its answers, equal,
@@ -163,6 +165,27 @@ impl KnownCli {
     /// against the launch's `secret`.
     pub(crate) fn read_report(self, text: &[u8], secret: &str) -> TerminalReport {
         self.0.read_report(text, secret)
+    }
+
+    /// Which of this CLI's `OSC 7501` records speaks for its tab.
+    pub(crate) fn own_record(self) -> OwnRecord {
+        self.0.own_record()
+    }
+
+    /// Where the status dux's own plugin or hook reports for this CLI stands
+    /// against its records.
+    pub(crate) fn told_status(self) -> ToldStatus {
+        self.0.told_status()
+    }
+
+    /// How long the end of this CLI's turn must last before it counts as finished.
+    pub(crate) fn turn_end_settles_in(self) -> std::time::Duration {
+        self.0.turn_end_settles_in()
+    }
+
+    /// What a notification this CLI sends while its record says working means.
+    pub(crate) fn notice_while_working(self) -> NoticeWhileWorking {
+        self.0.notice_while_working()
     }
 }
 

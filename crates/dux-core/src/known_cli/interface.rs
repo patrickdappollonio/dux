@@ -156,6 +156,62 @@ pub(super) trait Cli: std::fmt::Debug + Sync {
     fn conversations(&self) -> Option<&dyn Conversations> {
         None
     }
+
+    /// Which of its `OSC 7501` records speaks for its tab; by default the one
+    /// without an id.
+    fn own_record(&self) -> OwnRecord {
+        OwnRecord::default()
+    }
+
+    /// Whether the status dux's own plugin or hook reports for it comes before its
+    /// `OSC 7501` records; by default it counts only while no record ever came.
+    fn told_status(&self) -> ToldStatus {
+        ToldStatus::default()
+    }
+
+    /// How long the end of a turn must last before the turn counts as finished; by
+    /// default it counts at once.
+    fn turn_end_settles_in(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    /// What a notification it sends while its record says working means; by
+    /// default nothing.
+    fn notice_while_working(&self) -> NoticeWhileWorking {
+        NoticeWhileWorking::default()
+    }
+}
+
+/// Which of a tab's `OSC 7501` records speaks for the tab itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OwnRecord {
+    /// The record without an id; every record counts.
+    #[default]
+    Root,
+    /// The record whose id is the tab's conversation, and the records beneath
+    /// that id: no other record speaks for the tab.
+    Conversation,
+}
+
+/// Where the status dux's own plugin or hook reports stands against the CLI's
+/// `OSC 7501` records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ToldStatus {
+    /// It counts only while the CLI has sent no record since its launch.
+    #[default]
+    WithoutRecords,
+    /// It counts whenever it says something; the records count while it does not.
+    BeforeRecords,
+}
+
+/// What a notification a CLI sends while its record says working means.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NoticeWhileWorking {
+    /// Nothing: its records say everything.
+    #[default]
+    DecidesNothing,
+    /// A question that waits for the person while the CLI works on.
+    Question,
 }
 
 /// How dux starts, reopens and continues a CLI's conversations. The first five

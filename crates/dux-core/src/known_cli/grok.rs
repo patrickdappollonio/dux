@@ -203,6 +203,7 @@ fn hook_report(input: &Value) -> Option<crate::conversation::helper::HookReport>
         event,
         id: Some(id.to_string()),
         transcript_path: None,
+        status: None,
     })
 }
 

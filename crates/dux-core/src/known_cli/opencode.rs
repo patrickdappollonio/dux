@@ -19,7 +19,8 @@ use crate::worker::AgentLaunchRequest;
 
 use super::KnownCli;
 use super::interface::{
-    Cli, Conversations, FromBefore, MissingReopen, OwnBlock, ShippedProvider, UpdateSwitch,
+    Cli, Conversations, FromBefore, MissingReopen, OwnBlock, OwnRecord, ShippedProvider,
+    ToldStatus, UpdateSwitch,
 };
 use crate::config::WebDragDropPaste;
 use crate::conversation::{
@@ -52,6 +53,10 @@ const PLUGIN: crate::conversation::launcher::ReporterFile<'static> =
 
 /// How long dux waits for `OpenCode` to say whether a conversation exists.
 const EXISTENCE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long the end of a turn lasts before it counts as finished: longer than the
+/// idle moment, seen to last some milliseconds, between a subagent's end and its parent waking.
+const TURN_END_SETTLE: Duration = Duration::from_millis(300);
 
 /// The `_tag` of `OpenCode`'s answer for a conversation that does not exist.
 const NOT_FOUND: &str = "SessionNotFoundError";
@@ -488,6 +493,22 @@ impl Cli for OpenCode {
     fn conversations(&self) -> Option<&dyn Conversations> {
         Some(self)
     }
+
+    /// Its records are of every conversation open in the folder, and the record
+    /// without an id sums them up.
+    fn own_record(&self) -> OwnRecord {
+        OwnRecord::Conversation
+    }
+
+    /// Its record cannot tell a finished turn from an interrupted or failed one;
+    /// dux's plugin can.
+    fn told_status(&self) -> ToldStatus {
+        ToldStatus::BeforeRecords
+    }
+
+    fn turn_end_settles_in(&self) -> Duration {
+        TURN_END_SETTLE
+    }
 }
 
 impl Conversations for OpenCode {
@@ -871,6 +892,103 @@ process.exit(0)
             assert_eq!(plugin_reports(data), ["- 0"], "{data}");
         }
         assert_eq!(plugin_reports("both"), ["child 1", "- 0"]);
+    }
+
+    /// Runs the plugin under `node` on a conversation `root` with one subagent
+    /// `child`, moves them through a turn's moments, and prints every line the
+    /// plugin wrote.
+    const STATUS_HARNESS: &str = r#"
+const plugin = (await import(process.argv[2])).default
+const write = process.stdout.write.bind(process.stdout)
+const lines = []
+process.stdout.write = (text) => {
+  const line = /\x1b\]1;(.*)\x07/.exec(String(text))
+  if (line) lines.push(line[1])
+  return true
+}
+process.env.DUX_REPORT_TOKEN = "x".repeat(32)
+let listener = () => {}
+const state = { status: { root: "idle", child: "idle" }, permission: [], form: [], jobs: [] }
+const data = {
+  listen: (heard) => { listener = heard },
+  session: {
+    get: (id) => (id === "child" ? { parentID: "root" } : {}),
+    root: () => "root",
+    family: () => ["child"],
+    status: (id) => state.status[id],
+    permission: { list: (id) => (id === "child" ? state.permission : []) },
+    form: { list: () => state.form },
+    pending: { list: () => [] },
+  },
+  job: { list: () => state.jobs },
+}
+const event = (type, sessionID) => listener({ details: { type, data: { sessionID } } })
+await plugin.setup({ ui: { router: { current: () => ({ type: "session", sessionID: "root" }) } }, data })
+const steps = [
+  () => {},
+  () => { state.status.root = "running" },
+  () => { state.permission = [{}] },
+  () => { state.permission = []; state.form = [{}] },
+  () => { state.form = []; state.status.root = "idle"; event("session.execution.succeeded", "root") },
+  () => { event("session.execution.started", "root"); state.status.child = "running" },
+  () => { state.status.child = "idle"; event("session.execution.interrupted", "root") },
+  () => { event("session.execution.failed", "root") },
+  () => { state.jobs = [{}] },
+  () => { state.jobs = []; event("session.execution.succeeded", "child") },
+]
+for (const step of steps) {
+  step()
+  await new Promise((done) => setTimeout(done, 250))
+}
+write(JSON.stringify(lines))
+process.exit(0)
+"#;
+
+    #[test]
+    fn the_plugins_lines_say_the_status_of_the_conversation_and_its_subagents_and_read_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let plugin = dir.path().join("tui.mjs");
+        std::fs::write(&plugin, PLUGIN.text).expect("plugin");
+        let harness = dir.path().join("harness.mjs");
+        std::fs::write(&harness, STATUS_HARNESS).expect("harness");
+        let out = std::process::Command::new("node")
+            .arg(&harness)
+            .arg(&plugin)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("node runs the plugin; it is needed to build dux's web UI");
+        assert!(out.status.success(), "{out:?}");
+        let lines: Vec<String> = serde_json::from_slice(&out.stdout).expect("the lines");
+        let statuses: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let read = crate::conversation::report::read_signed_line(
+                    line.as_bytes(),
+                    &"x".repeat(32),
+                    CLI,
+                )
+                .unwrap_or_else(|fault| panic!("{line}: {fault}"));
+                read.status
+                    .map(crate::conversation::report::TurnStatus::word)
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                "idle",
+                "working",
+                "permission",
+                "question",
+                "finished",
+                "working",
+                "interrupted",
+                "failed",
+                "working",
+                "failed"
+            ]
+            .map(Some),
+            "a subagent's own end is not the conversation's"
+        );
     }
 
     #[test]

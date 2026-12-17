@@ -155,6 +155,7 @@ fn hook(id: &str, time_ms: u64) -> SocketReport {
         id: Some(id.to_string()),
         time_ms,
         transcript_path: None,
+        status: None,
     }
 }
 

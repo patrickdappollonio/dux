@@ -324,3 +324,120 @@ fn an_opencode_whose_conversation_dux_does_not_track_is_guessed() {
         "with no conversation dux knows, no record is the tab's"
     );
 }
+
+#[test]
+fn a_turn_whose_record_goes_with_nobody_at_the_tab_needs_the_person() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say(&engine, "state=idle");
+    engine.poll_agent_signals();
+    assert!(engine.tab_needs_attention(TAB), "idle after working");
+    engine.note_agent_viewed(TAB);
+    assert!(!engine.tab_needs_attention(TAB));
+    engine.agent_viewed.clear();
+
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say(&engine, "state=clear");
+    engine.poll_agent_signals();
+    assert!(
+        engine.tab_needs_attention(TAB),
+        "the record gone after working, carried by the guess"
+    );
+}
+
+#[test]
+fn a_turn_that_ends_while_the_person_types_raises_nothing() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    engine.note_pty_input(TAB);
+    say(&engine, "state=idle");
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB));
+}
+
+/// Pin the tab's launch as one of `command`, which names the CLI it runs.
+fn launched_as(engine: &mut Engine, command: &str) {
+    engine.pinned_provider_configs.insert(
+        TabId::new(TAB),
+        crate::engine::PinnedProviderConfig {
+            config: ProviderCommandConfig {
+                command: command.to_string(),
+                ..ProviderCommandConfig::default()
+            },
+            retired: false,
+        },
+    );
+}
+
+#[test]
+fn a_codex_notification_while_it_works_needs_the_person_until_they_type() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    launched_as(&mut engine, "codex");
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say_after(
+        &engine,
+        "\x1b]9;Codex wants your answer\x07",
+        "state=working:app=x",
+    );
+    engine.poll_agent_signals();
+    assert!(engine.tab_needs_attention(TAB));
+    assert!(engine.is_agent_streaming(TAB), "it works on");
+    engine.note_pty_input(TAB);
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB), "the person typed");
+
+    say_after(
+        &engine,
+        "\x1b]9;Codex wants your answer\x07",
+        "state=working:app=y",
+    );
+    engine.poll_agent_signals();
+    say(&engine, "state=done");
+    engine.pty_input.clear();
+    engine.agent_viewed.clear();
+    engine.poll_agent_signals();
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "the next state ended the question"
+    );
+
+    say_after(
+        &engine,
+        "\x1b]9;Codex needs your approval\x07",
+        "state=blocked:kind=permission",
+    );
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "a notification beside a block asks nothing before the block has lasted"
+    );
+}
+
+#[test]
+fn another_clis_notification_while_it_works_decides_nothing() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    launched_as(&mut engine, "claude");
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say_after(
+        &engine,
+        "\x1b]9;Claude needs your permission\x07",
+        "state=working:app=x",
+    );
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB));
+}

@@ -367,7 +367,9 @@ mod tests {
             .strip_prefix("\u{1b}]1;")
             .and_then(|rest| rest.strip_suffix('\u{7}'))
             .expect("an icon name");
-        let report = read_signed_line(line.as_bytes(), SECRET, CLI).expect("signed");
+        let report = read_signed_line(line.as_bytes(), SECRET, CLI)
+            .expect("signed")
+            .report;
         assert_eq!(report.pid, Some(CLAUDE_PID), "names Claude's process");
         match report.event {
             ReportEvent::Showing { id, used } => Some((id.to_string(), used)),
