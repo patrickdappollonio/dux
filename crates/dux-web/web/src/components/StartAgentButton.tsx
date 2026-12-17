@@ -75,7 +75,12 @@ export function StartAgentButton({
         {children}
       </ActionButton>
       {says && why !== null && reason === "full" ? (
-        <p className="max-w-md text-xs text-muted-foreground">{why}</p>
+        // On its own line, last, whatever follows the button in a wrapping row of actions.
+        <div className="order-last w-full">
+          <p data-slot="start-reason" className="mx-auto max-w-md text-xs text-muted-foreground">
+            {why}
+          </p>
+        </div>
       ) : null}
     </>
   )
