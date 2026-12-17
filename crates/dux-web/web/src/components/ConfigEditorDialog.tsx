@@ -54,7 +54,7 @@ function ConfigEditorForm({
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center text-muted-foreground">
-                <Spinner kind="ring" size="lg" />
+                <Spinner size="lg" />
               </div>
             }
           >

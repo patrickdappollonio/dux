@@ -5,9 +5,9 @@ import { describe, expect, it } from "vitest"
 
 import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 
-// A loading indicator is the `Spinner` component (components/Spinner.tsx), in
-// its glyph or its ring kind: a second spinner is a second place to forget
-// reduced motion, the fixed glyph slot or the screen reader. This guard reads
+// A loading indicator is the `Spinner` component (components/Spinner.tsx), a
+// ring: a second spinner is a second place to forget reduced motion, the size
+// beside its text or the screen reader. This guard reads
 // every source file under `src` (all folders, .ts and .tsx, tests excluded),
 // with its comments removed, and fails on a line that draws a spinner itself:
 //
@@ -16,7 +16,8 @@ import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 //   so an import, a renamed import and `Icons.Loader2` are all seen;
 // - a spin animation in a class (`animate-spin`, `animate-[spin…]`) or in an
 //   inline `animation` style;
-// - the glyph spinner's frames, its slot class or its arc characters.
+// - the text arcs the terminal UI spins with (U+25DC to U+25E1), which the
+//   browser UI never draws as a spinner.
 //
 // It reads text, not the program. It cannot see a spinner whose icon is not
 // called a loader (any other icon given a spin class is seen by its class), a
@@ -25,15 +26,15 @@ import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 
-const HOME = new Set(["components/Spinner.tsx", "lib/spinnerFrames.ts"])
+const HOME = new Set(["components/Spinner.tsx"])
 
 const PATTERNS: { what: string; re: RegExp }[] = [
   { what: "a lucide loader icon", re: /\b(?:Lucide)?Loader[A-Z0-9]\w*|\b(?:Lucide)?Loader\b/ },
   { what: "a spin animation class", re: /animate-(?:spin\b|\[spin)/ },
   { what: "a spin animation style", re: /animation[\w-]*["']?\s*[:=][^\n]*\bspin\b/ },
   {
-    what: "the glyph spinner's frames",
-    re: /SPINNER_FRAMES|GLYPH_SPINNER_CLASS|glyph-spinner|[◜-◡]|\\u25d[c-f]|\\u25e[01]|\\u\{25d[c-f]\}|\\u\{25e[01]\}/i,
+    what: "the terminal's text arcs",
+    re: /[◜-◡]|\\u25d[c-f]|\\u25e[01]|\\u\{25d[c-f]\}|\\u\{25e[01]\}/i,
   },
 ]
 
@@ -95,14 +96,11 @@ describe("guard: one loading indicator", () => {
     expect(stale, "an allowed occurrence is gone: remove its entry").toEqual([])
   })
 
-  it("sees the glyph spinner's frames and a spin style, and ignores other text", () => {
+  it("sees the text arcs and a spin style, and ignores other text", () => {
     const seen = (source: string) => findSpinners({ "components/X.tsx": source }).map((f) => f.what)
-    expect(seen('const f = "◜◝◞◟"')).toEqual(["the glyph spinner's frames"])
-    expect(seen('const f = "\\u25dc"')).toEqual(["the glyph spinner's frames"])
-    expect(seen("import { SPINNER_FRAMES } from \"@/lib/spinnerFrames\"")).toEqual([
-      "the glyph spinner's frames",
-    ])
-    expect(seen('<span className="glyph-spinner" />')).toEqual(["the glyph spinner's frames"])
+    expect(seen('const f = "◜◝◞◟"')).toEqual(["the terminal's text arcs"])
+    expect(seen('const f = "\\u25dc"')).toEqual(["the terminal's text arcs"])
+    expect(seen('const f = "\\u{25e1}"')).toEqual(["the terminal's text arcs"])
     expect(seen('<i style={{ animation: "spin 1s linear infinite" }} />')).toEqual([
       "a spin animation style",
     ])

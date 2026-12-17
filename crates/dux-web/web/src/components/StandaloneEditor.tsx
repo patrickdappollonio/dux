@@ -45,7 +45,7 @@ export function StandaloneEditorShell() {
       ) : editorTarget === null ? (
         // Booting: the spine has not resolved the deep link yet.
         <div className="flex h-full items-center justify-center text-muted-foreground">
-          <Spinner kind="ring" size="lg" />
+          <Spinner size="lg" />
         </div>
       ) : (
         <EditorBody

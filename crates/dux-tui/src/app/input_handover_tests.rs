@@ -3020,7 +3020,7 @@ mod real_terminal {
         app.notes.force_redraw = true;
         app.refresh_run_terminal(&mut screen);
         while !dir.join("done").exists() {
-            app.draw_run_frame(&mut screen);
+            app.draw_run_frame(&mut screen, std::time::Instant::now());
             assert!(!app.poll_run_input(), "the app asked to exit");
         }
         let kept = crossterm_kept_input();

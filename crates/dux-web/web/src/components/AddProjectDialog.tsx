@@ -330,7 +330,7 @@ function SelectionDetails({
       </FormGroup>
       <PathField value={selected} place="column" name="Chosen folder" help="The project is added from this folder." />
       {inspecting ? (
-        <LoadingSentence spinner="glyph" size="xs">
+        <LoadingSentence size="xs">
           Checking the folder…
         </LoadingSentence>
       ) : null}

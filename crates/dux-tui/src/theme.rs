@@ -10,11 +10,11 @@ use crate::config::DuxPaths;
 use dux_core::theme::DEFAULT_THEME_NAME;
 pub(crate) use dux_core::theme::{ThemeListing, discover_available};
 
-/// Broken-circle frames for spinner animations. Shared by the loading card,
-/// status line, and left-pane streaming indicator.
-pub(crate) const SPINNER_FRAMES: &[char] = &['◜', '◠', '◝', '◞', '◡', '◟'];
+/// The spinner's frames, three braille dots chasing round a cell, in order. Every
+/// spinner the terminal UI draws takes its frame from here, the status line's too.
+pub(crate) const SPINNER_FRAMES: &[char] = &['⡆', '⠇', '⠋', '⠙', '⠸', '⢰', '⣠', '⣄'];
 /// Wall-clock milliseconds each spinner frame stays on screen.
-pub(crate) const SPINNER_FRAME_MS: u128 = 75;
+pub(crate) const SPINNER_FRAME_MS: u128 = 80;
 
 /// The channels a color can be blended in, or `None` for a color with no
 /// defined RGB, such as a 256-color index or `Reset`.

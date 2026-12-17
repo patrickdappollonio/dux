@@ -57,7 +57,7 @@ export function FolderBrowseList({
             shrinkable ? "h-full min-h-32" : "h-[50dvh] md:h-80"
           }`}
         >
-          <Spinner kind="glyph" size="lg" tone="muted" />
+          <Spinner size="lg" tone="muted" />
         </div>
       ) : (
         <div className="flex flex-col">

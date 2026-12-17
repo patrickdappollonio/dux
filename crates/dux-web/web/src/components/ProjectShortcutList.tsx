@@ -35,7 +35,7 @@ export function ProjectShortcutList({
             className={`flex items-center justify-center ${expectedRows === null ? PEEK.held : PEEK.heldForCount}`}
             style={expectedRows === null ? undefined : ({ "--rows": expectedRows } as CSSProperties)}
           >
-            <Spinner kind="glyph" size="text" tone="muted" />
+            <Spinner size="md" tone="muted" />
           </div>
         </div>
         {/* The caption's line, kept until the server's words arrive. */}

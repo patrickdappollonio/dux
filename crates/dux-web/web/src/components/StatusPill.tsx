@@ -13,7 +13,7 @@ const LOOK: Record<StatusPillTone, { frame: string; icon: ReactNode }> = {
     frame: "border-border/60 bg-muted/40 text-muted-foreground",
     icon: (
       <span className="mt-px flex">
-        <Spinner kind="ring" size="sm" />
+        <Spinner size="sm" />
       </span>
     ),
   },
