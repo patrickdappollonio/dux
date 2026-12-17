@@ -430,7 +430,7 @@ struct TrackedLaunch {
     /// count of changes to records then.
     record: Option<(u64, Option<TabConversation>)>,
     /// What follows a file or a list the CLI keeps, for a CLI that keeps one.
-    list: Option<Box<dyn crate::known_cli::Follow>>,
+    follow: Option<Box<dyn crate::known_cli::Follow>>,
     /// The conversation the CLI opened by itself in place of a reopened one it
     /// did not find, once a report named it after somebody typed.
     opened_by_itself: Option<ConversationId>,
@@ -455,7 +455,7 @@ impl TrackedLaunch {
             may_leave_out_duxs_options: self.may_leave_out_duxs_options,
             reopens_after: self.reopens_after.clone(),
             record: self.record.clone(),
-            list: None,
+            follow: None,
             opened_by_itself: self.opened_by_itself.clone(),
             new_record: self.new_record.clone(),
         }
@@ -1144,7 +1144,7 @@ impl Engine {
                     .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
                 record: None,
-                list: cli.follow(request),
+                follow: cli.follow(request),
                 opened_by_itself: None,
                 new_record,
             },
@@ -1722,8 +1722,8 @@ impl Engine {
             return;
         };
         let launch_id = launch.launch_id;
-        let Some(report) = launch.list.as_mut().and_then(|list| {
-            list.take_report(&|pid| {
+        let Some(report) = launch.follow.as_mut().and_then(|follow| {
+            follow.take_report(&|pid| {
                 crate::conversation::process_session_of(pid) == Some(tab_session)
             })
         }) else {
@@ -1834,8 +1834,8 @@ impl Engine {
         let accepted = body
             .read(launch.cli)
             .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))
-            .and_then(|report| match (&launch.list, &report.event) {
-                (Some(list), ReportEvent::Showing { id, .. }) if !list.names(id) => {
+            .and_then(|report| match (&launch.follow, &report.event) {
+                (Some(follow), ReportEvent::Showing { id, .. }) if !follow.names(id) => {
                     Err(ReportRejection::NotListed)
                 }
                 _ => Ok(report),
@@ -2287,7 +2287,7 @@ impl Engine {
             .launches
             .get_mut(TabIdRef::new(tab_id))
             .expect("the launch is known")
-            .list = Some(Box::new(crate::known_cli::grok::ListFollow::new(
+            .follow = Some(Box::new(crate::known_cli::grok::ListFollow::new(
             watch.clone(),
         )));
         watch

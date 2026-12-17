@@ -208,19 +208,6 @@ impl StatusTone {
     }
 }
 
-/// Broken-circle spinner frames, shared between the TUI render path and the keyed
-/// controller's `most_recent()` result.
-const SPINNER_FRAMES: &[&str] = &["◜", "◠", "◝", "◞", "◡", "◟"];
-
-/// The arc spinner frame for `since`, advancing every 100 ms: wall-clock based,
-/// not tick-count based.
-pub(crate) fn spinner_frame_for(since: Instant) -> &'static str {
-    let frames = u128::from(crate::numeric::usize_to_u64(SPINNER_FRAMES.len()));
-    let index = usize::try_from((since.elapsed().as_millis() / 100) % frames)
-        .expect("a remainder of the frame count fits in a usize");
-    SPINNER_FRAMES[index]
-}
-
 /// The TUI status line's countdown; see
 /// [`KeyedStatusController::showing_countdown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1575,28 +1562,20 @@ impl KeyedStatusController {
             .is_some_and(|a| a.tone == StatusTone::Busy && a.message == message)
     }
 
-    /// TUI projection: the status on the line as a `(tone, text)` pair ready to
-    /// render, with the spinner prepended for `Busy` from the entry's `since`.
-    /// `None` when no status is open.
+    /// TUI projection: the status on the line as a `(tone, text)` pair, `None`
+    /// when no status is open. The TUI draws the spinner of a `Busy` itself.
     pub fn most_recent_tui(&self) -> Option<(StatusTone, String)> {
         let winner = self.most_recent_entry()?;
-
-        let text = match winner.tone {
-            StatusTone::Busy => {
-                format!("{} {}", spinner_frame_for(winner.since), winner.message)
-            }
-            _ => winner.message.clone(),
-        };
-        Some((winner.tone, text))
+        Some((winner.tone, winner.message.clone()))
     }
 
-    /// TUI projection keeping structured prose segments when present, with the
-    /// spinner separated so names inside `Busy` statuses render as chips too.
-    pub fn most_recent_tui_status(&self) -> Option<(StatusTone, Option<&'static str>, StatusText)> {
+    /// TUI projection keeping structured prose segments when present, and whether
+    /// the line spins, which it does for `Busy`; the TUI draws the spinner's frame.
+    pub fn most_recent_tui_status(&self) -> Option<(StatusTone, bool, StatusText)> {
         let winner = self.most_recent_entry()?;
-        let spinner = (winner.tone == StatusTone::Busy).then(|| spinner_frame_for(winner.since));
+        let spins = winner.tone == StatusTone::Busy;
         let text = StatusText::from_parts(winner.message.clone(), winner.segments.clone());
-        Some((winner.tone, spinner, text))
+        Some((winner.tone, spins, text))
     }
 
     /// The tone of the status on the line, or `Info` when nothing is open.
@@ -1604,8 +1583,7 @@ impl KeyedStatusController {
         self.most_recent_tui().map_or(StatusTone::Info, |(t, _)| t)
     }
 
-    /// The rendered text of the status on the line, spinner prepended for `Busy`,
-    /// or empty when nothing is open.
+    /// The text of the status on the line, or empty when nothing is open.
     pub fn text(&self) -> String {
         self.most_recent_tui().map_or_default(|(_, t)| t)
     }
@@ -2004,20 +1982,20 @@ mod tests {
     }
 
     #[test]
-    fn tui_most_recent_tui_prepends_spinner_for_busy() {
+    fn tui_busy_spins_and_its_text_is_the_message() {
         let t0 = Instant::now();
         let mut c = KeyedStatusController::with_clear_after(Duration::ZERO);
+        c.set(t0, None, StatusTone::Info, "Pulled.");
+        let (_, spins, _) = c.most_recent_tui_status().expect("should have a status");
+        assert!(!spins, "an info does not spin");
         c.set(t0, None, StatusTone::Busy, "Pulling\u{2026}");
-        let (tone, text) = c.most_recent_tui().expect("should have a status");
+        let (tone, spins, _) = c.most_recent_tui_status().expect("should have a status");
         assert_eq!(tone, StatusTone::Busy);
-        // The spinner is one arc glyph followed by a space and the message.
-        assert!(
-            text.starts_with(['◜', '◠', '◝', '◞', '◡', '◟']),
-            "expected spinner prefix, got: {text:?}"
-        );
-        assert!(
-            text.ends_with("Pulling\u{2026}"),
-            "message must be in text: {text:?}"
+        assert!(spins, "a busy spins");
+        let (_, text) = c.most_recent_tui().expect("should have a status");
+        assert_eq!(
+            text, "Pulling\u{2026}",
+            "the TUI draws the spinner, not the text"
         );
     }
 

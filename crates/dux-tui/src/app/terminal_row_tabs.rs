@@ -403,7 +403,7 @@ mod tests {
         let (label, border) = folder_rows(&mut app, 143);
         assert_eq!(
             label.trim_end(),
-            "    1   terminal 1     │ 2   terminal 2   │   3 ◝ tail       4   terminal 4"
+            "    1   terminal 1     │ 2   terminal 2   │   3 ⠋ tail       4   terminal 4"
         );
         assert_eq!(
             border,
@@ -434,7 +434,7 @@ mod tests {
         let (label, border) = folder_rows(&mut app, 68);
         assert_eq!(
             label.trim_end(),
-            "    1   terminal 1     │ 2   terminal 2   │   3 ◝ tail     …"
+            "    1   terminal 1     │ 2   terminal 2   │   3 ⠋ tail     …"
         );
         assert_eq!(
             border,

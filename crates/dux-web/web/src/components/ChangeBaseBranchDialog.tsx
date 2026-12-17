@@ -119,7 +119,7 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
       >
         {listing.kind === "loading" ? (
           <ListLine>
-            <LoadingSentence spinner="glyph" size="sm">
+            <LoadingSentence size="sm">
               Fetching origin and listing the branches…
             </LoadingSentence>
           </ListLine>

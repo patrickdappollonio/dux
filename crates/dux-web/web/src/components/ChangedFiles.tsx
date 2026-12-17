@@ -1051,7 +1051,7 @@ function BulkToolbar({
                 aria-describedby={writeReason.describedBy ?? stageReason.describedBy}
                 onClick={() => onRunBulk("stage")}
               >
-                {busy === "stage" ? <Spinner kind="ring" size="md" /> : <Plus />}
+                {busy === "stage" ? <Spinner size="md" /> : <Plus />}
                 Stage {groupDigits(counts.unstaged)}
               </DropdownMenuItem>
               <MenuItemReason reason={stageReason} />
@@ -1064,7 +1064,7 @@ function BulkToolbar({
               aria-describedby={writeReason.describedBy}
               onClick={() => onRunBulk("unstage")}
             >
-              {busy === "unstage" ? <Spinner kind="ring" size="md" /> : <Minus />}
+              {busy === "unstage" ? <Spinner size="md" /> : <Minus />}
               Unstage {groupDigits(counts.staged)}
             </DropdownMenuItem>
           ) : null}
@@ -1077,7 +1077,7 @@ function BulkToolbar({
                 aria-describedby={writeReason.describedBy ?? discardReason.describedBy}
                 onClick={onDiscard}
               >
-                {busy === "discard" ? <Spinner kind="ring" size="md" /> : <Undo2 />}
+                {busy === "discard" ? <Spinner size="md" /> : <Undo2 />}
                 Discard {groupDigits(counts.discard)}…
               </DropdownMenuItem>
               <MenuItemReason reason={discardReason} />
@@ -1174,7 +1174,7 @@ function LoadingRow({ depth, grid }: { depth: number; grid: GridRowProps }) {
       style={depthIndent(depth)}
     >
       <div role="gridcell" className="flex items-center gap-2">
-        <LoadingSentence spinner="ring" size="sm" announce>
+        <LoadingSentence size="sm" announce>
           Loading…
         </LoadingSentence>
       </div>
@@ -1859,7 +1859,7 @@ function changesBodyInstead(
     return (
       <EmptyState
         size="page"
-        icon={<Spinner kind="ring" size="md" />}
+        icon={<Spinner size="md" />}
         title={plainFolder ? "Loading files…" : "Loading changes…"}
         description={
           plainFolder ? "Fetching this folder's files." : "Fetching this session's changes."
@@ -1897,7 +1897,7 @@ function changesBodyInstead(
     return (
       <EmptyState
         size="page"
-        icon={<Spinner kind="ring" size="md" />}
+        icon={<Spinner size="md" />}
         title="No changes to show"
         description={errorBody}
       />

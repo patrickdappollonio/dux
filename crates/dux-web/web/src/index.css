@@ -110,7 +110,6 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --color-dux-connecting: var(--dux-connecting);
     --color-dux-git-modified: var(--dux-git-modified);
     --color-dux-working: var(--dux-working);
-    --color-dux-active: var(--dux-active);
     --color-dux-added: var(--dux-added);
     --color-dux-deleted: var(--dux-deleted);
     --color-dux-success: var(--dux-success);
@@ -222,17 +221,6 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     18% { opacity: 1; }
 }
 
-/* U+25DC-U+25E1 come from "Dux Mono Fill" (pinned by terminalFonts.test.ts);
-   fixed 1em / flex: none prevents label jitter while font-display: swap loads. */
-.glyph-spinner {
-    display: inline-block;
-    flex: none;
-    width: 1em;
-    line-height: 1;
-    text-align: center;
-    font-family: "Dux Mono Fill", ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
 /* Transition eases opacity back to 0.6 when --on stops pulsing. */
 .agent-status-dot {
     opacity: 0.6;
@@ -304,7 +292,6 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --dux-connecting: oklch(0.769 0.188 70.08);
     --dux-git-modified: oklch(0.769 0.188 70.08);
     --dux-working: oklch(72.3% 0.219 149.579);
-    --dux-active: oklch(72.3% 0.219 149.579);
     --dux-added: oklch(72.3% 0.219 149.579);
     --dux-deleted: oklch(63.7% 0.237 25.331);
     --dux-success: oklch(72.3% 0.219 149.579);

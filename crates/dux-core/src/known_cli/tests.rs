@@ -162,3 +162,48 @@ fn a_cli_whose_conversations_dux_does_not_keep_starts_before_its_version_is_know
         ["--mine", "--again"]
     );
 }
+
+#[test]
+fn the_second_tab_of_a_cli_that_keeps_no_conversations_does_not_return_at_startup() {
+    stand_ins::register(&Acme);
+    let returning = |cli: Option<&str>| -> Vec<String> {
+        let (mut engine, _scratch) = crate::engine::test_support::test_engine();
+        engine.config.ui.auto_reopen_agents = true;
+        let config = crate::config::ProviderCommandConfig {
+            command: "acme-wrapper".to_string(),
+            resume_args: Some(vec!["--again".to_string()]),
+            cli: cli.map(str::to_string),
+            ..crate::config::ProviderCommandConfig::default()
+        };
+        engine
+            .config
+            .providers
+            .commands
+            .insert("acme".to_string(), config);
+        let mut session = crate::engine::test_support::sample_session("s1", "p1", "feat");
+        session.provider = ProviderKind::new("acme");
+        session.auto_reopen_enabled = true;
+        let first = session.slot_tab_id().to_owned();
+        engine.sessions.push(session);
+        engine.agent_tabs.insert(
+            crate::ids::TabId::new("t2"),
+            crate::model::AgentTab {
+                id: "t2".to_string(),
+                session_id: "s1".to_string(),
+                provider: ProviderKind::new("acme"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        engine
+            .tabs_wanted_running
+            .extend([first, crate::ids::TabId::new("t2")]);
+        engine
+            .auto_reopen_candidates()
+            .into_iter()
+            .map(|tab| tab.tab_id.into_string())
+            .collect()
+    };
+    assert_eq!(returning(None), ["s1-slot"], "an unknown command");
+    assert_eq!(returning(Some("acme")), ["s1-slot"], "Acme, by name");
+}

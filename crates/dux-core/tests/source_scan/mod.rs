@@ -6,13 +6,27 @@
 
 use std::path::{Path, PathBuf};
 
-/// One line of source that matched, with the comment cut off.
+/// A Rust source file, read once.
 #[derive(Debug)]
-pub(crate) struct Hit {
+pub(crate) struct Source {
     /// The file, relative to `crates/`.
     pub(crate) file: String,
+    pub(crate) text: String,
+}
+
+/// One line of source that matched, with the comment cut off.
+#[derive(Debug)]
+pub(crate) struct Hit<'a> {
+    pub(crate) source: &'a Source,
     pub(crate) line: usize,
     pub(crate) code: String,
+}
+
+impl Hit<'_> {
+    /// The file, relative to `crates/`.
+    pub(crate) fn file(&self) -> &str {
+        &self.source.file
+    }
 }
 
 /// The workspace's `crates/` directory.
@@ -24,11 +38,17 @@ pub(crate) fn crates_dir() -> PathBuf {
 }
 
 /// Every `.rs` file under `crates/`, skipping build output and the browser UI.
-pub(crate) fn rust_files() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    walk(&crates_dir(), &mut out);
-    out.sort();
-    out
+pub(crate) fn sources() -> Vec<Source> {
+    let mut files = Vec::new();
+    walk(&crates_dir(), &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| Source {
+            file: relative(&path),
+            text: std::fs::read_to_string(&path).expect("readable source"),
+        })
+        .collect()
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -58,15 +78,17 @@ fn relative(path: &Path) -> String {
 }
 
 /// Every line of every file whose code (comments cut) satisfies `matches`.
-pub(crate) fn hits(files: &[PathBuf], matches: impl Fn(&str) -> bool) -> Vec<Hit> {
+pub(crate) fn hits<'a>(
+    sources: impl IntoIterator<Item = &'a Source>,
+    matches: impl Fn(&str) -> bool,
+) -> Vec<Hit<'a>> {
     let mut out = Vec::new();
-    for file in files {
-        let text = std::fs::read_to_string(file).expect("readable source");
-        for (at, line) in text.lines().enumerate() {
+    for source in sources {
+        for (at, line) in source.text.lines().enumerate() {
             let code = code_part(line);
             if matches(code) {
                 out.push(Hit {
-                    file: relative(file),
+                    source,
                     line: at + 1,
                     code: code.trim().to_string(),
                 });

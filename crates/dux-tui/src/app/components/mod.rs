@@ -17,7 +17,7 @@ pub(crate) mod wrap_lines;
 
 pub(crate) use button::{
     BUTTON_HEIGHT, Button, ButtonKind, ButtonPressedTarget, ButtonState, PressedButton, button_row,
-    button_state_for, button_width_for, shared_button_width,
+    button_state_for, button_width_for, button_width_in, shared_button_width,
 };
 pub(crate) use centered::render_centered_lines;
 pub(crate) use checkbox::{CheckMark, Checkbox, CheckboxState};

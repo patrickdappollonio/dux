@@ -256,7 +256,7 @@ pub struct ProviderSettingsView {
     /// Whether dux shows the status the CLI reports for each tab.
     #[serde(default = "crate::config::default_true")]
     pub track_status: bool,
-    /// Codex only: whether dux passes its conversation hook.
+    /// For a CLI that asks to approve it: whether dux passes its conversation hook.
     #[serde(default = "crate::config::default_true")]
     pub approval_hook: bool,
 }

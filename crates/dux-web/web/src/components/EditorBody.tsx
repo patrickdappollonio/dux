@@ -714,7 +714,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center text-muted-foreground">
-              <Spinner kind="ring" size="lg" />
+              <Spinner size="lg" />
             </div>
           }
         >
@@ -1348,7 +1348,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       >
         <HeaderButton
           primary
-          icon={isSaving ? <Spinner kind="ring" size="md" /> : <Save />}
+          icon={isSaving ? <Spinner size="md" /> : <Save />}
           label="Save"
           disabled={!dirty || fileBusy || readOnly || writeBlocked !== null}
           aria-busy={isSaving}
@@ -1718,7 +1718,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   <div className="p-1">
                     {searchLoading ? (
                       <ListLine>
-                        <Spinner kind="ring" size="md" tone="muted" />
+                        <Spinner size="md" tone="muted" />
                       </ListLine>
                     ) : filtered.length === 0 ? (
                       <EmptyState size="compact" title="No files match." />
@@ -2365,7 +2365,7 @@ function FileContentPane({
 function LoadingPane() {
   return (
     <div className="flex h-full items-center justify-center text-muted-foreground">
-      <Spinner kind="ring" size="lg" />
+      <Spinner size="lg" />
     </div>
   )
 }

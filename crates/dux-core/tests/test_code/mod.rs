@@ -3,22 +3,22 @@
 //! as `#[cfg(test)] mod name;`, and the lines of an item compiled only for tests or
 //! for tests and the `test-support` feature.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use super::source_scan::code_part;
+use super::source_scan::{Hit, Source, code_part};
 
-/// Files that are compiled only for tests: those under a `tests/` directory and
-/// those a parent declares as `#[cfg(test)] mod name;`.
-pub(crate) fn test_only_files(files: &[PathBuf]) -> HashSet<PathBuf> {
-    let mut out: HashSet<PathBuf> = files
+/// Files, relative to `crates/`, that are compiled only for tests: those under a
+/// `tests/` directory and those a parent declares as `#[cfg(test)] mod name;`.
+pub(crate) fn test_only_files(sources: &[Source]) -> HashSet<PathBuf> {
+    let mut out: HashSet<PathBuf> = sources
         .iter()
+        .map(|source| PathBuf::from(&source.file))
         .filter(|f| f.components().any(|c| c.as_os_str() == "tests"))
-        .cloned()
         .collect();
-    for file in files {
-        let text = std::fs::read_to_string(file).expect("readable source");
-        let lines: Vec<&str> = text.lines().collect();
+    for source in sources {
+        let file = Path::new(&source.file);
+        let lines: Vec<&str> = source.text.lines().collect();
         for (at, line) in lines.iter().enumerate() {
             let Some(name) = declared_module(code_part(line)) else {
                 continue;
@@ -61,205 +61,595 @@ const TEST_ONLY: &[&str] = &[
 ];
 
 /// The 1-based line numbers of `text` that belong to an item compiled only for
-/// tests: from the item's first line to where its braces close, or to its `;` when
-/// it has none. A test-only attribute counts for the item under it alone.
+/// tests: from the item's first line to where it ends. A test-only attribute counts
+/// for the one item under it, and that item is a declaration, a statement, a block, a
+/// field, a variant, a parameter, a list element or a match arm; where it ends is
+/// [`item_end`].
 pub(crate) fn test_item_lines(text: &str) -> HashSet<usize> {
+    let tokens = tokens(text);
     let mut inside = HashSet::new();
-    let mut depth: i64 = 0;
-    let mut attribute_seen = false;
-    let mut attribute_open = 0;
-    let mut item: Option<TestItem> = None;
-    let braces = braces_per_line(text);
-    for ((at, line), (opened, closed)) in text.lines().enumerate().zip(braces) {
-        let code = code_part(line);
-        if item.is_none() {
-            if TEST_ONLY.iter().any(|attribute| code.contains(attribute)) {
-                attribute_seen = true;
-            }
-            if declares_something(code, &mut attribute_open) {
-                if attribute_seen {
-                    item = Some(TestItem {
-                        depth,
-                        braced: false,
-                    });
-                }
-                attribute_seen = false;
-            }
+    let mut at = 0;
+    while at < tokens.len() {
+        if !starts_attribute(&tokens, at) {
+            at += 1;
+            continue;
         }
-        if item.is_some() {
-            inside.insert(at + 1);
-        }
-        depth += opened - closed;
-        if let Some(test_item) = &mut item {
-            test_item.braced |= opened > 0;
-            let ended = if test_item.braced {
-                depth <= test_item.depth
-            } else {
-                code.trim_end().ends_with(';')
+        let mut test_only = false;
+        let mut next = at;
+        while starts_attribute(&tokens, next) {
+            let Some(close) = closing(&tokens, next + 1) else {
+                break;
             };
-            if ended {
-                item = None;
-            }
+            test_only |= is_test_attribute(&tokens[next..=close]);
+            next = close + 1;
+        }
+        if test_only && let Some(last) = item_end(&tokens, next) {
+            inside.extend(tokens[next].line..=tokens[last].end_line);
+            at = last + 1;
+        } else {
+            at = next.max(at + 1);
         }
     }
     inside
 }
 
-/// An item compiled only for tests, being read.
-struct TestItem {
-    /// The brace depth its first line starts at.
-    depth: i64,
-    /// Whether a brace of its own has opened.
-    braced: bool,
+/// Where the item that starts at token `from` ends: its last token, or `None` when
+/// the item is empty. A declaration ends at its `;` or the brace that closes it, a
+/// block at the brace that closes it unless an `else` follows, a `let`, `const` or
+/// `static` at its `;`, and anything else, a field or an argument or a match arm, at
+/// its `,` or `;`, at the brace that closes an arm written `=> {`, or before the
+/// bracket that closes what holds it.
+fn item_end(tokens: &[Token], from: usize) -> Option<usize> {
+    let shape = shape_of(tokens, from);
+    let mut depth = 0_usize;
+    let mut arm_block = false;
+    for (at, token) in tokens.iter().enumerate().skip(from) {
+        let Kind::Punct(c) = token.kind else {
+            continue;
+        };
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 {
+                    return at.checked_sub(1).filter(|last| *last >= from);
+                }
+                depth -= 1;
+                let ends = depth == 0
+                    && c == '}'
+                    && match shape {
+                        Shape::Declaration => true,
+                        Shape::Block => !is_word(tokens, at + 1, "else"),
+                        Shape::Element => arm_block,
+                        Shape::Statement => false,
+                    };
+                if ends {
+                    return Some(at);
+                }
+            }
+            ';' if depth == 0 => return Some(at),
+            ',' if depth == 0 && shape == Shape::Element => return Some(at),
+            '=' if depth == 0
+                && shape == Shape::Element
+                && is_punct(tokens, at + 1, '>')
+                && is_punct(tokens, at + 2, '{') =>
+            {
+                arm_block = true;
+            }
+            _ => {}
+        }
+    }
+    tokens.len().checked_sub(1)
 }
 
-/// Whether `code` holds more than attributes: the start of the item an attribute
-/// above it applies to. `open` counts the brackets of an attribute still open from
-/// the lines before, and is left counting those this line leaves open.
-fn declares_something(code: &str, open: &mut usize) -> bool {
-    let mut rest = code.trim();
+/// What an item is, which decides where it ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// `fn`, `mod`, `struct`, `enum`, `impl`, `trait`, `use`, `type`, `union`,
+    /// `extern` or `macro_rules`.
+    Declaration,
+    /// A `{` block, or `if`, `match`, `for`, `while`, `loop`, `unsafe` or `async`
+    /// over one.
+    Block,
+    /// `let`, `const` or `static`, which end at the `;` after their value.
+    Statement,
+    /// Anything else: a field, a variant, a parameter, a list element, a match arm,
+    /// an expression statement.
+    Element,
+}
+
+fn shape_of(tokens: &[Token], from: usize) -> Shape {
+    let mut at = from;
+    if is_word(tokens, at, "pub") {
+        at += 1;
+        if is_punct(tokens, at, '(') {
+            at = closing(tokens, at).map_or(at, |close| close + 1);
+        }
+    }
     loop {
-        if *open > 0 {
-            let mut closed_at = None;
-            for (at, c) in rest.char_indices() {
+        if ["unsafe", "async", "default"]
+            .iter()
+            .any(|word| is_word(tokens, at, word))
+        {
+            if is_punct(tokens, at + 1, '{') || is_word(tokens, at + 1, "move") {
+                return Shape::Block;
+            }
+            at += 1;
+        } else if is_word(tokens, at, "const") {
+            if ["fn", "unsafe", "async", "extern"]
+                .iter()
+                .any(|word| is_word(tokens, at + 1, word))
+            {
+                at += 1;
+            } else {
+                return if is_punct(tokens, at + 1, '{') {
+                    Shape::Block
+                } else {
+                    Shape::Statement
+                };
+            }
+        } else {
+            break;
+        }
+    }
+    match tokens.get(at).map(|token| &token.kind) {
+        Some(Kind::Punct('{')) => Shape::Block,
+        Some(Kind::Word(word)) => match word.as_str() {
+            "fn" | "mod" | "struct" | "enum" | "impl" | "trait" | "use" | "type" | "union"
+            | "extern" | "macro_rules" => Shape::Declaration,
+            "let" | "static" => Shape::Statement,
+            "if" | "match" | "for" | "while" | "loop" => Shape::Block,
+            _ if is_braced_macro_call(tokens, at) => Shape::Block,
+            _ => Shape::Element,
+        },
+        _ => Shape::Element,
+    }
+}
+
+/// Whether a macro called by a name or a path, over braces, starts at token `at`.
+fn is_braced_macro_call(tokens: &[Token], mut at: usize) -> bool {
+    while is_punct(tokens, at + 1, ':') && is_punct(tokens, at + 2, ':') {
+        at += 3;
+    }
+    is_punct(tokens, at + 1, '!') && is_punct(tokens, at + 2, '{')
+}
+
+fn is_punct(tokens: &[Token], at: usize, c: char) -> bool {
+    tokens
+        .get(at)
+        .is_some_and(|token| token.kind == Kind::Punct(c))
+}
+
+fn is_word(tokens: &[Token], at: usize, word: &str) -> bool {
+    tokens
+        .get(at)
+        .is_some_and(|token| matches!(&token.kind, Kind::Word(w) if w == word))
+}
+
+/// Whether an attribute starts at token `at`.
+fn starts_attribute(tokens: &[Token], at: usize) -> bool {
+    is_punct(tokens, at, '#') && is_punct(tokens, at + 1, '[')
+}
+
+/// The token that closes the bracket opened at token `open`.
+fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        match token.kind {
+            Kind::Punct('(' | '[' | '{') => depth += 1,
+            Kind::Punct(')' | ']' | '}') => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether an attribute, as its tokens, is one of [`TEST_ONLY`].
+fn is_test_attribute(attribute: &[Token]) -> bool {
+    let written: String = attribute.iter().map(Token::written).collect();
+    TEST_ONLY.iter().any(|only| {
+        let only: String = only.split_whitespace().collect();
+        written == only
+    })
+}
+
+/// The lines of each file that belong to a test-only item, found once for a file
+/// when a hit in it first asks.
+#[derive(Default)]
+pub(crate) struct TestItems(HashMap<String, HashSet<usize>>);
+
+impl TestItems {
+    /// Whether `hit` is on a line of a test-only item.
+    pub(crate) fn hold(&mut self, hit: &Hit<'_>) -> bool {
+        self.0
+            .entry(hit.file().to_string())
+            .or_insert_with(|| test_item_lines(&hit.source.text))
+            .contains(&hit.line)
+    }
+}
+
+/// A word, a punctuation character or a literal of the source, with the lines it
+/// spans; comments and whitespace are left out.
+struct Token {
+    line: usize,
+    end_line: usize,
+    kind: Kind,
+}
+
+#[derive(PartialEq, Eq)]
+enum Kind {
+    Word(String),
+    Punct(char),
+    /// A string or a character literal, as written.
+    Literal(String),
+}
+
+impl Token {
+    fn written(&self) -> String {
+        match &self.kind {
+            Kind::Word(text) | Kind::Literal(text) => text.clone(),
+            Kind::Punct(c) => c.to_string(),
+        }
+    }
+}
+
+/// The tokens of `text`, leaving out comments, whitespace and the quote of a
+/// lifetime or a label.
+fn tokens(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut line = 1;
+    let mut at = 0;
+    while at < chars.len() {
+        let start = at;
+        let first_line = line;
+        let kind = match chars[at] {
+            '\n' => {
+                line += 1;
+                at += 1;
+                continue;
+            }
+            c if c.is_whitespace() => {
+                at += 1;
+                continue;
+            }
+            '/' if chars.get(at + 1) == Some(&'/') => {
+                while chars.get(at).is_some_and(|c| *c != '\n') {
+                    at += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(at + 1) == Some(&'*') => {
+                at = after_block_comment(&chars, at, &mut line);
+                continue;
+            }
+            '"' => {
+                at = after_text(&chars, at + 1, &mut line);
+                Kind::Literal(chars[start..at].iter().collect())
+            }
+            '\'' => {
+                let Some(end) = after_character_literal(&chars, at) else {
+                    at += 1;
+                    continue;
+                };
+                at = end;
+                Kind::Literal(chars[start..at].iter().collect())
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                while chars
+                    .get(at)
+                    .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+                {
+                    at += 1;
+                }
+                let word: String = chars[start..at].iter().collect();
+                let mut quote = at;
+                while chars.get(quote) == Some(&'#') {
+                    quote += 1;
+                }
+                if matches!(word.as_str(), "r" | "br" | "cr") && chars.get(quote) == Some(&'"') {
+                    at = after_raw_text(&chars, quote + 1, quote - at, &mut line);
+                    Kind::Literal(chars[start..at].iter().collect())
+                } else {
+                    Kind::Word(word)
+                }
+            }
+            c => {
+                at += 1;
+                Kind::Punct(c)
+            }
+        };
+        out.push(Token {
+            line: first_line,
+            end_line: line,
+            kind,
+        });
+    }
+    out
+}
+
+/// Where the block comment that starts at `at` ends, counting the lines it spans.
+fn after_block_comment(chars: &[char], mut at: usize, line: &mut usize) -> usize {
+    let mut depth = 0_usize;
+    while at < chars.len() {
+        match (chars[at], chars.get(at + 1)) {
+            ('/', Some('*')) => {
+                depth += 1;
+                at += 2;
+            }
+            ('*', Some('/')) => {
+                depth -= 1;
+                at += 2;
+                if depth == 0 {
+                    break;
+                }
+            }
+            (c, _) => {
+                *line += usize::from(c == '\n');
+                at += 1;
+            }
+        }
+    }
+    at
+}
+
+/// Where the string whose opening quote is before `at` ends, counting the lines it
+/// spans.
+fn after_text(chars: &[char], mut at: usize, line: &mut usize) -> usize {
+    while let Some(&c) = chars.get(at) {
+        at += 1;
+        match c {
+            '"' => break,
+            '\\' if chars.get(at).is_some_and(|next| *next != '\n') => at += 1,
+            '\n' => *line += 1,
+            _ => {}
+        }
+    }
+    at
+}
+
+/// Where the raw string, closed by a quote and `hashes` `#`, whose opening quote is
+/// before `at` ends, counting the lines it spans.
+fn after_raw_text(chars: &[char], mut at: usize, hashes: usize, line: &mut usize) -> usize {
+    while let Some(&c) = chars.get(at) {
+        at += 1;
+        match c {
+            '"' if chars.len() - at >= hashes
+                && chars[at..at + hashes].iter().all(|c| *c == '#') =>
+            {
+                return at + hashes;
+            }
+            '\n' => *line += 1,
+            _ => {}
+        }
+    }
+    at
+}
+
+/// Where the character literal whose quote is at `at` ends, or `None` when the
+/// quote starts a lifetime or a label.
+fn after_character_literal(chars: &[char], at: usize) -> Option<usize> {
+    match chars.get(at + 1)? {
+        '\\' => {
+            let mut end = at + 1;
+            while let Some(&c) = chars.get(end) {
+                end += 1;
                 match c {
-                    '[' => *open += 1,
-                    ']' => {
-                        *open -= 1;
-                        if *open == 0 {
-                            closed_at = Some(at);
-                            break;
-                        }
-                    }
+                    '\'' | '\n' => break,
+                    '\\' => end += 1,
                     _ => {}
                 }
             }
-            let Some(at) = closed_at else {
-                return false;
-            };
-            rest = rest[at + 1..].trim_start();
-        } else if let Some(attribute) = rest.strip_prefix("#[") {
-            *open = 1;
-            rest = attribute;
-        } else {
-            return !rest.is_empty();
+            Some(end)
         }
+        _ if chars.get(at + 2) == Some(&'\'') => Some(at + 3),
+        _ => None,
     }
 }
 
-/// How many braces each line of `text` opens and closes in code, leaving out those
-/// in comments, strings and character literals.
-fn braces_per_line(text: &str) -> Vec<(i64, i64)> {
-    let mut lines = vec![(0, 0)];
-    let mut chars = text.chars().peekable();
-    let mut state = Lexed::Code;
-    while let Some(c) = chars.next() {
-        if c == '\n' {
-            lines.push((0, 0));
-            if state == Lexed::LineComment {
-                state = Lexed::Code;
-            }
-            continue;
-        }
-        let line = lines.last_mut().expect("a line");
-        state = match state {
-            Lexed::Code => match c {
-                '{' => {
-                    line.0 += 1;
-                    Lexed::Code
-                }
-                '}' => {
-                    line.1 += 1;
-                    Lexed::Code
-                }
-                '"' => Lexed::Text,
-                '\'' => {
-                    skip_character_literal(&mut chars);
-                    Lexed::Code
-                }
-                '/' if chars.next_if_eq(&'/').is_some() => Lexed::LineComment,
-                '/' if chars.next_if_eq(&'*').is_some() => Lexed::BlockComment(1),
-                c if c.is_alphanumeric() || c == '_' => {
-                    let mut word = String::from(c);
-                    while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
-                        word.push(c);
-                    }
-                    let raw = matches!(word.as_str(), "r" | "br" | "cr");
-                    let mut hashes = 0;
-                    while raw && chars.next_if_eq(&'#').is_some() {
-                        hashes += 1;
-                    }
-                    if raw && chars.next_if_eq(&'"').is_some() {
-                        Lexed::RawText(hashes)
-                    } else {
-                        Lexed::Code
-                    }
-                }
-                _ => Lexed::Code,
-            },
-            Lexed::Text => match c {
-                '\\' => {
-                    chars.next_if(|c| *c != '\n');
-                    Lexed::Text
-                }
-                '"' => Lexed::Code,
-                _ => Lexed::Text,
-            },
-            Lexed::RawText(hashes) => {
-                if c == '"' && (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) {
-                    Lexed::Code
-                } else {
-                    Lexed::RawText(hashes)
-                }
-            }
-            Lexed::LineComment => Lexed::LineComment,
-            Lexed::BlockComment(depth) => match c {
-                '*' if chars.next_if_eq(&'/').is_some() => {
-                    if depth == 1 {
-                        Lexed::Code
-                    } else {
-                        Lexed::BlockComment(depth - 1)
-                    }
-                }
-                '/' if chars.next_if_eq(&'*').is_some() => Lexed::BlockComment(depth + 1),
-                _ => Lexed::BlockComment(depth),
-            },
-        };
+#[cfg(test)]
+mod tests {
+    use super::super::source_scan::sources;
+    use super::*;
+
+    /// The 1-based line numbers of `text` that continue a string or character literal
+    /// begun on an earlier line, whose indentation is the text's own.
+    fn text_continuation_lines(text: &str) -> HashSet<usize> {
+        tokens(text)
+            .iter()
+            .filter(|token| matches!(token.kind, Kind::Literal(_)))
+            .flat_map(|token| token.line + 1..=token.end_line)
+            .collect()
     }
-    lines
-}
 
-/// Where the reader of [`braces_per_line`] is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lexed {
-    Code,
-    Text,
-    /// A raw string closed by a quote and this many `#`.
-    RawText(usize),
-    LineComment,
-    /// A block comment nested this deep.
-    BlockComment(usize),
-}
+    #[test]
+    fn a_test_item_is_found_by_its_attribute_and_braces() {
+        let text = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {\n    }\n}\nfn c() {}\n";
+        let lines = test_item_lines(text);
+        assert_eq!(lines, HashSet::from([3, 4, 5, 6]));
+        let support =
+            "#[cfg(any(test, feature = \"test-support\"))]\npub mod scripts {\n}\nfn c() {}\n";
+        assert_eq!(test_item_lines(support), HashSet::from([2, 3]));
+        let after_a_test_function =
+            "#[cfg(test)]\nfn b(\n) {\n}\nmod later {\n}\n#[cfg(test)]\nuse a::b;\nfn c() {}\n";
+        assert_eq!(
+            test_item_lines(after_a_test_function),
+            HashSet::from([2, 3, 4, 8])
+        );
+        let under_more_attributes =
+            "#[cfg(test)]\n#[expect(\n    unused,\n    reason = \"x\"\n)]\nmod tests {\n}\n";
+        assert_eq!(
+            test_item_lines(under_more_attributes),
+            HashSet::from([6, 7])
+        );
+    }
 
-/// Skip the rest of a character literal after its opening quote; a lifetime or a
-/// label is left as it is.
-fn skip_character_literal(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    let mut ahead = chars.clone();
-    match ahead.next() {
-        Some('\\') => {
-            while let Some(c) = chars.next() {
-                if c == '\'' || c == '\n' {
-                    break;
+    /// The lines a test-only attribute covers in `text`, where the attribute stands over
+    /// the one thing under it.
+    fn covered(text: &str) -> Vec<usize> {
+        let mut lines: Vec<usize> = test_item_lines(text).into_iter().collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn an_attribute_covers_the_one_thing_under_it() {
+        let cases: &[(&str, &str, &[usize])] = &[
+            (
+                "a field",
+                "struct S {\n    #[cfg(test)]\n    a: Vec<u8>,\n    b: u8,\n}\n",
+                &[3],
+            ),
+            (
+                "a last field with no comma",
+                "struct S {\n    b: u8,\n    #[cfg(test)]\n    a: u8\n}\n",
+                &[4],
+            ),
+            (
+                "a field of a struct literal with a braced value",
+                "let s = S {\n    #[cfg(test)]\n    a: Foo {\n        x: 1,\n    },\n    b: 2,\n};\n",
+                &[3, 4, 5],
+            ),
+            (
+                "a variant",
+                "enum E {\n    #[cfg(test)]\n    A { x: u8 },\n    B,\n}\n",
+                &[3],
+            ),
+            (
+                "a match arm",
+                "match x {\n    #[cfg(test)]\n    A => 1,\n    B => 2,\n}\n",
+                &[3],
+            ),
+            (
+                "a match arm of a block",
+                "match x {\n    #[cfg(test)]\n    A => {\n        f();\n    }\n    B => 2,\n}\n",
+                &[3, 4, 5],
+            ),
+            (
+                "a match arm of a call over lines",
+                "match x {\n    #[cfg(test)]\n    A => call(\n        1,\n    ),\n    B => 2,\n}\n",
+                &[3, 4, 5],
+            ),
+            (
+                "a macro over braces called by a path",
+                "#[cfg(test)]\nstatic_macro::task_local! {\n    static A: ();\n}\nfn g() {}\n",
+                &[2, 3, 4],
+            ),
+            (
+                "a parameter",
+                "fn f(\n    #[cfg(test)] a: u8,\n    b: u8,\n) {}\n",
+                &[2],
+            ),
+            (
+                "a list element",
+                "let v = [\n    #[cfg(test)]\n    1,\n    2,\n];\n",
+                &[3],
+            ),
+            (
+                "a let",
+                "fn f() {\n    #[cfg(test)]\n    let a: HashMap<A, B> = make();\n    let b = 2;\n}\n",
+                &[3],
+            ),
+            (
+                "a call",
+                "fn f() {\n    #[cfg(test)]\n    run();\n    run();\n}\n",
+                &[3],
+            ),
+            (
+                "a block",
+                "fn f() {\n    #[cfg(test)]\n    {\n        run();\n    }\n    run();\n}\n",
+                &[3, 4, 5],
+            ),
+            (
+                "an if with an else",
+                "fn f() {\n    #[cfg(test)]\n    if a {\n        x();\n    } else {\n        y();\n    }\n    z();\n}\n",
+                &[3, 4, 5, 6, 7],
+            ),
+            (
+                "a function with generics over lines",
+                "#[cfg(test)]\nfn f<A, B>(\n    a: A,\n) -> B {\n}\nfn g() {}\n",
+                &[2, 3, 4, 5],
+            ),
+            (
+                "a const with brackets",
+                "#[cfg(test)]\nconst A: [u8; 2] = [1, 2];\nconst B: u8 = 1;\n",
+                &[2],
+            ),
+            (
+                "a use over lines",
+                "#[cfg(test)]\nuse a::{\n    b,\n    c,\n};\nuse d;\n",
+                &[2, 3, 4, 5],
+            ),
+            (
+                "braces in a string, a character and a comment",
+                "#[cfg(test)]\nfn f() {\n    let a = \"}\"; // }\n    let b = '{';\n    /* } */\n}\nfn g() {}\n",
+                &[2, 3, 4, 5, 6],
+            ),
+            (
+                "an attribute that is not a test's",
+                "#[derive(Debug)]\nstruct S {\n}\n",
+                &[],
+            ),
+        ];
+        for (what, text, lines) in cases {
+            assert_eq!(covered(text), *lines, "{what}");
+        }
+    }
+
+    /// The text of a line without its indentation, and that indentation's width.
+    fn indentation(line: &str) -> (usize, &str) {
+        let rest = line.trim_start();
+        (line.len() - rest.len(), rest)
+    }
+
+    /// Whether a line at an item's own indentation goes on with the item and starts no
+    /// neighbour: it closes something, opens its block, or is a comment, a `where`
+    /// clause or an `else`.
+    fn goes_on_with_the_item(rest: &str) -> bool {
+        rest.is_empty()
+            || ["}", ")", "]", "{", "//", "where", "else"]
+                .iter()
+                .any(|start| rest.starts_with(start))
+    }
+
+    /// rustfmt puts each element of a list on a line of its own at the same indentation,
+    /// so the lines a test-only attribute covers hold no second element at the first
+    /// line's indentation: such a line would be a neighbour that production code needs
+    /// the guards to read.
+    #[test]
+    fn no_test_item_in_the_workspace_covers_a_neighbour() {
+        let mut neighbours = Vec::new();
+        for source in sources() {
+            let hidden = test_item_lines(&source.text);
+            let in_text = text_continuation_lines(&source.text);
+            let mut first_indent = None;
+            for (at, line) in source.text.lines().enumerate() {
+                if !hidden.contains(&(at + 1)) {
+                    first_indent = None;
+                    continue;
                 }
-                if c == '\\' {
-                    chars.next();
+                if in_text.contains(&(at + 1)) {
+                    continue;
+                }
+                let (indent, rest) = indentation(line);
+                match first_indent {
+                    None if rest.is_empty() => {}
+                    None => first_indent = Some(indent),
+                    Some(first) if indent == first && !goes_on_with_the_item(rest) => {
+                        neighbours.push(format!("  crates/{}:{}: {rest}", source.file, at + 1));
+                    }
+                    Some(_) => {}
                 }
             }
         }
-        Some(_) if ahead.next() == Some('\'') => {
-            chars.next();
-            chars.next();
-        }
-        _ => {}
+        assert!(
+            neighbours.is_empty(),
+            "a test-only attribute covers more than the one thing under it:\n{}",
+            neighbours.join("\n")
+        );
     }
 }

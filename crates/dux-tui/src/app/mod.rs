@@ -5858,8 +5858,9 @@ impl App {
 
             self.prepare_run_tick();
             self.refresh_run_terminal(terminal);
-            // The loop keeps polling at its own cadence; only the DRAW is gated.
-            self.draw_and_forward(Instant::now(), |app| app.draw_run_frame(terminal));
+            // The loop polls at its own cadence, and wakes for a spinner frame;
+            // only the DRAW is gated.
+            self.draw_and_forward(Instant::now(), |app, now| app.draw_run_frame(terminal, now));
 
             if let Some(flip) = self.pending_server_flip.take() {
                 return RunExit::FlipToServer {
@@ -5962,8 +5963,12 @@ impl App {
         }
     }
 
-    fn draw_run_frame(&mut self, terminal: &mut crate::screen_backend::ScreenTerminal) {
-        match terminal.draw(|frame| self.render(frame)) {
+    fn draw_run_frame(
+        &mut self,
+        terminal: &mut crate::screen_backend::ScreenTerminal,
+        now: Instant,
+    ) {
+        match terminal.draw(|frame| self.render_at(frame, now)) {
             Ok(_) => {
                 if self.note_draw_succeeded() {
                     logger::info("terminal draw works again");
@@ -6267,7 +6272,8 @@ impl App {
         if !self.terminal_input.has_unread() {
             let idle_poll_ms = if self.any_row_animating() { 33 } else { 100 };
             let poll_ms = idle_poll_ms.min(self.max_poll_ms());
-            match self.read_terminal_into_input(terminal, Duration::from_millis(poll_ms)) {
+            let wait = self.input_wait(Instant::now(), Duration::from_millis(poll_ms));
+            match self.read_terminal_into_input(terminal, wait) {
                 Ok(true) => {}
                 Ok(false) => return false,
                 Err(err) => {
@@ -6498,18 +6504,31 @@ impl App {
         }
     }
 
-    /// Returns the current arc spinner frame index based on wall-clock time
+    /// The moment the screen in hand belongs to: the one the redraw gate decided
+    /// with while a render runs, the current time for anything else.
+    pub(crate) fn frame_moment(&self) -> Instant {
+        self.redraw.frame_moment.unwrap_or_else(Instant::now)
+    }
+
+    /// Time from the animation reference to [`Self::frame_moment`].
+    pub(crate) fn animation_elapsed(&self) -> Duration {
+        self.frame_moment()
+            .saturating_duration_since(self.start_time)
+    }
+
+    /// Returns the spinner frame index at [`Self::frame_moment`], by wall-clock time
     /// (`SPINNER_FRAME_MS` per frame), constant-speed regardless of event-loop frequency.
     pub(crate) fn spinner_frame_index(&self) -> usize {
         u128_to_usize_wrapping(
-            self.start_time.elapsed().as_millis() / crate::theme::SPINNER_FRAME_MS,
+            self.animation_elapsed().as_millis() / crate::theme::SPINNER_FRAME_MS,
         ) % crate::theme::SPINNER_FRAMES.len()
     }
 
-    /// Whether the sidebar attention glyph is visible at this point of its blink cycle; wall-clock
-    /// based, like the spinner, so the cadence stays constant regardless of event-loop frequency.
+    /// Whether the sidebar attention glyph is visible at this point of its blink cycle at
+    /// [`Self::frame_moment`]; wall-clock based, like the spinner, so the cadence stays
+    /// constant regardless of event-loop frequency.
     pub(crate) fn attention_blink_on(&self) -> bool {
-        attention_blink_phase(self.start_time.elapsed().as_millis())
+        attention_blink_phase(self.animation_elapsed().as_millis())
     }
 
     /// Whether anything on screen has a live animation (a working agent or terminal, an attention

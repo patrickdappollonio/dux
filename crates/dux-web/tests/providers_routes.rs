@@ -529,6 +529,32 @@ args = ["-c", "exec cat"]
 }
 
 #[tokio::test]
+async fn get_providers_lists_the_clis_dux_knows_in_its_order() {
+    let h = harness_with("", |_, _| {}, |_| {});
+
+    let (status, body) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let sent: Vec<(&str, &str, bool)> = body["clis"]
+        .as_array()
+        .expect("clis array")
+        .iter()
+        .map(|cli| {
+            (
+                cli["name"].as_str().expect("a name"),
+                cli["display_name"].as_str().expect("a display name"),
+                cli["hook_needs_approval"].as_bool().expect("a flag"),
+            )
+        })
+        .collect();
+    let known: Vec<(&str, &str, bool)> = dux_core::known_cli::KnownCli::ALL
+        .iter()
+        .map(|cli| (cli.as_str(), cli.display_name(), cli.hook_needs_approval()))
+        .collect();
+    assert_eq!(sent, known);
+}
+
+#[tokio::test]
 async fn get_providers_usage_reports_configured_provider_even_when_live_tab_is_pinned() {
     let initial_toml = "[providers.mytool]\ncommand = \"sh\"\nargs = [\"-c\", \"exec cat\"]\n";
     let h = harness_with(

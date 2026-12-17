@@ -72,7 +72,7 @@ export function EllipsisMenuTrigger({
       }
     : onClick
   const icon = busy ? (
-    <Spinner kind="ring" size={pill ? "sm" : "md"} />
+    <Spinner size={pill ? "sm" : "md"} />
   ) : (
     <Ellipsis className={iconClass} />
   )

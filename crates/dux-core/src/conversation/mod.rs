@@ -754,6 +754,10 @@ mod tests {
             marks_to_remove(["DUX_REPORT_TOKEN", "DUX_HOME", "CLAUDE_CONFIG_DIR", "PATH"]);
         assert!(removed.iter().any(|name| name == "DUX_REPORT_TOKEN"));
         assert!(removed.iter().any(|name| name == "OSC7577_TOKEN"));
+        assert!(
+            removed.iter().any(|name| name == "OMPCODE"),
+            "a CLI dux does not know marks its programs with it"
+        );
         for kept in ["DUX_HOME", "CLAUDE_CONFIG_DIR", "PATH"] {
             assert!(!removed.iter().any(|name| name == kept), "{kept} is kept");
         }

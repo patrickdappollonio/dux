@@ -1308,8 +1308,9 @@ pub struct ProviderCommandConfig {
     /// idle). `None` (key absent) means true; false keeps only the status dux works out from
     /// the screen. Applies to a tab at its next start.
     pub track_status: Option<bool>,
-    /// Codex only: whether dux passes its conversation hook. `None` (key absent) means
-    /// true; dux writes false when the person declines, and true makes Codex ask again.
+    /// For a CLI that asks to approve it: whether dux passes its conversation hook.
+    /// `None` (key absent) means true; dux writes false when the person declines, and
+    /// true makes the CLI ask again.
     pub approval_hook: Option<bool>,
 }
 
