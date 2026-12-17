@@ -26,18 +26,3 @@ export function agentRowVisual(
     failed: failedUnseen && !needsAttention,
   }
 }
-
-const STATUS_DOT_COLOR: Record<SessionStatus, string> = {
-  active: "text-dux-active",
-  detached: "text-dux-detached",
-  exited: "text-muted-foreground",
-}
-
-export function statusDotColorClass(
-  status: SessionStatus,
-  needsAttention = false,
-  failed = false,
-): string {
-  if (needsAttention) return "text-cyan-100"
-  return failed ? "text-dux-error" : STATUS_DOT_COLOR[status]
-}

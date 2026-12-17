@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { SessionStatus, SessionView } from "@/lib/types"
 
-import { agentRowVisual, ATTENTION_LOOK, FAILED_LOOK, statusDotColorClass } from "./agentRow"
+import { agentRowVisual, ATTENTION_LOOK, FAILED_LOOK } from "./agentRow"
 import { stateWord } from "./flatList"
 
 describe("agentRowVisual", () => {
@@ -163,19 +163,5 @@ describe("agentRowVisual for a failed turn", () => {
 describe("FAILED_LOOK", () => {
   it("is the attention pulse in the error color, still under reduced motion", () => {
     expect(FAILED_LOOK).toBe(ATTENTION_LOOK.replace("text-cyan-100", "text-dux-error"))
-  })
-})
-
-describe("statusDotColorClass", () => {
-  it("uses the cyan-frost attention tint regardless of status when flagged", () => {
-    expect(statusDotColorClass("active", true)).toBe("text-cyan-100")
-    expect(statusDotColorClass("detached", true)).toBe("text-cyan-100")
-    expect(statusDotColorClass("exited", true)).toBe("text-cyan-100")
-  })
-
-  it("falls back to the per-status color when not flagged for attention", () => {
-    expect(statusDotColorClass("active", false)).toBe("text-dux-active")
-    expect(statusDotColorClass("detached", false)).toBe("text-dux-detached")
-    expect(statusDotColorClass("exited", false)).toBe("text-muted-foreground")
   })
 })
