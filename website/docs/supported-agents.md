@@ -66,9 +66,11 @@ of the provider's `command` as you wrote it: `claude`, `codex`, `opencode`, `cop
 `grok` or `agy`, plus `cursor-agent` and `agent-host`, the names Grok also installs
 itself under. For a command with one of those names, dux runs it with `--version`, again
 after the file changes, and believes the answer, so a `copilot` that is really something
-else is not mistaken for Copilot. The CLI gets the variables `[agent_environment]` lets
-through to its agents then, but not your `[env]`, so a wrapper that needs a variable from
-`[env]` to answer runs as configured. A command with any other name is never run to find
+else is not mistaken for Copilot. The CLI gets the variables
+`[agent_environment]` lets through to its agents, with your global `[env]` laid over them,
+so a wrapper that needs a variable from `[env]` to answer gets it. A project's own `env`
+is not part of it, because one check serves every project. A global `[env]` that cannot be
+used leaves the check running without it. A command with any other name is never run to find
 out: it simply runs as configured.
 
 For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
