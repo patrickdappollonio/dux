@@ -19,22 +19,39 @@ use crate::theme::Theme;
 pub(crate) const MIN_BUTTON_WIDTH: u16 = 16;
 
 /// Width that fits `label` between two rounded borders with one column of
-/// padding on each side, never below [`MIN_BUTTON_WIDTH`]; measured in display
-/// columns.
+/// padding on each side, never below [`MIN_BUTTON_WIDTH`], and one column wider
+/// than that when the label could not sit with equal padding left and right;
+/// measured in display columns.
 pub(crate) fn button_width_for(label: &str) -> u16 {
-    let label_width = u16::try_from(display_width(label)).unwrap_or(u16::MAX);
-    MIN_BUTTON_WIDTH.max(label_width.saturating_add(4))
+    button_width_in(
+        MIN_BUTTON_WIDTH.max(label_columns(label).saturating_add(4)),
+        label,
+    )
 }
 
-/// Largest [`button_width_for`] across `labels`, so buttons sharing a row keep
-/// one width and the layout does not shift when a label changes;
-/// [`MIN_BUTTON_WIDTH`] for an empty slice.
+/// Largest width any of `labels` needs, so buttons sharing a row start from one
+/// width and the layout does not shift when a label changes; [`MIN_BUTTON_WIDTH`]
+/// for an empty slice. Draw each button at [`button_width_in`] this width.
 pub(crate) fn shared_button_width(labels: &[&str]) -> u16 {
     labels
         .iter()
-        .map(|label| button_width_for(label))
+        .map(|label| MIN_BUTTON_WIDTH.max(label_columns(label).saturating_add(4)))
         .max()
         .unwrap_or(MIN_BUTTON_WIDTH)
+}
+
+/// The width of the button for `label` in a row whose shared width is `shared`:
+/// `shared`, or one column more when the columns left around the label would
+/// split unevenly.
+pub(crate) fn button_width_in(shared: u16, label: &str) -> u16 {
+    let spare = shared
+        .saturating_sub(2)
+        .saturating_sub(label_columns(label));
+    shared.saturating_add(spare % 2)
+}
+
+fn label_columns(label: &str) -> u16 {
+    u16::try_from(display_width(label)).unwrap_or(u16::MAX)
 }
 
 /// Every modal button is three rows: the rounded ring and the label between.
@@ -44,23 +61,26 @@ pub(crate) const BUTTON_HEIGHT: u16 = 3;
 /// imprecise click lands on the gap rather than on the other button.
 pub(crate) const BUTTON_GAP: u16 = 2;
 
-/// Lays out `N` buttons of one `width` [`BUTTON_GAP`] apart, centred as a group
-/// in `area` with any odd slack on the right, [`BUTTON_HEIGHT`] rows tall; a row
-/// wider than `area` starts at its left edge and runs past it, so the caller clips.
-pub(crate) fn button_row<const N: usize>(area: Rect, width: u16) -> [Rect; N] {
+/// Lays out `N` buttons of the given `widths` [`BUTTON_GAP`] apart, centred as a
+/// group in `area` with any odd slack on the right, [`BUTTON_HEIGHT`] rows tall;
+/// a row wider than `area` starts at its left edge and runs past it, so the
+/// caller clips.
+pub(crate) fn button_row<const N: usize>(area: Rect, widths: [u16; N]) -> [Rect; N] {
     let count = u16::try_from(N).unwrap_or(u16::MAX);
-    let total = width
-        .saturating_mul(count)
+    let total = widths
+        .iter()
+        .fold(0u16, |sum, width| sum.saturating_add(*width))
         .saturating_add(BUTTON_GAP.saturating_mul(count.saturating_sub(1)));
-    let start = centered_x(area, total);
-    std::array::from_fn(|index| {
-        let index = u16::try_from(index).unwrap_or(u16::MAX);
-        Rect {
-            x: start.saturating_add(index.saturating_mul(width.saturating_add(BUTTON_GAP))),
+    let mut x = centered_x(area, total);
+    widths.map(|width| {
+        let rect = Rect {
+            x,
             y: area.y,
             width,
             height: BUTTON_HEIGHT,
-        }
+        };
+        x = x.saturating_add(width).saturating_add(BUTTON_GAP);
+        rect
     })
 }
 
@@ -284,9 +304,9 @@ impl<'a> Button<'a> {
             .border_style(Style::default().fg(border_color));
         let inner = block.inner(area);
         block.render(area, frame.buffer_mut());
-        // Centred through the shared helper, not `Alignment::Center`, so the odd
-        // column of slack falls on the right; a label too wide for the button is
-        // cut with the shared ellipsis.
+        // Centred through the shared helper rather than `Alignment::Center`, which
+        // halves each width on its own; the sizing helpers leave no odd column, and
+        // a label too wide for the button is cut with the shared ellipsis.
         let label = ellipsize_end(self.label, usize::from(inner.width));
         let label_w = u16::try_from(display_width(&label)).unwrap_or(u16::MAX);
         let label_area = Rect {
@@ -304,23 +324,27 @@ impl<'a> Button<'a> {
 mod tests {
     use super::*;
 
-    /// The label is centred, and an odd column of slack falls on the RIGHT.
+    /// The label sits with the same padding left and right, in a button sized
+    /// alone and in one stretched to its row's shared width.
     ///
-    /// Ratatui's `Alignment::Center` halves each width on its own
-    /// (`area / 2 - label / 2`), so an odd label in an even button came out one
-    /// cell right of centre: "Take over" sat with three columns of padding on
-    /// the left and two on the right. Measured off a rendered frame rather than
-    /// asserted about the arithmetic, because the arithmetic is exactly what was
-    /// wrong.
+    /// Ratatui's `Alignment::Center` halves each width on its own, so an odd
+    /// label in an even button came out one cell right of centre, and a label
+    /// whose spare columns are odd cannot be centred at all: the button grows by
+    /// one column instead. Measured off a rendered frame, because the arithmetic
+    /// is what went wrong.
     #[test]
-    fn a_buttons_label_is_centred_with_any_odd_column_on_the_right() {
+    fn a_buttons_label_has_equal_padding_on_both_sides() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
-        // "Take over" is 9 characters in the 16-wide minimum button: 5 columns
-        // of slack, which cannot split evenly. "Cancel" is 6, which can.
-        for (label, want_left, want_right) in [("Take over", 2, 3), ("Cancel", 4, 4)] {
-            let width = button_width_for(label);
+        // "Take over" is 9 columns and cannot be centred in 16: it takes 17.
+        // "Cancel" is 6 and can. Both are also drawn in a row sharing a 19 width.
+        for (label, width) in [
+            ("Take over", 17),
+            ("Cancel", 16),
+            ("Check Out & Add", button_width_in(19, "Check Out & Add")),
+            ("Cancel", button_width_in(19, "Cancel")),
+        ] {
             let mut terminal = Terminal::new(TestBackend::new(width, 3)).expect("terminal");
             terminal
                 .draw(|frame| {
@@ -334,11 +358,21 @@ mod tests {
             let left = inside.iter().take_while(|c| *c == " ").count();
             let right = inside.iter().rev().take_while(|c| *c == " ").count();
             assert_eq!(
-                (left, right),
-                (want_left, want_right),
+                left, right,
                 "\"{label}\" in a {width}-wide button rendered as {inside:?}"
             );
         }
+    }
+
+    /// A button grows by the one column its label needs to be centred, alone or
+    /// in a row; a label that already centres keeps the width.
+    #[test]
+    fn a_button_grows_one_column_only_when_its_label_cannot_be_centred() {
+        assert_eq!(button_width_for("Take over"), 17);
+        assert_eq!(button_width_for("Cancel"), 16);
+        assert_eq!(button_width_for("Close"), 17);
+        assert_eq!(button_width_in(19, "Check Out & Add"), 19);
+        assert_eq!(button_width_in(19, "Cancel"), 20);
     }
 
     #[test]
@@ -346,6 +380,7 @@ mod tests {
         assert_eq!(button_width_for("Cancel"), MIN_BUTTON_WIDTH);
         assert_eq!(button_width_for("Delete"), MIN_BUTTON_WIDTH);
         assert_eq!(button_width_for("Add Anyway"), MIN_BUTTON_WIDTH);
+        assert_eq!(shared_button_width(&["Close"]), MIN_BUTTON_WIDTH);
     }
 
     #[test]
@@ -386,16 +421,17 @@ mod tests {
         assert_eq!(shared_button_width(&labels), 19);
     }
 
-    /// Two buttons of one width, the one gap apart, centred as a pair with the
-    /// odd column of slack on the right, as every centred thing in the app is.
+    /// Two buttons a column apart in width, the one gap between them, centred as
+    /// a pair with the odd column of slack on the right, as every centred thing
+    /// in the app is.
     #[test]
     fn a_button_row_is_centred_with_one_gap() {
-        let [left, right] = button_row::<2>(Rect::new(10, 5, 41, 3), 16);
-        assert_eq!(left, Rect::new(13, 5, 16, BUTTON_HEIGHT));
-        assert_eq!(right, Rect::new(13 + 16 + BUTTON_GAP, 5, 16, BUTTON_HEIGHT));
+        let [left, right] = button_row::<2>(Rect::new(10, 5, 40, 3), [16, 17]);
+        assert_eq!(left, Rect::new(12, 5, 16, BUTTON_HEIGHT));
+        assert_eq!(right, Rect::new(12 + 16 + BUTTON_GAP, 5, 17, BUTTON_HEIGHT));
         let slack_left = left.x - 10;
-        let slack_right = 51 - right.right();
-        assert_eq!((slack_left, slack_right), (3, 4));
+        let slack_right = 50 - right.right();
+        assert_eq!((slack_left, slack_right), (2, 3));
     }
 
     #[test]
