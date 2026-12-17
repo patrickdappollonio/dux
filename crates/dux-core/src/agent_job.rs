@@ -4274,7 +4274,7 @@ fn run_agent_launch_job_with(
         crate::pty::PtySpawnOptions {
             env: &launch_env,
             track_agent_signals: true,
-            reads_conversation_reports: request.plan.reads_reports(),
+            conversation_reports_of: request.plan.reports_of(),
             answers_status_question: launch_listens(&request.provider_config),
             identity: &request.identity,
             agent_environment: Some(&request.agent_environment),

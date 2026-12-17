@@ -124,7 +124,7 @@ fn launch_showing(engine: &mut Engine, folder: &Path, shown: &str) -> AgentLaunc
             agent_environment: None,
             env: &env,
             track_agent_signals: true,
-            reads_conversation_reports: true,
+            conversation_reports_of: Some(crate::known_cli::opencode::CLI),
             answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
         },

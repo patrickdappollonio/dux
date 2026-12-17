@@ -29,7 +29,7 @@ use super::{CliIdentity, Version};
 
 use crate::agent_environment::AgentEnvironment;
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
-use crate::known_cli::{KnownCli, UPDATE_SWITCH_VARIABLES};
+use crate::known_cli::{AskedAs, KnownCli};
 
 /// How long a CLI may take to answer `--version`.
 pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(10);
@@ -64,14 +64,16 @@ impl Recognition {
     }
 }
 
-/// The CLI a command's file name stands for, without running it. `cursor-agent`
-/// and `agent-host` are names Grok installs itself under.
+/// The CLI a command's file name stands for, without running it: its own name or
+/// another it installs itself under.
 fn cli_named(command: &str) -> Option<KnownCli> {
     let name = Path::new(command).file_name()?.to_str()?;
-    match name {
-        "cursor-agent" | "agent-host" => Some(crate::known_cli::grok::CLI),
-        other => KnownCli::by_name(other),
-    }
+    KnownCli::by_name(name).or_else(|| {
+        KnownCli::ALL
+            .iter()
+            .copied()
+            .find(|cli| cli.other_command_names().contains(&name))
+    })
 }
 
 /// The CLI a provider stands for by name alone: the `cli` setting, else the
@@ -129,12 +131,15 @@ fn check_environment(
             allowed.allows(name) && !marks.iter().any(|mark| name.as_os_str() == mark.as_str())
         })
         .collect();
-    let laid_over = global_env
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()));
-    for (name, value) in laid_over.chain(UPDATE_SWITCH_VARIABLES.iter().copied()) {
+    let mut lay_over = |name: &str, value: &str| {
         environment.retain(|(held, _)| held.as_os_str() != name);
         environment.push((OsString::from(name), OsString::from(value)));
+    };
+    for (name, value) in global_env {
+        lay_over(name, value);
+    }
+    for (name, value) in crate::known_cli::update_switch_variables() {
+        lay_over(name, value);
     }
     environment
 }
@@ -377,8 +382,8 @@ fn log_outcome(path: &Path, log: fn(&str), message: String) {
     }
 }
 
-/// The CLI and version in a `--version` answer: each CLI's names it, except agy's bare number,
-/// taken as agy's for a command named `agy`. With a `cli` setting it gives the version only.
+/// The CLI and version in a `--version` answer: the first CLI that reads the answer as its own,
+/// told whether the command was named after it. With a `cli` setting it gives the version only.
 fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliIdentity> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let words: Vec<&str> = line.split_whitespace().collect();
@@ -389,22 +394,15 @@ fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliI
             version: version_in(&words)?,
         });
     }
-    let (cli, version) = match words.as_slice() {
-        [version, rest @ ..] if rest.join(" ").starts_with("(Claude Code)") => {
-            (crate::known_cli::claude::CLI, Version::parse(version)?)
-        }
-        ["codex-cli", version, ..] => (crate::known_cli::codex::CLI, Version::parse(version)?),
-        ["opencode", version, ..] => (crate::known_cli::opencode::CLI, Version::parse(version)?),
-        ["grok", version, ..] => (crate::known_cli::grok::CLI, Version::parse(version)?),
-        ["GitHub", "Copilot", "CLI", version, ..] => {
-            (crate::known_cli::copilot::CLI, Version::parse(version)?)
-        }
-        [version] if expected == crate::known_cli::agy::CLI => {
-            (crate::known_cli::agy::CLI, Version::parse(version)?)
-        }
-        _ => return None,
-    };
-    Some(CliIdentity { cli, version })
+    KnownCli::ALL.iter().copied().find_map(|cli| {
+        let asked_as = if cli == expected {
+            AskedAs::ThisCli
+        } else {
+            AskedAs::AnotherCli
+        };
+        let version = cli.version_in(&words, asked_as)?;
+        Some(CliIdentity { cli, version })
+    })
 }
 
 #[cfg(test)]

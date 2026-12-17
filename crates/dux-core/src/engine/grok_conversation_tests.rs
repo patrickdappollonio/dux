@@ -115,7 +115,7 @@ fn running_tab(engine: &mut Engine, folder: &Path) -> (TabStart, ListWatch, u32)
             agent_environment: None,
             env: &[],
             track_agent_signals: true,
-            reads_conversation_reports: true,
+            conversation_reports_of: Some(crate::known_cli::grok::CLI),
             answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
         },

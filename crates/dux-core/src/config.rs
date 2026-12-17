@@ -2307,14 +2307,15 @@ impl ProvidersConfig {
     /// Adds every shipped provider that is missing, and fills the resume, drop-paste and
     /// conversation settings a configured shipped provider leaves unset.
     pub fn ensure_defaults(&mut self) {
-        for (name, config) in default_provider_commands() {
-            match self.commands.entry(name.to_string()) {
+        for cli in crate::known_cli::KnownCli::ALL {
+            let Some(config) = cli.shipped_provider() else {
+                continue;
+            };
+            match self.commands.entry(cli.as_str().to_string()) {
                 indexmap::map::Entry::Vacant(entry) => {
                     entry.insert(config);
                 }
-                // An existing `agy` block is left as written; none of its unset settings is
-                // filled in.
-                indexmap::map::Entry::Occupied(_) if name == "agy" => {}
+                indexmap::map::Entry::Occupied(_) if !cli.fills_unset_in_own_block() => {}
                 indexmap::map::Entry::Occupied(mut entry) => {
                     if entry.get().track_conversations.is_none() {
                         entry.get_mut().track_conversations = config.track_conversations;
@@ -2358,122 +2359,14 @@ pub(crate) fn default_terminal_args() -> Vec<String> {
     vec!["-l".to_string()]
 }
 
-/// The providers dux ships, and every default that goes with them. The
-/// `web_dragdrop_paste` values are per-CLI measurements, listed on
-/// [`WebDragDropPaste`]; Copilot's and Grok's are assumptions.
-pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 6] {
-    [
-        (
-            "claude",
-            ProviderCommandConfig {
-                command: "claude".to_string(),
-                args: Vec::new(),
-                resume_args: Some(vec!["--continue".to_string()]),
-                resume_wait_timeout_ms: None,
-                install_hint: Some("curl -fsSL https://claude.ai/install.sh | bash".to_string()),
-                forward_scroll: None,
-                // Measured: strips one quote pair then unescapes, so quoting
-                // buys nothing and corrupts an apostrophe.
-                web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
-                cli: None,
-                track_conversations: Some(true),
-                track_status: Some(true),
-                approval_hook: None,
-            },
-        ),
-        (
-            "codex",
-            ProviderCommandConfig {
-                command: "codex".to_string(),
-                args: Vec::new(),
-                resume_args: Some(vec!["resume".to_string(), "--last".to_string()]),
-                resume_wait_timeout_ms: None,
-                install_hint: Some("brew install --cask codex".to_string()),
-                forward_scroll: None,
-                // Measured: falls back to POSIX shell lexing and accepts only a
-                // single token, so a bare path with a space fails silently.
-                web_dragdrop_paste: Some(WebDragDropPaste::SingleQuoted.as_str().to_string()),
-                cli: None,
-                track_conversations: Some(true),
-                track_status: Some(true),
-                approval_hook: Some(true),
-            },
-        ),
-        (
-            "opencode",
-            ProviderCommandConfig {
-                command: "opencode".to_string(),
-                args: Vec::new(),
-                resume_args: Some(vec!["--continue".to_string()]),
-                resume_wait_timeout_ms: Some(3_000),
-                install_hint: Some("curl -fsSL https://opencode.ai/install | bash".to_string()),
-                forward_scroll: None,
-                // Measured: strips quote characters and never splits on a space.
-                web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
-                cli: None,
-                track_conversations: Some(true),
-                track_status: Some(true),
-                approval_hook: None,
-            },
-        ),
-        (
-            "copilot",
-            ProviderCommandConfig {
-                command: "copilot".to_string(),
-                args: Vec::new(),
-                // Copilot's --continue resumes the most recent session globally, with no
-                // flag to limit it to the CWD, so dux reopens each tab's conversation by id.
-                resume_args: None,
-                resume_wait_timeout_ms: None,
-                install_hint: Some("curl -fsSL https://gh.io/copilot-install | bash".to_string()),
-                forward_scroll: None,
-                // Not measured: Copilot CLI is closed source. `bare` is the
-                // do-nothing form.
-                web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
-                cli: None,
-                track_conversations: Some(true),
-                track_status: Some(true),
-                approval_hook: None,
-            },
-        ),
-        (
-            "grok",
-            ProviderCommandConfig {
-                command: "grok".to_string(),
-                args: Vec::new(),
-                // Grok's --continue resumes the most recent session for the
-                // current working directory.
-                resume_args: Some(vec!["--continue".to_string()]),
-                resume_wait_timeout_ms: Some(3_000),
-                install_hint: Some("curl -fsSL https://x.ai/cli/install.sh | bash".to_string()),
-                forward_scroll: None,
-                // Not measured: assumed to read a pasted path like the Claude
-                // CLI. `bare` is also the do-nothing form.
-                web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
-                cli: None,
-                track_conversations: Some(true),
-                track_status: Some(true),
-                approval_hook: None,
-            },
-        ),
-        (
-            "agy",
-            ProviderCommandConfig {
-                command: "agy".to_string(),
-                args: Vec::new(),
-                resume_args: Some(vec!["--continue".to_string()]),
-                resume_wait_timeout_ms: None,
-                install_hint: None,
-                forward_scroll: None,
-                // Not measured. `bare` is the do-nothing form.
-                web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
-                cli: None,
-                track_conversations: Some(true),
-                track_status: Some(true),
-                approval_hook: None,
-            },
-        ),
-    ]
+/// The providers dux ships, one for each CLI that ships one, in the order of the CLIs,
+/// and every default that goes with them. The `web_dragdrop_paste` values are per-CLI
+/// measurements, listed on [`WebDragDropPaste`]; Copilot's and Grok's are assumptions.
+pub fn default_provider_commands() -> Vec<(&'static str, ProviderCommandConfig)> {
+    crate::known_cli::KnownCli::ALL
+        .iter()
+        .filter_map(|cli| Some((cli.as_str(), cli.shipped_provider()?)))
+        .collect()
 }
 
 /// Where dux keeps its files: the config directory and everything it holds.

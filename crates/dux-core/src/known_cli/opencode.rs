@@ -18,7 +18,10 @@ use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeou
 use crate::worker::AgentLaunchRequest;
 
 use super::KnownCli;
-use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
+use super::interface::{
+    Cli, Conversations, FromBefore, MissingReopen, OwnBlock, ShippedProvider, UpdateSwitch,
+};
+use crate::config::WebDragDropPaste;
 use crate::conversation::{
     ArgNames, ConversationId, LaunchPreparation, MissingWording, TabStart, UntrackingArg, Version,
 };
@@ -27,7 +30,7 @@ use crate::conversation::{
 const SESSION_OPTION: &str = "--session";
 
 /// The update switch: `OpenCode` does not update itself inside dux.
-pub(super) const NO_UPDATE: (&str, &str) = ("OPENCODE_DISABLE_AUTOUPDATE", "true");
+const NO_UPDATE: (&str, &str) = ("OPENCODE_DISABLE_AUTOUPDATE", "true");
 
 /// The variable that carries the person's `cli.json` settings for one process.
 /// A `plugins` list in it replaces the one in `cli.json`.
@@ -393,6 +396,28 @@ impl Cli for OpenCode {
 
     fn display_name(&self) -> &'static str {
         "OpenCode"
+    }
+
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["OPENCODE_*"]
+    }
+
+    fn update_switch(&self) -> UpdateSwitch {
+        UpdateSwitch {
+            args: &[],
+            variable: Some(NO_UPDATE),
+        }
+    }
+
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        Some(ShippedProvider {
+            resume_args: Some(&["--continue"]),
+            resume_wait_timeout_ms: Some(3_000),
+            install_hint: Some("curl -fsSL https://opencode.ai/install | bash"),
+            // Measured: strips quote characters and never splits on a space.
+            web_dragdrop_paste: WebDragDropPaste::Bare,
+            own_block: OwnBlock::UnsetFilledIn,
+        })
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {

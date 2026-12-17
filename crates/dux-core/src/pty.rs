@@ -936,8 +936,8 @@ struct ReaderLoopState {
     /// Conversation reports read and not yet taken by the engine, oldest first: a
     /// read can carry several.
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
-    /// Whether the scanner reads conversation reports at all.
-    reads_conversation_reports: bool,
+    /// The CLI whose conversation reports the scanner reads, if it reads any.
+    conversation_reports_of: Option<crate::known_cli::KnownCli>,
     /// The program status records, kept apart from the terminal so reading them
     /// never waits on a parse.
     program_status: crate::program_status::SharedProgramStatus,
@@ -1209,7 +1209,7 @@ impl PtyClient {
             PtySpawnOptions {
                 env,
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -1377,7 +1377,7 @@ while read -r _; do :; done"#;
             passthrough: Arc::clone(&passthrough),
             track_agent_signals: opts.track_agent_signals,
             conversation_reports: Arc::clone(&conversation_reports),
-            reads_conversation_reports: opts.reads_conversation_reports,
+            conversation_reports_of: opts.conversation_reports_of,
             program_status: program_status.clone(),
             answers_status_question: opts.answers_status_question,
             unreaped_child: Arc::clone(&unreaped_child),
@@ -1536,10 +1536,9 @@ while read -r _; do :; done"#;
 
     fn reader_loop(mut reader: Box<dyn std::io::Read + Send>, state: &ReaderLoopState) {
         let mut buf = [0u8; 4096];
-        let mut scanner = if state.reads_conversation_reports {
-            crate::attention::AttentionScanner::reading_reports()
-        } else {
-            crate::attention::AttentionScanner::new()
+        let mut scanner = match state.conversation_reports_of {
+            Some(cli) => crate::attention::AttentionScanner::reading_reports(cli),
+            None => crate::attention::AttentionScanner::new(),
         }
         .reading_status();
         let mut overflow_seen = 0u64;
@@ -3168,9 +3167,9 @@ pub(crate) struct PtySpawnOptions<'a> {
     /// Whether the reader loop runs the attention/passthrough scanner (agents:
     /// true; companion shells: false).
     pub(crate) track_agent_signals: bool,
-    /// Whether the scanner also reads conversation reports: only for a launch
-    /// whose conversation dux tracks.
-    pub(crate) reads_conversation_reports: bool,
+    /// The CLI whose conversation reports the scanner also reads: only a launch
+    /// whose conversation dux tracks has one.
+    pub(crate) conversation_reports_of: Option<crate::known_cli::KnownCli>,
     /// Whether the program's `OSC 7501` support question is answered: an agent
     /// tab's launch that listens to its status, never a companion terminal.
     pub(crate) answers_status_question: bool,
@@ -3557,7 +3556,7 @@ mod tests {
         let opts = PtySpawnOptions {
             env: &env,
             track_agent_signals: false,
-            reads_conversation_reports: false,
+            conversation_reports_of: None,
             answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
@@ -3607,7 +3606,7 @@ exec /bin/sleep 30"#;
         let opts = PtySpawnOptions {
             env: &env,
             track_agent_signals: false,
-            reads_conversation_reports: false,
+            conversation_reports_of: None,
             answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
@@ -3942,7 +3941,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -3975,7 +3974,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: true,
+                conversation_reports_of: Some(crate::known_cli::copilot::CLI),
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -4019,7 +4018,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: true,
+                conversation_reports_of: Some(crate::known_cli::copilot::CLI),
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -4060,7 +4059,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -4094,7 +4093,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: false,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -4128,7 +4127,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -4175,7 +4174,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -4206,7 +4205,7 @@ exec /bin/sleep 30"#;
             PtySpawnOptions {
                 env: &[],
                 track_agent_signals: false,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -6066,7 +6065,7 @@ exec /bin/sleep 30"#;
             passthrough: Arc::new(Mutex::new(VecDeque::new())),
             track_agent_signals: true,
             conversation_reports: Arc::new(Mutex::new(VecDeque::new())),
-            reads_conversation_reports: false,
+            conversation_reports_of: None,
             program_status: crate::program_status::SharedProgramStatus::default(),
             answers_status_question: false,
             unreaped_child: Arc::new(AtomicU32::new(0)),
@@ -6266,7 +6265,7 @@ exec /bin/sleep 30"#;
                 PtySpawnOptions {
                     env: &[],
                     track_agent_signals: true,
-                    reads_conversation_reports: false,
+                    conversation_reports_of: None,
                     answers_status_question: answers,
                     identity: &crate::term_identity::TerminalIdentity::default(),
                     agent_environment: None,

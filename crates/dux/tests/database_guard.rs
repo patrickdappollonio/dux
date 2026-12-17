@@ -734,7 +734,7 @@ fn block_end(code: &str) -> Option<usize> {
 
 /// The body of `name` in the `Cli` impl of every CLI in `KnownCli::ALL`, which
 /// `file` defines: each entry `<module>::CLI` is followed to `<module>.rs` beside
-/// `file`, to the type its `CLI` constant points at, and to that type's `name`,
+/// `file`, to the type of the value its `CLI` constant points at, and to that type's `name`,
 /// whose body must be one string literal.
 fn listed_cli_names(file: &str) -> Result<Vec<String>, String> {
     let code = code_of(&read(file));
@@ -765,8 +765,11 @@ fn listed_cli_names(file: &str) -> Result<Vec<String>, String> {
         let cli_code = code_of(&read(&path.to_string_lossy()));
         let ty = cli_code
             .split_once("const CLI: KnownCli = KnownCli::new(&")
-            .and_then(|(_, rest)| rest.split_once(')'))
-            .map(|(ty, _)| ty.trim())
+            .and_then(|(_, rest)| {
+                rest.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+            })
+            .filter(|ty| !ty.is_empty())
             .ok_or_else(|| format!("{} has no CLI constant", path.display()))?;
         let bodies: Vec<String> = impl_bodies(&cli_code, ty)
             .iter()

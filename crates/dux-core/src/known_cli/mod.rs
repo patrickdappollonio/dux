@@ -12,10 +12,12 @@ mod plugin_folder;
 
 use std::fmt;
 
+use crate::config::ProviderCommandConfig;
 use crate::conversation::{
     ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version, excerpt_says, helper,
 };
-use interface::{Cli, Conversations};
+pub(crate) use interface::{AskedAs, Follow, TerminalReport};
+use interface::{Cli, Conversations, OwnBlock};
 
 /// A CLI dux knows and builds command lines for: a pointer to its answers, equal,
 /// ordered, hashed and printed by its name.
@@ -69,11 +71,115 @@ impl KnownCli {
         self.conversations().map(Conversations::first_version)
     }
 
+    /// Whether dux keeps this CLI's conversations at any version.
+    pub(crate) fn keeps_conversations(self) -> bool {
+        self.conversations().is_some()
+    }
+
     /// The command-line options that keep this CLI from updating itself.
-    /// The CLIs whose switch is a variable return none; see [`UPDATE_SWITCH_VARIABLES`].
+    /// The CLIs whose switch is a variable return none; see [`update_switch_variables`].
     pub(crate) fn update_switch_args(self) -> &'static [&'static str] {
         self.0.update_switch().args
     }
+
+    /// Other file names this CLI installs itself under.
+    pub(crate) fn other_command_names(self) -> &'static [&'static str] {
+        self.0.other_command_names()
+    }
+
+    /// This CLI's version, when `words`, the first line of a `--version` answer, is
+    /// its own; `asked_as` says whether the command asked has one of its file names.
+    pub(crate) fn version_in(self, words: &[&str], asked_as: AskedAs) -> Option<Version> {
+        self.0.version_in(words, asked_as)
+    }
+
+    /// The variables of its own this CLI gets from dux's environment; a trailing `*`
+    /// marks a beginning.
+    pub fn own_variables(self) -> &'static [&'static str] {
+        self.0.own_variables()
+    }
+
+    /// The variables this CLI sets to mark the programs it starts as inside one of
+    /// its conversations.
+    pub(crate) fn conversation_marks(self) -> &'static [&'static str] {
+        self.0.conversation_marks()
+    }
+
+    /// The provider block dux ships for this CLI, under its name.
+    pub(crate) fn shipped_provider(self) -> Option<ProviderCommandConfig> {
+        let shipped = self.0.shipped_provider()?;
+        let strings = |words: &[&str]| words.iter().map(ToString::to_string).collect();
+        Some(ProviderCommandConfig {
+            command: self.as_str().to_string(),
+            args: Vec::new(),
+            resume_args: shipped.resume_args.map(strings),
+            resume_wait_timeout_ms: shipped.resume_wait_timeout_ms,
+            install_hint: shipped.install_hint.map(str::to_string),
+            forward_scroll: None,
+            web_dragdrop_paste: Some(shipped.web_dragdrop_paste.as_str().to_string()),
+            cli: None,
+            track_conversations: Some(true),
+            track_status: Some(true),
+            approval_hook: self.hook_needs_approval().then_some(true),
+        })
+    }
+
+    /// Whether the settings a person's own block of this CLI's shipped name leaves
+    /// unset are filled in from the shipped block.
+    pub(crate) fn fills_unset_in_own_block(self) -> bool {
+        self.0
+            .shipped_provider()
+            .is_some_and(|shipped| shipped.own_block == OwnBlock::UnsetFilledIn)
+    }
+
+    /// Whether this CLI's running tab goes on in its working copy by itself when dux
+    /// makes the folder again.
+    pub(crate) fn follows_recreated_folder(self) -> bool {
+        self.0.follows_recreated_folder()
+    }
+
+    /// The most characters of a pasted path this CLI still takes as a file.
+    pub fn attachment_char_limit(self) -> Option<usize> {
+        self.0.attachment_char_limit()
+    }
+
+    /// Whether this CLI asks the person once to approve dux's hook, which gives its
+    /// provider the `approval_hook` setting.
+    pub fn hook_needs_approval(self) -> bool {
+        self.0.hook_needs_approval()
+    }
+
+    /// The number of the `OSC` sequence this CLI reports in.
+    pub(crate) fn report_osc(self) -> Option<&'static str> {
+        self.0.report_osc()
+    }
+
+    /// Whether a window title this CLI set is a report of its own.
+    pub(crate) fn is_report_title(self, text: &[u8]) -> bool {
+        self.0.is_report_title(text)
+    }
+
+    /// What the text of a report of this CLI's own in its terminal says, checked
+    /// against the launch's `secret`.
+    pub(crate) fn read_report(self, text: &[u8], secret: &str) -> TerminalReport {
+        self.0.read_report(text, secret)
+    }
+}
+
+/// The variables that keep the CLIs whose switch is a variable from updating
+/// themselves. Each is read by one CLI only, so a version check sets them all.
+pub(crate) fn update_switch_variables() -> impl Iterator<Item = (&'static str, &'static str)> {
+    KnownCli::ALL
+        .iter()
+        .filter_map(|cli| cli.0.update_switch().variable)
+}
+
+/// The variables of every CLI that mark the programs it starts as inside one of its
+/// conversations.
+pub(crate) fn conversation_marks() -> impl Iterator<Item = &'static str> {
+    KnownCli::ALL
+        .iter()
+        .flat_map(|cli| cli.conversation_marks().iter().copied())
 }
 
 impl PartialEq for KnownCli {
@@ -114,17 +220,9 @@ impl fmt::Display for KnownCli {
     }
 }
 
-/// The variables that keep Claude, `OpenCode`, Grok and agy from updating
-/// themselves. Each is read by one CLI only, so a check sets them all.
-pub(crate) const UPDATE_SWITCH_VARIABLES: &[(&str, &str)] = &[
-    claude::NO_UPDATE,
-    opencode::NO_UPDATE,
-    grok::NO_UPDATE,
-    agy::NO_UPDATE,
-];
-
-/// What dux asks a CLI. One whose conversations dux does not keep answers each
-/// question about them with nothing: no arguments, no id, `false` or `None`.
+/// What dux asks a CLI. A CLI whose conversations dux does not keep answers each
+/// question about them with no arguments, no id, `false` or `None`, except
+/// [`Self::missing_wording`], which says that the conversation did not open.
 impl KnownCli {
     /// Whether an agent that ran this CLI before dux kept ids continues its
     /// earlier conversation once.
@@ -242,13 +340,13 @@ impl KnownCli {
         self.0.prepare_launch(request, launch_env)
     }
 
-    /// For a CLI that keeps a list of its processes' open conversations, the
-    /// follower of the list for this launch; building it touches no disk.
-    pub(crate) fn follow_list(
+    /// What follows a file or a list this CLI keeps, for one launch; building it
+    /// touches no disk.
+    pub(crate) fn follow(
         self,
         request: &crate::worker::AgentLaunchRequest,
-    ) -> Option<grok::ListFollow> {
-        self.0.follow_list(request)
+    ) -> Option<Box<dyn Follow>> {
+        self.0.follow(request)
     }
 
     /// The arguments a person types after the command to open `id` outside dux.

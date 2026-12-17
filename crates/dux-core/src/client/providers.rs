@@ -542,7 +542,7 @@ mod tests {
               "usage":{{"is_default":true,"projects":[{{"id":"p1","name":"web"}}],
                 "agents":[{{"id":"a1","name":"feat","running":true}}],
                 "tabs":[{{"id":"t1","session_id":"a2","agent_name":"fix","running":false}}]}}}}
-            ]}}"#
+            ],"clis":[]}}"#
         )
     }
 

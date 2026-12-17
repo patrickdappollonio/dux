@@ -33,8 +33,11 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::KnownCli;
-use super::interface::{Cli, Conversations, FromBefore};
+use super::interface::{
+    AskedAs, Cli, Conversations, FromBefore, OwnBlock, ShippedProvider, UpdateSwitch,
+};
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
+use crate::config::WebDragDropPaste;
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
 use crate::conversation::launcher::ReporterFile;
 use crate::conversation::{
@@ -69,7 +72,7 @@ const PLUGIN_MANIFEST: ReporterFile<'static> = ReporterFile {
 };
 
 /// The update switch: Claude does not update itself inside dux.
-pub(super) const NO_UPDATE: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
+const NO_UPDATE: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
 
 /// The person's arguments that choose which conversation Claude runs.
 const CHOOSES_CONVERSATION: ArgNames = ArgNames {
@@ -207,6 +210,51 @@ impl Cli for Claude {
 
     fn display_name(&self) -> &'static str {
         "Claude"
+    }
+
+    fn version_in(&self, words: &[&str], _asked_as: AskedAs) -> Option<Version> {
+        match words {
+            [version, rest @ ..] if rest.join(" ").starts_with("(Claude Code)") => {
+                Version::parse(version)
+            }
+            _ => None,
+        }
+    }
+
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["ANTHROPIC_*", "CLAUDE_*"]
+    }
+
+    fn conversation_marks(&self) -> &'static [&'static str] {
+        &[
+            "CLAUDECODE",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+        ]
+    }
+
+    fn update_switch(&self) -> UpdateSwitch {
+        UpdateSwitch {
+            args: &[],
+            variable: Some(NO_UPDATE),
+        }
+    }
+
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        Some(ShippedProvider {
+            resume_args: Some(&["--continue"]),
+            resume_wait_timeout_ms: None,
+            install_hint: Some("curl -fsSL https://claude.ai/install.sh | bash"),
+            // Measured: strips one quote pair then unescapes, so quoting
+            // buys nothing and corrupts an apostrophe.
+            web_dragdrop_paste: WebDragDropPaste::Bare,
+            own_block: OwnBlock::UnsetFilledIn,
+        })
+    }
+
+    fn follows_recreated_folder(&self) -> bool {
+        true
     }
 
     fn plugin_folder(&self) -> Option<&'static PluginFolder> {

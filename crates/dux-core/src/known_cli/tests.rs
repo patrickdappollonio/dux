@@ -21,6 +21,15 @@ impl Cli for Acme {
 /// The launch of the first tab of an agent on provider `acme`, whose command dux
 /// knows as `acme` at version 3.1, started as `start`.
 fn launch(acme: KnownCli, start: ConversationStart) -> crate::worker::AgentLaunchRequest {
+    launch_known_as(Some(acme), start)
+}
+
+/// The launch of the first tab of an agent on provider `acme`, whose command dux knows
+/// as `known` at version 3.1, or has not asked yet, started as `start`.
+fn launch_known_as(
+    known: Option<KnownCli>,
+    start: ConversationStart,
+) -> crate::worker::AgentLaunchRequest {
     let (mut engine, _scratch) = crate::engine::test_support::test_engine();
     let config = crate::config::ProviderCommandConfig {
         command: "acme-wrapper".to_string(),
@@ -34,7 +43,9 @@ fn launch(acme: KnownCli, start: ConversationStart) -> crate::worker::AgentLaunc
         .providers
         .commands
         .insert("acme".to_string(), config);
-    engine.know_provider_cli_for_tests("acme", acme, "3.1");
+    if let Some(acme) = known {
+        engine.know_provider_cli_for_tests("acme", acme, "3.1");
+    }
     let mut session = crate::engine::test_support::sample_session("s1", "p1", "feat");
     session.provider = ProviderKind::new("acme");
     session.started_providers = vec!["acme".to_string()];
@@ -86,6 +97,26 @@ fn no_question_about_a_cli_whose_conversations_dux_does_not_keep_panics() {
     assert_eq!(acme.first_tracked_version(), None);
     assert_eq!(acme.display_name(), "Acme");
     assert_eq!(acme.update_switch_args(), [""; 0]);
+    assert!(!acme.keeps_conversations());
+    assert_eq!(acme.other_command_names(), [""; 0]);
+    assert_eq!(
+        acme.version_in(&["acme", "3.1"], AskedAs::AnotherCli),
+        Version::parse("3.1")
+    );
+    assert_eq!(acme.version_in(&["3.1"], AskedAs::ThisCli), None);
+    assert_eq!(acme.own_variables(), [""; 0]);
+    assert_eq!(acme.conversation_marks(), [""; 0]);
+    assert_eq!(acme.shipped_provider(), None);
+    assert!(!acme.fills_unset_in_own_block());
+    assert!(!acme.follows_recreated_folder());
+    assert_eq!(acme.attachment_char_limit(), None);
+    assert!(!acme.hook_needs_approval());
+    assert_eq!(acme.report_osc(), None);
+    assert!(!acme.is_report_title(b"abc"));
+    assert!(matches!(
+        acme.read_report(b"abc", "secret"),
+        TerminalReport::Unread
+    ));
     assert!(!acme.continues_from_before());
     assert_eq!(acme.earlier_conversations_command(), None);
     assert_eq!(acme.new_conversation_id(), None);
@@ -116,6 +147,18 @@ fn no_question_about_a_cli_whose_conversations_dux_does_not_keep_panics() {
         helper::HelperAnswer::default()
     );
     let mut request = launch(acme, ConversationStart::Fresh);
-    assert!(acme.follow_list(&request).is_none());
+    assert!(acme.follow(&request).is_none());
     assert_eq!(acme.prepare_launch(&mut request, &[]).args, ["--mine"]);
+}
+
+#[test]
+fn a_cli_whose_conversations_dux_does_not_keep_starts_before_its_version_is_known() {
+    stand_ins::register(&Acme);
+    let request = launch_known_as(None, ConversationStart::Resume);
+    assert_eq!(request.plan.awaiting, None, "nothing waits for its version");
+    assert_eq!(request.plan.cli, None);
+    assert_eq!(
+        crate::conversation::prepare_launch(&mut { request }, &[]).args,
+        ["--mine", "--again"]
+    );
 }

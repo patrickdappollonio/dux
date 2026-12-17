@@ -23,7 +23,10 @@ use serde_json::{Map, Value};
 use crate::worker::AgentLaunchRequest;
 
 use super::KnownCli;
-use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
+use super::interface::{
+    AskedAs, Cli, Conversations, FromBefore, MissingReopen, ShippedProvider, UpdateSwitch,
+};
+use crate::config::WebDragDropPaste;
 use crate::conversation::helper::{HelperAnswer, HelperEnv, HookReport};
 use crate::conversation::report::SocketEvent;
 use crate::conversation::{
@@ -44,7 +47,7 @@ const SETTINGS_OPTION: &str = "settings";
 const TITLE_KEY: &str = "title";
 
 /// The update switch: agy does not update itself inside dux.
-pub(super) const NO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+const NO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// agy's own settings file, under the launch's home folder; no other variable
 /// moves it.
@@ -400,6 +403,39 @@ impl Cli for Agy {
 
     fn display_name(&self) -> &'static str {
         "Antigravity"
+    }
+
+    /// agy answers with its bare version, taken as agy's for a command named `agy`.
+    fn version_in(&self, words: &[&str], asked_as: AskedAs) -> Option<Version> {
+        match words {
+            [version] if asked_as == AskedAs::ThisCli => Version::parse(version),
+            _ => None,
+        }
+    }
+
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["AGY_*", "ANTIGRAVITY_*", "GEMINI_*"]
+    }
+
+    fn conversation_marks(&self) -> &'static [&'static str] {
+        &["ANTIGRAVITY_CONVERSATION_ID"]
+    }
+
+    fn update_switch(&self) -> UpdateSwitch {
+        UpdateSwitch {
+            args: &[],
+            variable: Some(NO_UPDATE),
+        }
+    }
+
+    /// A person's own `agy` block is left as written.
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        Some(ShippedProvider {
+            resume_args: Some(&["--continue"]),
+            // Not measured. `bare` is the do-nothing form.
+            web_dragdrop_paste: WebDragDropPaste::Bare,
+            ..ShippedProvider::default()
+        })
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {

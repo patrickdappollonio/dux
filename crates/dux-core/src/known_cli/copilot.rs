@@ -13,7 +13,11 @@ use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
 use super::KnownCli;
-use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
+use super::interface::{
+    AskedAs, Cli, Conversations, FromBefore, OwnBlock, ShippedProvider, TerminalReport,
+    UpdateSwitch,
+};
+use crate::config::WebDragDropPaste;
 use crate::conversation::{
     ArgNames, ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg,
     Version,
@@ -68,7 +72,7 @@ impl std::fmt::Display for ReportFault {
 
 /// Read and check one `OSC 7577` payload, the bytes after `7577;`, against the
 /// launch's `secret`.
-pub(crate) fn read_report(payload: &[u8], secret: &str) -> Result<Report, ReportFault> {
+fn read_report(payload: &[u8], secret: &str) -> Result<Report, ReportFault> {
     let text = std::str::from_utf8(payload).map_err(|_| ReportFault::Malformed("text"))?;
     let (body, mac) = text
         .rsplit_once(":mac=")
@@ -145,10 +149,18 @@ fn signature(body: &str, secret: &str) -> String {
 
 /// GitHub Copilot CLI.
 #[derive(Debug)]
-pub(super) struct Copilot;
+pub(super) struct Copilot {
+    /// What an agent that ran it before dux kept its conversations does once.
+    from_before: FromBefore,
+}
 
-/// GitHub Copilot CLI, as one of the CLIs dux knows.
-pub const CLI: KnownCli = KnownCli::new(&Copilot);
+/// GitHub Copilot CLI, as one of the CLIs dux knows. Its shipped `resume_args` are
+/// empty, so an agent from before has no earlier conversation to continue.
+pub const CLI: KnownCli = KnownCli::new(&Copilot {
+    from_before: FromBefore::StartsNew {
+        earlier_list: Some("/resume"),
+    },
+});
 
 impl Cli for Copilot {
     fn name(&self) -> &'static str {
@@ -159,12 +171,52 @@ impl Cli for Copilot {
         "Copilot"
     }
 
+    fn version_in(&self, words: &[&str], _asked_as: AskedAs) -> Option<Version> {
+        match words {
+            ["GitHub", "Copilot", "CLI", version, ..] => Version::parse(version),
+            _ => None,
+        }
+    }
+
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["COPILOT_*", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"]
+    }
+
+    fn conversation_marks(&self) -> &'static [&'static str] {
+        &[SECRET_VARIABLE, "COPILOT_AGENT_SESSION_ID"]
+    }
+
     fn update_switch(&self) -> UpdateSwitch {
-        UpdateSwitch { args: &[NO_UPDATE] }
+        UpdateSwitch {
+            args: &[NO_UPDATE],
+            variable: None,
+        }
+    }
+
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        Some(ShippedProvider {
+            // Copilot's --continue resumes the most recent session globally, with no
+            // flag to limit it to the CWD, so dux reopens each tab's conversation by id.
+            resume_args: None,
+            resume_wait_timeout_ms: None,
+            install_hint: Some("curl -fsSL https://gh.io/copilot-install | bash"),
+            // Not measured: Copilot CLI is closed source. `bare` is the
+            // do-nothing form.
+            web_dragdrop_paste: WebDragDropPaste::Bare,
+            own_block: OwnBlock::UnsetFilledIn,
+        })
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
         vec![(SECRET_VARIABLE.to_string(), secret.to_string())]
+    }
+
+    fn report_osc(&self) -> Option<&'static str> {
+        Some("7577")
+    }
+
+    fn read_report(&self, text: &[u8], secret: &str) -> TerminalReport {
+        TerminalReport::Read(read_report(text, secret).map_err(|fault| fault.to_string()))
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -192,12 +244,8 @@ impl Conversations for Copilot {
         crate::conversation::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
     }
 
-    /// Copilot's shipped `resume_args` are empty, so there is no earlier
-    /// conversation to continue.
     fn agent_from_before(&self) -> FromBefore {
-        FromBefore::StartsNew {
-            earlier_list: Some("/resume"),
-        }
+        self.from_before
     }
 
     fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
@@ -222,72 +270,12 @@ impl Conversations for Copilot {
 /// tests of continuing once that follow Copilot's reports.
 #[cfg(test)]
 pub(crate) mod continuing {
-    use super::{
-        Cli, ConversationId, Conversations, Copilot, FromBefore, KnownCli, MissingWording,
-        UntrackingArg, UpdateSwitch, Version,
-    };
+    use super::{Copilot, FromBefore, KnownCli};
 
     /// The stand-in, equal to Copilot by name.
-    pub(crate) const CLI: KnownCli = KnownCli::new(&Continuing);
-
-    #[derive(Debug)]
-    struct Continuing;
-
-    impl Cli for Continuing {
-        fn name(&self) -> &'static str {
-            Copilot.name()
-        }
-
-        fn display_name(&self) -> &'static str {
-            Copilot.display_name()
-        }
-
-        fn update_switch(&self) -> UpdateSwitch {
-            Copilot.update_switch()
-        }
-
-        fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-            Copilot.launch_variables(secret)
-        }
-
-        fn conversations(&self) -> Option<&dyn Conversations> {
-            Some(self)
-        }
-    }
-
-    impl Conversations for Continuing {
-        fn first_version(&self) -> Version {
-            Copilot.first_version()
-        }
-
-        fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-            Copilot.create_args(id)
-        }
-
-        fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-            Copilot.reopen_args(id)
-        }
-
-        fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-            Copilot.untracking_arg(args)
-        }
-
-        fn agent_from_before(&self) -> FromBefore {
-            FromBefore::Continues
-        }
-
-        fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-            Copilot.resume_command_args(id)
-        }
-
-        fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-            Copilot.plain_continue()
-        }
-
-        fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-            Copilot.missing_sentences()
-        }
-    }
+    pub(crate) const CLI: KnownCli = KnownCli::new(&Copilot {
+        from_before: FromBefore::Continues,
+    });
 }
 
 /// A report signed with `secret`, as Copilot writes it, for tests elsewhere.
@@ -389,28 +377,28 @@ mod tests {
             })
         };
         assert_eq!(
-            Copilot.untracking_arg(&args(&["--model", "x", "--resume=abc"])),
+            CLI.untracking_arg(&args(&["--model", "x", "--resume=abc"])),
             found(
                 "--resume=abc",
                 crate::conversation::UntrackingEffect::ChoosesConversation
             )
         );
         assert_eq!(
-            Copilot.untracking_arg(&args(&["-yp"])),
+            CLI.untracking_arg(&args(&["-yp"])),
             found(
                 "-yp",
                 crate::conversation::UntrackingEffect::RunsWithoutScreen
             )
         );
         assert_eq!(
-            Copilot.untracking_arg(&args(&["--acp", "-n", "mine"])),
+            CLI.untracking_arg(&args(&["--acp", "-n", "mine"])),
             found(
                 "--acp",
                 crate::conversation::UntrackingEffect::RunsWithoutScreen
             ),
             "the first one written"
         );
-        assert_eq!(Copilot.untracking_arg(&args(&["--model", "gpt"])), None);
-        assert_eq!(Copilot.untracking_arg(&args(&["--prompts-dir"])), None);
+        assert_eq!(CLI.untracking_arg(&args(&["--model", "gpt"])), None);
+        assert_eq!(CLI.untracking_arg(&args(&["--prompts-dir"])), None);
     }
 }

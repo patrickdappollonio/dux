@@ -11266,7 +11266,7 @@ mod tests {
             crate::pty::PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
@@ -11371,7 +11371,7 @@ mod tests {
             crate::pty::PtySpawnOptions {
                 env: &[],
                 track_agent_signals: true,
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,

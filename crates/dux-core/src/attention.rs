@@ -20,8 +20,9 @@
 //!   `<state>` must be a 1-2 character ASCII-digit token or the whole sequence is a
 //!   Notify; a notification body that begins `4;<one-or-two-digits>` is read as
 //!   progress, an ambiguity inherent to the shared OSC 9 prefix.
-//! - For a launch whose conversation dux tracks, a conversation report: `OSC 7577`,
-//!   an `OSC 0`, `1` or `2` text starting `DUX1 `, or an `OSC 0` or `2` Codex title.
+//! - For a launch whose conversation dux tracks, a conversation report: an `OSC 0`, `1`
+//!   or `2` text starting `DUX1 `, or a report of the launch's CLI's own, in the `OSC`
+//!   it reports in or in an `OSC 0` or `2` title.
 //! - For an agent's terminal, what changes its program status records: an `OSC 7501`
 //!   report or support question, a full reset (`ESC c`) and a prompt start
 //!   (`OSC 133 ; A`), in the order they arrived; see [`crate::program_status`].
@@ -39,6 +40,8 @@
 //! desktop notification for the same bytes. The attention config switches and the
 //! engine's short progress-authority window bound the effect.
 
+use crate::known_cli::KnownCli;
+
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
@@ -47,11 +50,9 @@ const BEL: u8 = 0x07;
 /// sequences are far shorter.
 const MAX_CARRY: usize = 4096;
 
-/// Most bytes retained for a conversation report (`OSC 7577`), which carries
+/// Most bytes retained for a report in the `OSC` its CLI reports in, which may carry
 /// every one of the CLI's own flags.
 const MAX_REPORT_CARRY: usize = 64 * 1024;
-
-const REPORT_OSC: &[u8] = b"7577;";
 
 /// What a DCS payload starts with when it is a tmux envelope.
 const TMUX_PREFIX: &[u8] = b"tmux;";
@@ -151,11 +152,10 @@ pub(crate) struct AttentionScanner {
     /// How many runaway (over-[`MAX_CARRY`]) partial sequences have been dropped;
     /// the reader loop reads this to log a drop.
     overflow_drops: u64,
-    /// Whether this run's conversation reports are read: only for a launch whose
-    /// conversation dux tracks.
-    reads_reports: bool,
-    /// The reports found and not yet taken: the bytes after `7577;`, or the text
-    /// of a signed title line.
+    /// The CLI whose conversation reports this run reads: only a launch whose
+    /// conversation dux tracks has one.
+    reports_of: Option<KnownCli>,
+    /// The reports found and not yet taken: the text of each `OSC` that was one.
     reports: Vec<Vec<u8>>,
     /// Whether this run's program status signals are read.
     reads_status: bool,
@@ -168,10 +168,11 @@ impl AttentionScanner {
         Self::default()
     }
 
-    /// A scanner that also reads conversation reports, plain or inside a tmux envelope.
-    pub(crate) fn reading_reports() -> Self {
+    /// A scanner that also reads the conversation reports of a launch of `cli`, plain
+    /// or inside a tmux envelope.
+    pub(crate) fn reading_reports(cli: KnownCli) -> Self {
         Self {
-            reads_reports: true,
+            reports_of: Some(cli),
             ..Self::default()
         }
     }
@@ -216,7 +217,10 @@ impl AttentionScanner {
         let carried = buf.len();
         buf.extend_from_slice(data);
 
-        let reports = self.reads_reports.then_some(&mut self.reports);
+        let reports = self.reports_of.map(|cli| Reports {
+            cli,
+            found: &mut self.reports,
+        });
         let found_before = self.status.len();
         let status = self.reads_status.then_some(&mut self.status);
         let (consumed, carry_state) = scan_buf(&buf, &mut events, resume, capture, reports, status);
@@ -229,7 +233,10 @@ impl AttentionScanner {
 
         // Retain the unconsumed tail as the new carry unless it passed the cap (a
         // runaway unterminated sequence): drop it; the next real `ESC` resyncs.
-        let limit = if self.reads_reports && starts_a_report(tail) {
+        let limit = if self
+            .reports_of
+            .is_some_and(|cli| starts_a_report(tail, cli))
+        {
             MAX_REPORT_CARRY
         } else if self.reads_status && tail.starts_with(TMUX_STATUS_START) {
             MAX_TMUX_STATUS_CARRY
@@ -265,7 +272,7 @@ fn scan_buf(
     events: &mut Vec<AttentionEvent>,
     resume: Option<CarryResume>,
     mut capture: Option<&mut Vec<CapturedSeq>>,
-    mut reports: Option<&mut Vec<Vec<u8>>>,
+    mut reports: Option<Reports<'_>>,
     mut status: Option<&mut Vec<crate::program_status::StatusSignal>>,
 ) -> (usize, Option<CarryResume>) {
     let mut i = 0;
@@ -293,10 +300,10 @@ fn scan_buf(
                         term_len,
                     } => {
                         let payload = &buf[i + 2..i + 2 + payload_len];
-                        if let Some(found) = reports.as_deref_mut()
-                            && let Some(report) = report_in_osc(payload)
+                        if let Some(reports) = reports.as_mut()
+                            && let Some(report) = report_in_osc(payload, reports.cli)
                         {
-                            found.push(report.to_vec());
+                            reports.found.push(report.to_vec());
                         }
                         if let Some(ev) = classify_osc(payload) {
                             events.push(ev);
@@ -341,7 +348,7 @@ fn scan_buf(
                                 events,
                                 None,
                                 capture.as_deref_mut(),
-                                reports.as_deref_mut(),
+                                reports.as_mut().map(Reports::reborrow),
                                 nested.as_mut(),
                             );
                             if let Some(found) = status.as_deref_mut() {
@@ -433,28 +440,51 @@ fn wrapped_len_of(wrapped: &[u8], unwrapped: usize) -> usize {
     j
 }
 
-/// The conversation report an OSC payload carries: the bytes after `7577;`, or the text of a title
-/// or icon name that is a signed line or a Codex title, read now as the CLI may overwrite it.
-fn report_in_osc(payload: &[u8]) -> Option<&[u8]> {
-    if let Some(report) = payload.strip_prefix(REPORT_OSC) {
-        return Some(report);
-    }
-    let (cmd, text) = split_once(payload, b';');
-    let text = text?;
-    let signed = matches!(cmd, b"0" | b"1" | b"2")
-        && text.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes());
-    let codex_title = matches!(cmd, b"0" | b"2") && crate::conversation::codex::is_title(text);
-    (signed || codex_title).then_some(text)
+/// Where a scan puts the conversation reports of a launch of `cli`.
+struct Reports<'a> {
+    cli: KnownCli,
+    found: &'a mut Vec<Vec<u8>>,
 }
 
-/// Whether a carried tail is the start of a conversation report, plain or in a
-/// tmux envelope, so it may grow past [`MAX_CARRY`].
-fn starts_a_report(tail: &[u8]) -> bool {
-    tail.strip_prefix(b"\x1b]")
-        .is_some_and(|rest| rest.starts_with(REPORT_OSC))
+impl Reports<'_> {
+    /// The same place, for a scan inside this one.
+    fn reborrow(&mut self) -> Reports<'_> {
+        Reports {
+            cli: self.cli,
+            found: self.found,
+        }
+    }
+}
+
+/// The conversation report of a launch of `cli` an OSC payload carries: the text of the `OSC`
+/// `cli` reports in, or of a title or icon name that is a signed line or a title of `cli`'s
+/// own, read now as the CLI may overwrite it.
+fn report_in_osc(payload: &[u8], cli: KnownCli) -> Option<&[u8]> {
+    let (cmd, text) = split_once(payload, b';');
+    let text = text?;
+    let own_osc = cli
+        .report_osc()
+        .is_some_and(|number| cmd == number.as_bytes());
+    let signed = matches!(cmd, b"0" | b"1" | b"2")
+        && text.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes());
+    let own_title = matches!(cmd, b"0" | b"2") && cli.is_report_title(text);
+    (own_osc || signed || own_title).then_some(text)
+}
+
+/// Whether a carried tail is the start of a report in the `OSC` `cli` reports in, plain or in
+/// a tmux envelope, so it may grow past [`MAX_CARRY`].
+fn starts_a_report(tail: &[u8], cli: KnownCli) -> bool {
+    let Some(number) = cli.report_osc() else {
+        return false;
+    };
+    let starts = |rest: &[u8]| {
+        rest.strip_prefix(number.as_bytes())
+            .is_some_and(|rest| rest.starts_with(b";"))
+    };
+    tail.strip_prefix(b"\x1b]").is_some_and(starts)
         || tail
             .strip_prefix(b"\x1bPtmux;\x1b\x1b]")
-            .is_some_and(|rest| rest.starts_with(REPORT_OSC))
+            .is_some_and(starts)
 }
 
 /// Where to resume the terminator search for the sequence at `esc_index`: the
@@ -730,9 +760,10 @@ fn split_once(s: &[u8], sep: u8) -> (&[u8], Option<&[u8]>) {
 mod tests {
     use super::*;
 
-    /// Feed `chunks` to a report-reading scanner and answer every report found.
-    fn reports_from(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
-        let mut scanner = AttentionScanner::reading_reports();
+    /// Feed `chunks` to a scanner reading the reports of a launch of `cli` and answer
+    /// every report found.
+    fn reports_of(cli: KnownCli, chunks: &[&[u8]]) -> Vec<Vec<u8>> {
+        let mut scanner = AttentionScanner::reading_reports(cli);
         let mut found = Vec::new();
         for chunk in chunks {
             scanner.scan(chunk);
@@ -745,20 +776,33 @@ mod tests {
     fn two_reports_in_one_read_split_at_every_byte_come_out_in_order() {
         let stream = b"text\x1b]7577;clear=1\x1b\\more\x1b]7577;argv=x\x07tail";
         let expected = vec![b"clear=1".to_vec(), b"argv=x".to_vec()];
-        assert_eq!(reports_from(&[stream]), expected);
+        assert_eq!(
+            reports_of(crate::known_cli::copilot::CLI, &[stream]),
+            expected
+        );
         for cut in 0..=stream.len() {
             let (head, tail) = stream.split_at(cut);
-            assert_eq!(reports_from(&[head, tail]), expected, "split at {cut}");
+            assert_eq!(
+                reports_of(crate::known_cli::copilot::CLI, &[head, tail]),
+                expected,
+                "split at {cut}"
+            );
         }
     }
 
     #[test]
     fn a_report_inside_a_tmux_envelope_is_read() {
         let stream = b"\x1bPtmux;\x1b\x1b]7577;argv=x\x1b\x1b\\\x1b\\";
-        assert_eq!(reports_from(&[stream]), vec![b"argv=x".to_vec()]);
+        assert_eq!(
+            reports_of(crate::known_cli::copilot::CLI, &[stream]),
+            vec![b"argv=x".to_vec()]
+        );
         for cut in 0..=stream.len() {
             let (head, tail) = stream.split_at(cut);
-            assert_eq!(reports_from(&[head, tail]), vec![b"argv=x".to_vec()]);
+            assert_eq!(
+                reports_of(crate::known_cli::copilot::CLI, &[head, tail]),
+                vec![b"argv=x".to_vec()]
+            );
         }
     }
 
@@ -768,7 +812,7 @@ mod tests {
         stream.extend(std::iter::repeat_n(b'a', 10 * 1024));
         stream.extend_from_slice(b"\x1b\\");
         let (head, tail) = stream.split_at(stream.len() / 2);
-        let found = reports_from(&[head, tail]);
+        let found = reports_of(crate::known_cli::copilot::CLI, &[head, tail]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].len(), 10 * 1024);
     }
@@ -783,11 +827,15 @@ mod tests {
         ];
         for cut in 0..=stream.len() {
             let (head, tail) = stream.split_at(cut);
-            assert_eq!(reports_from(&[head, tail]), expected, "split at {cut}");
+            assert_eq!(
+                reports_of(crate::known_cli::claude::CLI, &[head, tail]),
+                expected,
+                "split at {cut}"
+            );
         }
         let wrapped = b"\x1bPtmux;\x1b\x1b]2;DUX1 grok 7 10 abc 1 0123\x07\x1b\\";
         assert_eq!(
-            reports_from(&[wrapped]),
+            reports_of(crate::known_cli::claude::CLI, &[wrapped]),
             vec![b"DUX1 grok 7 10 abc 1 0123".to_vec()]
         );
     }
@@ -795,7 +843,10 @@ mod tests {
     #[test]
     fn a_title_that_merely_contains_the_signed_prefix_is_not_a_report() {
         let stream = b"\x1b]0;build DUX1 claude 7 10 abc 1 0123\x07\x1b]3;DUX1 claude 7 10 abc 1 0123\x07\x1b]2;DUX1\x07";
-        assert_eq!(reports_from(&[stream]), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            reports_of(crate::known_cli::claude::CLI, &[stream]),
+            Vec::<Vec<u8>>::new()
+        );
     }
 
     #[test]
@@ -806,7 +857,32 @@ mod tests {
         stream.extend_from_slice(b"\x07\x1b]0;\x07\x1b]0;~/work: vim\x07\x1b]1;");
         stream.extend_from_slice(named);
         stream.push(0x07);
-        assert_eq!(reports_from(&[&stream]), vec![named.to_vec()]);
+        assert_eq!(
+            reports_of(crate::known_cli::codex::CLI, &[&stream]),
+            vec![named.to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_launch_takes_only_its_own_clis_reports_and_every_signed_line() {
+        let stream = b"\x1b]0;01a27d29-197b-7ae1-a1cf-7b80a... | Reply ok\x07\x1b]7577;argv=x\x07\x1b]2;DUX1 claude 7 10 abc 1 0123\x07";
+        let signed = b"DUX1 claude 7 10 abc 1 0123".to_vec();
+        assert_eq!(
+            reports_of(crate::known_cli::claude::CLI, &[stream]),
+            vec![signed.clone()]
+        );
+        assert_eq!(
+            reports_of(crate::known_cli::copilot::CLI, &[stream]),
+            vec![b"argv=x".to_vec(), signed]
+        );
+        let mut long = b"\x1b]7577;".to_vec();
+        long.extend(std::iter::repeat_n(b'a', 10 * 1024));
+        long.extend_from_slice(b"\x1b\\");
+        let (head, tail) = long.split_at(long.len() / 2);
+        assert_eq!(
+            reports_of(crate::known_cli::codex::CLI, &[head, tail]),
+            Vec::<Vec<u8>>::new()
+        );
     }
 
     #[test]

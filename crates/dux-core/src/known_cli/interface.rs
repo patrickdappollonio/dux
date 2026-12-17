@@ -3,18 +3,19 @@
 
 use serde_json::Value;
 
-use super::grok::ListFollow;
 use super::plugin_folder::PluginFolder;
+use crate::config::WebDragDropPaste;
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
 use crate::conversation::{
-    ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version,
+    ConversationId, LaunchPreparation, MissingWording, Report, UntrackingArg, Version,
 };
 use crate::worker::AgentLaunchRequest;
 
 /// One CLI dux knows: what dux does differently for it than for any other command.
-/// Only the two names are required. Every default but [`Self::launch_variables`],
-/// which only a launch whose conversations dux keeps asks for, is what dux does for
-/// a command it does not know.
+/// Only the two names are required. Every default is what dux does for a command it
+/// does not know, but [`Self::version_in`], which dux asks only a command it knows,
+/// and [`Self::launch_variables`], which only a launch whose conversations dux keeps
+/// asks for.
 pub(super) trait Cli: std::fmt::Debug + Sync {
     /// The word for it in a `cli` setting, in the database and in its reports; also
     /// its command's usual file name.
@@ -23,9 +24,60 @@ pub(super) trait Cli: std::fmt::Debug + Sync {
     /// Its own name, for a sentence.
     fn display_name(&self) -> &'static str;
 
+    /// Other file names it installs itself under, which dux asks for their version
+    /// as it asks a command of its own name; by default none.
+    fn other_command_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Its version, when `words`, the first line of a `--version` answer, is its
+    /// own; `asked_as` says whether the command dux asked has one of its file names.
+    /// By default the line is its name and then the version.
+    fn version_in(&self, words: &[&str], _asked_as: AskedAs) -> Option<Version> {
+        match words {
+            [name, version, ..] if *name == self.name() => Version::parse(version),
+            _ => None,
+        }
+    }
+
+    /// The variables of its own it gets from dux's environment, a trailing `*`
+    /// marking a beginning; by default none.
+    fn own_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The variables it sets to mark the programs it starts as inside one of its
+    /// conversations, which no launch of any CLI inherits; by default none.
+    fn conversation_marks(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// What keeps it from updating itself inside dux; by default nothing.
     fn update_switch(&self) -> UpdateSwitch {
         UpdateSwitch::default()
+    }
+
+    /// The provider block dux ships for it, named by [`Self::name`]; by default none.
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        None
+    }
+
+    /// Whether its running tab goes on in its working copy by itself when dux makes
+    /// the folder again; by default it cannot.
+    fn follows_recreated_folder(&self) -> bool {
+        false
+    }
+
+    /// The most characters of a pasted path it still takes as a file; by default
+    /// there is no limit.
+    fn attachment_char_limit(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether it asks the person once to approve dux's hook, which gives its
+    /// provider the `approval_hook` setting; by default it does not.
+    fn hook_needs_approval(&self) -> bool {
+        false
     }
 
     /// dux's folder it loads with `--plugin-dir`; by default none.
@@ -55,10 +107,29 @@ pub(super) trait Cli: std::fmt::Debug + Sync {
         }
     }
 
-    /// The follower of the list of open conversations it keeps, for one launch;
-    /// building it touches no disk. By default it keeps no list.
-    fn follow_list(&self, _request: &AgentLaunchRequest) -> Option<ListFollow> {
+    /// What follows a file or a list it keeps, for one launch; building it touches
+    /// no disk. By default nothing does.
+    fn follow(&self, _request: &AgentLaunchRequest) -> Option<Box<dyn Follow>> {
         None
+    }
+
+    /// The number of the `OSC` sequence it reports in, which the terminal's reader
+    /// keeps whole however long it is; by default none.
+    fn report_osc(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether a window title it set, `text`, is a report of its own. Asked on the
+    /// terminal's reader for every title, so it looks at the text only; by default
+    /// none is.
+    fn is_report_title(&self, _text: &[u8]) -> bool {
+        false
+    }
+
+    /// What the text of a report of its own in its terminal says, checked against
+    /// the launch's `secret`; by default nothing dux reads.
+    fn read_report(&self, _text: &[u8], _secret: &str) -> TerminalReport {
+        TerminalReport::Unread
     }
 
     /// What its hook's `input` says: the report dux's helper posts and the text it
@@ -157,11 +228,72 @@ pub(super) trait Conversations: Sync {
     }
 }
 
+/// Which CLI dux asked a command for its version as: the one its file name names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskedAs {
+    /// This CLI: the command has one of its file names.
+    ThisCli,
+    /// Another CLI, or the one a `cli` setting names.
+    AnotherCli,
+}
+
 /// What keeps a CLI from updating itself inside dux.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct UpdateSwitch {
     /// The options on its command line, for its launches and its version check.
     pub(super) args: &'static [&'static str],
+    /// The variable and its value, which every version check gets.
+    pub(super) variable: Option<(&'static str, &'static str)>,
+}
+
+/// The provider block dux ships for a CLI: its command is the CLI's name, with no
+/// arguments of the person's, and dux keeps its conversations and shows its status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ShippedProvider {
+    /// The arguments that continue the folder's last conversation; `None` for a CLI
+    /// whose "continue" is not the folder's.
+    pub(super) resume_args: Option<&'static [&'static str]>,
+    /// How long a resumed start may show nothing before dux starts it fresh.
+    pub(super) resume_wait_timeout_ms: Option<u64>,
+    /// What the person runs to install it.
+    pub(super) install_hint: Option<&'static str>,
+    /// How a dropped file's path is pasted into it.
+    pub(super) web_dragdrop_paste: WebDragDropPaste,
+    /// What dux does with a block of that name the person already has.
+    pub(super) own_block: OwnBlock,
+}
+
+/// What dux does with a provider block the person already has under the name of a
+/// block it ships.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum OwnBlock {
+    /// It is left as written.
+    #[default]
+    LeftAsWritten,
+    /// The shipped resume, drop-paste and conversation settings it leaves unset are
+    /// filled in.
+    UnsetFilledIn,
+}
+
+/// What a report of its own a CLI's terminal carried says.
+#[derive(Debug)]
+pub(crate) enum TerminalReport {
+    /// A report of its conversation, or why it does not read.
+    Read(Result<Report, String>),
+    /// A title the CLI's follow state reads.
+    Title,
+    /// Nothing dux reads.
+    Unread,
+}
+
+/// What one launch learns from a file or a list its CLI keeps.
+pub(crate) trait Follow: std::fmt::Debug + Send {
+    /// The report of what was read since the last take; `in_tab` says whether a
+    /// process is the tab's.
+    fn take_report(&mut self, in_tab: &dyn Fn(u32) -> bool) -> Option<Report>;
+
+    /// Whether what was read last names `id` in the tab's process session.
+    fn names(&self, id: &ConversationId) -> bool;
 }
 
 /// What an agent that ran a CLI before dux kept its conversations does at its

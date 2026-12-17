@@ -10,6 +10,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use toml_edit::{DocumentMut, Item};
 
+use dux_core::known_cli::KnownCli;
+
 use crate::keybindings;
 
 pub(crate) use dux_core::config::*;
@@ -387,6 +389,8 @@ enum CommentSource {
     /// A comment whose words name keys, built from the bindings the file is
     /// written with.
     Keys(fn(&crate::keybindings::RuntimeBindings) -> String),
+    /// A comment whose words name the CLIs dux knows, built from their list.
+    Clis(fn() -> String),
 }
 
 /// One entry in the config file layout.
@@ -590,12 +594,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ),
         ConfigEntry::Field {
             key: "cli_variables",
-            comment: Some(CommentSource::Static(
-                "# The launched CLI's own variables: ANTHROPIC_* and CLAUDE_* for Claude, OPENAI_*\n\
-                 # and CODEX_* for Codex, OPENCODE_*, COPILOT_* with GH_TOKEN, GITHUB_TOKEN and\n\
-                 # GH_HOST, GROK_* and XAI_*, AGY_*, ANTIGRAVITY_* and GEMINI_*. A command dux\n\
-                 # does not recognise gets none of these.",
-            )),
+            comment: Some(CommentSource::Clis(cli_variables_comment)),
             value_fn: |c| FieldValue::Bool(c.agent_environment.cli_variables),
         },
         ConfigEntry::Field {
@@ -2181,6 +2180,7 @@ fn render_config(config: &Config, bindings: &crate::keybindings::RuntimeBindings
                     match c {
                         CommentSource::Static(s) => out.push_str(s),
                         CommentSource::Keys(build) => out.push_str(&build(bindings)),
+                        CommentSource::Clis(build) => out.push_str(&build()),
                     }
                     out.push('\n');
                 }
@@ -2903,15 +2903,86 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
     out.push('\n');
 }
 
+/// `words` in a sentence: "a", "a and b", "a, b and c".
+fn joined(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The widest line of a comment built from the list of CLIs, `# ` included, as wide
+/// as the written comments beside it.
+const BUILT_COMMENT_WIDTH: usize = 81;
+
+/// `text` as comment lines no wider than [`BUILT_COMMENT_WIDTH`], broken between
+/// words, without a final newline.
+fn comment_lines(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line)
+                if line.chars().count() + 1 + word.chars().count() <= BUILT_COMMENT_WIDTH =>
+            {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(format!("# {word}")),
+        }
+    }
+    lines.join("\n")
+}
+
+/// The comment on `cli_variables`, naming each known CLI's own variables.
+fn cli_variables_comment() -> String {
+    let groups: Vec<String> = KnownCli::ALL
+        .iter()
+        .filter_map(|cli| own_variables_phrase(*cli))
+        .collect();
+    comment_lines(&format!(
+        "The launched CLI's own variables: {}. A command dux does not recognise gets none \
+         of these.",
+        groups.join(", ")
+    ))
+}
+
+/// `cli`'s own variables in a sentence: its beginnings, then the whole names it gets
+/// with them, then the CLI's name when its first beginning does not carry it;
+/// `None` for a CLI with none.
+fn own_variables_phrase(cli: KnownCli) -> Option<String> {
+    let (beginnings, names): (Vec<&str>, Vec<&str>) = cli
+        .own_variables()
+        .iter()
+        .copied()
+        .partition(|variable| variable.ends_with('*'));
+    let mut phrase = match (beginnings.is_empty(), names.is_empty()) {
+        (true, true) => return None,
+        (true, false) => joined(&names),
+        (false, true) => joined(&beginnings),
+        (false, false) => format!("{} with {}", joined(&beginnings), joined(&names)),
+    };
+    let carries_name = beginnings
+        .first()
+        .is_some_and(|first| first.starts_with(&cli.as_str().to_ascii_uppercase()));
+    if !carries_name {
+        let _ = write!(phrase, " for {}", cli.display_name());
+    }
+    Some(phrase)
+}
+
 /// The `cli`, `track_conversations`, `track_status` and `approval_hook` keys of a provider
 /// block, each with the comment that explains it.
 fn render_provider_conversation_settings(out: &mut String, config: &ProviderCommandConfig) {
     let known =
         dux_core::conversation::recognise::named_cli(&config.command, config.cli.as_deref());
     out.push_str(
-        "# Which CLI this command runs, for a wrapper script whose name is not the CLI's.\n\
-         # dux knows claude, codex, opencode, copilot, grok and agy: for a command with\n\
-         # one of those names it asks the command for its version, and builds the command\n\
+        "# Which CLI this command runs, for a wrapper script whose name is not the CLI's.\n",
+    );
+    let names: Vec<&str> = KnownCli::ALL.iter().map(|cli| cli.as_str()).collect();
+    let _ = writeln!(out, "# dux knows {}: for a command with", joined(&names));
+    out.push_str(
+        "# one of those names it asks the command for its version, and builds the command\n\
          # line itself so each tab keeps its own conversation. It never runs a command with\n\
          # any other name to find out, so set this for a wrapper. A value dux does not know\n\
          # means the command runs as configured. Leave it absent to go by the name.\n",
@@ -2919,7 +2990,7 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
     if let Some(cli) = config.cli_setting() {
         let _ = writeln!(out, "cli = \"{}\"", escape_toml_string(cli));
     } else {
-        let example = known.map_or("claude", dux_core::known_cli::KnownCli::as_str);
+        let example = known.unwrap_or(KnownCli::ALL[0]).as_str();
         let _ = writeln!(out, "# cli = \"{example}\"");
     }
     out.push_str(
@@ -2946,13 +3017,22 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
         None => out.push_str("# track_status = true\n"),
     }
     // A value already written stays, with the comment that explains it, wherever it sits.
-    if known != Some(dux_core::known_cli::codex::CLI) && config.approval_hook.is_none() {
+    if !known.is_some_and(KnownCli::hook_needs_approval) && config.approval_hook.is_none() {
         return;
     }
+    let asking: Vec<&str> = KnownCli::ALL
+        .iter()
+        .filter(|cli| cli.hook_needs_approval())
+        .map(|cli| cli.display_name())
+        .collect();
+    let asking = joined(&asking);
+    let _ = write!(
+        out,
+        "# {asking} only: whether dux passes {asking} its hook, which reports the conversation\n\
+         # at each message. {asking} asks once to approve it. If you decline, dux writes\n"
+    );
     out.push_str(
-        "# Codex only: whether dux passes Codex its hook, which reports the conversation\n\
-         # at each message. Codex asks once to approve it. If you decline, dux writes\n\
-         # false here and follows the conversation by the window title alone; set it to\n\
+        "# false here and follows the conversation by the window title alone; set it to\n\
          # true to be asked again. Absent means true.\n",
     );
     match config.approval_hook {
@@ -6204,6 +6284,23 @@ mod conversation_settings_render_tests {
         for line in explanations {
             assert!(docs.contains(&format!("{line}\n")), "the docs lack: {line}");
         }
+    }
+
+    /// The comment on `cli_variables`, built from the list of CLIs, names each CLI's
+    /// variables as a person reads them.
+    #[test]
+    fn the_cli_variables_comment_names_each_clis_own_variables() {
+        let rendered = render_default_config();
+        assert!(
+            rendered.contains(
+                "# The launched CLI's own variables: ANTHROPIC_* and CLAUDE_* for Claude, OPENAI_*\n\
+                 # and CODEX_* for Codex, OPENCODE_*, COPILOT_* with GH_TOKEN, GITHUB_TOKEN and\n\
+                 # GH_HOST, GROK_* and XAI_*, AGY_*, ANTIGRAVITY_* and GEMINI_*. A command dux\n\
+                 # does not recognise gets none of these.\n\
+                 cli_variables = "
+            ),
+            "{rendered}"
+        );
     }
 
     /// The comments under a provider fit its CLI: the `cli` example names that

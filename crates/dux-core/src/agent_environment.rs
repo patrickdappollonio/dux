@@ -59,30 +59,6 @@ const DESKTOP: &[&str] = &[
     "__CF*",
 ];
 
-/// The variables of its own each CLI gets from dux's environment; a trailing `*`
-/// marks a beginning.
-const OWN_VARIABLES: &[(KnownCli, &[&str])] = &[
-    (crate::known_cli::claude::CLI, &["ANTHROPIC_*", "CLAUDE_*"]),
-    (crate::known_cli::codex::CLI, &["OPENAI_*", "CODEX_*"]),
-    (crate::known_cli::opencode::CLI, &["OPENCODE_*"]),
-    (
-        crate::known_cli::copilot::CLI,
-        &["COPILOT_*", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"],
-    ),
-    (crate::known_cli::grok::CLI, &["GROK_*", "XAI_*"]),
-    (
-        crate::known_cli::agy::CLI,
-        &["AGY_*", "ANTIGRAVITY_*", "GEMINI_*"],
-    ),
-];
-
-fn own_variables(cli: KnownCli) -> &'static [&'static str] {
-    OWN_VARIABLES
-        .iter()
-        .find(|(known, _)| *known == cli)
-        .map_or(&[], |(_, names)| names)
-}
-
 /// Names a shell sets for itself, held back like any other but left out of the
 /// list dux shows, where they would only be noise.
 const UNREPORTED: &[&str] = &["_", "SHLVL", "OLDPWD"];
@@ -131,7 +107,7 @@ impl AgentEnvironment {
             || (self.groups.cli_variables
                 && self
                     .cli
-                    .is_some_and(|cli| matches_any(own_variables(cli), name)))
+                    .is_some_and(|cli| matches_any(cli.own_variables(), name)))
             || (self.groups.connection && matches_any(CONNECTION, name))
             || (self.groups.desktop && matches_any(DESKTOP, name))
             || matches_any(&self.groups.passthrough, name)

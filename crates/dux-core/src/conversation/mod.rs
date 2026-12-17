@@ -9,9 +9,6 @@ pub mod launcher;
 pub mod recognise;
 pub mod report;
 
-/// Codex's title reading, which the terminal's reader asks of every title.
-pub(crate) use crate::known_cli::codex;
-
 use std::fmt;
 
 use crate::known_cli::KnownCli;
@@ -117,37 +114,27 @@ impl CliIdentity {
     }
 }
 
-/// Variables a CLI sets to mark the programs it starts as inside one of its
-/// conversations; a CLI started in a tab would take the outer one for its own.
-const INHERITED_MARKS: &[&str] = &[
-    "OSC7577_TOKEN",
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CODEX_THREAD_ID",
-    "GROK_SESSION_ID",
-    "ANTIGRAVITY_CONVERSATION_ID",
-    "COPILOT_AGENT_SESSION_ID",
-    "OMPCODE",
-];
+/// The variable a CLI dux does not know sets to mark the programs it starts as inside
+/// one of its conversations; each known CLI names its own marks.
+const OTHER_MARK: &str = "OMPCODE";
 
 /// The beginning of the variables an outer dux gives a launch to report its
 /// conversation with.
 const INHERITED_MARK_PREFIX: &str = "DUX_REPORT_";
 
-/// The variables a launch must not inherit: each listed mark and each `inherited` outer-dux
-/// report variable. Removed before the person's `[env]` applies, so a mark set there stays.
+/// The variables a launch must not inherit: each CLI's marks, which a CLI started in a tab
+/// would take for its own, and each `inherited` outer-dux report variable. Removed before the
+/// person's `[env]` applies, so a mark set there stays.
 pub(crate) fn marks_to_remove<'a>(inherited: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    INHERITED_MARKS
-        .iter()
-        .copied()
+    crate::known_cli::conversation_marks()
+        .chain([OTHER_MARK])
+        .map(str::to_string)
         .chain(
             inherited
                 .into_iter()
-                .filter(|name| name.starts_with(INHERITED_MARK_PREFIX)),
+                .filter(|name| name.starts_with(INHERITED_MARK_PREFIX))
+                .map(str::to_string),
         )
-        .map(str::to_string)
         .collect()
 }
 

@@ -620,7 +620,12 @@ impl LaunchPlan {
 
     /// Whether the launch's output is read for conversation reports.
     pub fn reads_reports(&self) -> bool {
-        self.cli.is_some() && self.start.is_tracked()
+        self.reports_of().is_some()
+    }
+
+    /// The CLI whose conversation reports the launch's output is read for.
+    pub fn reports_of(&self) -> Option<crate::known_cli::KnownCli> {
+        self.cli.filter(|_| self.start.is_tracked())
     }
 }
 

@@ -372,6 +372,20 @@ pub struct ProvidersView {
     pub version: String,
     /// Configured providers in config order.
     pub providers: Vec<ProviderEntryView>,
+    /// Every CLI dux knows, in dux's order.
+    pub clis: Vec<KnownCliView>,
+}
+
+/// One CLI dux knows, as a provider's `cli` setting names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct KnownCliView {
+    /// The word a `cli` setting names it by.
+    pub name: String,
+    /// Its own name, for a sentence.
+    pub display_name: String,
+    /// Whether it asks once to approve dux's hook, which gives its provider the
+    /// `approval_hook` setting.
+    pub hook_needs_approval: bool,
 }
 
 /// One getting-started step projected from `dux_core::welcome_screen::WelcomeStep`,
@@ -994,9 +1008,25 @@ pub struct DropPasteView {
     /// recognizes; a misspelled value resolves to `"bare"` here.
     pub form: String,
     /// The file name of the command being run, which identifies the CLI receiving
-    /// the paste and keys the browser's per-CLI paste-length table. Not the block
-    /// name: a provider's name and its command are independent.
+    /// the paste. Not the block name: a provider's name and its command are
+    /// independent.
     pub command_name: String,
+    /// The most characters of a pasted path the CLI named by `command_name` still
+    /// takes as a file; `None` for no limit.
+    pub char_limit: Option<usize>,
+}
+
+impl DropPasteView {
+    /// The view of a paste in `form` into the command whose file name is
+    /// `command_name`, which names the CLI whatever the provider's `cli` setting says.
+    fn new(form: crate::config::WebDragDropPaste, command_name: &str) -> Self {
+        Self {
+            form: form.as_str().to_string(),
+            command_name: command_name.to_string(),
+            char_limit: crate::known_cli::KnownCli::by_name(command_name)
+                .and_then(crate::known_cli::KnownCli::attachment_char_limit),
+        }
+    }
 }
 
 /// A repository on a git host.
@@ -1701,10 +1731,10 @@ impl Engine {
             // Both halves come from the one recorded launch entry, never topped up
             // from current config: an edit after the launch does not reach a running
             // process.
-            drop_paste: self.launched_drop_paste.get(id).map(|l| DropPasteView {
-                form: l.form.as_str().to_string(),
-                command_name: l.command_name.clone(),
-            }),
+            drop_paste: self
+                .launched_drop_paste
+                .get(id)
+                .map(|l| DropPasteView::new(l.form, &l.command_name)),
             // Always `None` from the engine: the web layer's registry overlays it
             // (see the field doc).
             input_owner: None,
@@ -1744,10 +1774,10 @@ impl Engine {
             .map(|(name, provider)| {
                 (
                     name.clone(),
-                    DropPasteView {
-                        form: provider.resolved_web_dragdrop_paste().as_str().to_string(),
-                        command_name: provider.command_file_name(),
-                    },
+                    DropPasteView::new(
+                        provider.resolved_web_dragdrop_paste(),
+                        &provider.command_file_name(),
+                    ),
                 )
             })
             .collect()
@@ -1997,6 +2027,14 @@ pub(crate) fn providers_view_of(
         version: crate::wire::providers_version(config),
         default_provider,
         providers,
+        clis: crate::known_cli::KnownCli::ALL
+            .iter()
+            .map(|cli| KnownCliView {
+                name: cli.as_str().to_string(),
+                display_name: cli.display_name().to_string(),
+                hook_needs_approval: cli.hook_needs_approval(),
+            })
+            .collect(),
     }
 }
 
@@ -2821,7 +2859,7 @@ mod tests {
             40,
             100,
             crate::pty::PtySpawnOptions {
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 env: &[],
                 track_agent_signals: true,
@@ -2858,7 +2896,7 @@ mod tests {
             40,
             100,
             crate::pty::PtySpawnOptions {
-                reads_conversation_reports: false,
+                conversation_reports_of: None,
                 answers_status_question: true,
                 env: &[],
                 track_agent_signals: true,
@@ -4064,6 +4102,12 @@ mod tests {
             Some("something-else"),
             "a block merely NAMED codex is published as whatever it runs"
         );
+        assert_eq!(
+            forms.get("myagent").and_then(|d| d.char_limit),
+            Some(1000),
+            "the paste limit follows the command's file name"
+        );
+        assert_eq!(forms.get("codex").and_then(|d| d.char_limit), None);
     }
 
     /// `capabilities.passthrough` governs what an agent forwards OUTWARD, and on

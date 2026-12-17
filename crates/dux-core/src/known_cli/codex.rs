@@ -19,8 +19,11 @@ use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
 use super::KnownCli;
-use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
-use crate::config::ProviderCommandConfig;
+use super::interface::{
+    AskedAs, Cli, Conversations, FromBefore, OwnBlock, ShippedProvider, TerminalReport,
+    UpdateSwitch,
+};
+use crate::config::{ProviderCommandConfig, WebDragDropPaste};
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
 use crate::conversation::{
     ArgNames, ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version,
@@ -682,10 +685,56 @@ impl Cli for Codex {
         "Codex"
     }
 
+    fn version_in(&self, words: &[&str], _asked_as: AskedAs) -> Option<Version> {
+        match words {
+            ["codex-cli", version, ..] => Version::parse(version),
+            _ => None,
+        }
+    }
+
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["OPENAI_*", "CODEX_*"]
+    }
+
+    fn conversation_marks(&self) -> &'static [&'static str] {
+        &["CODEX_THREAD_ID"]
+    }
+
     fn update_switch(&self) -> UpdateSwitch {
         UpdateSwitch {
             args: &["-c", NO_UPDATE_CHECK],
+            variable: None,
         }
+    }
+
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        Some(ShippedProvider {
+            resume_args: Some(&["resume", "--last"]),
+            resume_wait_timeout_ms: None,
+            install_hint: Some("brew install --cask codex"),
+            // Measured: falls back to POSIX shell lexing and accepts only a
+            // single token, so a bare path with a space fails silently.
+            web_dragdrop_paste: WebDragDropPaste::SingleQuoted,
+            own_block: OwnBlock::UnsetFilledIn,
+        })
+    }
+
+    /// Codex files a paste of more than 1000 characters as large content before it
+    /// looks for a path in it.
+    fn attachment_char_limit(&self) -> Option<usize> {
+        Some(1000)
+    }
+
+    fn hook_needs_approval(&self) -> bool {
+        true
+    }
+
+    fn is_report_title(&self, text: &[u8]) -> bool {
+        is_title(text)
+    }
+
+    fn read_report(&self, _text: &[u8], _secret: &str) -> TerminalReport {
+        TerminalReport::Title
     }
 
     fn prepare_launch(

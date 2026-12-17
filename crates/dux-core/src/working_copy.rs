@@ -221,15 +221,11 @@ fn providers_joined(names: &[String], last: &str) -> Prose {
     joined
 }
 
-/// The CLIs, by command file name, whose running tab follows a recreated working
-/// copy by itself. The web keeps the same set in `recreateWorkingCopy.ts`.
-const FOLDER_FOLLOWING_CLIS: [&str; 2] = ["claude", "grok"];
-
 /// What one tab still running in a deleted working copy does once the copy is
 /// back, decided per CLI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunningTabFate {
-    /// It follows the folder by itself: Claude and Grok.
+    /// It follows the folder by itself, as its CLI says.
     Follows,
     /// It cannot follow the folder, and its CLI picks its conversation back up
     /// in the same directory, so stopping and starting it again continues it.
@@ -240,12 +236,13 @@ pub(crate) enum RunningTabFate {
 }
 
 impl RunningTabFate {
-    /// `command` is the provider's command file name and `resume` whether its
-    /// configuration carries resume arguments, as every launch asks.
+    /// `command` is the provider's command file name, which names the CLI whatever
+    /// its `cli` setting says, and `resume` whether its configuration carries resume
+    /// arguments, as every launch asks.
     pub(crate) fn of(command: &str, resume: ConversationResume) -> Self {
-        if FOLDER_FOLLOWING_CLIS
+        if crate::known_cli::KnownCli::ALL
             .iter()
-            .any(|cli| command.eq_ignore_ascii_case(cli))
+            .any(|cli| cli.follows_recreated_folder() && command.eq_ignore_ascii_case(cli.as_str()))
         {
             Self::Follows
         } else if resume == ConversationResume::Resumes {

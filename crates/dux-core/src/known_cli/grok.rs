@@ -34,8 +34,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::KnownCli;
-use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
+use super::interface::{
+    Cli, Conversations, Follow, FromBefore, MissingReopen, OwnBlock, ShippedProvider, UpdateSwitch,
+};
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
+use crate::config::WebDragDropPaste;
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
 use crate::conversation::launcher::ReporterFile;
 use crate::conversation::report::SocketEvent;
@@ -58,7 +61,7 @@ const PLUGIN_MANIFEST: ReporterFile<'static> = ReporterFile {
 };
 
 /// The update switch: Grok does not update itself inside dux.
-pub(super) const NO_UPDATE: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
+const NO_UPDATE: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
 
 /// The variable that moves Grok's home folder, which holds its list.
 const HOME_VARIABLE: &str = "GROK_HOME";
@@ -492,21 +495,6 @@ impl ListFollow {
         }
     }
 
-    /// Take the list read since the last take: the report when the last row whose process
-    /// `in_tab` holds changed, or a held row once the worker has looked again.
-    pub(crate) fn take_report(&mut self, in_tab: &dyn Fn(u32) -> bool) -> Option<Report> {
-        let looks = self.watch.looks();
-        if let Some((snapshot, look)) = self.watch.take() {
-            return self.follow(&snapshot, look, in_tab);
-        }
-        let held = self.held.take_if(|held| held.look < looks)?;
-        if !in_tab(held.row.pid) {
-            return None;
-        }
-        self.last = Some(held.row.id.clone());
-        Some(list_report(held.row.id, held.time_ms))
-    }
-
     /// Learn from `snapshot`, read by look `look`: the report when the last row whose
     /// process `in_tab` holds changed. A last row already listed when another left is
     /// held: a fork leaves its conversation first, and an exit leaves its rows one by one.
@@ -542,9 +530,26 @@ impl ListFollow {
         self.last = Some(last.id.clone());
         Some(list_report(last.id.clone(), snapshot.mtime_ms))
     }
+}
+
+impl Follow for ListFollow {
+    /// Take the list read since the last take: the report when the last row whose process
+    /// `in_tab` holds changed, or a held row once the worker has looked again.
+    fn take_report(&mut self, in_tab: &dyn Fn(u32) -> bool) -> Option<Report> {
+        let looks = self.watch.looks();
+        if let Some((snapshot, look)) = self.watch.take() {
+            return self.follow(&snapshot, look, in_tab);
+        }
+        let held = self.held.take_if(|held| held.look < looks)?;
+        if !in_tab(held.row.pid) {
+            return None;
+        }
+        self.last = Some(held.row.id.clone());
+        Some(list_report(held.row.id, held.time_ms))
+    }
 
     /// Whether the last list taken names `id` in the tab's process session.
-    pub(crate) fn names(&self, id: &ConversationId) -> bool {
+    fn names(&self, id: &ConversationId) -> bool {
         self.rows.contains(id)
     }
 }
@@ -575,6 +580,43 @@ impl Cli for Grok {
         "Grok"
     }
 
+    fn other_command_names(&self) -> &'static [&'static str] {
+        &["cursor-agent", "agent-host"]
+    }
+
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["GROK_*", "XAI_*"]
+    }
+
+    fn conversation_marks(&self) -> &'static [&'static str] {
+        &["GROK_SESSION_ID"]
+    }
+
+    fn update_switch(&self) -> UpdateSwitch {
+        UpdateSwitch {
+            args: &[],
+            variable: Some(NO_UPDATE),
+        }
+    }
+
+    fn shipped_provider(&self) -> Option<ShippedProvider> {
+        Some(ShippedProvider {
+            // Grok's --continue resumes the most recent session for the
+            // current working directory.
+            resume_args: Some(&["--continue"]),
+            resume_wait_timeout_ms: Some(3_000),
+            install_hint: Some("curl -fsSL https://x.ai/cli/install.sh | bash"),
+            // Not measured: assumed to read a pasted path like the Claude
+            // CLI. `bare` is also the do-nothing form.
+            web_dragdrop_paste: WebDragDropPaste::Bare,
+            own_block: OwnBlock::UnsetFilledIn,
+        })
+    }
+
+    fn follows_recreated_folder(&self) -> bool {
+        true
+    }
+
     fn plugin_folder(&self) -> Option<&'static PluginFolder> {
         Some(&PLUGIN)
     }
@@ -585,20 +627,20 @@ impl Cli for Grok {
 
     /// Follows the list in the home the launch's own variables give Grok; the worker
     /// reads them.
-    fn follow_list(&self, request: &crate::worker::AgentLaunchRequest) -> Option<ListFollow> {
+    fn follow(&self, request: &crate::worker::AgentLaunchRequest) -> Option<Box<dyn Follow>> {
         let cwd = PathBuf::from(request.session.directory());
         let mut env = request.env.clone();
         env.extend(request.plan.env.iter().cloned());
         let identity = request.identity.clone();
         let agent_environment = request.agent_environment.clone();
-        Some(ListFollow::new(watch_list(
+        Some(Box::new(ListFollow::new(watch_list(
             move || {
                 let environment =
                     crate::pty::launch_environment(&cwd, &env, &identity, Some(&agent_environment));
                 list_path(&|name: &str| crate::conversation::environment_text(&environment, name))
             },
             request.tab_id.to_string(),
-        )))
+        ))))
     }
 
     /// Prints nothing.
@@ -682,6 +724,10 @@ mod tests {
         assert_eq!(CLI.first_tracked_version(), Version::parse("2.0.21"));
         assert_eq!(CLI.plain_continue_args(), [["-c"]]);
         assert_eq!(CLI.resume_command_args(&id), ["--resume", "abc"]);
+        assert_eq!(
+            CLI.missing_wording(&words(&["x is open in another Grok window"])),
+            MissingWording::OpenElsewhere
+        );
     }
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/grok_conversations.json");

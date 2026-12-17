@@ -13,7 +13,7 @@ use crate::conversation::{
     BlockReason, Blocked, ConversationId, Report, ReportEvent, ReportOrigin, TabStart,
 };
 use crate::ids::{TabId, TabIdRef};
-use crate::known_cli::KnownCli;
+use crate::known_cli::{KnownCli, TerminalReport};
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchKind, AgentLaunchRequest, LaunchPlan};
@@ -45,7 +45,7 @@ pub(crate) fn tracking_from(
     let Some(recognition) = recognition else {
         let may_be_tracked =
             crate::conversation::recognise::named_cli(&config.command, config.cli_setting())
-                .is_some();
+                .is_some_and(KnownCli::keeps_conversations);
         return if may_be_tracked {
             Tracking::Pending
         } else {
@@ -90,10 +90,8 @@ pub(crate) fn resume_args_are_plain(config: &ProviderCommandConfig, cli: KnownCl
 
 /// The `resume_args` dux ships for `cli`'s provider; empty when it ships none.
 fn shipped_resume_args(cli: KnownCli) -> Vec<String> {
-    crate::config::default_provider_commands()
-        .into_iter()
-        .find(|(name, _)| *name == cli.as_str())
-        .and_then(|(_, shipped)| shipped.resume_args)
+    cli.shipped_provider()
+        .and_then(|shipped| shipped.resume_args)
         .unwrap_or_default()
 }
 
@@ -408,7 +406,7 @@ enum Chosen {
     ByThePerson,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct TrackedLaunch {
     launch_id: u64,
     cli: KnownCli,
@@ -431,13 +429,37 @@ struct TrackedLaunch {
     /// The tab's record as this launch last read or wrote it, and the store's
     /// count of changes to records then.
     record: Option<(u64, Option<TabConversation>)>,
-    /// The CLI's own list of open conversations, for a CLI that keeps one.
-    list: Option<crate::known_cli::grok::ListFollow>,
+    /// What follows a file or a list the CLI keeps, for a CLI that keeps one.
+    list: Option<Box<dyn crate::known_cli::Follow>>,
     /// The conversation the CLI opened by itself in place of a reopened one it
     /// did not find, once a report named it after somebody typed.
     opened_by_itself: Option<ConversationId>,
     /// Set when this launch's dispatch wrote the record of its new conversation.
     new_record: Option<NewRecord>,
+}
+
+#[cfg(test)]
+impl TrackedLaunch {
+    /// The same launch for another tab, without what follows its CLI's file or list.
+    fn copy_without_follower(&self) -> Self {
+        Self {
+            launch_id: self.launch_id,
+            cli: self.cli,
+            provider: self.provider.clone(),
+            secret: self.secret.clone(),
+            opening: self.opening,
+            showing: self.showing.clone(),
+            confirmed: self.confirmed,
+            last: self.last.clone(),
+            codex: self.codex.clone(),
+            may_leave_out_duxs_options: self.may_leave_out_duxs_options,
+            reopens_after: self.reopens_after.clone(),
+            record: self.record.clone(),
+            list: None,
+            opened_by_itself: self.opened_by_itself.clone(),
+            new_record: self.new_record.clone(),
+        }
+    }
 }
 
 /// The record a new conversation's dispatch wrote, and what a run that does not
@@ -1122,7 +1144,7 @@ impl Engine {
                     .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
                 record: None,
-                list: cli.follow_list(request),
+                list: cli.follow(request),
                 opened_by_itself: None,
                 new_record,
             },
@@ -1730,16 +1752,17 @@ impl Engine {
         let report = if signed_line {
             crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
                 .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
-        } else if launch.cli == crate::known_cli::copilot::CLI {
-            crate::known_cli::copilot::read_report(payload, &launch.secret)
-                .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
-        } else if launch.cli == crate::known_cli::codex::CLI {
-            return self.follow_codex_title(tab_id, payload);
         } else {
-            return Err(ReportRejection::Unreadable(format!(
-                "{} sends no terminal report dux reads",
-                launch.cli.display_name()
-            )));
+            match launch.cli.read_report(payload, &launch.secret) {
+                TerminalReport::Read(report) => report.map_err(ReportRejection::Unreadable)?,
+                TerminalReport::Title => return self.follow_codex_title(tab_id, payload),
+                TerminalReport::Unread => {
+                    return Err(ReportRejection::Unreadable(format!(
+                        "{} sends no terminal report dux reads",
+                        launch.cli.display_name()
+                    )));
+                }
+            }
         };
         if let Some(pid) = report.pid {
             match session_of(pid) {
@@ -2241,7 +2264,9 @@ impl Engine {
             .launches
             .get_mut(TabIdRef::new(tab_id))
             .expect("the launch is known")
-            .list = Some(crate::known_cli::grok::ListFollow::new(watch.clone()));
+            .list = Some(Box::new(crate::known_cli::grok::ListFollow::new(
+            watch.clone(),
+        )));
         watch
     }
 
@@ -2532,7 +2557,9 @@ mod tests {
                     break;
                 }
                 let (head, tail) = stream.split_at(cut);
-                let mut scanner = crate::attention::AttentionScanner::reading_reports();
+                let mut scanner = crate::attention::AttentionScanner::reading_reports(
+                    crate::known_cli::copilot::CLI,
+                );
                 let mut payloads = Vec::new();
                 for part in [head, tail] {
                     scanner.scan(part);
@@ -2788,7 +2815,8 @@ mod tests {
         );
     }
 
-    /// A run of `script` in `cwd`, the way a provider runs.
+    /// A run of `script` in `cwd`, the way a provider runs, read for Copilot's reports
+    /// and for the signed lines a launch of any CLI prints.
     fn spawn_script(cwd: &Path, script: &str, env: &[(String, String)]) -> PtyClient {
         PtyClient::spawn_with_env_opts(
             "sh",
@@ -2801,7 +2829,7 @@ mod tests {
                 agent_environment: None,
                 env,
                 track_agent_signals: true,
-                reads_conversation_reports: true,
+                conversation_reports_of: Some(crate::known_cli::copilot::CLI),
                 answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
             },
@@ -4389,7 +4417,7 @@ mod tests {
             .launches
             .get(tab)
             .expect("the tab starts again at once")
-            .clone();
+            .copy_without_follower();
         assert!(relaunch.reopened());
         assert_eq!(
             relaunch.showing.as_ref().map(ConversationId::as_str),
@@ -4562,7 +4590,7 @@ mod tests {
             .launches
             .get(TabIdRef::new("s1-slot"))
             .expect("the launch")
-            .clone();
+            .copy_without_follower();
         engine
             .conversations
             .launches
