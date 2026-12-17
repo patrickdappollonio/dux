@@ -16910,7 +16910,10 @@ mod tests {
     fn apply_wire_reconnect_session_missing_worktree_errors() {
         let (mut engine, _tmp) = test_engine();
         // sample_session points worktree_path at a path that does not exist.
-        engine.sessions.push(sample_session("s1", "p1", "feat"));
+        let session = sample_session("s1", "p1", "feat");
+        // dux refuses only a folder it has looked at and found gone.
+        let _ = crate::folder_wait::place_now(Path::new(session.directory()));
+        engine.sessions.push(session);
         let err = engine
             .apply_wire(WireCommand::ReconnectSession {
                 session_id: "s1".to_string(),
