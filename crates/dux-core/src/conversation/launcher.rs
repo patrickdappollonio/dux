@@ -694,12 +694,15 @@ mod tests {
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .expect("run the launcher");
-            child
+            let sent = child
                 .stdin
                 .take()
                 .expect("its input")
-                .write_all(b"agy's input")
-                .expect("write");
+                .write_all(b"agy's input");
+            // A command with nothing to run ends without reading its input.
+            if let Err(err) = sent {
+                assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe, "{err}");
+            }
             let out = child.wait_with_output().expect("its output");
             assert!(out.status.success(), "{out:?}");
             String::from_utf8_lossy(&out.stdout).into_owned()
