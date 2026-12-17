@@ -273,7 +273,7 @@ fn plugin_hooks(launcher: &Path) -> String {
 }
 
 /// Grok's plugin folder, which a Grok that does not know `--plugin-dir` refuses.
-static PLUGIN: PluginFolder = PluginFolder::new(
+pub(super) static PLUGIN: PluginFolder = PluginFolder::new(
     PLUGIN_FOLDER,
     PLUGIN_MANIFEST,
     plugin_hooks,

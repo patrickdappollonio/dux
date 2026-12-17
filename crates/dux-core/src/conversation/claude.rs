@@ -218,7 +218,7 @@ fn shell_quoted(text: &str) -> String {
 
 /// Claude's plugin folder, which managed settings with `disableSideloadFlags` can
 /// make it refuse.
-static PLUGIN: PluginFolder = PluginFolder::new(
+pub(super) static PLUGIN: PluginFolder = PluginFolder::new(
     PLUGIN_FOLDER,
     PLUGIN_MANIFEST,
     plugin_hooks,

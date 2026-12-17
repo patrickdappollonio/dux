@@ -4,6 +4,8 @@
 
 pub mod agy;
 pub mod claude;
+#[cfg(test)]
+mod cli_answers_tests;
 pub mod codex;
 #[cfg(test)]
 mod codex_launch_tests;
