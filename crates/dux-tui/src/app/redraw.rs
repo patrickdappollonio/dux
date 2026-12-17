@@ -650,6 +650,37 @@ mod tests {
         assert!(!app.refresh_row_activity(), "and only once");
     }
 
+    /// The blink's frames are asked for while a failure nobody has looked at is
+    /// painted, and not for one already looked at or with the indicator off.
+    #[test]
+    fn an_unseen_failure_asks_for_the_blink_and_a_seen_one_does_not() {
+        use dux_core::engine::tab_status::TurnFailure;
+        let (mut app, _terminal, start) = app_at_rest();
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        let blink = |app: &App| {
+            app.animation_phase_at(start + Duration::from_millis(100))
+                .and_then(|phase| phase.attention_on)
+        };
+        assert_eq!(blink(&app), None);
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Seen,
+        );
+        assert_eq!(blink(&app), None, "a failure looked at paints no dot");
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Unseen,
+        );
+        assert!(blink(&app).is_some(), "the dot is painted, so it blinks");
+
+        app.engine.config.ui.attention_indicator = false;
+        assert_eq!(blink(&app), None, "with the indicator off it is looked at");
+    }
+
     /// A block counts only once it has lasted, with no output, key or other event
     /// after it: the tick that finds it lasted marks the frame, and it draws.
     #[test]

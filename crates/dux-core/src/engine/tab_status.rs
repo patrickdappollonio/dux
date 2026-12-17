@@ -163,6 +163,17 @@ pub struct ReportedTab {
 }
 
 impl ReportedTab {
+    /// A tab whose CLI reported a failed turn, as the surfaces' tests need one.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn failed_turn(failure: TurnFailure) -> Self {
+        Self {
+            counted: Some(Said::Error),
+            failed: Some(failure),
+            ..Self::default()
+        }
+    }
+
     /// Take what the records say at `now`, `presence` saying whether the person
     /// looks at the tab or types into it.
     fn observe(

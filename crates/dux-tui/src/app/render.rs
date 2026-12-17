@@ -3122,21 +3122,11 @@ impl App {
                     let Some(session) = self.engine.sessions.get(*index) else {
                         return ListItem::new(Line::from(""));
                     };
-                    // Flat icon rail: one status dot per agent, the spinner while any
-                    // tab streams and the steady status dot otherwise.
-                    let (dot, dot_color) =
-                        if matches!(session.status, crate::model::SessionStatus::Active)
-                            && self.engine.session_is_streaming(&session.id)
-                        {
-                            (
-                                crate::theme::SPINNER_FRAMES[self.spinner_frame_index()]
-                                    .to_string(),
-                                self.theme.session_active,
-                            )
-                        } else {
-                            let (glyph, color) = self.theme.session_dot(session.status);
-                            (glyph.to_string(), color)
-                        };
+                    // Flat icon rail: one glyph per agent, the mark of the full row.
+                    let cues = self.agent_row_cues(session);
+                    let (steady_dot, steady_color) = self.theme.session_dot(session.status);
+                    let dot = self.agent_row_glyph(cues, steady_dot);
+                    let (_, dot_color) = self.agent_row_colors(session.status, cues, steady_color);
                     // Project warnings appear in the narrow rail; standalone
                     // agents have no project and therefore no warning glyph.
                     let found = session.project_id().and_then(|project_id| {
@@ -23065,6 +23055,78 @@ mod tests {
                 .all(|c| crate::theme::SPINNER_FRAMES.contains(&c)),
             "the working spinner is not gated by the attention preference"
         );
+    }
+
+    /// The first agent's glyph on the collapsed rail; the selection bar paints over
+    /// its color, so only the symbol is read.
+    fn rail_glyph(app: &mut App) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        app.panes.left_collapsed = true;
+        app.rebuild_left_items();
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let list = app.mouse_layout.left_list;
+        terminal.backend().buffer()[(list.x, list.y)]
+            .symbol()
+            .to_string()
+    }
+
+    /// A failed turn nobody has looked at blinks the error-colored dot on the
+    /// agent row, the collapsed rail and the tab's pill, and the hidden half of
+    /// the blink is blank, never the spinner.
+    #[test]
+    fn an_unseen_failure_blinks_on_the_row_the_rail_and_the_tab() {
+        use crate::app::test_support::report_a_failed_turn;
+        use dux_core::engine::tab_status::TurnFailure;
+        for (elapsed, glyph) in [(800u64, crate::theme::ATTENTION_GLYPH), (650, " ")] {
+            let (mut app, _session_id, slot_tab) = tab_activity_app(elapsed);
+            report_a_failed_turn(&mut app, &slot_tab, TurnFailure::Unseen);
+            // A failed agent that is also streaming still shows the dot, not the spinner.
+            app.engine
+                .pty_activity
+                .insert(slot_tab.clone(), Instant::now());
+            let error = app.theme.status_error_fg;
+
+            let session = app.engine.sessions[0].clone();
+            let cues = app.agent_row_cues(&session);
+            assert_eq!(app.agent_row_glyph(cues, "●"), glyph, "row at {elapsed}ms");
+
+            let items = app.tab_strip_items(&session, &[slot_tab.clone()]);
+            assert_eq!(items[0].failed, Some(TurnFailure::Unseen));
+            let cells = tab_strip_label_row(&mut app, 80);
+            let pill = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
+            assert_eq!(pill.0, glyph, "pill at {elapsed}ms");
+            if glyph != " " {
+                assert_eq!(pill.1, error);
+            }
+
+            assert_eq!(rail_glyph(&mut app), glyph, "rail at {elapsed}ms");
+        }
+    }
+
+    /// Once somebody has looked, a failure is an idle agent's steady dot on the
+    /// row and the rail and a blank pill, and with the attention indicator off a
+    /// failure nobody looked at is drawn the same way.
+    #[test]
+    fn a_failure_looked_at_or_with_the_indicator_off_draws_no_blink() {
+        use crate::app::test_support::report_a_failed_turn;
+        use dux_core::engine::tab_status::TurnFailure;
+        for (failure, indicator) in [(TurnFailure::Seen, true), (TurnFailure::Unseen, false)] {
+            let (mut app, _session_id, slot_tab) = tab_activity_app(800);
+            app.engine.config.ui.attention_indicator = indicator;
+            report_a_failed_turn(&mut app, &slot_tab, failure);
+
+            let session = app.engine.sessions[0].clone();
+            let cues = app.agent_row_cues(&session);
+            assert_eq!(app.agent_row_glyph(cues, "●"), "●");
+            assert_eq!(rail_glyph(&mut app), "●");
+            let cells = tab_strip_label_row(&mut app, 80);
+            assert_eq!(cells[usize::from(tab_glyph_col(&app, &slot_tab))].0, " ");
+        }
     }
 
     /// The animation cadence is chosen by `any_row_animating`, which only counts

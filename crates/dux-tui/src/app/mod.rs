@@ -13677,6 +13677,37 @@ leading_branch = "main"
     }
 
     #[test]
+    fn any_row_animating_tracks_an_unseen_failure_only_while_the_dot_is_drawn() {
+        use dux_core::engine::tab_status::TurnFailure;
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        assert!(!app.any_row_animating());
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Seen,
+        );
+        assert!(
+            !app.any_row_animating(),
+            "a failure looked at does not blink"
+        );
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Unseen,
+        );
+        assert!(app.any_row_animating(), "the blinking dot needs frames");
+
+        app.engine.config.ui.attention_indicator = false;
+        assert!(
+            !app.any_row_animating(),
+            "with the indicator off the failure is drawn as looked at"
+        );
+    }
+
+    #[test]
     fn close_top_overlay_closes_terminal_overlay() {
         let mut app = test_app(default_bindings());
 
