@@ -9,10 +9,9 @@
 //! It reads text: a mode set through another API (`OpenOptionsExt::mode`, a
 //! `libc` call) is beyond it.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::Path;
 
-use test_code::{test_item_lines, test_only_files};
+use test_code::{TestItems, test_only_files};
 
 mod source_scan;
 mod test_code;
@@ -62,43 +61,19 @@ fn sets_a_mode(code: &str) -> bool {
 }
 
 #[test]
-fn a_test_item_is_found_by_its_attribute_and_braces() {
-    let text = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {\n    }\n}\nfn c() {}\n";
-    let lines = test_item_lines(text);
-    assert_eq!(lines, HashSet::from([3, 4, 5, 6]));
-    let support =
-        "#[cfg(any(test, feature = \"test-support\"))]\npub mod scripts {\n}\nfn c() {}\n";
-    assert_eq!(test_item_lines(support), HashSet::from([2, 3]));
-    let after_a_test_function =
-        "#[cfg(test)]\nfn b(\n) {\n}\nmod later {\n}\n#[cfg(test)]\nuse a::b;\nfn c() {}\n";
-    assert_eq!(
-        test_item_lines(after_a_test_function),
-        HashSet::from([2, 3, 4, 8])
-    );
-    let under_more_attributes =
-        "#[cfg(test)]\n#[expect(\n    unused,\n    reason = \"x\"\n)]\nmod tests {\n}\n";
-    assert_eq!(
-        test_item_lines(under_more_attributes),
-        HashSet::from([6, 7])
-    );
-}
-
-#[test]
 fn only_file_modes_rs_sets_a_mode_outside_tests() {
-    let files = source_scan::rust_files();
-    let test_files = test_only_files(&files);
-    let production: Vec<PathBuf> = files
-        .into_iter()
-        .filter(|f| !test_files.contains(f))
-        .collect();
+    let sources = source_scan::sources();
+    let test_files = test_only_files(&sources);
+    let production = sources
+        .iter()
+        .filter(|s| !test_files.contains(Path::new(&s.file)));
+    let mut test_items = TestItems::default();
     let mut found = Vec::new();
-    for hit in source_scan::hits(&production, sets_a_mode) {
-        if hit.file == MODES_FILE {
+    for hit in source_scan::hits(production, sets_a_mode) {
+        if hit.file() == MODES_FILE {
             continue;
         }
-        let text = std::fs::read_to_string(source_scan::crates_dir().join(&hit.file))
-            .expect("readable source");
-        if test_item_lines(&text).contains(&hit.line) {
+        if test_items.hold(&hit) {
             continue;
         }
         found.push(hit);
@@ -107,14 +82,19 @@ fn only_file_modes_rs_sets_a_mode_outside_tests() {
     for hit in &found {
         let allowed = ALLOWED
             .iter()
-            .find(|(file, line, _, _)| hit.file == *file && hit.code.starts_with(line));
+            .find(|(file, line, _, _)| hit.file() == *file && hit.code.starts_with(line));
         let Some((file, line, times, _)) = allowed else {
-            unexplained.push(format!("  crates/{}:{}: {}", hit.file, hit.line, hit.code));
+            unexplained.push(format!(
+                "  crates/{}:{}: {}",
+                hit.file(),
+                hit.line,
+                hit.code
+            ));
             continue;
         };
         let seen = found
             .iter()
-            .filter(|h| h.file == *file && h.code.starts_with(line))
+            .filter(|h| h.file() == *file && h.code.starts_with(line))
             .count();
         assert_eq!(
             seen, *times,
@@ -131,7 +111,7 @@ fn only_file_modes_rs_sets_a_mode_outside_tests() {
         assert!(
             found
                 .iter()
-                .any(|h| h.file == *file && h.code.starts_with(line)),
+                .any(|h| h.file() == *file && h.code.starts_with(line)),
             "the allowance for crates/{file} `{line}` matches nothing: remove it"
         );
     }
