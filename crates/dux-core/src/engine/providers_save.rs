@@ -146,6 +146,7 @@ fn build_provider_config(
         web_dragdrop_paste,
         cli: saved_cli(name, settings, existing)?,
         track_conversations: saved_tracking(settings, existing, shipped.as_ref()),
+        track_status: saved_status_tracking(settings, existing, shipped.as_ref()),
         approval_hook: saved_approval_hook(settings, existing, shipped.as_ref()),
     })
 }
@@ -184,19 +185,53 @@ fn saved_cli(
     Ok(Some(known.as_str().to_string()))
 }
 
-/// The `track_conversations` a save writes: an unchanged value keeps the file as it was; a
-/// shipped provider carries the value written out, another leaves an absent key meaning true.
+/// The `track_conversations` a save writes.
 fn saved_tracking(
     settings: &WireProviderSettings,
     existing: Option<&ProviderCommandConfig>,
     shipped: Option<&ProviderCommandConfig>,
 ) -> Option<bool> {
+    saved_flag(
+        settings,
+        existing,
+        shipped,
+        |settings| settings.track_conversations,
+        |config| config.track_conversations,
+    )
+}
+
+/// The `track_status` a save writes.
+fn saved_status_tracking(
+    settings: &WireProviderSettings,
+    existing: Option<&ProviderCommandConfig>,
+    shipped: Option<&ProviderCommandConfig>,
+) -> Option<bool> {
+    saved_flag(
+        settings,
+        existing,
+        shipped,
+        |settings| settings.track_status,
+        |config| config.track_status,
+    )
+}
+
+/// What a save writes for a flag that is true when absent, `wanted` and `in_file` reading it
+/// from the settings sent and from a config block: an unchanged value keeps the file as it
+/// was; a shipped provider carries the value written out, another only false.
+fn saved_flag(
+    settings: &WireProviderSettings,
+    existing: Option<&ProviderCommandConfig>,
+    shipped: Option<&ProviderCommandConfig>,
+    wanted: fn(&WireProviderSettings) -> bool,
+    in_file: fn(&ProviderCommandConfig) -> Option<bool>,
+) -> Option<bool> {
+    let wanted = wanted(settings);
     if let Some(prev) = existing
-        && prev.tracks_conversations() == settings.track_conversations
+        && in_file(prev).unwrap_or(true) == wanted
     {
-        prev.track_conversations
-    } else if shipped.is_some() || !settings.track_conversations {
-        Some(settings.track_conversations)
+        in_file(prev)
+    } else if shipped.is_some() || !wanted {
+        Some(wanted)
     } else {
         None
     }
@@ -1384,6 +1419,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        track_status: true,
                         approval_hook: true,
                     },
                 }
@@ -1438,6 +1474,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        track_status: true,
                         approval_hook: true,
                     },
                 }
@@ -2112,6 +2149,95 @@ mod tests {
     }
 
     #[test]
+    fn a_save_writes_track_status_for_any_command_only_when_it_is_false_or_shipped() {
+        let settings = |track: bool| WireProviderSettings {
+            command: "mytool".to_string(),
+            track_status: track,
+            ..Default::default()
+        };
+        let existing = ProviderCommandConfig {
+            command: "mytool".to_string(),
+            ..Default::default()
+        };
+        let same = build_provider_config("mine", &settings(true), Some(&existing)).expect("save");
+        assert_eq!(same.track_status, None, "absent already means true");
+        let off = build_provider_config("mine", &settings(false), Some(&existing)).expect("save");
+        assert_eq!(off.track_status, Some(false));
+        assert!(!off.tracks_status());
+
+        let shipped = build_provider_config("claude", &settings(true), None).expect("save");
+        assert_eq!(
+            shipped.track_status,
+            Some(true),
+            "a shipped provider carries it"
+        );
+    }
+
+    /// A provider set to false survives being listed, sent back with every provider as
+    /// listed, saved and written to the file; its neighbours keep their own values.
+    #[test]
+    fn a_provider_that_tracks_nothing_is_still_so_after_a_save_of_every_provider() {
+        let (mut engine, _tmp) = test_engine();
+        let mut off = cat_provider(&[], None, None);
+        off.track_conversations = Some(false);
+        off.track_status = Some(false);
+        engine
+            .config
+            .providers
+            .commands
+            .insert("quiet".to_string(), off);
+        engine
+            .config
+            .providers
+            .commands
+            .insert("chatty".to_string(), cat_provider(&[], None, None));
+
+        let entries: Vec<WireProviderEntry> = engine
+            .config
+            .providers
+            .commands
+            .iter()
+            .map(|(name, cfg)| {
+                let view = crate::viewmodel::ProviderSettingsView::from_config(cfg);
+                assert_eq!(
+                    (view.track_conversations, view.track_status),
+                    (cfg.tracks_conversations(), cfg.tracks_status()),
+                    "{name} is listed as configured"
+                );
+                WireProviderEntry {
+                    name: name.clone(),
+                    renamed_from: None,
+                    is_new: false,
+                    settings: WireProviderSettings::from(&view),
+                }
+            })
+            .collect();
+        engine
+            .config_writer
+            .save_eager(engine.config.clone())
+            .expect("write the starting config");
+        engine
+            .save_providers_wire(&entries, None, None)
+            .expect("save");
+        engine.config_writer.flush();
+
+        let text = std::fs::read_to_string(&engine.paths.config_path).expect("read config");
+        let on_disk = crate::config::config_from_text_as_written(&text).expect("parse config");
+        for (what, config) in [("memory", &engine.config), ("the file", &on_disk)] {
+            let quiet = &config.providers.commands["quiet"];
+            assert!(
+                !quiet.tracks_conversations() && !quiet.tracks_status(),
+                "quiet in {what}:\n{text}"
+            );
+            let chatty = &config.providers.commands["chatty"];
+            assert!(
+                chatty.tracks_conversations() && chatty.tracks_status(),
+                "chatty in {what}:\n{text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_cli_value_dux_does_not_know_stays_while_it_is_unchanged_and_is_refused_when_typed() {
         let existing = ProviderCommandConfig {
             command: "work-gemini".to_string(),
@@ -2533,6 +2659,7 @@ mod tests {
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: true,
+            track_status: true,
             approval_hook: true,
         };
         let entry = |name: &str, renamed_from: Option<&str>| WireProviderEntry {

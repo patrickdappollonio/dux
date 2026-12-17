@@ -547,6 +547,7 @@ mod tests {
         assert_eq!(mytool.forward_scroll, None);
         assert_eq!(mytool.cli, None);
         assert_eq!(mytool.track_conversations, None);
+        assert_eq!(mytool.track_status, None);
 
         let claude = listed
             .iter()

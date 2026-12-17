@@ -38,6 +38,8 @@ pub struct Settings {
     pub cli: Option<Option<String>>,
     /// Whether each tab of a known CLI keeps its own conversation.
     pub track_conversations: Option<bool>,
+    /// Whether dux shows the status each tab's CLI reports.
+    pub track_status: Option<bool>,
     /// Codex only: whether dux passes its conversation hook.
     pub approval_hook: Option<bool>,
 }
@@ -70,6 +72,9 @@ impl Settings {
         }
         if let Some(track) = self.track_conversations {
             settings.track_conversations = track;
+        }
+        if let Some(track) = self.track_status {
+            settings.track_status = track;
         }
         if let Some(hook) = self.approval_hook {
             settings.approval_hook = hook;
@@ -265,6 +270,7 @@ fn plan_add(
         web_dragdrop_paste: None,
         cli: None,
         track_conversations: true,
+        track_status: true,
         approval_hook: true,
     };
     settings.apply_to(&mut new);
@@ -512,14 +518,20 @@ mod tests {
         "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":null,
         "web_dragdrop_paste":"bare"}"#;
 
+    /// Settings of a provider that tracks neither conversations nor status.
+    const UNTRACKED: &str = r#"{"command":"x","args":[],"resume_args":[],
+        "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":null,
+        "web_dragdrop_paste":"bare","track_conversations":false,"track_status":false}"#;
+
     /// The set a running dux lists: the providers dux ships, and `mine`, the default
     /// for new agents, which a project, a running agent and a tab on another agent use.
     fn listed() -> String {
         let mut shipped = String::new();
         for (name, _) in crate::config::default_provider_commands() {
+            let settings = if name == "codex" { UNTRACKED } else { SETTINGS };
             let _ = write!(
                 shipped,
-                r#"{{"name":"{name}","built_in":true,"settings":{SETTINGS},
+                r#"{{"name":"{name}","built_in":true,"settings":{settings},
                 "shipped":{SETTINGS},
                 "usage":{{"is_default":false,"projects":[],"agents":[],"tabs":[]}}}},"#
             );
@@ -865,6 +877,45 @@ mod tests {
             names,
             ["claude", "codex", "opencode", "copilot", "grok", "agy"]
         );
+    }
+
+    #[test]
+    fn an_edit_turns_status_off_for_its_provider_alone() {
+        use serde_json::json;
+        let dir = private_dir();
+        let (fake, _lock, client) = running(dir.path(), |_| {
+            Reply::json(200, r#"{"version":"v2","message":"Changed mine."}"#)
+        });
+        let edit = Change::Edit {
+            name: "mine".into(),
+            settings: Settings {
+                track_status: Some(false),
+                ..Default::default()
+            },
+            restore_shipped: false,
+        };
+        let planned = planned(&client, &edit).unwrap();
+        send(&client, &planned, IfAttached::Refuse, WAIT).unwrap();
+        let body: serde_json::Value = serde_json::from_str(&saves(&fake)[0].body).unwrap();
+        let sent = |name: &str| {
+            let entry = body["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap();
+            (
+                entry["settings"]["track_conversations"].clone(),
+                entry["settings"]["track_status"].clone(),
+            )
+        };
+        assert_eq!(sent("mine"), (json!(true), json!(false)));
+        assert_eq!(
+            sent("codex"),
+            (json!(false), json!(false)),
+            "a provider the edit does not name keeps what it had"
+        );
+        assert_eq!(sent("claude"), (json!(true), json!(true)));
     }
 
     #[test]

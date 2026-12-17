@@ -2903,7 +2903,7 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
     out.push('\n');
 }
 
-/// The `cli`, `track_conversations` and `approval_hook` keys of a provider
+/// The `cli`, `track_conversations`, `track_status` and `approval_hook` keys of a provider
 /// block, each with the comment that explains it.
 fn render_provider_conversation_settings(out: &mut String, config: &ProviderCommandConfig) {
     let known =
@@ -2933,6 +2933,17 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
             let _ = writeln!(out, "track_conversations = {value}");
         }
         None => out.push_str("# track_conversations = true\n"),
+    }
+    out.push_str(
+        "# Whether dux shows each tab's status as its CLI reports it: working, needs you,\n\
+         # failed or idle. false keeps only the status dux works out from the screen.\n\
+         # Applies to a tab at its next start. Absent means true.\n",
+    );
+    match config.track_status {
+        Some(value) => {
+            let _ = writeln!(out, "track_status = {value}");
+        }
+        None => out.push_str("# track_status = true\n"),
     }
     // A value already written stays, with the comment that explains it, wherever it sits.
     if known != Some(dux_core::conversation::KnownCli::Codex) && config.approval_hook.is_none() {
@@ -4473,6 +4484,7 @@ agent_scrollback_lines = 10000
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            track_status: None,
             approval_hook: None,
         };
         assert_eq!(
@@ -4494,6 +4506,7 @@ agent_scrollback_lines = 10000
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            track_status: None,
             approval_hook: None,
         };
         assert_eq!(
@@ -4518,6 +4531,7 @@ agent_scrollback_lines = 10000
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
+                    track_status: None,
                     approval_hook: None,
                 },
             )]),
@@ -4549,6 +4563,7 @@ agent_scrollback_lines = 10000
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
+                    track_status: None,
                     approval_hook: None,
                 },
             )]),
@@ -4581,6 +4596,7 @@ agent_scrollback_lines = 10000
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            track_status: None,
             approval_hook: None,
         };
         let mut with = ProvidersConfig {
@@ -4866,6 +4882,7 @@ oneshot_output = "stdout"
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
+                    track_status: None,
                     approval_hook: None,
                 },
             )]),
@@ -5894,6 +5911,7 @@ args = [\"-l\"]
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
+            track_status: None,
             approval_hook: None,
         };
         let mut body = render_default_config();
@@ -6178,6 +6196,7 @@ mod conversation_settings_render_tests {
                 line.starts_with("# ")
                     && !line.starts_with("# cli =")
                     && !line.starts_with("# track_conversations =")
+                    && !line.starts_with("# track_status =")
                     && !line.starts_with("# approval_hook =")
             })
             .collect();
@@ -6227,7 +6246,7 @@ mod conversation_settings_render_tests {
         assert!(!custom.contains("approval_hook"), "{custom}");
     }
 
-    /// A fresh config writes `track_conversations` as a value and `cli` as an
+    /// A fresh config writes `track_conversations` and `track_status` as values and `cli` as an
     /// example, and a wrapper's `cli` survives the round trip.
     #[test]
     fn generated_config_writes_and_reads_back_the_conversation_settings() {
@@ -6246,6 +6265,12 @@ mod conversation_settings_render_tests {
             .get_mut("codex")
             .expect("codex is shipped")
             .track_conversations = Some(false);
+        config
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode is shipped")
+            .track_status = Some(false);
         let rendered = render_config_documented(&config);
         assert!(
             rendered.contains("# cli = \"opencode\"\n"),
@@ -6259,6 +6284,9 @@ mod conversation_settings_render_tests {
         assert_eq!(commands["opencode"].cli, None);
         assert_eq!(commands["codex"].track_conversations, Some(false));
         assert_eq!(commands["agy"].track_conversations, Some(true));
+        assert_eq!(commands["opencode"].track_status, Some(false));
+        assert_eq!(commands["claude"].track_status, Some(true));
+        assert_eq!(commands["agy"].track_status, Some(true));
         assert_eq!(commands["codex"].approval_hook, Some(true));
         assert_eq!(commands["claude"].approval_hook, None);
     }

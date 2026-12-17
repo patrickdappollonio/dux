@@ -2486,6 +2486,7 @@ mod tests {
                         web_dragdrop_paste: norm.web_dragdrop_paste,
                         cli: None,
                         track_conversations: true,
+                        track_status: true,
                         approval_hook: true,
                     },
                 }

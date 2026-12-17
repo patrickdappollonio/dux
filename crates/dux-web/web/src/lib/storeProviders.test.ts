@@ -68,6 +68,7 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         shipped: {
@@ -80,6 +81,7 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         usage: { is_default: true, projects: [], agents: [], tabs: [] },
@@ -97,6 +99,7 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
           web_dragdrop_paste: "bare",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         shipped: null,

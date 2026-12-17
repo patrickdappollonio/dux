@@ -1148,6 +1148,9 @@ pub struct WireProviderSettings {
     /// Whether each tab of a known CLI keeps its own conversation; true when absent.
     #[serde(default = "crate::config::default_true")]
     pub track_conversations: bool,
+    /// Whether dux shows the status the CLI reports for each tab; true when absent.
+    #[serde(default = "crate::config::default_true")]
+    pub track_status: bool,
     /// Codex only: whether dux passes its conversation hook; true when absent.
     #[serde(default = "crate::config::default_true")]
     pub approval_hook: bool,
@@ -1165,6 +1168,7 @@ impl Default for WireProviderSettings {
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: true,
+            track_status: true,
             approval_hook: true,
         }
     }

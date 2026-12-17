@@ -86,6 +86,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         shipped: {
@@ -98,6 +99,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         usage: { is_default: true, projects: [], agents: [], tabs: [] },
@@ -115,6 +117,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "double_quoted",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         shipped: {
@@ -127,6 +130,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "double_quoted",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         usage: { is_default: false, projects: [], agents: [], tabs: [] },
@@ -144,6 +148,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "backslash_escaped",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         shipped: null,
@@ -167,6 +172,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           web_dragdrop_paste: "bare",
           cli: null,
           track_conversations: true,
+          track_status: true,
           approval_hook: true,
         },
         shipped: null,
@@ -354,6 +360,22 @@ describe("ProvidersDialog framing, loading and list", () => {
     expect(row("aider").querySelector('[role="img"]')).toBeNull()
     await click(entry("aider"))
     expect(document.body.textContent).toContain("The command aider is Claude 2.1.300, older than 2.1.348.")
+  })
+
+  it("offers the status choice for a provider dux does not know and saves it", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    await click(entry("aider"))
+    const group = await screen.findByRole("radiogroup", { name: "Status" })
+    expect(document.body.textContent).toContain("A change applies to a tab at its next start.")
+    await click(within(group).getByRole("radio", { name: "From the screen" }))
+    expect(document.body.textContent).toContain("dux shows only the status it works out from the screen.")
+
+    await click(screen.getByRole("button", { name: "Save" }))
+    expect(saveProvidersMock).toHaveBeenCalledTimes(1)
+    const saved = buildSaveRequest(saveProvidersMock.mock.calls[0][0])
+    expect(saved.providers.find((p) => p.name === "aider")!.settings.track_status).toBe(false)
   })
 
   it("filters by Built in / Yours and searches by name, command or args", async () => {
