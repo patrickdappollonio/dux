@@ -12,7 +12,8 @@ each in `config.toml`, and `claude` is the default for new agents until you pick
 > [!TIP]
 > dux works with any agent. If a CLI runs in a terminal, dux can run it: add a
 > `[providers.<name>]` block with its `command` to `config.toml` and it shows up in the
-> place dux lets you pick a provider, like the six below. No adapters, no plugins. See
+> place dux lets you pick a provider, like the six below. You write no adapter and no
+> plugin. See
 > [Custom CLI agents](/docs/custom-agents).
 
 ## What every agent gets
@@ -23,7 +24,9 @@ The same treatment, whichever CLI is behind the agent:
 - The mouse wheel forwarded to it whenever it asks for the mouse, and page keys when it
   takes over the whole screen.
 - Files dropped or pasted onto its pane land in the worktree and the path is typed for it.
-- Several tabs in one worktree, each its own provider session with its own conversation.
+- Several tabs in one worktree, each its own provider session. A tab of the six CLIs
+  below keeps its own conversation; [agent tabs](/docs/agent-tabs#how-resume-works) says
+  how any other command resumes.
 - A clean start: the variables a CLI sets for the programs it runs, such as
   `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, are not passed on, so an agent you start
   from inside another agent's tab does not take that agent's conversation for its own. A
@@ -362,7 +365,7 @@ gave the provider block, so a provider named `work` whose command is `/opt/bin/c
 shows the Claude mark, while a provider running an unknown program, or one on an older
 server that does not say which program it runs, shows the robot.
 
-![The browser workspace showing the Claude mark on the refactor-cache sidebar row beside agents wearing the fallback robot, the Claude, Codex and OpenCode marks on refactor-cache's tab strip, and the Change provider submenu listing the Codex, Copilot, Grok and OpenCode marks alongside the robot for an unknown provider.](/screens/provider-marks.png)
+![The browser workspace showing the Claude mark on the refactor-cache sidebar row beside agents wearing the fallback robot, the Claude, Codex and OpenCode marks on refactor-cache's tab strip, and the Change provider submenu listing the Antigravity, Codex, Copilot, Grok and OpenCode marks, a check beside the current claude, and the robot for an unknown provider.](/screens/provider-marks.png)
 
 These marks are the trademarks of their owners. dux shows each one only to label the tool
 it belongs to, and dux is not affiliated with or endorsed by those owners. An owner who
