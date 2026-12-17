@@ -663,7 +663,6 @@ pub(crate) fn follow_list(request: &crate::worker::AgentLaunchRequest) -> ListFo
 }
 
 #[cfg(test)]
-#[path = "grok_launch_tests.rs"]
 mod launch_tests;
 
 #[cfg(test)]

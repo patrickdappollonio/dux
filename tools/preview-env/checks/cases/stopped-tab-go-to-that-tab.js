@@ -76,7 +76,7 @@ module.exports = {
     await H.takeOver(second)
     await H.press(first, { name: FIRST_TAB, selector: '[role="tab"]' })
     for (const dev of [first, phone]) {
-      const card = await S.showCardOpen(H, dev, ACTIONS)
+      const card = await S.showCardOpen(H, dev, ACTIONS, ["Try again", "Start a new conversation"])
       for (const name of ["Try again", "Start a new conversation"]) {
         H.expect(
           card.buttons[name].disabled,

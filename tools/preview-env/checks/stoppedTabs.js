@@ -17,7 +17,7 @@ const AGENT = "checks-stopped-tab"
 
 // What the stand-in leaves beside itself, which `run.js` need not know: it is
 // overwritten by the next run's install.
-const STAND_IN_FILES = `${STAND_IN} ${STAND_IN}-last-id ${STAND_IN}-reports-as`
+const STAND_IN_FILES = `${STAND_IN} ${STAND_IN}-last-id ${STAND_IN}-reports-as ${STAND_IN}-reported`
 
 // The provider set as dux reports it, written back whole with or without this one.
 async function saveProviders(H, withStandIn) {
@@ -201,14 +201,18 @@ async function showCard(H, dev, sessionId, names) {
   return showCardOpen(H, dev, names)
 }
 
-// The same, on a page that already shows the agent.
-async function showCardOpen(H, dev, names) {
+// The same, on a page that already shows the agent. With `disabled`, it waits
+// until those actions are disabled and the card gives its reason, which is when
+// the page shows that another device drives the agent.
+async function showCardOpen(H, dev, names, disabled = []) {
   await H.until(
     async () => {
       const card = await readCard(dev.page)
-      return names.every((name) => card.buttons[name]) ? card : null
+      if (!names.every((name) => card.buttons[name])) return null
+      if (disabled.length && !(card.reason && disabled.every((name) => card.buttons[name].disabled))) return null
+      return card
     },
-    `the stopped tab's card to offer ${names.join(", ")}`,
+    `the stopped tab's card to offer ${names.join(", ")}${disabled.length ? `, with ${disabled.join(" and ")} disabled and the reason shown` : ""}`,
     { timeout: 10000 },
   ).catch(async () =>
     H.fail(
@@ -251,8 +255,8 @@ function expectLayout(H, dev, card, names) {
   }
 }
 
-// The reason the actions are disabled stands apart from them, under the last
-// of them, and says why while a device is driving.
+// The reason the actions are disabled says why while a device is driving, and
+// stands apart from them: at least 8px under the lowest edge of all the actions.
 function expectReasonUnder(H, dev, card, names, driver) {
   H.expect(card.reason, `on a ${dev.kind} the card should say why its actions are disabled; it shows no reason`)
   H.expect(
