@@ -151,6 +151,7 @@ once the workspace is seeded.
 | `providers-dialog-cli-fields` | computer | In the Providers dialog the CLI a command runs, whether its tabs keep their conversations and the Codex hook are saved as chosen and shown again when the provider is opened, and the Codex hook is there only while the provider runs Codex. |
 | `stopped-tab-card` | computer, phone | A stopped tab whose conversation did not open shows its sentence with Try again and Start a new conversation, each pressable, at least 32px tall on a computer and 40px on a phone, and apart from each other, on a computer and at phone width. |
 | `stopped-tab-go-to-that-tab` | computer, phone, a second computer | A stopped tab whose conversation another tab has open offers Go to that tab beside Try again and Start a new conversation, apart from each other and at least 32px tall on a computer and 40px on a phone; Go to that tab shows the other tab, and while another device drives the agent the two that start something are disabled with the reason and Go to that tab is not. |
+| `held-back-variables-dialog` | computer, phone | The agent menu's Held-back variables dialog lists the names dux held back from the agent's running tab as chips and shows none of their values, closes on Escape and on Close, and puts focus back on the menu button, on a computer and on a phone. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses
