@@ -320,17 +320,6 @@ describe("Dux Mono Fill subset contents", () => {
     }
   })
 
-  it("carries every frame of the arc spinner, U+25DC to U+25E1", () => {
-    // The terminal UI spins with these six arcs, so the web terminal and the
-    // screenshot tool draw them from this face whenever a dux runs inside one.
-    // A recut that drops one puts the spinner on a substituted glyph from an
-    // unknown face.
-    for (const frame of ["◜", "◠", "◝", "◞", "◡", "◟"]) {
-      const cp = frame.codePointAt(0) as number
-      expect(coverage.has(cp), `U+${cp.toString(16).toUpperCase()}`).toBe(true)
-    }
-  })
-
   it("excludes code points with Emoji_Presentation=Yes", () => {
     // A default-emoji code point is drawn double-width by the terminal but
     // single-width by this monospace face, so admitting one desynchronises the
@@ -352,5 +341,23 @@ describe("Dux Mono Fill subset contents", () => {
     // A total, so a recut cannot swap glyphs in and out under the sampled
     // assertions above without saying so here.
     expect(coverage.size).toBe(2267)
+  })
+})
+
+describe("Dux Mono Symbols subset contents", () => {
+  const coverage = cmapCodePoints(
+    woff2Table(readBytes("../assets/fonts/dux-mono-symbols.woff2"), "cmap"),
+  )
+
+  it("carries every frame of the braille spinner", () => {
+    // The terminal UI spins with these eight braille frames, so the web
+    // terminal and the screenshot tool draw them from this face (its range
+    // holds U+2800-28FF and it stands first in the stack) whenever a dux runs
+    // inside one. "Dux Mono Fill" does not carry them and need not. A recut
+    // that drops one puts the spinner on a substituted glyph from an unknown face.
+    for (const frame of ["⡆", "⠇", "⠋", "⠙", "⠸", "⢰", "⣠", "⣄"]) {
+      const cp = frame.codePointAt(0) as number
+      expect(coverage.has(cp), `U+${cp.toString(16).toUpperCase()}`).toBe(true)
+    }
   })
 })
