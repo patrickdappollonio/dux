@@ -4,7 +4,7 @@ import { layoutControls } from "@/components/stackLayoutControls"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
 import { IconButtonGroup, type IconAction } from "@/components/ui/icon-button-group"
-import { ATTENTION_LOOK } from "@/lib/agentRow"
+import { ATTENTION_LOOK, FAILED_LOOK } from "@/lib/agentRow"
 import type { ComputerLayout, LayoutAction } from "@/lib/layoutModel"
 import type { SessionView } from "@/lib/types"
 
@@ -66,9 +66,11 @@ function placementStyle(placement: LayoutControlPlacement): React.CSSProperties 
 // is maximized, on an opaque disc so it reads over the terminal's text.
 function AgentStateDot({ session }: { session: SessionView }) {
   const attention = session.needs_attention
-  const working = !attention && session.status === "active" && session.working && !session.typing
-  if (!attention && !working) return null
-  const label = attention ? "Needs attention" : "The agent is working"
+  const failed = !attention && session.turn_failed_unseen === true
+  const working =
+    !attention && !failed && session.status === "active" && session.working && !session.typing
+  if (!attention && !failed && !working) return null
+  const label = attention ? "Needs attention" : failed ? "Failed" : "The agent is working"
   return (
     <span className="dux-over-content-surface flex size-4 items-center justify-center rounded-full border shadow-lg">
       <SimpleTooltip content={label}>
@@ -79,7 +81,9 @@ function AgentStateDot({ session }: { session: SessionView }) {
             look={
               attention
                 ? ATTENTION_LOOK
-                : "text-dux-working"
+                : failed
+                  ? FAILED_LOOK
+                  : "text-dux-working"
             }
             bounce={false}
             cueKey={`layout-dot:${session.id}`}

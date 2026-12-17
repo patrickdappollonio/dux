@@ -6,6 +6,7 @@ import {
   startAttentionBlink,
   type AttentionBlink,
 } from "./faviconBlink"
+import type { AttentionCall } from "./attention"
 import { notifyInfo } from "./notify"
 import { chip, prose } from "./prose"
 
@@ -137,8 +138,12 @@ function setIconLink(href: string, type: string): void {
   document.head.appendChild(link)
 }
 
-// Matches Tailwind cyan-100 (`bg-cyan-100` in `AttentionDot`); canvas cannot read classes.
-const ATTENTION_DOT_FILL = "#cffafe"
+// The dot fills match `AttentionDot`'s classes, which canvas cannot read: Tailwind
+// cyan-100 for needs-you, and the `--dux-error` token (Tailwind red-500) for a failure.
+const DOT_FILL: Record<AttentionCall, string> = {
+  needs_you: "#cffafe",
+  failed: "#fb2c36",
+}
 const ATTENTION_DOT_RIM = "#1a1a1a"
 
 // PNG data URLs: `dim` omits the dot entirely because a faded dot still reads as
@@ -146,9 +151,10 @@ const ATTENTION_DOT_RIM = "#1a1a1a"
 type DotFrames = { on: string; dim: string }
 
 const dotFramesCache = new Map<string, DotFrames>()
-// In-flight base hrefs, deduplicating repeat calls during async compositing.
+// In-flight frame keys (dot color and base href), deduplicating repeat calls during
+// async compositing.
 const composing = new Set<string>()
-// Target base href (null = clean); set synchronously to drop stale async composes.
+// Target frame key (null = clean); set synchronously to drop stale async composes.
 let wantedDotBase: string | null = null
 let appliedDottedIcon: string | null = null
 let blink: { base: string; handle: AttentionBlink } | null = null
@@ -156,16 +162,16 @@ let motionQuery: MediaQueryList | null = null
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 
-/** Show a blinking attention dot on the favicon (steady under reduced motion), or
- * restore the clean icon. Safe without a DOM or working `<canvas>`. */
+/** Show a blinking dot in the color of `call` on the favicon (steady under reduced
+ * motion), or restore the clean icon for null. Safe without a DOM or working `<canvas>`. */
 export function applyAttentionFavicon(
   raw: string | null | undefined,
-  hasAttention: boolean,
+  call: AttentionCall | null,
 ): void {
   if (typeof document === "undefined") return
   if (typeof document.createElement !== "function" || !document.head) return
 
-  if (!hasAttention) {
+  if (call === null) {
     stopAttentionMotion()
     wantedDotBase = null
     appliedDottedIcon = null
@@ -174,48 +180,50 @@ export function applyAttentionFavicon(
   }
 
   const { href } = faviconHref(raw)
-  wantedDotBase = href
+  // Frames are kept per base icon and dot color.
+  const key = `${call} ${href}`
+  wantedDotBase = key
 
-  const cached = dotFramesCache.get(href)
+  const cached = dotFramesCache.get(key)
   if (cached) {
-    showDottedFavicon(href, cached)
+    showDottedFavicon(key, cached)
     return
   }
   // Stop any prior tint's blink and show the new plain favicon while its frames compose.
-  if (blink && blink.base !== href) stopBlink()
+  if (blink && blink.base !== key) stopBlink()
   if (appliedDottedIcon !== null) {
     appliedDottedIcon = null
     applyFavicon(raw)
   }
-  if (composing.has(href)) return
-  composing.add(href)
+  if (composing.has(key)) return
+  composing.add(key)
 
-  composeDotFrames(href)
+  composeDotFrames(href, DOT_FILL[call])
     .then((frames) => {
       if (!frames) return
-      dotFramesCache.set(href, frames)
+      dotFramesCache.set(key, frames)
       // Guard against a clear or base change landing while compositing ran.
-      if (wantedDotBase === href) showDottedFavicon(href, frames)
+      if (wantedDotBase === key) showDottedFavicon(key, frames)
     })
     .catch((err) => {
       console.warn("[dux] favicon attention dot failed; keeping clean icon", err)
     })
     .finally(() => {
-      composing.delete(href)
+      composing.delete(key)
     })
 }
 
-function showDottedFavicon(href: string, frames: DotFrames): void {
+function showDottedFavicon(key: string, frames: DotFrames): void {
   watchReducedMotion()
   if (prefersReducedMotion()) {
     stopBlink()
     setDottedIcon(frames.on)
     return
   }
-  if (blink?.base === href) return
+  if (blink?.base === key) return
   stopBlink()
   blink = {
-    base: href,
+    base: key,
     handle: startAttentionBlink({
       timer: createWakeTimer(),
       show: (frame) => setDottedIcon(frames[frame]),
@@ -285,7 +293,7 @@ function stopAttentionMotion(): void {
 }
 
 // Pre-renders dotted and plain 64px PNG data URLs, or null if canvas/image loading fails.
-function composeDotFrames(href: string): Promise<DotFrames | null> {
+function composeDotFrames(href: string, fill: string): Promise<DotFrames | null> {
   return new Promise((resolve) => {
     const size = 64
     const canvas = document.createElement("canvas")
@@ -314,7 +322,7 @@ function composeDotFrames(href: string): Promise<DotFrames | null> {
       ctx.fill()
       ctx.beginPath()
       ctx.arc(cx, cy, r, 0, Math.PI * 2)
-      ctx.fillStyle = ATTENTION_DOT_FILL
+      ctx.fillStyle = fill
       ctx.fill()
       return canvas.toDataURL("image/png")
     }

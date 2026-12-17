@@ -175,7 +175,7 @@ import { clearServerValidated, noteServerValidated } from "./serverValidated"
 import { registerPageLifecycle } from "./pageLifecycle"
 import { registerPageRevisit } from "./pageRevisit"
 import { leftoverDeleteReport, worktreeDeleteReport } from "./worktreeDelete"
-import { attentionCountForSurface } from "./attention"
+import { attentionCall, attentionCountForSurface } from "./attention"
 import { applyAttentionFavicon } from "./favicon"
 import { statusToastAllowed } from "./statusRouting"
 import { resolveInstanceTitle } from "./instanceTitle"
@@ -1969,7 +1969,10 @@ function applyBootstrap(b: Bootstrap): void {
 function refreshAttentionChrome(): void {
   if (typeof document === "undefined") return
   refreshTabTitle()
-  applyAttentionFavicon(state.bootstrap?.favicon, attentionCount() > 0)
+  applyAttentionFavicon(
+    state.bootstrap?.favicon,
+    attentionCount() > 0 ? attentionCall(state.spine?.sessions ?? []) : null,
+  )
 }
 
 // The setting wins immediately over a spine that has not yet dropped its flags.

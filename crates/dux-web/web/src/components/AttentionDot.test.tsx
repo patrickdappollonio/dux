@@ -15,4 +15,12 @@ describe("AttentionDot", () => {
     expect(dot.className).toContain("bg-cyan-100")
     expect(dot.className).toContain("motion-safe:animate-attention-pulse")
   })
+
+  it("says Failed in the error color for a failed turn, with the same pulse", () => {
+    render(<AttentionDot call="failed" />)
+    const dot = screen.getByLabelText("Failed")
+    expect(dot.className).toContain("bg-dux-error")
+    expect(dot.className).toContain("motion-safe:animate-attention-pulse")
+    expect(dot.className).toContain("motion-reduce:animate-none")
+  })
 })

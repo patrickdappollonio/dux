@@ -61,7 +61,7 @@ import {
 import { EmptyState } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
-import { agentRowVisual, ATTENTION_LOOK } from "@/lib/agentRow"
+import { agentRowVisual, ATTENTION_LOOK, FAILED_LOOK } from "@/lib/agentRow"
 import {
   AGENT_MATCH_RANK,
   type AgentMatch,
@@ -524,11 +524,12 @@ function AgentFlatRow({
   const label = sessionLabel(session)
   const agentSelected =
     selectedTarget?.kind === "agent" && selectedTarget.sessionId === session.id
-  const { working, dimmed, attention, typing } = agentRowVisual(
+  const { working, dimmed, attention, typing, failed } = agentRowVisual(
     session.status,
     session.working,
     session.needs_attention,
     session.typing,
+    session.turn_failed_unseen,
   )
   const word = stateWord(session)
   // The glyph's frame and the state word, so the word's pulse stays in step
@@ -590,7 +591,7 @@ function AgentFlatRow({
             )}
           >
             <span
-              aria-label={attention ? "Needs attention" : undefined}
+              aria-label={attention ? "Needs attention" : failed ? "Failed" : undefined}
               className="mt-0.5 inline-flex shrink-0"
             >
               <WorkingGlyph
@@ -603,7 +604,9 @@ function AgentFlatRow({
                 look={
                   attention
                     ? ATTENTION_LOOK
-                    : "text-sidebar-accent-foreground"
+                    : failed
+                      ? FAILED_LOOK
+                      : "text-sidebar-accent-foreground"
                 }
                 frameRef={frameRef}
                 className="size-4.5"

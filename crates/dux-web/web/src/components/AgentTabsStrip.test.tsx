@@ -305,6 +305,15 @@ describe("AgentTabsStrip", () => {
     expect(screen.getAllByLabelText("Needs attention")).toHaveLength(1)
   })
 
+  it("marks a tab whose failed turn nobody has looked at with the red dot, not the spinner", () => {
+    const s = session()
+    s.tabs[1] = { ...s.tabs[1], working: true, turn_failed: true, turn_failed_unseen: true }
+    const { container } = render(<AgentTabsStrip session={s} activeTabId="s1" maxTabs={20} />)
+    expect(screen.getAllByLabelText("Failed")).toHaveLength(1)
+    expect(screen.queryByLabelText("Needs attention")).toBeNull()
+    expect(container.querySelector("[class*='animate-working-pulse']")).toBeNull()
+  })
+
   it("renders no attention dot when no tab needs attention", () => {
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
     expect(screen.queryByLabelText("Needs attention")).toBeNull()

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  attentionCall,
   attentionCount,
   attentionCountForSurface,
   formatTabTitle,
@@ -34,6 +35,20 @@ function session(id: string, needs_attention: boolean): SessionView {
 }
 
 describe("attentionCount", () => {
+  it("counts an agent whose failed turn nobody has looked at, once", () => {
+    const failed = { ...session("f", false), turn_failed: true, turn_failed_unseen: true }
+    const seen = { ...session("s", false), turn_failed: true }
+    const both = { ...session("b", true), turn_failed: true, turn_failed_unseen: true }
+    expect(attentionCount([failed, seen, both])).toBe(2)
+  })
+
+  it("dots the favicon cyan when any agent needs you, else red for a failure", () => {
+    const failed = { ...session("f", false), turn_failed: true, turn_failed_unseen: true }
+    expect(attentionCall([session("a", false)])).toBeNull()
+    expect(attentionCall([failed])).toBe("failed")
+    expect(attentionCall([failed, session("n", true)])).toBe("needs_you")
+  })
+
   it("counts only flagged sessions", () => {
     expect(attentionCount([])).toBe(0)
     expect(

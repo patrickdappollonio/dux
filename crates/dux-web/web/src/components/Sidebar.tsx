@@ -2,7 +2,7 @@ import { Plus, SquareTerminal } from "lucide-react"
 import type * as React from "react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { agentRowVisual, ATTENTION_LOOK } from "@/lib/agentRow"
+import { agentRowVisual, ATTENTION_LOOK, FAILED_LOOK } from "@/lib/agentRow"
 
 import { LauncherCorner } from "@/components/LauncherCorner"
 import { AgentVitalsTooltip } from "@/components/AgentVitalsTooltip"
@@ -96,11 +96,12 @@ function CollapsedAgentIcon({
   pendingSlotTab: Record<string, PendingSlotTab>
 }) {
   const label = sessionLabel(session)
-  const { working, dimmed, attention, typing } = agentRowVisual(
+  const { working, dimmed, attention, typing, failed } = agentRowVisual(
     session.status,
     session.working,
     session.needs_attention,
     session.typing,
+    session.turn_failed_unseen,
   )
   return (
     <SidebarMenuItem data-sidebar-row={agentRowKey(session.id)}>
@@ -124,7 +125,13 @@ function CollapsedAgentIcon({
         >
           <span
             aria-label={
-              attention ? "Needs attention" : typing ? "Typing" : undefined
+              attention
+                ? "Needs attention"
+                : failed
+                  ? "Failed"
+                  : typing
+                    ? "Typing"
+                    : undefined
             }
             className="inline-flex shrink-0"
           >
@@ -134,11 +141,13 @@ function CollapsedAgentIcon({
               look={
                 attention
                   ? ATTENTION_LOOK
-                  : // Typing tints the rail icon violet (no pulse) so the
-                    // icon-only rail still distinguishes typing from working.
-                    typing
-                    ? "text-dux-typing"
-                    : "text-sidebar-accent-foreground"
+                  : failed
+                    ? FAILED_LOOK
+                    : // Typing tints the rail icon violet (no pulse) so the
+                      // icon-only rail still distinguishes typing from working.
+                      typing
+                      ? "text-dux-typing"
+                      : "text-sidebar-accent-foreground"
               }
               className="size-4.5!"
             />

@@ -158,6 +158,22 @@ describe("buildAgentVitals", () => {
     ).toBe("Needs attention")
   })
 
+  it("says Failed in the error color where the row's word does", () => {
+    const vitals = (over: Partial<SessionView>) => {
+      const model = buildAgentVitals(session({ status: "active", ...over }), "p", null)
+      return [model.statusLabel, model.statusColorClass]
+    }
+    expect(vitals({ working: true, turn_failed: true, turn_failed_unseen: true })).toEqual([
+      "Failed",
+      "text-dux-error",
+    ])
+    expect(vitals({ turn_failed: true })).toEqual(["Failed", "text-dux-error"])
+    expect(vitals({ working: true, turn_failed: true })[0]).toBe("Working")
+    expect(vitals({ needs_attention: true, turn_failed_unseen: true })[0]).toBe(
+      "Needs attention",
+    )
+  })
+
   it("has no worktree row; the branch row already names the worktree", () => {
     const model = buildAgentVitals(session(), "myproject", null)
     expect(model.rows.find((r) => r.key === "worktree")).toBeUndefined()

@@ -30,7 +30,9 @@ export interface AgentVitalsModel {
 
 function vitalsStatusLabel(session: SessionView): string {
   if (session.needs_attention) return "Needs attention"
+  if (session.turn_failed_unseen) return "Failed"
   if (session.status === "active" && session.working) return "Working"
+  if (session.status === "active" && session.turn_failed) return "Failed"
   if (session.status === "active") return "Active"
   return session.status.charAt(0).toUpperCase() + session.status.slice(1)
 }
@@ -137,13 +139,15 @@ export function buildAgentVitals(
     })
   }
 
+  const statusLabel = vitalsStatusLabel(session)
   return {
     name: sessionLabel(session),
     provider: providersSummary(session),
-    statusLabel: vitalsStatusLabel(session),
+    statusLabel,
     statusColorClass: statusDotColorClass(
       session.status,
       session.needs_attention,
+      statusLabel === "Failed",
     ),
     projectName,
     rows,

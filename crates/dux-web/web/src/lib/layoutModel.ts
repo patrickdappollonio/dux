@@ -80,7 +80,7 @@ export function resolvePhoneView(inputs: PhoneViewInputs): PhoneView {
   return inputs.remembered ?? "agent"
 }
 
-export type PartCue = "attention" | "working" | "plain"
+export type PartCue = "attention" | "failed" | "working" | "plain"
 
 export interface PhoneSwitch {
   shows: PhoneView
@@ -91,7 +91,10 @@ export interface PhoneSwitch {
 /** Model for the phone agent/terminals switch targeting the off-screen part, or null with no terminals. */
 export function phoneSwitch(
   view: PhoneView,
-  session: Pick<SessionView, "needs_attention" | "status" | "working" | "typing">,
+  session: Pick<
+    SessionView,
+    "needs_attention" | "status" | "working" | "typing" | "turn_failed_unseen"
+  >,
   terminals: readonly TerminalView[],
 ): PhoneSwitch | null {
   if (terminals.length === 0) return null
@@ -104,8 +107,15 @@ export function phoneSwitch(
     session.working,
     session.needs_attention,
     session.typing,
+    session.turn_failed_unseen,
   )
-  const cue: PartCue = row.attention ? "attention" : row.working ? "working" : "plain"
+  const cue: PartCue = row.attention
+    ? "attention"
+    : row.failed
+      ? "failed"
+      : row.working
+        ? "working"
+        : "plain"
   return { shows: "agent", count: null, cue }
 }
 
