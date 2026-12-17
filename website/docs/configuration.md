@@ -19,7 +19,10 @@ dux writes a fully annotated `config.toml` the first time it launches:
 
 Set the `DUX_HOME` environment variable to keep everything somewhere else. It must be an
 absolute path, and it replaces the whole config directory: the config, the session
-database, the logs, your themes and your saved remotes all live there.
+database, the logs, your themes and your saved remotes all live there. The one folder it
+does not move is `reporters/`, which holds the small hooks and plugins dux gives the CLIs
+it [tracks](/docs/supported-agents#what-dux-adds-to-a-launch): it stays in
+`~/.config/dux` (`~/.dux` on macOS) whatever `DUX_HOME` or `XDG_CONFIG_HOME` say.
 
 Themes are preselected, keybindings are ready to remap, and the default providers are
 already wired in. Open it, read the comments, change what you like.
@@ -61,6 +64,7 @@ A handful of subcommands handle the file without you hunting for it:
     that it still has a record of. A folder you kept when you deleted its agent stays. Of
     its own records it keeps one, the note that you have
     already seen the welcome screen, so the next start does not greet you as a stranger.
+    The `reporters/` folder stays too, since conversations you started in dux still use it.
     Browser tabs and saved remotes that knew it treat the reset dux as a different one.
     See the warning below.
 
