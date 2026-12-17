@@ -693,8 +693,9 @@ describe("AppSidebar flat agent row", () => {
       </SidebarProvider>,
     )
     expect(container.querySelectorAll("svg.lucide-folder").length).toBeGreaterThan(0)
-    // The state word for an active, non-working agent is "Idle".
-    expect(screen.getByText("Idle")).toBeTruthy()
+    // The state word for an active, non-working agent is "Idle", on the row and
+    // in the vitals tooltip beside it.
+    expect(screen.getAllByText("Idle").length).toBeGreaterThan(0)
     expect(screen.queryByLabelText("Project actions")).toBeNull()
     fireEvent.click(screen.getByLabelText("Session actions"))
     expect(screen.getByText(/^Project[ …]/)).toBeTruthy()
@@ -1894,7 +1895,7 @@ describe("AppSidebar collapsed icon rail", () => {
     const tooltips = rail.querySelectorAll('[data-testid="tooltip-content"]')
     expect(tooltips.length).toBe(1)
     expect(tooltips[0].textContent).toContain("Repo")
-    expect(tooltips[0].textContent?.toLowerCase()).toContain("active")
+    expect(tooltips[0].textContent?.toLowerCase()).toContain("idle")
   })
 
   it("carries the working pulse and attention blink classes on the rail icon", () => {
@@ -2071,7 +2072,7 @@ describe("AppSidebar expanded agent row vitals tooltip", () => {
     )
     expect(vitalsTooltip).toBeTruthy()
     expect(vitalsTooltip?.textContent).toContain("Repo")
-    expect(vitalsTooltip?.textContent?.toLowerCase()).toContain("active")
+    expect(vitalsTooltip?.textContent?.toLowerCase()).toContain("idle")
   })
 
   it("shows the Changes row only for the session the changed-files slice is loaded for", () => {
