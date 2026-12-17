@@ -30,8 +30,9 @@ pub(crate) fn button_width_for(label: &str) -> u16 {
 }
 
 /// Largest width any of `labels` needs, so buttons sharing a row start from one
-/// width and the layout does not shift when a label changes; [`MIN_BUTTON_WIDTH`]
-/// for an empty slice. Draw each button at [`button_width_in`] this width.
+/// width and a changed label moves the row by one column at most;
+/// [`MIN_BUTTON_WIDTH`] for an empty slice. Draw each button at
+/// [`button_width_in`] this width.
 pub(crate) fn shared_button_width(labels: &[&str]) -> u16 {
     labels
         .iter()
@@ -247,8 +248,8 @@ pub(crate) fn record_drawn(area: Rect) {
 }
 
 /// Builder-style button widget: owns a label and its focus/intent state and
-/// renders itself given a theme; [`button_width_for`] sizes it and
-/// [`shared_button_width`] squares a row.
+/// renders itself given a theme; [`button_width_for`] sizes it alone, and
+/// [`button_width_in`] within a row's [`shared_button_width`].
 #[derive(Clone, Debug)]
 pub(crate) struct Button<'a> {
     label: &'a str,

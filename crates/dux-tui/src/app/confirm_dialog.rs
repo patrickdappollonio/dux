@@ -301,7 +301,8 @@ impl App {
     }
 
     /// The button pair at the top of `area`: one shared width, one column wider for
-    /// a label that cannot be centred in it, one gap apart and centred; returns the Cancel-side and act-side rects.
+    /// a label that cannot be centred in it, one gap apart and centred; returns the
+    /// Cancel-side and act-side rects.
     pub(crate) fn render_confirm_buttons(
         &self,
         frame: &mut Frame<'_>,
