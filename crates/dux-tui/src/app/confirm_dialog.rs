@@ -2454,6 +2454,38 @@ mod tests {
         let mut app = test_app(default_bindings());
         let mut dialogs = other_dialogs(&app);
         dialogs.extend(confirm_dialogs(&app));
+        let mut dialogs: Vec<(String, PromptState)> = dialogs
+            .into_iter()
+            .map(|(name, prompt)| (name.to_string(), prompt))
+            .collect();
+        // The labels a guarded dialog takes on when someone else is using what
+        // it ends: "Quit anyway", "Stop and delete anyway".
+        let someone_else = dux_core::attachments::Blocker {
+            surface: dux_core::attachments::Surface::Browser,
+            device: Some("Firefox".to_string()),
+            address: Some("10.0.0.7".to_string()),
+            verified: false,
+            driving: true,
+            target: dux_core::attachments::Target {
+                kind: dux_core::attachments::TargetKind::Tab,
+                id: "s1-slot".to_string(),
+                agent: Some(app.engine.sessions[0].id.clone()),
+            },
+        };
+        let guarded: Vec<(String, PromptState)> = dialogs
+            .iter()
+            .filter_map(|(name, prompt)| {
+                let mut named = prompt.clone();
+                named.name_attached(vec![someone_else.clone()]);
+                (!named.attached().is_empty()).then(|| (format!("{name} (attached)"), named))
+            })
+            .collect();
+        assert!(
+            guarded.len() >= 8,
+            "too few dialogs took the attached labels: {:?}",
+            guarded.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+        dialogs.extend(guarded);
         let mut failures = Vec::new();
         let mut measured = 0;
         for (name, prompt) in dialogs {
