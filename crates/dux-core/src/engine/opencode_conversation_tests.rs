@@ -606,3 +606,100 @@ fn an_agent_that_ran_opencode_before_continues_once_and_its_other_tabs_start_new
         "{extra:?}"
     );
 }
+
+/// Have the echoing program in the tab print the status report `body`, and wait
+/// until its records changed.
+fn say(engine: &Engine, body: &str) {
+    let client = engine
+        .providers
+        .get(TabIdRef::new(TAB))
+        .expect("the tab runs");
+    let seen = client.program_status().generation();
+    client
+        .write_bytes(format!("\x1b]7501;{body}\x07\n").as_bytes())
+        .expect("type into the program");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.program_status().generation() == seen {
+        assert!(Instant::now() < deadline, "{body} never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_opencode_tab_counts_only_the_records_of_the_conversation_it_reported() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = opencode_engine(folder.path(), "opencode");
+    engine.config.ui.attention_indicator = true;
+    let request = launch_request(&mut engine);
+    assert!(engine.begin_tracked_launch(&request).is_none());
+    let client = PtyClient::spawn_with_env_opts(
+        "sh",
+        &[
+            "-c".to_string(),
+            "stty -echo; printf ready; exec cat".to_string(),
+        ],
+        folder.path(),
+        24,
+        80,
+        100,
+        crate::pty::PtySpawnOptions {
+            agent_environment: None,
+            env: &[],
+            track_agent_signals: true,
+            reads_conversation_reports: false,
+            answers_status_question: true,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+        },
+    )
+    .expect("spawn sh");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !client.has_output() {
+        assert!(Instant::now() < deadline, "the program never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.providers.insert(TabId::new(TAB), client);
+
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    assert!(
+        !engine.is_agent_streaming(TAB),
+        "before a report names the conversation, no record is the tab's"
+    );
+
+    let showing = crate::conversation::Report {
+        origin: crate::conversation::ReportOrigin::Feature,
+        time_ms: 100,
+        pid: None,
+        event: crate::conversation::ReportEvent::Showing {
+            id: crate::conversation::ConversationId::parse(ID).expect("an id"),
+            used: true,
+        },
+    };
+    engine
+        .accept_conversation_report(TabIdRef::new(TAB), request.plan.launch_id, showing)
+        .expect("accepted");
+    say(&engine, "state=blocked:kind=permission");
+    say(
+        &engine,
+        "state=blocked:id=ses_d854af984ffeOtherConvXYZ12:kind=permission",
+    );
+    std::thread::sleep(crate::engine::tab_status::BLOCKED_SETTLE);
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "another conversation's block is not the tab's"
+    );
+
+    say(&engine, &format!("state=working:id={ID}"));
+    engine.poll_agent_signals();
+    assert!(engine.is_agent_streaming(TAB));
+
+    say(&engine, &format!("state=clear:id={ID}"));
+    engine.pty_activity.insert(TAB.to_string(), Instant::now());
+    engine.poll_agent_signals();
+    assert!(
+        !engine.is_agent_streaming(TAB),
+        "the tab's own record was there and is gone: idle, whatever the screen does"
+    );
+    stop(&mut engine);
+}

@@ -856,6 +856,8 @@ pub struct PtyClient {
     conversation_reports: Arc<Mutex<VecDeque<crate::conversation::ArrivedReport>>>,
     /// The program status records this launch's program reported.
     program_status: crate::program_status::SharedProgramStatus,
+    /// Whether this launch listens to its program's status.
+    listens_to_status: bool,
     /// The child's pid until dux begins to reap it, then 0.
     unreaped_child: Arc<AtomicU32>,
     /// Run once the child is gone, at the end of `Drop`: the engine records what is
@@ -1411,6 +1413,7 @@ while read -r _; do :; done"#;
             passthrough,
             conversation_reports,
             program_status,
+            listens_to_status: opts.answers_status_question,
             unreaped_child,
             leader_exit_hook: Mutex::new(None),
             recording: Mutex::new(None),
@@ -1888,6 +1891,12 @@ while read -r _; do :; done"#;
     /// What this launch's program has told its terminal through `OSC 7501`.
     pub fn program_status(&self) -> crate::program_status::ProgramStatus {
         self.program_status.current()
+    }
+
+    /// Whether this launch listens to its program's status: it answers the support
+    /// question, and what the program reports may count.
+    pub(crate) fn listens_to_status(&self) -> bool {
+        self.listens_to_status
     }
 
     /// [`Self::program_status`] when its generation is no longer `seen`; `None`
@@ -3171,8 +3180,8 @@ pub(crate) struct PtySpawnOptions<'a> {
     /// Whether the scanner also reads conversation reports: only for a launch
     /// whose conversation dux tracks.
     pub(crate) reads_conversation_reports: bool,
-    /// Whether the program's `OSC 7501` support question is answered: an agent
-    /// tab's launch that listens to its status, never a companion terminal.
+    /// Whether the launch listens to its program's status: its `OSC 7501` support
+    /// question is answered and its reports may count. Never a companion terminal.
     pub(crate) answers_status_question: bool,
     /// The terminal-identity env mutation to apply before the caller env.
     pub identity: &'a crate::term_identity::TerminalIdentity,
