@@ -880,7 +880,7 @@ function ProviderFields({
         notes={[
           {
             words: item.trackStatus
-              ? "Each tab's status (working, needs you, failed or idle) is the one its CLI reports."
+              ? "dux shows each tab's status (working, needs you, failed or idle) as its CLI reports it, and works it out from the screen when the CLI reports none."
               : "dux shows only the status it works out from the screen.",
           },
           { words: "A change applies to a tab at its next start." },
