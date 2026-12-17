@@ -11061,6 +11061,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_finished_turn_the_guess_carries_goes_with_the_run_before() {
+        let (mut engine, _tmp) = test_engine();
+        engine.config.ui.attention_indicator = true;
+        let dir = tempfile::tempdir().expect("dir");
+        let tab = TabId::new("s1-slot");
+        engine
+            .providers
+            .insert(tab.clone(), status_echo(dir.path()));
+        let say = |engine: &Engine, body: &str| {
+            let client = engine.providers.get(&tab).expect("the run");
+            let seen = client.program_status().generation();
+            client
+                .write_bytes(format!("\x1b]7501;{body}\x07\n").as_bytes())
+                .expect("type");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while client.program_status().generation() == seen {
+                assert!(std::time::Instant::now() < deadline, "no report of {body}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        say(&engine, "state=working");
+        engine.poll_agent_signals();
+        say(&engine, "state=clear");
+        engine.poll_agent_signals();
+        assert!(
+            engine.tab_needs_attention(tab.as_str()),
+            "the guess carries it"
+        );
+
+        let first = engine.providers.get_mut(&tab).expect("the first run");
+        first.write_bytes(b"\x04").expect("end its input");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !first.is_exited() {
+            assert!(std::time::Instant::now() < deadline, "it never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        engine.poll_agent_signals();
+        assert!(
+            engine.tab_needs_attention(tab.as_str()),
+            "an ended run nobody relaunched says what it said"
+        );
+
+        let inserted = engine.insert_launched_provider(&tab, status_echo(dir.path()));
+        assert_eq!(inserted, LaunchedProviderInsert::Kept);
+        assert!(
+            !engine.tab_needs_attention(tab.as_str()),
+            "the new run has finished nothing"
+        );
+        if let Some(client) = engine.providers.remove(&tab) {
+            client.terminate();
+        }
+    }
+
     /// An agent retargeted while its launch is in flight runs what the launch
     /// started, and the pin says so: the comparison is with the agent as it is
     /// when the launch lands, not as it was when the launch began.

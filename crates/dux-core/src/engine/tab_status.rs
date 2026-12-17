@@ -538,9 +538,10 @@ impl Engine {
             .map(|told| told.time_ms)
     }
 
-    /// A new run of `tab` starts: nothing a run before it said counts.
+    /// A new run of `tab` starts: nothing a run before it said or left unseen counts.
     pub(super) fn tab_relaunched(&mut self, tab: &TabIdRef) {
         self.reported_tabs.remove(tab);
+        self.needs_attention.remove(tab);
     }
 }
 
