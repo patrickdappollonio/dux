@@ -1673,6 +1673,9 @@ mod tests {
     /// same environment, and joins that row and no other.
     #[test]
     fn a_tab_added_to_a_terminal_row_opens_where_the_row_lives() {
+        // Wide enough that the line a tab reports never wraps, however long the folder's path.
+        const WIDE: u16 = 1000;
+
         let (mut engine, _tmp, repo) = engine_with_a_project_that_reports_its_terminals();
         let (project_first, _) = engine
             .create_project_terminal("p1", 24, 80)
@@ -1690,8 +1693,6 @@ mod tests {
             .to_string();
         assert_ne!(project_row, standalone_row);
 
-        // Wide enough that the line a tab reports never wraps, however long the folder's path.
-        const WIDE: u16 = 1000;
         let (project_tab, _) = engine
             .create_terminal_row_tab(&project_row, 24, WIDE)
             .expect("a second tab of the project row");
