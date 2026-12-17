@@ -28,6 +28,32 @@ pub(crate) struct AnimationPhase {
     status_countdown: Option<u64>,
 }
 
+/// The refusal cue's phase length; see `refusal_blink_highlight_phase`.
+const REFUSAL_BLINK_STEP: Duration = Duration::from_millis(200);
+
+/// Where in its 2 s cycle the attention blink changes, in milliseconds: the four
+/// phase edges of two blinks, then the first edge of the next cycle. The hold
+/// between the last edge and the cycle's end changes nothing.
+const ATTENTION_BLINK_CHANGES_MS: [u64; 5] = [200, 400, 600, 800, 2200];
+
+/// Time from `since` to the next whole multiple of `step`; a moment that is
+/// already on one waits the whole step.
+fn until_next_step(since: Duration, step: Duration) -> Duration {
+    let into_step = since.as_nanos() % step.as_nanos();
+    Duration::from_nanos(u128_to_u64_wrapping(step.as_nanos() - into_step))
+}
+
+/// Time from `since` (the cycle starts at zero) to the attention blink's next change.
+fn until_attention_change(since: Duration) -> Duration {
+    let into_cycle = since.as_nanos() % 2_000_000_000;
+    let next = ATTENTION_BLINK_CHANGES_MS
+        .iter()
+        .map(|&ms| u128::from(ms) * 1_000_000)
+        .find(|&edge| edge > into_cycle)
+        .unwrap_or(2_200_000_000);
+    Duration::from_nanos(u128_to_u64_wrapping(next - into_cycle))
+}
+
 /// The per-row live state the sidebar reflects, packed into one byte so a tick
 /// can tell a state change from output on a hidden pane.
 const ROW_ACTIVE: u8 = 1 << 0;
@@ -227,7 +253,7 @@ impl App {
             attention_on: self
                 .attention_cue_visible()
                 .then(|| attention_blink_phase(elapsed)),
-            refusal_on: self.refusal_blink_highlight(),
+            refusal_on: self.refusal_blink_highlight_at(now),
             status_countdown: self.status.showing_seconds_left(now),
         };
         let resting = phase.spinner.is_none()
@@ -239,16 +265,27 @@ impl App {
     }
 
     /// How long the run loop may wait for input from `now`: `longest`, cut short
-    /// while a spinner is on screen so the loop wakes when its next frame is due.
+    /// so the loop wakes when the next spinner frame or blink phase on screen is due.
     pub(crate) fn input_wait(&self, now: Instant, longest: Duration) -> Duration {
-        if !self.spinner_cue_visible() {
-            return longest;
+        let mut wait = longest;
+        let since_start = now.saturating_duration_since(self.start_time);
+        if self.spinner_cue_visible() {
+            let frame = Duration::from_nanos(u128_to_u64_wrapping(
+                crate::theme::SPINNER_FRAME_MS * 1_000_000,
+            ));
+            wait = wait.min(until_next_step(since_start, frame));
         }
-        let frame = crate::theme::SPINNER_FRAME_MS * 1_000_000;
-        let into_frame = now.saturating_duration_since(self.start_time).as_nanos() % frame;
-        longest.min(Duration::from_nanos(u128_to_u64_wrapping(
-            frame - into_frame,
-        )))
+        if self.attention_cue_visible() {
+            wait = wait.min(until_attention_change(since_start));
+        }
+        if let Some(since_armed) = self.refusal_blink_elapsed_at(now) {
+            // The cue's last phase change is at its third step; the step that
+            // ends it changes nothing drawn.
+            if since_armed < REFUSAL_BLINK_STEP * 3 {
+                wait = wait.min(until_next_step(since_armed, REFUSAL_BLINK_STEP));
+            }
+        }
+        wait
     }
 
     /// Whether the run loop should draw this iteration. Consumes the dirty mark
@@ -900,6 +937,161 @@ mod tests {
             u64::from(due) + keys,
             "a draw for each frame and each key, and no other"
         );
+    }
+
+    /// The run loop over `seconds` of a test clock, waiting as `input_wait` says
+    /// and drawing when the gate asks. Returns each moment a draw changed the
+    /// phase, with the phase it drew.
+    fn phases_drawn(
+        app: &mut App,
+        terminal: &mut Terminal<TestBackend>,
+        start: Instant,
+        seconds: u64,
+        longest: Duration,
+    ) -> Vec<(Duration, Option<AnimationPhase>)> {
+        app.start_time = start;
+        let mut now = start;
+        let mut drawn: Vec<(Duration, Option<AnimationPhase>)> = Vec::new();
+        while now < start + Duration::from_secs(seconds) {
+            if app.frame_needed(now) {
+                terminal.draw(|frame| app.render(frame)).expect("draw");
+                let phase = app.redraw.phase;
+                if drawn.last().map(|&(_, last)| last) != Some(phase) {
+                    drawn.push((now - start, phase));
+                }
+            }
+            now += app.input_wait(now, longest);
+        }
+        drawn
+    }
+
+    fn millis(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    fn make_the_row_need_you(app: &mut App) {
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        let slot = app.engine.sessions[0].slot_tab_id().as_str().to_string();
+        app.engine
+            .needs_attention
+            .insert(dux_core::ids::TabId::new(slot));
+        assert!(app.attention_cue_visible(), "the dot must be on screen");
+    }
+
+    fn arm_the_refusal_cue(app: &mut App, started: Instant) {
+        app.refusal_blink = Some(crate::app::RefusalBlink {
+            started,
+            prompt: std::mem::discriminant(&app.prompt),
+        });
+    }
+
+    /// The Needs you dot changes at 200, 400, 600 and 800 ms of its 2 s cycle,
+    /// and the loop wakes for each; the poll (150 ms) would have missed them.
+    #[test]
+    fn the_loop_wakes_for_every_phase_of_the_needs_you_blink() {
+        let (mut app, mut terminal, _) = app_at_rest();
+        make_the_row_need_you(&mut app);
+        let start = Instant::now();
+        let drawn = phases_drawn(&mut app, &mut terminal, start, 5, millis(150));
+        let changes: Vec<(u64, bool)> = drawn
+            .iter()
+            .map(|&(at, phase)| {
+                (
+                    u64::try_from(at.as_millis()).expect("fits"),
+                    phase
+                        .and_then(|phase| phase.attention_on)
+                        .expect("the dot is on screen"),
+                )
+            })
+            .collect();
+        let mut expected = vec![(0, true)];
+        for cycle in 0..3u64 {
+            let base = cycle * 2_000;
+            expected.extend([
+                (base + 200, false),
+                (base + 400, true),
+                (base + 600, false),
+                (base + 800, true),
+            ]);
+        }
+        expected.retain(|&(at, _)| at < 5_000);
+        assert_eq!(changes, expected);
+    }
+
+    /// The refusal cue flashes at 0 and 400 ms and is dark at 200 and 600; the
+    /// loop wakes for each and then goes back to waiting the whole poll.
+    #[test]
+    fn the_loop_wakes_for_every_phase_of_the_refusal_highlight() {
+        let (mut app, mut terminal, _) = app_at_rest();
+        let start = Instant::now();
+        arm_the_refusal_cue(&mut app, start);
+        let drawn = phases_drawn(&mut app, &mut terminal, start, 3, millis(150));
+        let changes: Vec<(Duration, bool)> = drawn
+            .iter()
+            .map(|&(at, phase)| (at, phase.is_some_and(|phase| phase.refusal_on)))
+            .collect();
+        assert_eq!(
+            changes,
+            vec![
+                (millis(0), true),
+                (millis(200), false),
+                (millis(400), true),
+                (millis(600), false),
+            ]
+        );
+        let after = start + millis(800);
+        assert_eq!(app.input_wait(after, millis(150)), millis(150));
+    }
+
+    /// A spinner and the Needs you dot on screen together: each frame and each
+    /// phase is drawn when it is due, and neither makes the other late.
+    #[test]
+    fn the_loop_wakes_for_a_spinner_beside_the_needs_you_blink() {
+        let (mut app, mut terminal, _) = app_at_rest();
+        make_the_row_work(&mut app);
+        make_the_row_need_you(&mut app);
+        let start = Instant::now();
+        let drawn = phases_drawn(&mut app, &mut terminal, start, 3, millis(150));
+        // A change of the dot is drawn at its edge, not at a frame after it.
+        let edges: Vec<u64> = drawn
+            .windows(2)
+            .filter(|pair| {
+                pair[0].1.and_then(|p| p.attention_on) != pair[1].1.and_then(|p| p.attention_on)
+            })
+            .map(|pair| u64::try_from(pair[1].0.as_millis()).expect("fits"))
+            .collect();
+        assert_eq!(edges, vec![200, 400, 600, 800, 2_200, 2_400, 2_600, 2_800]);
+        // And every spinner frame is drawn at its multiple of the frame period.
+        let late = drawn.iter().any(|&(at, phase)| {
+            phase.is_some_and(|phase| phase.spinner.is_some())
+                && at.as_millis() % crate::theme::SPINNER_FRAME_MS != 0
+                && !edges.contains(&u64::try_from(at.as_millis()).expect("fits"))
+        });
+        assert!(!late, "a spinner frame was drawn off its time");
+    }
+
+    /// The refusal cue over the browser's listing spinner.
+    #[test]
+    fn the_loop_wakes_for_a_spinner_beside_the_refusal_highlight() {
+        let (mut app, mut terminal, _) = app_at_rest();
+        browse_projects_loading(&mut app);
+        let start = Instant::now();
+        arm_the_refusal_cue(&mut app, start);
+        let drawn = phases_drawn(&mut app, &mut terminal, start, 2, millis(150));
+        let edges: Vec<u64> = drawn
+            .windows(2)
+            .filter(|pair| {
+                pair[0].1.is_some_and(|p| p.refusal_on) != pair[1].1.is_some_and(|p| p.refusal_on)
+            })
+            .map(|pair| u64::try_from(pair[1].0.as_millis()).expect("fits"))
+            .collect();
+        assert_eq!(edges, vec![200, 400, 600]);
+        let off_time = drawn.iter().any(|&(at, phase)| {
+            phase.is_some_and(|phase| phase.spinner.is_some())
+                && at.as_millis() % crate::theme::SPINNER_FRAME_MS != 0
+                && !edges.contains(&u64::try_from(at.as_millis()).expect("fits"))
+        });
+        assert!(!off_time, "a spinner frame was drawn off its time");
     }
 
     /// With nothing moving, the loop waits as long as its reader asks.

@@ -8,7 +8,7 @@ use super::mouse_targets::contains_point;
 use super::{App, ConfirmAnswer, PromptState, RefusalBlink};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What an outside click should do to the prompt that is currently open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,9 +146,22 @@ impl App {
     /// Milliseconds since the cue was armed, or `None` when no cue is armed or
     /// the modal that armed it is no longer the one on screen.
     fn refusal_blink_elapsed_ms(&self) -> Option<u128> {
+        self.refusal_blink_elapsed_at(Instant::now())
+            .map(|elapsed| elapsed.as_millis())
+    }
+
+    /// The time from arming the cue to `now`, under the same condition as
+    /// [`Self::refusal_blink_elapsed_ms`]; the run loop's clock is passed in.
+    pub(super) fn refusal_blink_elapsed_at(&self, now: Instant) -> Option<Duration> {
         let blink = self.refusal_blink?;
         (blink.prompt == std::mem::discriminant(&self.prompt))
-            .then(|| blink.started.elapsed().as_millis())
+            .then(|| now.saturating_duration_since(blink.started))
+    }
+
+    /// Whether the cue is in a highlight phase at `now`.
+    pub(super) fn refusal_blink_highlight_at(&self, now: Instant) -> bool {
+        self.refusal_blink_elapsed_at(now)
+            .is_some_and(|elapsed| refusal_blink_highlight_phase(elapsed.as_millis()))
     }
 
     /// Whether the refusal cue is still running, which keeps
@@ -161,8 +174,7 @@ impl App {
     /// Whether the cue is in a highlight phase now. False between flashes and
     /// after it ends, so a settled modal is byte-identical to one that never blinked.
     pub(crate) fn refusal_blink_highlight(&self) -> bool {
-        self.refusal_blink_elapsed_ms()
-            .is_some_and(refusal_blink_highlight_phase)
+        self.refusal_blink_highlight_at(Instant::now())
     }
 
     /// Cancel the open prompt through its Esc key's path, reporting whether
