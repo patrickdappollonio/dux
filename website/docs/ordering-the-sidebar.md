@@ -101,7 +101,8 @@ On the web, use the **Sort** dropdown above the agent list. In the terminal UI, 
 `sort-agents` command from the command palette, which cycles the modes. The modes:
 
 - **Active first**: anything working, waiting on you, or whose last turn failed and you have
-  not looked at floats to the top, and everything else keeps its order. This is the default. The Inactive tail is ordered most recently active
+  not looked at floats to the top, and everything else keeps its order. This is the
+  default. The Inactive tail is ordered most recently active
   first.
 - **Recently updated** and **Recently created**: newest at the top.
 - **Name (A to Z)**: alphabetical by the agent's name, or by its branch when it has no name,

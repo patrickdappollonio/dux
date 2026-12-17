@@ -314,7 +314,7 @@ export const SETTINGS: SettingDescriptor[] = [
     key: "ui.attention_indicator",
     label: "Show attention indicator",
     description:
-      "Shows an indicator when an agent asks for attention (a permission prompt, a finished turn). When off, no attention cue is shown on either surface.",
+      "Shows an indicator when an agent asks you a question, finishes a turn while you are away, or fails. When off, no attention cue is shown on either surface.",
     surface: "both",
     topic: "attention",
     control: { kind: "bool" },
@@ -326,7 +326,7 @@ export const SETTINGS: SettingDescriptor[] = [
     key: "ui.attention_on_bell",
     label: "Attention on terminal bell",
     description:
-      "Also treats a plain terminal bell as an attention request. Has no effect when \"Show attention indicator\" is off.",
+      "For an agent whose CLI reports no status, also treats a plain terminal bell as a request for attention. Has no effect when \"Show attention indicator\" is off.",
     surface: "both",
     topic: "attention",
     control: { kind: "bool" },

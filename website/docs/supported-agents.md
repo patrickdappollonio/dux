@@ -201,10 +201,9 @@ The default provider.
   turn is done while a command or subagent it left still runs, so the agent reads Idle,
   or Needs you if you were away, until the work ends. dux has Codex notify whether or
   not it thinks its terminal has focus, which is how a question asked in the middle of a
-  turn reaches it. When your
-  own Codex config or the launch's profile sets `tui.notification_condition`, dux leaves
-  it as you set it, and that question shows only as far as your setting lets Codex send
-  it.
+  turn reaches it. When your own Codex config or the launch's profile sets
+  `tui.notification_condition`, dux leaves it as you set it, and that question shows only
+  as far as your setting lets Codex send it.
 - **Pasted paths:** single-quoted, because Codex reads its input like a shell and takes
   only one token: a bare path with a space in it would fail silently.
 - **Attachment length:** Codex accepts at most 1000 characters in one attachment. Past
@@ -323,7 +322,7 @@ does for Claude Code.
   recent conversation for that worktree's directory with its own `--continue`. If
   resuming hangs before Grok shows anything, dux waits three seconds, then starts it
   fresh.
-- **Status:** reported by Grok itself from 1.0.52, with nothing to set, under tmux too.
+- **Status:** reported by Grok itself, with nothing to set, under tmux too.
   Grok says its turn is done while a command or subagent it left still runs, so the agent
   reads Idle, or Needs you if you were away, until the work ends.
 - **Copying:** text you copy inside Grok goes by `clipboard_passthrough`, under tmux too;

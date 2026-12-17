@@ -106,9 +106,9 @@ you to set:
 |---|---|
 | Claude Code | 2.1.295 |
 | Codex | 0.164.0 |
-| OpenCode | 2.x |
+| OpenCode | 2.4.4 |
 | Copilot | 1.0.107 |
-| Grok | 1.0.52 |
+| Grok | 2.0.21 |
 | Antigravity | 1.4.0 |
 
 With OpenCode, dux's own plugin does the telling; see [OpenCode](/docs/supported-agents#opencode).
@@ -135,7 +135,8 @@ they read Idle, or Needs you if you were away, while the command keeps running.
   catches that question from Codex's notification, and it shows Needs you until you look
   at the agent. If you set `tui.notification_condition` in Codex yourself, dux leaves
   your setting as it is, and the question shows only as far as your setting lets Codex
-  send it.
+  send it. With `attention_on_bell` off, the question may not show either, because Codex
+  can send it as a plain bell.
 
 ### A CLI that reports nothing
 
@@ -158,8 +159,7 @@ What each CLI sends depends on the CLI and its settings. These help:
   flagged. It ships switched off.
 
 > [!IMPORTANT]
-> There is no formal "I need attention" protocol in the terminal world, so what a CLI that
-> reports nothing emits depends on the CLI and on whether it recognizes the terminal it is
+> What such a CLI sends depends on the CLI and on whether it recognizes the terminal it is
 > running in. An agent that thinks it is in a bare, unknown terminal often emits nothing at
 > all, which is why dux presents a real terminal identity; see
 > [Terminal capabilities](/docs/terminal-capabilities).
