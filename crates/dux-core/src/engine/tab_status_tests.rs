@@ -228,6 +228,8 @@ fn a_tab_whose_program_ended_has_no_status_from_a_report() {
     assert!(!engine.tab_needs_attention(TAB));
 }
 
+// `setsid` is a Linux command; macOS does not ship it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_program_that_ended_has_no_status_while_its_child_keeps_the_terminal() {
     let (mut engine, _tmp) = test_engine();
