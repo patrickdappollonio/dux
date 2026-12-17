@@ -28,7 +28,7 @@ use super::interface::{
 };
 use crate::config::WebDragDropPaste;
 use crate::conversation::helper::{HelperAnswer, HelperEnv, HookReport};
-use crate::conversation::report::SocketEvent;
+use crate::conversation::report::{SocketEvent, TurnStatus};
 use crate::conversation::{
     ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version,
 };
@@ -182,13 +182,16 @@ fn settings_value(text: &str) -> SettingsValue {
     }
 }
 
-/// The report for one input of agy's title command; `None` in agy's other states
-/// (sign-in, the trust question, an id that is not yet the one it opens). Every
-/// conversation agy shows reopens, so each id counts as used.
+/// The `agent_state` values in which the input names the conversation agy shows;
+/// in its others (sign-in, the trust question) the id is not yet the one it opens.
+const STATES_WITH_CONVERSATION: &[&str] = &["idle", "working", "tool_use", "reviewing", "error"];
+
+/// The report for one input of agy's title command; `None` in a state whose id is
+/// not the conversation's. Each id counts as used: every conversation agy shows reopens.
 fn report_of(input: &Value) -> Option<HookReport> {
-    match input.get("agent_state")?.as_str()? {
-        "idle" | "working" => {}
-        _ => return None,
+    let state = input.get("agent_state")?.as_str()?;
+    if !STATES_WITH_CONVERSATION.contains(&state) {
+        return None;
     }
     let id = input
         .get("conversation_id")
@@ -203,7 +206,37 @@ fn report_of(input: &Value) -> Option<HookReport> {
         event,
         id,
         transcript_path: None,
-        status: None,
+        status: status_of(input, state),
+    })
+}
+
+/// What an input whose `agent_state` is `state` says agy is doing.
+fn status_of(input: &Value, state: &str) -> Option<TurnStatus> {
+    let pending = input
+        .get("tool_confirmation_pending")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let background = input
+        .get("task_count")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count > 0)
+        || input
+            .get("subagents")
+            .and_then(Value::as_array)
+            .is_some_and(|subagents| {
+                subagents.iter().any(|subagent| {
+                    subagent.get("status").and_then(Value::as_str) == Some("running")
+                })
+            });
+    Some(match state {
+        _ if pending => TurnStatus::Permission,
+        "reviewing" => TurnStatus::Permission,
+        "tool_use" => TurnStatus::Question,
+        "working" => TurnStatus::Working,
+        "error" => TurnStatus::Failed,
+        _ if background => TurnStatus::Working,
+        "idle" => TurnStatus::Idle,
+        _ => return None,
     })
 }
 
@@ -920,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_input_gives_only_the_conversation_and_no_text() {
+    fn the_whole_input_gives_only_the_conversation_its_state_and_no_text() {
         let all: Value = serde_json::from_str(INPUTS).expect("the fixture reads");
         let env = crate::conversation::helper::HelperEnv {
             token: Some("t".repeat(32)),
@@ -937,7 +970,7 @@ mod tests {
                 event: SocketEvent::Used,
                 id: Some("4d22f7eb-e419-43a0-8ba7-2f38970ca8e2".to_string()),
                 transcript_path: None,
-                status: None,
+                status: Some(TurnStatus::Working),
             })
         );
     }

@@ -1,5 +1,5 @@
 {
- "_about": "What agy 1.5.31 gave its title command, in order, in recorded runs: each run's agent_state and ids only, and one whole input with personal details replaced.",
+ "_about": "What agy 1.5.31 gave its title command, in order, in recorded runs: each run's agent_state, ids, pending confirmation, background task count and subagents' statuses only, with a repeated input kept once in the runs that had many, and one whole input with personal details replaced.",
  "runs": {
   "first_message": [
    {
@@ -397,6 +397,260 @@
     "agent_state": "initializing",
     "conversation_id": "b585532a-3c00-4a64-9a87-782860433f90",
     "session_id": "b585532a-3c00-4a64-9a87-782860433f90"
+   }
+  ],
+  "reopen_with_a_plan_waiting": [
+   {
+    "ms": 1797478046502,
+    "agent_state": "authenticating",
+    "conversation_id": "",
+    "session_id": ""
+   },
+   {
+    "ms": 1797478046800,
+    "agent_state": "reviewing",
+    "conversation_id": "6c8be5e1-a90a-4bc8-9e94-bff4f389d66e",
+    "session_id": "6c8be5e1-a90a-4bc8-9e94-bff4f389d66e"
+   }
+  ],
+  "permissions_a_question_and_background_work": [
+   {
+    "ms": 1797477197668,
+    "agent_state": "authenticating",
+    "conversation_id": "",
+    "session_id": ""
+   },
+   {
+    "ms": 1797477197975,
+    "agent_state": "idle",
+    "conversation_id": "",
+    "session_id": ""
+   },
+   {
+    "ms": 1797477208703,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477210570,
+    "agent_state": "tool_use",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "tool_confirmation_pending": true
+   },
+   {
+    "ms": 1797477218185,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477223089,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477238921,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477240751,
+    "agent_state": "tool_use",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "tool_confirmation_pending": true
+   },
+   {
+    "ms": 1797477246702,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477247016,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477264608,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477266110,
+    "agent_state": "tool_use",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477275047,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477276826,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477280541,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477286582,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477295780,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477299799,
+    "agent_state": "tool_use",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "tool_confirmation_pending": true
+   },
+   {
+    "ms": 1797477302562,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477303509,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "task_count": 1
+   },
+   {
+    "ms": 1797477304600,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "task_count": 1
+   },
+   {
+    "ms": 1797477328014,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477329397,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477355119,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce"
+   },
+   {
+    "ms": 1797477356739,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "running"
+     }
+    ]
+   },
+   {
+    "ms": 1797477358894,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "tool_confirmation_pending": true,
+    "subagents": [
+     {
+      "status": "waiting"
+     }
+    ]
+   },
+   {
+    "ms": 1797477424932,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "running"
+     }
+    ]
+   },
+   {
+    "ms": 1797477433513,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "running"
+     }
+    ]
+   },
+   {
+    "ms": 1797477434899,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "running"
+     }
+    ]
+   },
+   {
+    "ms": 1797477435668,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "ms": 1797477442240,
+    "agent_state": "working",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "ms": 1797477445383,
+    "agent_state": "idle",
+    "conversation_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "session_id": "aaba8939-f4ed-45f1-925e-fc2f51e3e5ce",
+    "subagents": [
+     {
+      "status": "completed"
+     }
+    ]
    }
   ]
  },

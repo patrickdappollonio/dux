@@ -418,3 +418,66 @@ fn trouble_with_the_persons_title_is_said_once_on_every_surface() {
     engine.notice_shown(first[0].key.as_deref().expect("keyed"));
     assert_eq!(said(&mut engine).len(), 0, "never again once shown");
 }
+
+#[test]
+fn a_reopen_that_opens_on_a_plan_waiting_for_review_is_confirmed() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = agy_engine(folder.path());
+    let planned = "6c8be5e1-a90a-4bc8-9e94-bff4f389d66e";
+    launch(&mut engine, folder.path(), Some(planned), "Antigravity");
+    replay(&mut engine, "reopen_with_a_plan_waiting");
+    assert_eq!(
+        engine.tracked_reopen_unconfirmed(TabIdRef::new(TAB)),
+        None,
+        "the reviewing state names the conversation agy opened"
+    );
+    assert_eq!(engine.tab_run_verdict(TAB).map(|v| v.ending.clone()), None);
+    stop(&mut engine);
+}
+
+#[test]
+fn without_records_agys_title_input_says_what_it_does() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut engine, _tmp) = agy_engine(folder.path());
+    engine.config.ui.attention_indicator = true;
+    launch(&mut engine, folder.path(), None, "Antigravity");
+    let all: serde_json::Value = serde_json::from_str(INPUTS).expect("the fixture reads");
+    let run = all["runs"]["permissions_a_question_and_background_work"]
+        .as_array()
+        .expect("a run");
+    // The input looked at, and what the tab shows after it.
+    let moments = [
+        (2, "working"),
+        (3, "needs you: a pending confirmation"),
+        (5, "needs you: the turn ended with nobody at the tab"),
+        (11, "needs you: a question"),
+        (20, "working: a background task"),
+        (25, "needs you: a subagent's pending confirmation"),
+        (26, "working: a subagent"),
+        (29, "needs you: the subagent's end ended the turn"),
+    ];
+    for (at, input) in run.iter().enumerate() {
+        post(&mut engine, input, input["ms"].as_u64().expect("a time"));
+        engine.poll_agent_signals();
+        let Some((_, expected)) = moments.iter().find(|(moment, _)| *moment == at) else {
+            continue;
+        };
+        std::thread::sleep(crate::engine::tab_status::BLOCKED_SETTLE);
+        engine.poll_agent_signals();
+        let status = engine.tab_status(TAB);
+        let shown = if status.needs_you {
+            "needs you"
+        } else if status.working {
+            "working"
+        } else {
+            "idle"
+        };
+        assert!(
+            expected.starts_with(shown),
+            "input {at}: {shown}, not {expected}"
+        );
+        engine.note_agent_viewed(TAB);
+        engine.agent_viewed.clear();
+    }
+    stop(&mut engine);
+}
