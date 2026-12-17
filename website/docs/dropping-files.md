@@ -111,8 +111,8 @@ folder you chose. So dux gives them different destinations.
 The file goes in that agent's upload folder: `.dux/uploads` inside the agent's worktree,
 created the first time you drop something.
 
-- It is **invisible to git** and **deleted with the agent**, so there is nothing to clean up
-  and nothing sitting in your changed files.
+- It is **invisible to git**, so nothing sits in your changed files, and it goes **when the
+  agent's worktree or folder is deleted**.
 - Every tab of one agent shares one worktree, so it does not matter which tab you drop on.
 - It lives inside the worktree because some agent CLIs will not read a file outside the
   workspace they were started in.
@@ -364,6 +364,7 @@ UI, dropping a file onto the window is your terminal emulator's job.
 | Codex | `single_quoted` | Lexes the text with POSIX shell rules and accepts exactly one token. |
 | Grok CLI | `bare` (assumed) | dux treats it like Claude Code and uses Claude's measured form; **not measured separately**. |
 | Copilot CLI | `bare` (a guess) | Closed source, so **not verified**; `bare` is the do-nothing option. |
+| Antigravity (`agy`) | `bare` (a guess) | **Not measured**; `bare` is the do-nothing option. |
 
 Anything else, including a provider you add yourself, gets `bare`.
 
