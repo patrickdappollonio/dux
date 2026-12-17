@@ -4045,6 +4045,95 @@ mod tests {
         engine.clear_in_flight(&super::super::InFlightKey::AgentLaunch(TabId::new("t2")));
     }
 
+    /// A launch of agent `s1`'s first tab that starts a new conversation over a
+    /// record holding no id, begun and then found to run untracked after all.
+    fn new_conversation_over_an_idless_record(
+        engine: &mut Engine,
+    ) -> (TabConversation, TabConversation) {
+        engine.sessions[0]
+            .started_providers
+            .push("claude".to_string());
+        let before = TabConversation {
+            tab_id: "s1-slot".to_string(),
+            provider: "claude".to_string(),
+            cli: "claude".to_string(),
+            conversation_id: None,
+            used: true,
+            continue_once: false,
+        };
+        engine
+            .session_store
+            .put_tab_conversation(&before)
+            .expect("record the conversation");
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.agent_start_launch_request(session, (24, 80));
+        assert!(
+            matches!(request.plan.start, TabStart::New(Some(_))),
+            "{:?}",
+            request.plan.start
+        );
+        assert!(engine.begin_tracked_launch(&request).is_none());
+        let written = engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read the record")
+            .expect("the dispatch wrote a record");
+        assert_ne!(written, before);
+        request.run_untracked();
+        engine.tracked_launch_ready(&mut request);
+        (before, written)
+    }
+
+    #[test]
+    fn a_new_conversation_that_runs_untracked_after_all_gives_the_tab_its_earlier_record_back() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        let (before, _written) = new_conversation_over_an_idless_record(&mut engine);
+        assert_eq!(
+            engine
+                .session_store
+                .tab_conversation("s1-slot", "claude")
+                .expect("read the record"),
+            Some(before)
+        );
+    }
+
+    #[test]
+    fn a_new_conversation_that_runs_untracked_after_all_leaves_a_record_written_since() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        engine.sessions[0]
+            .started_providers
+            .push("claude".to_string());
+        engine.record_tab_conversation_for_tests(
+            "s1-slot",
+            "claude",
+            "bb9c6591-ae2f-450d-9004-873c512a900a",
+        );
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.agent_start_launch_request(session, (24, 80));
+        request.plan.start = TabStart::New(None);
+        assert!(engine.begin_tracked_launch(&request).is_none());
+        engine.record_tab_conversation_for_tests(
+            "s1-slot",
+            "claude",
+            "0e1c7a3b-4f55-4d1a-9b0e-6a2f1c8d9e10",
+        );
+        let since = engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read the record");
+        request.run_untracked();
+        engine.tracked_launch_ready(&mut request);
+        assert_eq!(
+            engine
+                .session_store
+                .tab_conversation("s1-slot", "claude")
+                .expect("read the record"),
+            since
+        );
+    }
+
     /// The Claude launch of agent `s1`'s first tab, readied as the dispatch
     /// readies it, with the test secret.
     fn ready_claude_launch(engine: &mut Engine) -> LaunchPlan {
