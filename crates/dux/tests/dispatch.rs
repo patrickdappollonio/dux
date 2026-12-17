@@ -755,7 +755,7 @@ static PROVIDERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         {{"is_default":false,"projects":[],"agents":[{{"id":"a1","name":"feat","running":true}}],"tabs":[]}}}}"#
     ));
     format!(
-        r#"{{"default_provider":"claude","version":"v1","providers":[{}]}}"#,
+        r#"{{"default_provider":"claude","version":"v1","providers":[{}],"clis":[]}}"#,
         entries.join(",")
     )
 });
