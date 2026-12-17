@@ -4,6 +4,7 @@ import { SetChangedError } from "./configApi"
 import { RecordFailedError, ReplyError } from "./jsonRequest"
 import { ProvidersApiError, providersApi, type ProvidersSnapshot } from "./providersApi"
 import { isRowDriven } from "./rowDriven"
+import { KNOWN_CLIS } from "@/test/knownClis"
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -12,6 +13,7 @@ afterEach(() => {
 const SAMPLE_SNAPSHOT: ProvidersSnapshot = {
   default_provider: "claude",
   version: "a1b2c3d4e5f60708",
+  clis: KNOWN_CLIS,
   providers: [
     {
       name: "claude",

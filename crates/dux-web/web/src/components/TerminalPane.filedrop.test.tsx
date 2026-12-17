@@ -324,7 +324,7 @@ function stateRunning(sessionProvider: string, tabProvider: string): DuxState {
   session.tabs[0].provider = tabProvider
   s.bootstrap!.provider_drop_paste = {
     claude: { form: "bare", command_name: "claude" },
-    codex: { form: "single_quoted", command_name: "codex" },
+    codex: { form: "single_quoted", command_name: "codex", char_limit: 1000 },
     opencode: { form: "bare", command_name: "opencode" },
     copilot: { form: "bare", command_name: "copilot" },
   }
@@ -693,7 +693,7 @@ describe("the paste form follows the provider running in the pane", () => {
       })
       mockState = stateForFocusedTabProvider("codex")
       mockState.bootstrap!.provider_drop_paste = {
-        codex: { form, command_name: "codex" },
+        codex: { form, command_name: "codex", char_limit: 1000 },
       }
       render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
       await drop([file("shot.png")])
@@ -714,7 +714,11 @@ describe("which CLI a pane is actually talking to", () => {
 
   const longPath = `/tmp/p1/${"a".repeat(1_992)}`
 
-  async function dropLongPathOn(provider: string, command_name: string) {
+  async function dropLongPathOn(
+    provider: string,
+    command_name: string,
+    char_limit: number | null,
+  ) {
     cleanup()
     FakePtySocket.instances = []
     TermStub.instances = []
@@ -731,7 +735,7 @@ describe("which CLI a pane is actually talking to", () => {
     })
     mockState = stateRunning("claude", provider)
     mockState.bootstrap!.provider_drop_paste = {
-      [provider]: { form: "bare", command_name },
+      [provider]: { form: "bare", command_name, char_limit },
     }
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
     await drop([file("shot.png")])
@@ -744,7 +748,7 @@ describe("which CLI a pane is actually talking to", () => {
     // for a path at all. Sending this would put a placeholder in the prompt,
     // attach nothing, and report success.
     expect(longPath.length).toBe(2000)
-    expect(await dropLongPathOn("myagent", "codex")).toEqual([])
+    expect(await dropLongPathOn("myagent", "codex", 1000)).toEqual([])
     const message = toastText(vi.mocked(toast.warning).mock.calls[0][0])
     expect(message).toContain("1000 characters")
   })
@@ -753,7 +757,7 @@ describe("which CLI a pane is actually talking to", () => {
     // `[providers.codex] command = "something-else"` is NOT codex, and nothing
     // has been measured about it, so withholding the file would be dux refusing
     // on a guess.
-    expect(await dropLongPathOn("codex", "something-else")).toEqual([
+    expect(await dropLongPathOn("codex", "something-else", null)).toEqual([
       `${longPath} `,
     ])
     expect(vi.mocked(toast.warning)).not.toHaveBeenCalled()
@@ -781,12 +785,17 @@ describe("two live tabs of one provider that launched with different forms", () 
       { ...session.tabs[0], id: "tab-b", provider: "codex" },
     ]
     s.bootstrap!.provider_drop_paste = {
-      codex: { form: "bare", command_name: "codex" },
+      codex: { form: "bare", command_name: "codex", char_limit: 1000 },
     }
-    session.tabs[0].drop_paste = { form: "single_quoted", command_name: "codex" }
+    session.tabs[0].drop_paste = {
+      form: "single_quoted",
+      command_name: "codex",
+      char_limit: 1000,
+    }
     session.tabs[1].drop_paste = {
       form: "backslash_escaped",
       command_name: "codex",
+      char_limit: 1000,
     }
     return s
   }
@@ -863,11 +872,12 @@ describe("a tab whose live process is replaced under the pane", () => {
     // so the pane's configured map now disagrees with the running process.
     mockState = stateRunning("codex", "codex")
     mockState.bootstrap!.provider_drop_paste = {
-      codex: { form: "bare", command_name: "codex" },
+      codex: { form: "bare", command_name: "codex", char_limit: 1000 },
     }
     mockState.spine!.sessions[0].tabs[0].drop_paste = {
       form: "single_quoted",
       command_name: "codex",
+      char_limit: 1000,
     }
     // The running process still wants what it started with, and gets it.
     expect(await dropAgain(path)).toEqual(["'/tmp/p1/Web App/shot.png' "])
@@ -875,11 +885,12 @@ describe("a tab whose live process is replaced under the pane", () => {
     // The relaunch. It arrives on the spine, on the tab, so the pane sees it.
     mockState = stateRunning("codex", "codex")
     mockState.bootstrap!.provider_drop_paste = {
-      codex: { form: "bare", command_name: "codex" },
+      codex: { form: "bare", command_name: "codex", char_limit: 1000 },
     }
     mockState.spine!.sessions[0].tabs[0].drop_paste = {
       form: "bare",
       command_name: "codex",
+      char_limit: 1000,
     }
     expect(await dropAgain(path)).toEqual(["/tmp/p1/Web App/shot.png "])
   })
@@ -894,7 +905,7 @@ describe("a tab whose live process is replaced under the pane", () => {
     // asserted, so a pane that ignored the tab and read config would produce
     // different bytes rather than passing by luck.
     const config = {
-      codex: { form: "bare", command_name: "codex" },
+      codex: { form: "bare", command_name: "codex", char_limit: 1000 },
       claude: { form: "backslash_escaped", command_name: "claude" },
     }
     mockState = stateRunning("codex", "codex")
@@ -902,6 +913,7 @@ describe("a tab whose live process is replaced under the pane", () => {
     mockState.spine!.sessions[0].tabs[0].drop_paste = {
       form: "single_quoted",
       command_name: "codex",
+      char_limit: 1000,
     }
     expect(await dropAgain(path)).toEqual(["'/tmp/p1/Web App/shot.png' "])
 

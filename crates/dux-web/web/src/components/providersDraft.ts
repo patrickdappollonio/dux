@@ -7,6 +7,7 @@ import {
 } from "@/lib/providerArgs"
 import {
   isKnownCli,
+  type KnownCliEntry,
   type ProviderEntry,
   type ProviderSettings,
   type ProvidersSnapshot,
@@ -140,33 +141,45 @@ export const SCROLL_MODE_OPTIONS: readonly {
   },
 ]
 
-/** The choices for which CLI a provider runs: by the command's name, or one dux knows. */
-export const CLI_OPTIONS: readonly { value: string | null; label: string }[] = [
-  { value: null, label: "By the command's name" },
-  { value: "claude", label: "Claude" },
-  { value: "codex", label: "Codex" },
-  { value: "opencode", label: "OpenCode" },
-  { value: "copilot", label: "Copilot" },
-  { value: "grok", label: "Grok" },
-  { value: "agy", label: "Antigravity" },
-]
+/** The choices for which CLI a provider runs: by the command's name, or one of `clis`, the
+ * CLIs dux knows. */
+function cliOptions(
+  clis: readonly KnownCliEntry[],
+): readonly { value: string | null; label: string }[] {
+  return [
+    { value: null, label: "By the command's name" },
+    ...clis.map((cli) => ({ value: cli.name, label: cli.display_name })),
+  ]
+}
 
-export function cliLabel(cli: string | null): string {
-  if (cli !== null && !isKnownCli(cli)) return `${cli} (dux does not know it)`
-  return CLI_OPTIONS.find((option) => option.value === cli)?.label ?? "By the command's name"
+export function cliLabel(cli: string | null, clis: readonly KnownCliEntry[]): string {
+  if (cli !== null && !isKnownCli(cli, clis)) return `${cli} (dux does not know it)`
+  return clis.find((known) => known.name === cli)?.display_name ?? "By the command's name"
+}
+
+/** `names` in a sentence: "a", "a and b", "a, b and c". */
+export function namesInSentence(names: readonly string[]): string {
+  if (names.length <= 1) return names.join("")
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
 }
 
 /** The choices for `item`: the CLIs dux knows, then the value the file holds when dux does
  * not know it. */
-export function cliOptionsFor(item: DraftProvider): readonly { value: string | null; label: string }[] {
+export function cliOptionsFor(
+  item: DraftProvider,
+  clis: readonly KnownCliEntry[],
+): readonly { value: string | null; label: string }[] {
   return item.savedUnknownCli === null
-    ? CLI_OPTIONS
-    : [...CLI_OPTIONS, { value: item.savedUnknownCli, label: cliLabel(item.savedUnknownCli) }]
+    ? cliOptions(clis)
+    : [
+        ...cliOptions(clis),
+        { value: item.savedUnknownCli, label: cliLabel(item.savedUnknownCli, clis) },
+      ]
 }
 
 /** What to say under the CLI choice when it holds a value dux does not know. */
-export function unknownCliNote(item: DraftProvider): Prose | null {
-  if (item.cli === null || isKnownCli(item.cli)) return null
+export function unknownCliNote(item: DraftProvider, clis: readonly KnownCliEntry[]): Prose | null {
+  if (item.cli === null || isKnownCli(item.cli, clis)) return null
   return prose`dux does not know the CLI ${chip(item.cli)}, so it runs this provider's command as configured and never asks it for its version. Choose one of the CLIs above to change it.`
 }
 
@@ -178,15 +191,20 @@ export function statusSourceLabel(track: boolean): string {
   return track ? "As the CLI reports it" : "From the screen"
 }
 
-export function approvalHookLabel(passed: boolean): string {
-  return passed ? "Passed to Codex" : "Not passed"
+/** The choice of the hook setting for `cli`, the CLI that asks to approve the hook. */
+export function approvalHookLabel(passed: boolean, cli: KnownCliEntry): string {
+  return passed ? `Passed to ${cli.display_name}` : "Not passed"
 }
 
-/** Whether a draft provider runs Codex: its `cli` names it, or with none named, its
- * command's file name is `codex`. Only Codex reads the hook setting. */
-export function runsCodex(item: Pick<DraftProvider, "cli" | "command">): boolean {
-  if (item.cli !== null) return item.cli === "codex"
-  return commandFileName(item.command) === "codex"
+/** The CLI a draft provider runs when it asks to approve dux's hook, which is what reads
+ * the hook setting: its `cli` names it, or with none named, its command's file name. */
+export function hookAskingCli(
+  item: Pick<DraftProvider, "cli" | "command">,
+  clis: readonly KnownCliEntry[],
+): KnownCliEntry | null {
+  const name = item.cli ?? commandFileName(item.command)
+  const cli = clis.find((known) => known.name === name)
+  return cli?.hook_needs_approval ? cli : null
 }
 
 export const PASTE_MODE_OPTIONS: readonly {
@@ -237,7 +255,11 @@ export function droppedPathExample(paste: WebDragDropPaste): string {
   return pastePayload(SAMPLE_DROPPED_PATH, paste).trimEnd()
 }
 
-function entryToDraft(entry: ProviderEntry, key: number): DraftProvider {
+function entryToDraft(
+  entry: ProviderEntry,
+  key: number,
+  clis: readonly KnownCliEntry[],
+): DraftProvider {
   return {
     key,
     originName: entry.name,
@@ -254,7 +276,9 @@ function entryToDraft(entry: ProviderEntry, key: number): DraftProvider {
     webDragDropPaste: entry.settings.web_dragdrop_paste,
     cli: entry.settings.cli,
     savedUnknownCli:
-      entry.settings.cli !== null && !isKnownCli(entry.settings.cli) ? entry.settings.cli : null,
+      entry.settings.cli !== null && !isKnownCli(entry.settings.cli, clis)
+        ? entry.settings.cli
+        : null,
     trackConversations: entry.settings.track_conversations,
     trackStatus: entry.settings.track_status,
     approvalHook: entry.settings.approval_hook,
@@ -289,13 +313,14 @@ function cloneSnapshot(snapshot: ProvidersSnapshot): ProvidersSnapshot {
       shipped: p.shipped ? cloneSettings(p.shipped) : null,
       usage: cloneUsage(p.usage),
     })),
+    clis: snapshot.clis.map((cli) => ({ ...cli })),
   }
 }
 
 export function savedProvidersEdit(snapshot: ProvidersSnapshot): ProvidersEdit {
   const baseline = cloneSnapshot(snapshot)
   return {
-    items: baseline.providers.map((entry, key) => entryToDraft(entry, key)),
+    items: baseline.providers.map((entry, key) => entryToDraft(entry, key, baseline.clis)),
     baseline,
     nextDefaultProviderKey: null,
     selectedKey: null,
@@ -370,8 +395,9 @@ export function duplicateProvider(
     shipped: null,
     usage: cloneUsage(EMPTY_USAGE),
     name,
-    // A new provider cannot start with a CLI dux does not know.
-    cli: source.cli !== null && isKnownCli(source.cli) ? source.cli : null,
+    // A new provider cannot start with a CLI dux does not know, which only the value the
+    // file held can be.
+    cli: source.cli !== source.savedUnknownCli ? source.cli : null,
     savedUnknownCli: null,
   }
   return { items: [...items, copy], key: copyKey }
@@ -532,7 +558,11 @@ export function differsFromShipped(item: DraftProvider): boolean {
   return ALL_SHIPPED_FIELDS.some((field) => fieldDiffersFromSettings(item, item.shipped!, field))
 }
 
-export function shippedFieldNote(item: DraftProvider, field: ShippedField): Prose | null {
+export function shippedFieldNote(
+  item: DraftProvider,
+  field: ShippedField,
+  clis: readonly KnownCliEntry[],
+): Prose | null {
   if (!fieldDiffersFromShipped(item, field) || item.shipped === null) return null
   const s = item.shipped
   switch (field) {
@@ -561,13 +591,17 @@ export function shippedFieldNote(item: DraftProvider, field: ShippedField): Pros
     case "cli":
       return s.cli === null
         ? prose`dux ships this provider with no CLI named, so the command's name decides.`
-        : prose`dux ships ${cliLabel(s.cli)} for this provider.`
+        : prose`dux ships ${cliLabel(s.cli, clis)} for this provider.`
     case "track_conversations":
       return prose`dux ships ${trackingLabel(s.track_conversations)} for this provider.`
     case "track_status":
       return prose`dux ships ${statusSourceLabel(s.track_status)} for this provider.`
-    case "approval_hook":
-      return prose`dux ships ${approvalHookLabel(s.approval_hook)} for this provider.`
+    case "approval_hook": {
+      const asking = hookAskingCli(item, clis)
+      return asking === null
+        ? null
+        : prose`dux ships ${approvalHookLabel(s.approval_hook, asking)} for this provider.`
+    }
   }
 }
 

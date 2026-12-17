@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { savedProvidersEdit, type ProvidersEdit } from "@/components/providersDraft"
 import type { ProvidersSnapshot } from "@/lib/providersApi"
 import type { DuxState } from "@/lib/store"
+import { KNOWN_CLIS } from "@/test/knownClis"
 
 function installDomStubs() {
   vi.stubGlobal(
@@ -72,6 +73,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
   return {
     default_provider: "claude",
     version: "v1",
+    clis: KNOWN_CLIS,
     providers: [
       {
         name: "claude",

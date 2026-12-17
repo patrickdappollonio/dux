@@ -10,7 +10,6 @@ import { renderProse } from "@/lib/prose"
 import {
   recreateConfirmProse,
   recreateRestartCheckboxProse,
-  recreateView,
 } from "@/lib/recreateWorkingCopy"
 import {
   closeRecreateWorkingCopy,
@@ -25,7 +24,7 @@ export function ConfirmRecreateWorkingCopyDialog() {
     ? spine?.sessions.find((s) => s.id === recreateWorkingCopyTarget)
     : undefined
   const managed = session ? managedWorkspace(session.workspace) : null
-  const view = managed && session ? recreateView(managed, session.provider) : null
+  const view = managed?.recreate ?? null
   const offer = view?.restart_offer ?? []
 
   // Also treat a working copy that reappeared on disk as vanished.

@@ -148,6 +148,8 @@ export type DropPasteProfile = {
   form: string
   // Executable basename, not provider block name (which is user-chosen free text).
   command_name: string
+  // Max pasted chars the CLI still treats as a file path; null for no limit.
+  char_limit: number | null
 }
 
 // `bootstrap.provider_drop_paste` by provider name; fallback when no process is live.
@@ -188,21 +190,14 @@ export function dragDropPasteFormFor(
   return DRAG_DROP_PASTE_FORMS.find((f) => f === name) ?? "bare"
 }
 
-// Max pasted chars a CLI still treats as a file path, keyed by command basename
-// (Codex files pastes >1000 chars as large content before checking for paths).
-const COMMAND_ATTACHMENT_CHAR_LIMITS: Record<string, number> = {
-  codex: 1000,
-}
-
-/// The character limit that applies to a drop target, or `null` when none does.
-/// A terminal has none: a shell has no composer to file a long paste away.
+/// The character limit that applies to a drop target, or `null` when none does:
+/// the one the server sends for the CLI the target runs. A terminal has none: a
+/// shell has no composer to file a long paste away.
 export function attachmentCharLimitFor(
   configured: ConfiguredDropPaste,
   target: DropPasteTarget,
 ): number | null {
-  const command = dropPasteProfileFor(configured, target)?.command_name
-  if (command === undefined) return null
-  return COMMAND_ATTACHMENT_CHAR_LIMITS[command] ?? null
+  return dropPasteProfileFor(configured, target)?.char_limit ?? null
 }
 
 export type DropPastePlan = {

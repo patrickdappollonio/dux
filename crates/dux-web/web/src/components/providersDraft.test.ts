@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 
 import type { ProviderEntry, ProviderSettings, ProvidersSnapshot } from "@/lib/providersApi"
 import { proseText } from "@/lib/prose"
+import { KNOWN_CLIS } from "@/test/knownClis"
 
 import {
+  approvalHookLabel,
   cliLabel,
   cliOptionsFor,
   unknownCliNote,
@@ -17,6 +19,7 @@ import {
   fieldDiffersFromShipped,
   firstDraftProblem,
   forwardScrollOf,
+  hookAskingCli,
   isEffectiveDefault,
   isModifiedFromBaseline,
   isValidProviderName,
@@ -27,7 +30,6 @@ import {
   providerRowSubtitle,
   removeProvider,
   resetToShipped,
-  runsCodex,
   savedProvidersEdit,
   scrollModeOf,
   shippedFieldNote,
@@ -110,6 +112,7 @@ function makeSnapshot(overrides?: Partial<ProvidersSnapshot>): ProvidersSnapshot
     default_provider: "claude",
     version: "v1",
     providers,
+    clis: KNOWN_CLIS,
     ...overrides,
   }
 }
@@ -135,7 +138,7 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     const claude = items[0]
     expect(fieldDiffersFromShipped(claude, "cli")).toBe(true)
     expect(fieldDiffersFromShipped(claude, "track_conversations")).toBe(true)
-    expect(proseText(shippedFieldNote(claude, "cli")!)).toBe(
+    expect(proseText(shippedFieldNote(claude, "cli", KNOWN_CLIS)!)).toBe(
       "dux ships this provider with no CLI named, so the command's name decides.",
     )
     expect(changeCount({ ...edit, items })).toBe(1)
@@ -159,7 +162,7 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
 
     const claude = updateProvider(edit.items, edit.items[0].key, { trackStatus: false })[0]
     expect(fieldDiffersFromShipped(claude, "track_status")).toBe(true)
-    expect(proseText(shippedFieldNote(claude, "track_status")!)).toBe(
+    expect(proseText(shippedFieldNote(claude, "track_status", KNOWN_CLIS)!)).toBe(
       "dux ships As the CLI reports it for this provider.",
     )
     expect(resetToShipped([claude], claude.key)[0].trackStatus).toBe(true)
@@ -173,10 +176,12 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     expect(buildSaveRequest({ ...edit, items }).providers[0].settings.approval_hook).toBe(false)
     expect(resetToShipped(items, items[0].key)[0].approvalHook).toBe(true)
 
-    expect(runsCodex({ cli: null, command: "/opt/bin/codex" })).toBe(true)
-    expect(runsCodex({ cli: "codex", command: "work-ai" })).toBe(true)
-    expect(runsCodex({ cli: "claude", command: "codex" })).toBe(false)
-    expect(runsCodex({ cli: null, command: "codex-wrapper" })).toBe(false)
+    const asking = (item: { cli: string | null; command: string }) =>
+      hookAskingCli(item, KNOWN_CLIS)?.name ?? null
+    expect(asking({ cli: null, command: "/opt/bin/codex" })).toBe("codex")
+    expect(asking({ cli: "codex", command: "work-ai" })).toBe("codex")
+    expect(asking({ cli: "claude", command: "codex" })).toBeNull()
+    expect(asking({ cli: null, command: "codex-wrapper" })).toBeNull()
   })
 
   it("distinguishes built-in changed from shipped versus modified since loaded", () => {
@@ -193,7 +198,7 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     // Nothing changed since the dialog loaded it.
     expect(isModifiedFromBaseline(claude, edit.baseline)).toBe(false)
     expect(changeCount(edit)).toBe(0)
-    expect(proseText(shippedFieldNote(claude, "args")!)).toBe(
+    expect(proseText(shippedFieldNote(claude, "args", KNOWN_CLIS)!)).toBe(
       "dux ships this provider with no arguments.",
     )
 
@@ -398,11 +403,15 @@ describe("a cli value dux does not know", () => {
     const edit = unknown()
     const aider = edit.items[2]
     expect(aider.cli).toBe("gemini")
-    expect(cliOptionsFor(aider).map((option) => option.value)).toContain("gemini")
-    expect(cliOptionsFor(edit.items[0]).map((option) => option.value)).not.toContain("gemini")
-    expect(cliLabel("gemini")).toBe("gemini (dux does not know it)")
-    expect(proseText(unknownCliNote(aider)!)).toContain("dux does not know the CLI gemini")
-    expect(unknownCliNote(edit.items[0])).toBeNull()
+    expect(cliOptionsFor(aider, KNOWN_CLIS).map((option) => option.value)).toContain("gemini")
+    expect(
+      cliOptionsFor(edit.items[0], KNOWN_CLIS).map((option) => option.value),
+    ).not.toContain("gemini")
+    expect(cliLabel("gemini", KNOWN_CLIS)).toBe("gemini (dux does not know it)")
+    expect(proseText(unknownCliNote(aider, KNOWN_CLIS)!)).toContain(
+      "dux does not know the CLI gemini",
+    )
+    expect(unknownCliNote(edit.items[0], KNOWN_CLIS)).toBeNull()
     expect(changeCount(edit)).toBe(0)
   })
 
@@ -411,6 +420,18 @@ describe("a cli value dux does not know", () => {
     const copy = duplicateProvider(edit.items, edit.items[2].key)!
     expect(copy.items[3].cli).toBeNull()
     expect(copy.items[3].savedUnknownCli).toBeNull()
+  })
+})
+
+describe("the CLIs the server lists", () => {
+  it("are the choices, and the one that asks to approve the hook names its setting", () => {
+    const acme = { name: "acme", display_name: "Acme", hook_needs_approval: true }
+    const edit = savedProvidersEdit(makeSnapshot({ clis: [acme] }))
+    expect(cliOptionsFor(edit.items[0], edit.baseline.clis).map((option) => option.label)).toEqual(
+      ["By the command's name", "Acme"],
+    )
+    expect(hookAskingCli({ cli: null, command: "/bin/acme" }, edit.baseline.clis)).toEqual(acme)
+    expect(approvalHookLabel(true, acme)).toBe("Passed to Acme")
   })
 })
 

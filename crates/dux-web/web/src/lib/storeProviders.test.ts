@@ -30,6 +30,7 @@ import type { Bootstrap } from "./bootstrapApi"
 import type { ProvidersSnapshot, SaveProvidersResult } from "./providersApi"
 import { updateProvider } from "@/components/providersDraft"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { KNOWN_CLIS } from "@/test/knownClis"
 
 let bootstrapProvidersVersion: string | undefined = "v1"
 let readSnapshot: ProvidersSnapshot
@@ -54,6 +55,7 @@ function sampleSnapshot(version = "v1"): ProvidersSnapshot {
   return {
     default_provider: "claude",
     version,
+    clis: KNOWN_CLIS,
     providers: [
       {
         name: "claude",

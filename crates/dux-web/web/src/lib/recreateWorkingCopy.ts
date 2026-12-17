@@ -3,7 +3,6 @@
 
 import {
   type AgentWorkspaceWire,
-  type RecreateWire,
   type RunningTabs,
   matchWorkspace,
 } from "./agentWorkspace"
@@ -16,26 +15,6 @@ export function canRecreateWorkingCopy(workspace: AgentWorkspaceWire): boolean {
     managed: (w) => w.worktree_missing === true,
     folder: () => false,
   })
-}
-
-/** The CLIs whose running tab follows a recreated working copy by itself,
- * mirroring `FOLDER_FOLLOWING_CLIS` in dux-core's `working_copy`. */
-const FOLDER_FOLLOWING_CLIS = ["claude", "grok"]
-
-/** Returns the server's `recreate` view, or falls back to the agent's
- * provider with no restart offer for servers that omit the field. */
-export function recreateView(
-  workspace: Extract<AgentWorkspaceWire, { kind: "managed" }>,
-  provider: string,
-): RecreateWire {
-  if (workspace.recreate) return workspace.recreate
-  const running: RunningTabs = { follows: [], restartable: [], left_running: [] }
-  if (FOLDER_FOLLOWING_CLIS.includes(provider.toLowerCase()))
-    running.follows.push(provider)
-  else if (workspace.conversation_resumes === true)
-    running.restartable.push(provider)
-  else running.left_running.push(provider)
-  return { running, restart_offer: [] }
 }
 
 function providerName(provider: string): string {

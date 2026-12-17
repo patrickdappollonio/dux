@@ -27,24 +27,28 @@ const ALL_FORMS: readonly DragDropPasteForm[] = [
 ]
 
 /// What the server publishes for CONFIG, keyed by provider name, written the
-/// short way: a form name, or a `[form, command]` pair when the test cares which
-/// CLI the block runs.
+/// short way: a form name, or a `[form, command, char_limit]` triple when the test
+/// cares which CLI the block runs and the limit the server sends for it.
 function published(
-  byProvider: Record<string, string | [string, string]> | undefined,
+  byProvider: Record<string, string | [string, string, number | null]> | undefined,
 ): ConfiguredDropPaste {
   if (byProvider === undefined) return undefined
   return Object.fromEntries(
     Object.entries(byProvider).map(([name, v]) =>
       typeof v === "string"
-        ? [name, { form: v, command_name: name }]
-        : [name, { form: v[0], command_name: v[1] }],
+        ? [name, { form: v, command_name: name, char_limit: null }]
+        : [name, { form: v[0], command_name: v[1], char_limit: v[2] }],
     ),
   )
 }
 
 /// What a LIVE tab launched with, as the spine carries it on the tab.
-function launched(form: string, command_name = "codex"): DropPasteProfile {
-  return { form, command_name }
+function launched(
+  form: string,
+  command_name = "codex",
+  char_limit: number | null = null,
+): DropPasteProfile {
+  return { form, command_name, char_limit }
 }
 
 const agent = { kind: "agent" as const }
@@ -609,11 +613,12 @@ describe("the attachment length limit", () => {
   // `chat_composer.rs` compares `char_count > LARGE_PASTE_CHAR_THRESHOLD` (1000)
   // and, when it is over, files the paste away as generic large content BEFORE
   // it ever looks for an image path. So a long enough path is never attached,
-  // and quoting, which adds characters, is what can push one over.
+  // and quoting, which adds characters, is what can push one over. The server
+  // sends that limit with the profile of the CLI the command's file name names.
 
   const codexTab = {
     kind: "agent",
-    launched: launched("single_quoted", "codex"),
+    launched: launched("single_quoted", "codex", 1000),
     provider: "codex",
   } as const
 
@@ -622,7 +627,7 @@ describe("the attachment length limit", () => {
     // configured with any of the other three forms would escape the limit
     // entirely and dux would send an over-limit payload codex silently ignores.
     for (const form of ALL_FORMS) {
-      const plan = dragDropPasteFor(published({ codex: form }), {
+      const plan = dragDropPasteFor(published({ codex: [form, "codex", 1000] }), {
         kind: "agent",
         launched: undefined,
         provider: "codex",
@@ -632,39 +637,18 @@ describe("the attachment length limit", () => {
     }
   })
 
-  it("follows the COMMAND, not the block name, in both directions", () => {
-    // A provider's name is free text the user chooses, and the command it runs
-    // is independent of it. Keyed by the NAME (which it was) the limit answered
-    // for the wrong CLI both ways round: a real Codex under an alias got no
-    // limit and was handed oversized paths it silently ignores, and an
-    // unrelated CLI merely NAMED codex had valid long paths withheld from it.
-    //
-    // `[providers.myagent] command = "codex"` IS codex.
-    expect(
-      attachmentCharLimitFor(published({ myagent: ["bare", "codex"] }), {
-        kind: "agent",
-        launched: undefined,
-        provider: "myagent",
-      }),
-    ).toBe(1000)
-    // `[providers.codex] command = "something-else"` is NOT.
-    expect(
-      attachmentCharLimitFor(
-        published({ codex: ["single_quoted", "something-else"] }),
-        { kind: "agent", launched: undefined, provider: "codex" },
-      ),
-    ).toBe(null)
-    // And the same holds for what a LIVE tab launched with, which is the
-    // answer that actually applies to a running process.
+  it("is the live tab's own, whatever config now says", () => {
+    // What a LIVE tab launched with is the answer that applies to a running
+    // process, in both directions.
     expect(
       attachmentCharLimitFor(published({}), {
         kind: "agent",
-        launched: launched("bare", "codex"),
+        launched: launched("bare", "codex", 1000),
         provider: "myagent",
       }),
     ).toBe(1000)
     expect(
-      attachmentCharLimitFor(published({}), {
+      attachmentCharLimitFor(published({ codex: ["single_quoted", "codex", 1000] }), {
         kind: "agent",
         launched: launched("single_quoted", "something-else"),
         provider: "codex",
@@ -672,28 +656,12 @@ describe("the attachment length limit", () => {
     ).toBe(null)
   })
 
-  it("identifies the CLI by its command's FILE NAME, so a full path works", () => {
-    // `command` may be an absolute path, a relative one, or a bare name found
-    // on PATH, and all three name the same CLI. The server compares on the file
-    // name and publishes that, so this holds whichever way it is configured.
-    for (const command of ["codex", "./codex", "/usr/local/bin/codex"]) {
-      expect(
-        attachmentCharLimitFor(published({ p: ["bare", command] }), {
-          kind: "agent",
-          launched: undefined,
-          provider: "p",
-        }),
-        command,
-      ).toBe(command === "codex" ? 1000 : null)
-    }
-  })
-
   it("gives a TERMINAL none, because a shell has none", () => {
     // The other direction of the same mistake. A terminal always uses the
     // shell-safe form, so keying by form made it inherit codex's composer limit,
     // and dux withheld a perfectly good path from a shell while telling the user
     // it was too long for "this agent", which is not what it was talking to.
-    const plan = dragDropPasteFor(published({ codex: "single_quoted" }), {
+    const plan = dragDropPasteFor(published({ codex: ["single_quoted", "codex", 1000] }), {
       kind: "terminal",
     })
     expect(plan.form).toBe("single_quoted")
@@ -702,7 +670,7 @@ describe("the attachment length limit", () => {
     expect(pasteExceedsAttachmentLimit(huge, plan.charLimit)).toBe(false)
   })
 
-  it("gives a CLI with no measured limit none", () => {
+  it("gives a CLI the server sends no limit for none", () => {
     // Only codex has been measured. A CLI dux ships that has not, and one the
     // user added themselves, both get no limit: guessing one would withhold
     // files a CLI would have taken.
@@ -725,7 +693,7 @@ describe("the attachment length limit", () => {
       }),
     ).toBe(null)
     expect(
-      attachmentCharLimitFor(published({ codex: "single_quoted" }), {
+      attachmentCharLimitFor(published({ codex: ["single_quoted", "codex", 1000] }), {
         kind: "agent",
         launched: undefined,
         provider: undefined,

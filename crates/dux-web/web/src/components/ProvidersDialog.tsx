@@ -31,12 +31,14 @@ import {
   fieldDiffersFromShipped,
   firstDraftProblem,
   forwardScrollOf,
+  hookAskingCli,
   isEffectiveDefault,
   isModifiedFromBaseline,
   isProviderInUse,
   isValidProviderName,
   matchesProviderFilter,
   matchesProviderSearch,
+  namesInSentence,
   nextKey,
   pasteModeLabel,
   providerFieldErrors,
@@ -44,7 +46,6 @@ import {
   providerRowSubtitle,
   removeProvider,
   resetToShipped,
-  runsCodex,
   scrollModeOf,
   shippedFieldNote,
   shouldShowProviderErrors,
@@ -75,7 +76,7 @@ import {
 import { chip, prose, renderProse } from "@/lib/prose"
 import { commandFileName } from "@/lib/providerArgs"
 import { providerMarkForProgram } from "@/lib/providerMark"
-import type { WebDragDropPaste } from "@/lib/providersApi"
+import type { KnownCliEntry, WebDragDropPaste } from "@/lib/providersApi"
 import {
   closeProvidersDialog,
   dismissProvidersConflict,
@@ -413,6 +414,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           <ProviderFields
             item={item}
             allItems={items}
+            clis={baseline?.clis ?? []}
             isDefault={edit !== null && isEffectiveDefault(edit, item)}
             showErrors={shouldShowProviderErrors(item, touched)}
             phone={phone}
@@ -517,14 +519,19 @@ const FOCUS_ERROR_ORDER: readonly EditableProviderField[] = [
   "resumeWaitTimeout",
 ]
 
-function shippedNotesFor(item: DraftProvider, field: ShippedField): NoteLine[] {
-  const note = shippedFieldNote(item, field)
+function shippedNotesFor(
+  item: DraftProvider,
+  field: ShippedField,
+  clis: readonly KnownCliEntry[],
+): NoteLine[] {
+  const note = shippedFieldNote(item, field, clis)
   return note ? [{ words: renderProse(note) }] : []
 }
 
 function ProviderFields({
   item,
   allItems,
+  clis,
   isDefault,
   showErrors,
   phone,
@@ -534,6 +541,8 @@ function ProviderFields({
 }: {
   item: DraftProvider
   allItems: readonly DraftProvider[]
+  /** Every CLI dux knows, as the server listed them. */
+  clis: readonly KnownCliEntry[]
   isDefault: boolean
   showErrors: boolean
   phone: boolean
@@ -546,7 +555,8 @@ function ProviderFields({
   // icon is no tab stop, so a keyboard reads the same sentence here, under the field.
   const savedWarning = useDux().bootstrap?.provider_warnings?.[item.originName ?? ""]
   const trackingNote = useDux().bootstrap?.provider_notes?.[item.originName ?? ""]
-  const unknownCli = unknownCliNote(item)
+  const unknownCli = unknownCliNote(item, clis)
+  const hookAsking = hookAskingCli(item, clis)
   const waitUnitId = useId()
   const firstErrorField = showErrors
     ? (FOCUS_ERROR_ORDER.find((field) => errors[field] !== undefined) ?? null)
@@ -613,7 +623,7 @@ function ProviderFields({
         help="The program dux runs for this provider: a name it finds on your PATH, or a full path."
         changed={changedFor("command")}
         notes={[
-          ...shippedNotesFor(item, "command"),
+          ...shippedNotesFor(item, "command", clis),
           ...(savedWarning ? [{ words: renderProse(savedWarning), tone: "warning" as const }] : []),
         ]}
         error={showErrors && errors.command ? renderProse(errors.command) : undefined}
@@ -641,7 +651,7 @@ function ProviderFields({
         optional
         help="Added after the command when dux starts a new session. Separate them with spaces; put quotes around one that contains a space."
         changed={changedFor("args")}
-        notes={shippedNotesFor(item, "args")}
+        notes={shippedNotesFor(item, "args", clis)}
         error={showErrors && errors.args ? renderProse(errors.args) : undefined}
       >
         {(field) => (
@@ -666,7 +676,7 @@ function ProviderFields({
         optional
         help="Used instead of the arguments above when dux reopens an agent's earlier session. Leave it empty if the program cannot pick up a session in the same folder."
         changed={changedFor("resume_args")}
-        notes={shippedNotesFor(item, "resume_args")}
+        notes={shippedNotesFor(item, "resume_args", clis)}
         error={showErrors && errors.resumeArgs ? renderProse(errors.resumeArgs) : undefined}
       >
         {(field) => (
@@ -691,7 +701,7 @@ function ProviderFields({
         help="If a reopened session shows nothing for this long, dux stops it and starts a new one."
         describedBy={waitUnitId}
         changed={changedFor("resume_wait_timeout_ms")}
-        notes={[{ words: "0 means no limit." }, ...shippedNotesFor(item, "resume_wait_timeout_ms")]}
+        notes={[{ words: "0 means no limit." }, ...shippedNotesFor(item, "resume_wait_timeout_ms", clis)]}
         error={
           showErrors && errors.resumeWaitTimeout ? renderProse(errors.resumeWaitTimeout) : undefined
         }
@@ -725,7 +735,7 @@ function ProviderFields({
         optional
         help="Shown when dux cannot find the command, so you know how to install it."
         changed={changedFor("install_hint")}
-        notes={shippedNotesFor(item, "install_hint")}
+        notes={shippedNotesFor(item, "install_hint", clis)}
       >
         {(field) => (
           <Input
@@ -748,7 +758,7 @@ function ProviderFields({
         changed={changedFor("forward_scroll")}
         notes={[
           { words: chosenScroll.description },
-          ...shippedNotesFor(item, "forward_scroll"),
+          ...shippedNotesFor(item, "forward_scroll", clis),
         ]}
       >
         {(field) => (
@@ -778,7 +788,7 @@ function ProviderFields({
               </>
             ),
           },
-          ...shippedNotesFor(item, "web_dragdrop_paste"),
+          ...shippedNotesFor(item, "web_dragdrop_paste", clis),
         ]}
       >
         {(field) => (
@@ -810,11 +820,11 @@ function ProviderFields({
         layout="stacked"
         control="named"
         label="CLI"
-        help="Which CLI this command runs. dux knows Claude, Codex, OpenCode, Copilot, Grok and Antigravity by their command's name and builds their command lines itself. Choose one for a wrapper script with another name; dux never runs any other command to find out."
+        help={`Which CLI this command runs. dux knows ${namesInSentence(clis.map((cli) => cli.display_name))} by their command's name and builds their command lines itself. Choose one for a wrapper script with another name; dux never runs any other command to find out.`}
         changed={changedFor("cli")}
         notes={[
           ...(unknownCli ? [{ words: renderProse(unknownCli) }] : []),
-          ...shippedNotesFor(item, "cli"),
+          ...shippedNotesFor(item, "cli", clis),
         ]}
       >
         {(field) => (
@@ -829,10 +839,10 @@ function ProviderFields({
               {...field}
               className={cn(phone ? "w-full" : "w-56", LIST_DETAIL_CONTROL_HEIGHT)}
             >
-              <SelectValue>{cliLabel(item.cli)}</SelectValue>
+              <SelectValue>{cliLabel(item.cli, clis)}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              {cliOptionsFor(item).map((option) => (
+              {cliOptionsFor(item, clis).map((option) => (
                 <SelectItem key={option.value ?? "auto"} value={option.value ?? "auto"}>
                   {option.label}
                 </SelectItem>
@@ -854,7 +864,7 @@ function ProviderFields({
               : "The CLI runs like any other command: a start that resumes adds the arguments to reopen a session.",
           },
           ...(trackingNote ? [{ words: renderProse(trackingNote) }] : []),
-          ...shippedNotesFor(item, "track_conversations"),
+          ...shippedNotesFor(item, "track_conversations", clis),
         ]}
       >
         {(field) => (
@@ -884,7 +894,7 @@ function ProviderFields({
               : "dux shows only the status it works out from the screen.",
           },
           { words: "A change applies to a tab at its next start." },
-          ...shippedNotesFor(item, "track_status"),
+          ...shippedNotesFor(item, "track_status", clis),
         ]}
       >
         {(field) => (
@@ -902,19 +912,19 @@ function ProviderFields({
         )}
       </FormGroup>
 
-      {runsCodex(item) && (
+      {hookAsking !== null && (
         <FormGroup
           layout="stacked"
           control="group"
-          label="Codex hook"
+          label={`${hookAsking.display_name} hook`}
           changed={changedFor("approval_hook")}
           notes={[
             {
               words: item.approvalHook
-                ? "Codex asks once to approve dux's hook, which reports the conversation at each message."
-                : "dux does not pass its hook and follows the conversation by the window title alone. Turn it on to have Codex ask again.",
+                ? `${hookAsking.display_name} asks once to approve dux's hook, which reports the conversation at each message.`
+                : `dux does not pass its hook and follows the conversation by the window title alone. Turn it on to have ${hookAsking.display_name} ask again.`,
             },
-            ...shippedNotesFor(item, "approval_hook"),
+            ...shippedNotesFor(item, "approval_hook", clis),
           ]}
         >
           {(field) => (
@@ -923,8 +933,8 @@ function ProviderFields({
               value={item.approvalHook ? "on" : "off"}
               disabled={disabled}
               options={[
-                { value: "on", label: approvalHookLabel(true) },
-                { value: "off", label: approvalHookLabel(false) },
+                { value: "on", label: approvalHookLabel(true, hookAsking) },
+                { value: "off", label: approvalHookLabel(false, hookAsking) },
               ]}
               onChange={(choice) => onChange({ approvalHook: choice === "on" })}
               width={phone ? "full" : "fit"}

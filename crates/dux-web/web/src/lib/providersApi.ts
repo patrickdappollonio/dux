@@ -29,18 +29,23 @@ export interface ProviderSettings {
   track_conversations: boolean
   /** Whether dux shows the status the CLI reports for each tab. */
   track_status: boolean
-  /** Codex only: whether dux passes Codex its conversation hook. */
+  /** For a CLI that asks to approve dux's hook: whether dux passes it. */
   approval_hook: boolean
 }
 
-/** The CLIs dux builds command lines for, as a `cli` setting names them. */
-export type KnownCli = "claude" | "codex" | "opencode" | "copilot" | "grok" | "agy"
+/** One CLI dux knows, as the server lists it. Mirrors `dux_core::viewmodel::KnownCliView`. */
+export interface KnownCliEntry {
+  /** The word a `cli` setting names it by. */
+  name: string
+  /** Its own name, for a sentence. */
+  display_name: string
+  /** Whether it asks once to approve dux's hook, which gives its provider the `approval_hook` setting. */
+  hook_needs_approval: boolean
+}
 
-const KNOWN_CLIS: readonly string[] = ["claude", "codex", "opencode", "copilot", "grok", "agy"]
-
-/** Whether dux knows the CLI a `cli` setting names. */
-export function isKnownCli(value: string): value is KnownCli {
-  return KNOWN_CLIS.includes(value)
+/** Whether `clis`, the CLIs dux knows, hold the one a `cli` setting names. */
+export function isKnownCli(value: string, clis: readonly KnownCliEntry[]): boolean {
+  return clis.some((cli) => cli.name === value)
 }
 
 export interface ProviderProjectUse {
@@ -80,6 +85,8 @@ export interface ProvidersSnapshot {
   default_provider: string
   version: string
   providers: ProviderEntry[]
+  /** Every CLI dux knows, in dux's order. */
+  clis: KnownCliEntry[]
 }
 
 export interface SaveProviderEntry {

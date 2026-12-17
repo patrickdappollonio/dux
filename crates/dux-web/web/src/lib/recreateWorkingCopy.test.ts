@@ -6,7 +6,6 @@ import {
   recreateConfirmProse,
   recreateRestartCheckboxProse,
   recreateRunningTabClause,
-  recreateView,
 } from "./recreateWorkingCopy"
 import { chip, proseText, quotedChip } from "./prose"
 
@@ -175,43 +174,5 @@ describe("recreateRestartCheckboxProse", () => {
       chip("Opencode"),
       " tabs so they continue in the new copy",
     ])
-  })
-})
-
-describe("recreateView", () => {
-  // The server decides which CLI follows and which can resume; the browser
-  // reads its answer.
-  it("reads the server's sorted tabs and offer", () => {
-    const view = {
-      running: running({ restartable: ["codex"], left_running: ["copilot"] }),
-      restart_offer: ["codex"],
-    }
-    expect(recreateView({ ...managed, recreate: view }, "claude")).toBe(view)
-  })
-
-  // A server that predates the field: the agent's own provider, no offer.
-  it("falls back to the agent's provider with no restart offer", () => {
-    expect(recreateView(managed, "claude")).toEqual({
-      running: running({ follows: ["claude"] }),
-      restart_offer: [],
-    })
-    expect(
-      recreateView({ ...managed, conversation_resumes: false }, "grok"),
-    ).toEqual({
-      running: running({ follows: ["grok"] }),
-      restart_offer: [],
-    })
-    expect(
-      recreateView({ ...managed, conversation_resumes: true }, "codex"),
-    ).toEqual({
-      running: running({ restartable: ["codex"] }),
-      restart_offer: [],
-    })
-    expect(
-      recreateView({ ...managed, conversation_resumes: false }, "copilot"),
-    ).toEqual({
-      running: running({ left_running: ["copilot"] }),
-      restart_offer: [],
-    })
   })
 })
