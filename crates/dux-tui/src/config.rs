@@ -1002,14 +1002,14 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "attention_indicator",
             comment: Some(CommentSource::Static(
-                "# Show an indicator when an agent asks for attention (a permission\n# prompt, a finished turn). Detected from the agent's terminal\n# notifications and bell. The TUI blinks a marker in the sidebar; the web\n# UI shows a dot, a browser-tab count, and a favicon dot. Set to false to\n# disable it everywhere.",
+                "# Show an indicator when an agent needs you: it asks a question, or it finishes a\n# turn while you are not at its tab. A turn that failed shows one too. The TUI\n# blinks a marker in the sidebar and on the tab; the web UI shows a dot, a\n# browser-tab count, and a favicon dot. Set to false to turn them off everywhere.",
             )),
             value_fn: |c| FieldValue::Bool(c.ui.attention_indicator),
         },
         ConfigEntry::Field {
             key: "attention_on_bell",
             comment: Some(CommentSource::Static(
-                "# Also treat a plain terminal bell as an attention request. The bell is\n# the most compatible signal (Codex falls back to it; Claude Code emits it\n# in terminal_bell mode) but can occasionally ring for mundane reasons, so\n# turn this off if you find it noisy. Has no effect when\n# attention_indicator is false.",
+                "# For an agent whose CLI reports no status, also treat a plain terminal bell as a\n# request for attention. A bell can occasionally ring for mundane reasons, so\n# turn this off if you find it noisy. Has no effect when attention_indicator is\n# false.",
             )),
             value_fn: |c| FieldValue::Bool(c.ui.attention_on_bell),
         },

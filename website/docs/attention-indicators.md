@@ -1,35 +1,58 @@
 ---
 title: Attention indicators
-description: How dux notices when an agent is waiting on you, lights up the sidebar, browser tab and favicon, and the per-agent settings that make each CLI speak up.
+description: What the sidebar, tab strips, browser tab and favicon say about each agent (Working, Needs you, Failed, Idle), what makes each go away, which CLIs report it themselves, and the settings.
 group: Guides
 order: 35
 ---
 
 An agent that is blocked on you looks a lot like an agent that is busy. Both sit there
 with output on screen, and one of them has been waiting an hour for you to say "yes, run
-that command." dux listens for the moment an agent asks, and says so where you are
-looking.
+that command." dux shows which is which, where you are looking.
 
-## What you see
+## The states
 
-- **In the terminal UI**, a blinking accent-colored dot (`●`) takes over the agent's
-  status dot in the sidebar, cyan in the default theme: two quick blinks, a steady hold,
-  repeat. It wins over the working spinner, so an agent streaming its permission prompt
-  reads as "needs you," not just "busy."
-- **In the web UI**, the agent's icon turns cyan with the same rhythm, in the sidebar
-  and in the mobile list, plus a small dot on the specific tab's pill when you are
-  running several tabs. With an agent's terminal maximized and its strips hidden, the
-  floating layout button has a dot beside it that does the same: cyan and blinking when the agent
-  needs you, green and pulsing while it works. On a phone, while one of an agent's
-  terminals is on screen, the agent icon on the switch in the action flap does the same,
-  with no dot, so an agent waiting on you is never hidden behind its terminal. A docked
-  terminal's pill pulses and bounces while something runs in it, like a tab pill.
-  Everything holds still if you have reduced-motion turned on.
+Every active agent carries one of these words on the second line of its sidebar row. An
+agent with several tabs shows the highest state among its tabs, in this order:
+
+| Word | What it means |
+|---|---|
+| **Needs you** | The CLI asks you a question or for permission, or finished a turn while you were not at its tab. |
+| **Failed** | The last turn ended in an error. |
+| **Typing** | You, or someone on another device, are typing into it. |
+| **Working** | The CLI is working, or a command it started is still running (see [commands left running](#commands-left-running)). |
+| **Idle** | Nothing is running and nothing waits for you. |
+
+Failed sits just under Needs you until you have looked at it, and under Working after you
+have. A stopped agent reads **Detached** or **Exited** instead.
+
+## Where each shows
+
+- **In the terminal UI**, the status dot at the front of an agent's sidebar row, and of
+  each tab's pill in the tab strip, shows the state:
+  - A spinner while it works.
+  - A blinking dot (`●`) for Needs you, cyan in the default theme, and a red one for
+    Failed. Two quick blinks, a steady hold, repeat. The dot wins over the spinner, so an
+    agent streaming its permission prompt reads as "needs you," not just "busy."
+- **In the web UI**, the agent's icon does the same in the sidebar and in the mobile list:
+  it pulses while the agent works, and turns cyan (Needs you) or red (Failed) with the
+  blinking rhythm above.
+  - The pill of the specific tab gets a small dot of the same color when you are running
+    several tabs.
+  - With an agent's terminal maximized and its strips hidden, the floating layout button
+    has a dot beside it: cyan and blinking when the agent needs you, red and blinking
+    after a failure, green and pulsing while it works.
+  - On a phone, while one of an agent's terminals is on screen, the agent icon on the
+    switch in the action flap does the same, with no dot, so an agent waiting on you is
+    never hidden behind its terminal.
+  - A docked terminal's pill pulses and bounces while something runs in it, like a tab
+    pill.
+  - Everything holds still if you have reduced-motion turned on.
 - **The browser tab title** gains a count at its very front: `(2) fix-login — dux` when
-  two agents are waiting. A backgrounded tab updates the count without
-  you visiting it.
-- **The favicon** gets a small cyan dot in the corner of the duck while the count is
-  above zero, so it catches your eye from the tab strip, even while you are in another tab.
+  two agents need you or have a failed turn you have not looked at. A backgrounded tab
+  updates the count without you visiting it.
+- **The favicon** gets a small dot in the corner of the duck while the count is above
+  zero, so it catches your eye from the tab strip, even while you are in another tab. The
+  dot is cyan when any agent needs you and red when the only calls are failures.
   - The dot blinks with the same double pulse as the sidebar's, and each blink takes it away
     entirely rather than fading it.
   - In the rare browser that cannot keep that pace for a background tab, it falls back to a
@@ -47,55 +70,99 @@ And this is the same moment in the terminal UI, where the accent dot and the wor
 
 ![The terminal UI sidebar with one agent carrying a cyan dot and the words Needs you, the two agents below it idle.](/screens/tui-attention-sidebar.png)
 
-The flag clears the moment you look. Selecting the agent and focusing its terminal in
-the terminal UI, opening its live view on the web, or typing into it all put the flag
-down. An agent you are already watching never nags you. On the web, an agent kept out
-of sight behind its own terminal (a phone showing the terminal, or a computer with the
-terminal maximized) is not being looked at, so its flag stays up until it comes back on
-screen.
+`dux agents tabs ls <agent>` prints the same state for each tab of an agent: `needs you`,
+`failed`, `working`, `running` (alive and not working) or `stopped`. See the
+[command line](/docs/command-line).
+
+## What makes each go away
+
+- **Working** ends when the CLI says the turn is over, or when you stop it. Stopping a
+  turn yourself raises nothing.
+- **Needs you, for a question or a permission request,** stays until you answer it or
+  dismiss it. Looking at the agent does not clear it, and answering it from another
+  device does.
+- **Needs you, for a finished turn,** goes when you look at the agent. A turn that ends
+  while you are at the agent's tab raises nothing, and the agent reads Idle at once.
+- **Failed** stops pulsing when you look at the agent. The word stays until the agent
+  works again. A turn that fails while you are at its tab shows the word without the
+  pulse.
+
+Looking means selecting the agent and focusing its terminal in the terminal UI, opening
+its live view on the web, or typing into it. An agent you are already watching never
+nags you. On the web, an agent kept out of sight behind its own terminal (a phone
+showing the terminal, or a computer with the terminal maximized) is not being looked at,
+so its flag stays up until it comes back on screen.
 
 When you step away entirely, dux stops treating the focused agent as watched, so a fresh
 request still lights up. Coming back holds the indicators for a short grace window; see
 [the grace window](#the-grace-window) below.
 
-## How dux detects it
+## Which CLIs report their own status
 
-dux watches the agent's terminal output for two things:
+All six agents that come wired in tell dux what they are doing, so there is nothing for
+you to set:
 
-- **The terminal bell**, the classic ding. The most compatible signal.
-- **Desktop-notification escape codes** (`OSC 9`, `OSC 99`, and `OSC 777`), the ones
-  carrying a message like "Claude needs your permission."
+| CLI | Reports from |
+|---|---|
+| Claude Code | 2.1.295 |
+| Codex | 0.164.0 |
+| OpenCode | 2.x |
+| Copilot | 1.0.107 |
+| Grok | 1.0.52 |
+| Antigravity | 1.4.0 |
+
+With OpenCode, dux's own plugin does the telling; see [OpenCode](/docs/supported-agents#opencode).
+A version older than the one in the table, or a CLI the table does not list, shows what
+dux can work out from the screen (see [a CLI that reports nothing](#a-cli-that-reports-nothing)).
+Whether each CLI is judged by what it reports or by the screen is one switch per provider;
+see [Where each CLI's status comes from](#where-each-clis-status-comes-from).
+
+A CLI can have its own switch to stop reporting. If you turned one off in the CLI's own
+settings, the agent is judged by its screen until you turn it back on.
+
+### Commands left running
+
+An agent can finish its turn and leave a command running, such as a dev server or a
+build. Claude Code, Copilot, Antigravity and OpenCode say so, and the agent reads
+**Working** for as long as the command runs. Codex and Grok say the turn is done, so
+they read Idle, or Needs you if you were away, while the command keeps running.
+
+### The few gaps
+
+- **Copilot** says it is idle while it asks whether you trust a folder, so that question
+  does not light up. Every question after that does.
+- **Codex** says it is working while it asks a question in the middle of a turn. dux
+  catches that question from Codex's notification, and it shows Needs you until you look
+  at the agent. If you set `tui.notification_condition` in Codex yourself, dux leaves
+  your setting as it is, and the question shows only as far as your setting lets Codex
+  send it.
+
+### A CLI that reports nothing
+
+An older version of a known CLI, and any CLI of your own that does not speak the status
+protocol described in [Custom CLI agents](/docs/custom-agents#a-cli-of-your-own-and-its-status),
+is judged by its screen, its terminal bell and its desktop notifications:
+
+- **Working** means it printed something in the last second. Your own typing is echoed
+  back and scrolling makes the agent redraw, so dux ignores the output for about a second
+  after each key or scroll.
+- **Needs you** means it rang the bell or sent a desktop notification, and **Failed** is
+  never shown.
+
+What each CLI sends depends on the CLI and its settings. These help:
+
+- **Claude Code:** set `preferredNotifChannel: "terminal_bell"` in its settings, and dux
+  catches the bell it rings on a permission prompt or a finished turn.
+- **Codex:** set `tui.notification_method` in its config. Any value works.
+- **Copilot:** turn the terminal bell on in its config if you want a finished turn
+  flagged. It ships switched off.
 
 > [!IMPORTANT]
-> There is no formal "I need attention" protocol in the terminal world, so detection is
-> best-effort. What an agent emits depends on the agent and on whether it recognizes the
-> terminal it is running in. An agent that thinks it is in a bare, unknown terminal
-> often emits nothing at all, which is why dux presents a real terminal identity; see
+> There is no formal "I need attention" protocol in the terminal world, so what a CLI that
+> reports nothing emits depends on the CLI and on whether it recognizes the terminal it is
+> running in. An agent that thinks it is in a bare, unknown terminal often emits nothing at
+> all, which is why dux presents a real terminal identity; see
 > [Terminal capabilities](/docs/terminal-capabilities).
-
-## Turning it on per agent
-
-Some agents need a one-line setting before they emit anything dux can see:
-
-- **Claude Code**: with the default `terminal_identity = "auto"`, its automatic
-  notification channel usually recognizes the terminal and just works. If yours shows
-  nothing, set `preferredNotifChannel: "terminal_bell"` in its settings and dux catches
-  the bell it rings on a permission prompt or a finished turn.
-- **Codex**: set `tui.notification_method` in its config. Any value works. dux captures
-  both the bell and the richer notification form.
-- **Copilot**: it emits progress by default (its `terminalProgress` setting), which dux
-  reads with no setup. Its turn-completion bell went quiet by default in v1.0.55, so turn the terminal bell back on in Copilot's config if you want
-  a finished turn flagged.
-- **Grok** and **Antigravity**: whether they emit a signal dux can read has not been
-  verified, so their rows may not light up on their own.
-- **OpenCode**: no capturable signal out of the box today, because its notifications go
-  through plugins. Its rows do not light up on their own. If a future version rings a
-  bell or emits a notification, dux picks it up with no change on your side.
-
-> [!NOTE]
-> Any agent that continuously reports its busy or idle status, which Claude Code and
-> Copilot both do, gets a truer "working" spinner for free, whether or not you turn
-> notifications on.
 
 ## Settings
 
@@ -103,18 +170,16 @@ Two switches and a timer live in the `[ui]` section, all on by default:
 
 ```toml
 [ui]
-# Show an indicator when an agent asks for attention (a permission
-# prompt, a finished turn). Detected from the agent's terminal
-# notifications and bell. The TUI blinks a marker in the sidebar; the web
-# UI shows a dot, a browser-tab count, and a favicon dot. Set to false to
-# disable it everywhere.
+# Show an indicator when an agent needs you: it asks a question, or it finishes a
+# turn while you are not at its tab. A turn that failed shows one too. The TUI
+# blinks a marker in the sidebar and on the tab; the web UI shows a dot, a
+# browser-tab count, and a favicon dot. Set to false to turn them off everywhere.
 attention_indicator = true
 
-# Also treat a plain terminal bell as an attention request. The bell is
-# the most compatible signal (Codex falls back to it; Claude Code emits it
-# in terminal_bell mode) but can occasionally ring for mundane reasons, so
-# turn this off if you find it noisy. Has no effect when
-# attention_indicator is false.
+# For an agent whose CLI reports no status, also treat a plain terminal bell as a
+# request for attention. A bell can occasionally ring for mundane reasons, so
+# turn this off if you find it noisy. Has no effect when attention_indicator is
+# false.
 attention_on_bell = true
 
 # Seconds the attention indicators stay visible after dux regains your
@@ -130,13 +195,33 @@ attention_grace_seconds = 3
 
 Turn `attention_on_bell` off if a chatty tool inside the session, a test runner or tab
 completion, rings the bell for reasons that are not about you. Turn
-`attention_indicator` off to silence the whole feature.
+`attention_indicator` off to silence the whole feature: Needs you never shows, and a
+failed agent reads Failed without the pulse.
 
 By default this feature stays inside dux: bells rung inside an agent's session are
 consumed by dux and not passed on to the terminal you run dux in. Forwarding an agent's
 real desktop notifications to your host terminal, or to your browser, is a separate
 feature covered in [Terminal capabilities](/docs/terminal-capabilities). Only the
 browser side needs an explicit permission grant.
+
+### Where each CLI's status comes from
+
+Each provider has a **Status** choice, `track_status`, on by default. On, dux shows the
+status the CLI reports, and judges the screen only for a CLI that reports nothing. Off, dux
+judges the screen alone, so every state above except Failed still shows, less exactly.
+
+- **In the browser,** open the Providers dialog and pick **As the CLI reports it** or
+  **From the screen** under **Status**. See [Custom CLI agents](/docs/custom-agents).
+- **In `config.toml`,** set `track_status` in the provider's block. See
+  [Anatomy of a provider](/docs/custom-agents#anatomy-of-a-provider).
+- **On the command line,** pass `--track-status yes` or `no` to `dux providers add` or
+  `dux providers edit`. See [the command line](/docs/command-line).
+
+A change applies to a tab the next time it starts. Tabs already running keep what they
+started with.
+
+Turn it off for a CLI whose reports you find wrong, or for a program that prints
+status reports for some other reason than telling dux how it is doing.
 
 ### The grace window
 
@@ -161,36 +246,30 @@ clears immediately.
 
 Work down this list before concluding it is broken:
 
-1. **Check what terminal the agent thinks it is in.** This is the number one cause of
-   silence. Open a companion terminal, which gets the same identity as the agent, and run
-   `echo $TERM_PROGRAM`.
+1. **Remember that the agent you are watching never lights up.** To see the indicator
+   fire, ask the agent something and then switch to a different agent or tab.
+2. **Check that `attention_indicator` is `true`.**
+3. **Run `dux agents tabs ls <agent>`.** `running` means dux sees the tab alive and
+   nothing reported. If the state is not the one you expect, the CLI may be older than the
+   table above, or its **Status** may be **From the screen**.
+4. **Give it a moment.** A question that is answered within half a second never lights
+   up. dux also holds fire briefly after you have just been typing at the agent, so a
+   question you were clearly present for does not double-ding you.
+5. **For a CLI that reports nothing, check what terminal it thinks it is in.** This is the
+   number one cause of silence there. Open a companion terminal, which gets the same
+   identity as the agent, and run `echo $TERM_PROGRAM`.
    - Seeing your real terminal, or `ghostty` on the web, means identity is doing its job.
    - An empty value is not proof of a problem: kitty, alacritty, foot and xterm never set
      it, and dux's forced `kitty` identity deliberately does not either. Under kitty look
      for `KITTY_WINDOW_ID` and `TERM` instead.
    - Check `[capabilities] terminal_identity` in your config. Full story in
      [Terminal capabilities](/docs/terminal-capabilities).
-2. **Give it a few seconds.** Some agents wait for a beat of true idleness before
-   notifying; Claude Code holds off for about six seconds after a question appears. dux
-   also holds fire briefly after you have just been typing at the agent, so a question
-   you were clearly present for does not double-ding you.
-3. **Remember that the agent you are watching never lights up.** To see the indicator
-   fire, ask the agent something and then switch to a different agent or tab.
-4. **Prove the plumbing with a forged signal.** Ask the agent to run
-   `printf '\033]9;test\007'`. Those bytes land exactly like a real notification, so if
-   the indicator lights up, dux works end to end and the silence is the agent's
-   configuration. If even that does nothing, check that `attention_indicator` is still
-   `true`.
-5. **Know which silences are expected.** OpenCode has no capturable signal,
-   Copilot's turn-completion bell ships disabled, and Grok's and Antigravity's needs-you
-   signals are not verified yet.
+6. **For a CLI that reports nothing, ring the bell yourself.** Ask the agent to run
+   `printf '\a'`. If the indicator lights up, dux works end to end and the silence is
+   the agent's configuration. A CLI that reports its status ignores the bell by design.
 
 > [!CAUTION]
-> These signals are only bytes in the agent's output, so anything the agent displays that
-> contains the same escape codes can forge or mask one:
->
-> - a printed notification code can flash a false "needs you";
-> - a printed progress code can briefly claim "idle" when the opposite is true. A forged
->   progress report only holds for a few seconds.
->
-> `attention_on_bell = false` or `attention_indicator = false` narrows or closes it.
+> Signals reach dux as bytes in the agent's output, so anything the agent displays that
+> contains the same bytes can forge or mask one: a printed status report or notification
+> can flash a false state. `attention_on_bell = false` closes the bell, `track_status =
+> false` closes the reports, and `attention_indicator = false` closes the indicator.

@@ -1763,15 +1763,15 @@ pub struct UiConfig {
     /// starts. Programs inside dux receive classic keys whatever it holds.
     /// Terminal UI only.
     pub extended_keys: String,
-    /// Show an indicator when an agent asks for attention (a permission prompt,
-    /// a finished turn). Detected from the agent's terminal notifications and
-    /// bell. When false, no attention glyph/dot/tab-title/favicon cue is shown on
-    /// either surface. Default true.
+    /// Show an indicator when an agent needs the person: it asks a question, or
+    /// finishes a turn while they are not at its tab. A failed turn nobody has
+    /// looked at shows one too. When false, no attention glyph/dot/tab-title/favicon
+    /// cue is shown on either surface. Default true.
     pub attention_indicator: bool,
-    /// Also treat a plain terminal bell as an attention request. The bell is the
-    /// most compatible signal (Codex falls back to it; Claude Code emits it in
-    /// `terminal_bell` mode) but can occasionally ring for mundane reasons, so this
-    /// switch turns it off independently of `attention_indicator`. Default true.
+    /// For an agent whose CLI reports no status, also treat a plain terminal bell
+    /// as an attention request. A bell can occasionally ring for mundane reasons,
+    /// so this switch turns it off independently of `attention_indicator`. Default
+    /// true.
     pub attention_on_bell: bool,
     /// Suppress the automatic first-run welcome screen. Default false (it shows
     /// once, on the very first launch of a fresh install). Opening it by hand
