@@ -2398,11 +2398,11 @@ impl Engine {
         // Released when this returns: the session is registered by then, or
         // the client (and its process) was dropped.
         let AgentLaunchReadyData {
-            request,
+            mut request,
             client,
             spawn_ticket: _spawn_ticket,
         } = data;
-        self.tracked_launch_ready(&request);
+        self.tracked_launch_ready(&mut request);
         let session = request.session.clone();
         let pty_size = request.pty_size;
         // Runtime PTY/provider state is keyed by tab id (the slot tab id for the

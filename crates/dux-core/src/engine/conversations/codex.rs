@@ -73,8 +73,9 @@ impl Engine {
     }
 
     /// The launch of `request` started: whether its CLI runs tracked, and whether it
-    /// passed Codex the hook, are known only now, because the launch worker decides them.
-    pub(crate) fn tracked_launch_ready(&mut self, request: &AgentLaunchRequest) {
+    /// passed Codex the hook, are known only now, because the launch worker decides them. One
+    /// that runs untracked leaves the tab's record as it was and is worded as it runs.
+    pub(crate) fn tracked_launch_ready(&mut self, request: &mut AgentLaunchRequest) {
         let Some(launch) = self
             .conversations
             .launches
@@ -84,7 +85,9 @@ impl Engine {
             return;
         };
         if !request.plan.start.is_tracked() {
+            self.take_back_new_record(&request.tab_id);
             self.drop_tracked_launch(&request.tab_id);
+            self.word_untracked_run(request);
             return;
         }
         if let Some(follow) = launch.codex.as_mut() {
@@ -1577,7 +1580,7 @@ mod tests {
                 codex::hook_definition(Path::new("/h/.config/dux/reporters/report")).expect("text"),
             ],
         );
-        engine.tracked_launch_ready(&request);
+        engine.tracked_launch_ready(&mut request);
     }
 
     fn told_declined(engine: &Engine) -> bool {

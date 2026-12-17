@@ -2758,15 +2758,15 @@ impl Engine {
     }
 
     /// The sentence for a launch's start and the surfaces quiet about it (a resume paints its
-    /// conversation, so it confirms nothing); a new start owed to a folder neighbour says so first.
+    /// conversation, so it confirms nothing); a new start owed to a folder neighbour says so
+    /// first, with `neighbour_note`.
     fn start_words(
         &self,
         session: &AgentSession,
-        tab_id: &TabIdRef,
         provider: &crate::model::ProviderKind,
         wording: &crate::worker::StartWording,
         start: &crate::conversation::TabStart,
-        asked: (crate::model::ConversationStart, crate::engine::ResumeStart),
+        neighbour_note: Option<crate::prose::Prose>,
     ) -> (
         crate::status_text::StatusText,
         crate::statusline::QuietSurfaces,
@@ -2791,10 +2791,7 @@ impl Engine {
                     .into()
             }
         };
-        let (requested, resume_start) = asked;
-        if let Some(note) =
-            self.shared_folder_fresh_note(session, tab_id, provider, requested, resume_start)
-        {
+        if let Some(note) = neighbour_note {
             status_message.push(note);
         }
         if let crate::worker::StartWording::Agent { after } = wording {
@@ -2815,17 +2812,43 @@ impl Engine {
         request: &mut crate::worker::AgentLaunchRequest,
         wording: crate::worker::StartWording,
     ) {
-        let (status_message, quiet) = self.start_words(
+        let (requested, resume_start) = request.plan.asked;
+        let note = self.shared_folder_fresh_note(
             &request.session,
             &request.tab_id,
             &request.provider,
+            requested,
+            resume_start,
+        );
+        let (status_message, quiet) = self.start_words(
+            &request.session,
+            &request.provider,
             &wording,
             &request.plan.start,
-            request.plan.asked,
+            note,
         );
         request.kind.replace_status_message(status_message);
         request.status_quiet = quiet;
         request.plan.words_start = Some(wording);
+    }
+
+    /// Word `request`, planned tracked and run untracked by its worker, as an untracked
+    /// provider's start of the kind it made is worded, with the note its plan kept.
+    pub(crate) fn word_untracked_run(&mut self, request: &mut crate::worker::AgentLaunchRequest) {
+        if let Some(wording) = request.plan.words_start.clone() {
+            let (status_message, quiet) = self.start_words(
+                &request.session,
+                &request.provider,
+                &wording,
+                &request.plan.start,
+                request.plan.untracked_note.clone(),
+            );
+            request.kind.replace_status_message(status_message);
+            request.status_quiet = quiet;
+        }
+        if let Some(note) = request.plan.untracked_note.clone() {
+            self.say_startup_fresh_note(request, note);
+        }
     }
 
     /// The launch that starts `session`'s first tab, continuing where it can,

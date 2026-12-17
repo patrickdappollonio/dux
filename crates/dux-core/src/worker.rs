@@ -550,6 +550,9 @@ pub struct LaunchPlan {
     /// How the launch starts when its worker finds that the CLI cannot be tracked
     /// after all, as the decision for an untracked provider says.
     pub untracked: crate::model::ConversationStart,
+    /// Why [`Self::untracked`] starts new where the launch would continue, when
+    /// another agent in the folder is the reason: the note an untracked start says.
+    pub untracked_note: Option<crate::prose::Prose>,
 }
 
 /// Whose sentence a launch worded from its start says.
@@ -589,6 +592,7 @@ impl LaunchPlan {
             words_start: None,
             conversation_missing: None,
             untracked: start,
+            untracked_note: None,
         }
     }
 
@@ -629,6 +633,7 @@ impl AgentLaunchRequest {
             launch_id: plan.launch_id,
             asked: plan.asked,
             words_start: plan.words_start.clone(),
+            untracked_note: plan.untracked_note.clone(),
             ..LaunchPlan::as_today(plan.untracked)
         };
         self.resume = self.plan.start.is_resume();

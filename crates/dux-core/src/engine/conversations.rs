@@ -132,6 +132,7 @@ fn plan_for(cli: KnownCli, start: TabStart, launch_id: u64) -> LaunchPlan {
         args,
         asked: (start.conversation_start(), ResumeStart::Eligible),
         untracked: start.conversation_start(),
+        untracked_note: None,
         start,
         awaiting: None,
         words_start: None,
@@ -434,6 +435,18 @@ struct TrackedLaunch {
     /// The conversation the CLI opened by itself in place of a reopened one it
     /// did not find, once a report named it after somebody typed.
     opened_by_itself: Option<ConversationId>,
+    /// Set when this launch's dispatch wrote the record of its new conversation.
+    new_record: Option<NewRecord>,
+}
+
+/// The record a new conversation's dispatch wrote, and what a run that does not
+/// start that conversation leaves in its place.
+#[derive(Clone, Debug)]
+struct NewRecord {
+    written: TabConversation,
+    /// The tab's record before the dispatch; `None` for a tab that had none, or
+    /// whose record the person replaced on purpose by asking for a new conversation.
+    before: Option<TabConversation>,
 }
 
 impl TrackedLaunch {
@@ -954,20 +967,24 @@ impl Engine {
         let plan = match (&start, tracking) {
             (TabStart::AsToday(start), _) => LaunchPlan::as_today(*start),
             (_, Tracking::Tracked(cli)) => {
-                let untracked = if start.is_resume() {
-                    self.untracked_start(
+                let (untracked, untracked_note) = if start.is_resume() {
+                    let untracked = self.untracked_start(
                         session,
                         tab_id,
                         &resolved.provider,
                         ConversationStart::Resume,
                         resume_start,
+                    );
+                    (
+                        untracked.conversation_start(),
+                        untracked.neighbour_note(&resolved.provider),
                     )
-                    .conversation_start()
                 } else {
-                    ConversationStart::Fresh
+                    (ConversationStart::Fresh, None)
                 };
                 LaunchPlan {
                     untracked,
+                    untracked_note,
                     ..plan_for(cli, start, next_launch_id())
                 }
             }
@@ -1032,6 +1049,7 @@ impl Engine {
             return None;
         };
         let provider = request.provider.as_str().to_string();
+        let mut new_record = None;
         let showing = match &request.plan.start {
             TabStart::Blocked(blocked) => return Some(NotBegun::Blocked(blocked.clone())),
             TabStart::AsToday(_) => {
@@ -1039,12 +1057,17 @@ impl Engine {
                 return None;
             }
             TabStart::New(id) => {
-                let had_record = self
+                let before = self
                     .session_store
-                    .tab_conversation(request.tab_id.as_str(), &provider)
-                    .ok()
-                    .flatten()
-                    .is_some();
+                    .tab_conversation(request.tab_id.as_str(), &provider);
+                if let Err(err) = &before {
+                    crate::logger::error(&format!(
+                        "could not read the conversation of tab {} before starting a new one, so \
+                         an untracked run leaves the new record: {err:#}",
+                        request.tab_id
+                    ));
+                }
+                let had_record = matches!(before, Ok(Some(_)));
                 let row = TabConversation {
                     tab_id: request.tab_id.as_str().to_string(),
                     provider: provider.clone(),
@@ -1065,6 +1088,10 @@ impl Engine {
                 if !had_record {
                     self.tell_where_earlier_conversations_are(request, cli);
                 }
+                new_record = before.ok().map(|before| NewRecord {
+                    written: row,
+                    before: before.filter(|_| request.plan.asked.0.is_resume()),
+                });
                 id.clone()
             }
             TabStart::Reopen(id) => Some(id.clone()),
@@ -1095,9 +1122,49 @@ impl Engine {
                 record: None,
                 list: cli.follow_list(request),
                 opened_by_itself: None,
+                new_record,
             },
         );
         None
+    }
+
+    /// The tracked launch of `tab_id` does not start the new conversation its dispatch recorded:
+    /// the CLI runs untracked, or refused to start. The record goes back to what it was, unless
+    /// something has written it since.
+    pub(super) fn take_back_new_record(&mut self, tab_id: &TabIdRef) {
+        let Some(launch) = self.conversations.launches.get_mut(tab_id) else {
+            return;
+        };
+        let Some(NewRecord { written, before }) = launch.new_record.take() else {
+            return;
+        };
+        let provider = launch.provider.clone();
+        match self
+            .session_store
+            .tab_conversation(tab_id.as_str(), &provider)
+        {
+            Ok(Some(current)) if current == written => {}
+            Ok(_) => return,
+            Err(err) => {
+                crate::logger::error(&format!(
+                    "could not read the conversation of tab {tab_id}, so it keeps the record of \
+                     a new conversation that did not start: {err:#}"
+                ));
+                return;
+            }
+        }
+        let restored = match &before {
+            Some(before) => self.session_store.put_tab_conversation(before),
+            None => self
+                .session_store
+                .remove_tab_conversation(tab_id.as_str(), &provider),
+        };
+        if let Err(err) = restored {
+            crate::logger::error(&format!(
+                "could not take back the record of tab {tab_id}'s new conversation, which did \
+                 not start: {err:#}"
+            ));
+        }
     }
 
     /// [`Self::begin_tracked_launch`] for a new agent's create, whose CLI already
@@ -1310,6 +1377,11 @@ impl Engine {
                 self.duxs_options_refused(tab_id, exit_success, excerpt)
                     .map(|(cli, start)| StartAgain::WithoutDuxsOptions(cli, start))
             });
+        if let Some(StartAgain::WithoutDuxsOptions(cli, _)) = &again
+            && cli.tracked_only_with_duxs_options()
+        {
+            self.take_back_new_record(tab_id);
+        }
         (self.tracked_reopen_unconfirmed(tab_id), again)
     }
 
@@ -1450,7 +1522,8 @@ impl Engine {
             StartAgain::WithoutDuxsOptions(_, start) => *start,
         };
         let kind = self.start_again_kind(&session, tab_id, status_message);
-        let request = self
+        let is_slot_tab = self.is_slot_tab(&session, tab_id);
+        let mut request = self
             .build_tab_launch_request(
                 tab_id.to_owned(),
                 Some(provider),
@@ -1460,6 +1533,18 @@ impl Engine {
                 kind,
             )
             .quiet_status_on(quiet);
+        if matches!(again, StartAgain::WithoutDuxsOptions(..))
+            && start.is_resume()
+            && !request.plan.start.is_resume()
+        {
+            // The refused run reopened, quietly; that this one starts new is news.
+            let wording = if is_slot_tab {
+                crate::worker::StartWording::agent()
+            } else {
+                crate::worker::StartWording::Tab
+            };
+            self.word_launch_by_its_start(&mut request, wording);
+        }
         let blocked = matches!(request.plan.start, TabStart::Blocked(_));
         match self.apply(super::Command::DispatchAgentLaunch {
             request: Box::new(request),
@@ -3908,6 +3993,54 @@ mod tests {
             beside.untracked,
             ConversationStart::Fresh,
             "another tab of the agent runs Claude"
+        );
+        engine.clear_in_flight(&super::super::InFlightKey::AgentLaunch(TabId::new("t2")));
+    }
+
+    #[test]
+    fn a_reopen_that_runs_untracked_after_all_beside_another_tab_of_it_says_it_started_fresh() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = claude_engine(folder.path());
+        engine.sessions[0]
+            .started_providers
+            .push("claude".to_string());
+        engine.record_tab_conversation_for_tests(
+            "s1-slot",
+            "claude",
+            "bb9c6591-ae2f-450d-9004-873c512a900a",
+        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("t2"), sample_tab("t2", "s1", "claude", 1));
+        engine.mark_in_flight(super::super::InFlightKey::AgentLaunch(TabId::new("t2")));
+        let session = engine.session_by_id("s1").cloned().expect("agent");
+        let mut request = engine.agent_start_launch_request(session.clone(), (24, 80));
+        assert!(
+            matches!(request.plan.start, TabStart::Reopen(_)),
+            "{:?}",
+            request.plan.start
+        );
+        assert!(engine.begin_tracked_launch(&request).is_none());
+
+        request.run_untracked();
+        engine.tracked_launch_ready(&mut request);
+        let crate::worker::AgentLaunchKind::Reconnect { status_message } = &request.kind else {
+            panic!("{:?}", request.kind);
+        };
+        assert_eq!(
+            status_message.message(),
+            engine
+                .agent_reconnect_status_message_for(
+                    &session,
+                    &ProviderKind::new("claude"),
+                    ConversationStart::Fresh,
+                )
+                .message()
+        );
+        assert_eq!(
+            request.status_quiet,
+            crate::statusline::QuietSurfaces::LOUD,
+            "as loudly as an untracked provider's fresh start"
         );
         engine.clear_in_flight(&super::super::InFlightKey::AgentLaunch(TabId::new("t2")));
     }

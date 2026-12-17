@@ -1729,6 +1729,21 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Remove a tab's conversation row for `provider`, leaving the tab no record of it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn remove_tab_conversation(&self, tab_id: &str, provider: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "delete from tab_conversations where tab_id = ?1 and provider = ?2",
+                params![tab_id, provider],
+            )
+            .context("failed to remove the tab's conversation")?;
+        Ok(())
+    }
+
     /// Gives each agent that ran `provider` before conversations were kept a continue-once row
     /// for its first tab, the first time `provider` is tracked in this database; returns the
     /// rows added.

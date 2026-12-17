@@ -1344,11 +1344,7 @@ impl Engine {
     /// The sentence for a startup reopen decided to start a new conversation because another
     /// agent in the folder is the reason; startup reopens are otherwise silent.
     fn startup_fresh_note(&self, request: &AgentLaunchRequest) -> Option<crate::prose::Prose> {
-        if !matches!(
-            request.kind,
-            crate::worker::AgentLaunchKind::StartupAutoReopen
-        ) || request.resume
-        {
+        if !Self::is_startup_fresh_start(request) {
             return None;
         }
         let note = self.shared_folder_fresh_note(
@@ -1358,13 +1354,51 @@ impl Engine {
             crate::model::ConversationStart::Resume,
             super::ResumeStart::Eligible,
         )?;
-        Some(
-            crate::prose::Prose::new()
-                .text("Reopened agent ")
-                .quoted(request.session.display_label())
-                .text(" at startup.")
-                .then(note),
-        )
+        Some(Self::startup_fresh_sentence(request, note))
+    }
+
+    fn is_startup_fresh_start(request: &AgentLaunchRequest) -> bool {
+        matches!(
+            request.kind,
+            crate::worker::AgentLaunchKind::StartupAutoReopen
+        ) && !request.resume
+    }
+
+    fn startup_fresh_sentence(
+        request: &AgentLaunchRequest,
+        note: crate::prose::Prose,
+    ) -> crate::prose::Prose {
+        crate::prose::Prose::new()
+            .text("Reopened agent ")
+            .quoted(request.session.display_label())
+            .text(" at startup.")
+            .then(note)
+    }
+
+    /// Say, for a startup reopen of `request` that started new, `note` on the
+    /// folder neighbour that is why.
+    pub(super) fn say_startup_fresh_note(
+        &mut self,
+        request: &AgentLaunchRequest,
+        note: crate::prose::Prose,
+    ) {
+        if Self::is_startup_fresh_start(request) {
+            self.say_startup_note(&request.tab_id, Self::startup_fresh_sentence(request, note));
+        }
+    }
+
+    /// Keep `sentence`, about the startup reopen of `tab_id`, until a surface shows it.
+    fn say_startup_note(&mut self, tab_id: &crate::ids::TabId, sentence: crate::prose::Prose) {
+        // Kept until a surface shows it: several reopens at startup each
+        // have their own, and no browser may be open yet.
+        self.say_once(
+            &format!(
+                "{}{tab_id}",
+                super::conversations::REOPENED_NEW_NOTICE_PREFIX
+            ),
+            super::conversations::SaidMark::Elsewhere,
+            sentence,
+        );
     }
 
     /// `view`, of a launch on its way, keeping the note a startup reopen earned.
@@ -1378,16 +1412,7 @@ impl Engine {
         // counting. A refusal leaves the verdict standing: nothing ran.
         self.clear_tab_run_failure(tab_id);
         if let Some(sentence) = startup_note {
-            // Kept until a surface shows it: several reopens at startup each
-            // have their own, and no browser may be open yet.
-            self.say_once(
-                &format!(
-                    "{}{tab_id}",
-                    super::conversations::REOPENED_NEW_NOTICE_PREFIX
-                ),
-                super::conversations::SaidMark::Elsewhere,
-                sentence,
-            );
+            self.say_startup_note(tab_id, sentence);
         }
         EventReaction::DispatchAgentLaunchView(Box::new(view))
     }

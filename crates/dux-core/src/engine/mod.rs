@@ -213,6 +213,20 @@ impl UntrackedStart<'_> {
             }
         }
     }
+
+    /// What a start of `provider` appends to its sentence when another agent in
+    /// the folder is why it starts new.
+    fn neighbour_note(&self, provider: &ProviderKind) -> Option<crate::prose::Prose> {
+        let Self::FreshBesideNeighbour { agent, ran } = self else {
+            return None;
+        };
+        Some(
+            crate::prose::Prose::new()
+                .text(" ")
+                .then(folder_neighbour_reason("Agent", agent, ran, provider))
+                .text(", so this agent started a new one."),
+        )
+    }
 }
 
 /// Why `agent`, which has run `ran` in the same folder, makes `provider` start
@@ -7252,22 +7266,8 @@ impl Engine {
         if self.provider_tracking(&resolved.config) != conversations::Tracking::Untracked {
             return None;
         }
-        let UntrackedStart::FreshBesideNeighbour { agent, ran } =
-            self.untracked_start(session, tab_id, provider, requested, resume_start)
-        else {
-            return None;
-        };
-        Some(
-            crate::prose::Prose::new()
-                .text(" ")
-                .then(folder_neighbour_reason(
-                    "Agent",
-                    agent,
-                    &ran,
-                    &resolved.provider,
-                ))
-                .text(", so this agent started a new one."),
-        )
+        self.untracked_start(session, tab_id, provider, requested, resume_start)
+            .neighbour_note(&resolved.provider)
     }
 
     /// What starting the stopped tab `tab_id` of `session` says when another agent in its folder

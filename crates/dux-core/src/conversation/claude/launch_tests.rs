@@ -527,6 +527,92 @@ fn check_unusable_reopen(dir: &Path, home: &Path) {
     engine.providers.clear();
 }
 
+/// Run the launch `engine` dispatches for `start_it`, in the process of its own
+/// whose plugin folder cannot be used, until it came up untracked; answers the
+/// tab's record after the dispatch and after the run came up.
+fn run_unusable_dispatch(
+    dir: &Path,
+    engine: &mut crate::engine::Engine,
+    start_it: impl FnOnce(&mut crate::engine::Engine),
+) -> (Option<TabConversation>, Option<TabConversation>) {
+    let read = |engine: &crate::engine::Engine| {
+        engine
+            .session_store
+            .tab_conversation("s1-slot", "claude")
+            .expect("read")
+    };
+    start_it(engine);
+    let dispatched = read(engine);
+    let ready = next_launch(engine).expect("the run starts");
+    assert_eq!(
+        ready.request.plan.start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "a new conversation dux does not track"
+    );
+    let _ = received(dir, &ready.request.plan.env);
+    let _ = engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+    assert!(
+        !engine.follows_tab_for_tests("s1-slot"),
+        "dux follows nothing"
+    );
+    let after = read(engine);
+    if let Some(client) = engine.providers.get_mut(TabId::new("s1-slot").as_ref_id()) {
+        client.terminate();
+    }
+    engine.providers.clear();
+    (dispatched, after)
+}
+
+/// The new conversation the engine dispatched for a tab with no record, in the
+/// process of its own whose plugin folder cannot be used: the record its
+/// dispatch wrote is taken back, since Claude never got its id.
+fn check_unusable_new(dir: &Path, home: &Path) {
+    make_unusable(home);
+    forget_records(dir);
+    let (mut engine, _tmp) = engine_in(dir, Start::New, Theirs::None);
+    let (dispatched, after) = run_unusable_dispatch(dir, &mut engine, |engine| {
+        let session = engine.session_by_id("s1").cloned().expect("the agent");
+        let request = engine.build_tab_launch_request(
+            TabId::new("s1-slot"),
+            Some(ProviderKind::new("claude")),
+            session,
+            ConversationStart::Resume,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+        assert!(
+            matches!(request.plan.start, TabStart::New(Some(_))),
+            "{:?}",
+            request.plan.start
+        );
+        engine
+            .apply(crate::engine::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("dispatched");
+    });
+    assert!(
+        dispatched.is_some(),
+        "the dispatch writes the record a crash before the run leaves"
+    );
+    assert_eq!(after, None, "no record, as before the launch");
+}
+
+/// Start a new conversation over a tab's record, in the process of its own
+/// whose plugin folder cannot be used: the record stays replaced, and names no
+/// conversation, since Claude never got the id dux chose.
+fn check_unusable_start_new(dir: &Path, home: &Path) {
+    make_unusable(home);
+    forget_records(dir);
+    let (mut engine, _tmp) = engine_in(dir, Start::Reopen, Theirs::None);
+    let (_, after) = run_unusable_dispatch(dir, &mut engine, |engine| {
+        engine
+            .start_new_conversation("s1", "s1-slot", (24, 80))
+            .expect("started");
+    });
+    assert_eq!(after, None, "the replaced record does not come back");
+}
+
 /// The create of a new agent, in the process of its own whose plugin folder
 /// cannot be used: its first tab starts a new conversation dux does not track,
 /// and no record is kept for it.
@@ -620,9 +706,27 @@ fn run_refused(
     Option<crate::engine::PrunedPty>,
     Vec<String>,
 ) {
+    run_refused_after(dir, start, theirs, pty_size, |_| {})
+}
+
+/// [`run_refused`], with `prepare` done to the engine before the tab starts.
+fn run_refused_after(
+    dir: &Path,
+    start: Start,
+    theirs: Theirs,
+    pty_size: (u16, u16),
+    prepare: impl FnOnce(&mut crate::engine::Engine),
+) -> (
+    crate::engine::Engine,
+    crate::test_scratch::ScratchDir,
+    TabStart,
+    Option<crate::engine::PrunedPty>,
+    Vec<String>,
+) {
     forget_records(dir);
     std::fs::write(dir.join("managed"), "").expect("the managed settings");
     let (mut engine, tmp) = engine_in(dir, start, theirs);
+    prepare(&mut engine);
     let session = engine.session_by_id("s1").cloned().expect("the agent");
     let request = engine.build_tab_launch_request(
         TabId::new("s1-slot"),
@@ -717,9 +821,7 @@ fn unsaid(engine: &crate::engine::Engine) -> Vec<String> {
 fn check_sideload_refused(dir: &Path) {
     let (mut engine, _tmp, first, pruned, logged) =
         run_refused(dir, Start::New, Theirs::None, (33, 101));
-    let Some(TabStart::New(Some(first_id))) = Some(first.clone()) else {
-        panic!("{first:?}");
-    };
+    assert!(matches!(first, TabStart::New(Some(_))), "{first:?}");
     assert_eq!(
         pruned, None,
         "the surfaces hear nothing of the run that ended"
@@ -752,15 +854,8 @@ fn check_sideload_refused(dir: &Path) {
             .session_store
             .tab_conversation("s1-slot", "claude")
             .expect("read"),
-        Some(TabConversation {
-            tab_id: "s1-slot".into(),
-            provider: "claude".into(),
-            cli: "claude".into(),
-            conversation_id: Some(first_id.to_string()),
-            used: false,
-            continue_once: false,
-        }),
-        "the record stays as it was"
+        None,
+        "no record, as before the refused run: Claude never got its id"
     );
 
     // Later launches of this dux continue the folder's latest conversation, and
@@ -771,6 +866,50 @@ fn check_sideload_refused(dir: &Path) {
     assert_eq!(later.args, ["--model", "opus", "--continue"]);
     assert_eq!(warned, Vec::new());
     assert_eq!(said_without_hooks(&logged), 0, "{logged:?}");
+}
+
+/// The reopen of the process of its own whose managed settings refuse
+/// `--plugin-dir`, while another tab of the agent runs Claude: the tab starts
+/// again new, and says so out loud as a provider dux does not track does.
+fn check_sideload_refused_reopen_beside(dir: &Path) {
+    let (mut engine, _tmp, first, _, _) =
+        run_refused_after(dir, Start::Reopen, Theirs::None, (24, 80), |engine| {
+            engine.agent_tabs.insert(
+                TabId::new("t2"),
+                crate::engine::test_support::sample_tab("t2", "s1", "claude", 1),
+            );
+            engine.mark_in_flight(crate::engine::InFlightKey::AgentLaunch(TabId::new("t2")));
+        });
+    assert!(matches!(first, TabStart::Reopen(_)), "{first:?}");
+    forget_records(dir);
+    let again = next_launch(&engine).expect("the tab starts again");
+    assert_eq!(
+        again.request.plan.start,
+        TabStart::AsToday(ConversationStart::Fresh),
+        "another tab of the agent runs Claude"
+    );
+    let session = engine.session_by_id("s1").cloned().expect("the agent");
+    let crate::worker::AgentLaunchKind::Reconnect { status_message } = &again.request.kind else {
+        panic!("{:?}", again.request.kind);
+    };
+    assert_eq!(
+        status_message.message(),
+        engine
+            .agent_reconnect_status_message_for(
+                &session,
+                &ProviderKind::new("claude"),
+                ConversationStart::Fresh,
+            )
+            .message()
+    );
+    assert_eq!(
+        again.request.status_quiet,
+        crate::statusline::QuietSurfaces::LOUD
+    );
+    let _ = received(dir, &again.request.plan.env);
+    again.client.terminate();
+    engine.providers.clear();
+    engine.clear_in_flight(&crate::engine::InFlightKey::AgentLaunch(TabId::new("t2")));
 }
 
 /// The create of a new agent, in the process of its own, whose managed
@@ -867,6 +1006,9 @@ fn launch_claude_in_a_home_of_its_own() {
     match std::env::var(CHILD_ENV).as_deref() {
         Ok("unusable") => check_unusable(&dir, &home),
         Ok("unusable-reopen") => check_unusable_reopen(&dir, &home),
+        Ok("unusable-new") => check_unusable_new(&dir, &home),
+        Ok("unusable-start-new") => check_unusable_start_new(&dir, &home),
+        Ok("sideload-reopen-beside") => check_sideload_refused_reopen_beside(&dir),
         Ok("create-unusable") => check_create_unusable(&dir, &home),
         Ok("sideload") => check_sideload_refused(&dir),
         Ok("their-sideload") => check_their_sideload_refused(&dir),
@@ -928,6 +1070,21 @@ fn a_launch_whose_folder_cannot_be_used_starts_a_new_conversation_dux_does_not_t
 #[test]
 fn a_reopen_whose_folder_cannot_be_used_continues_the_folders_latest_and_keeps_the_record() {
     in_a_home_of_its_own("unusable-reopen");
+}
+
+#[test]
+fn a_new_conversation_whose_folder_cannot_be_used_leaves_the_tab_without_a_record() {
+    in_a_home_of_its_own("unusable-new");
+}
+
+#[test]
+fn a_new_conversation_started_on_purpose_whose_folder_cannot_be_used_leaves_no_record() {
+    in_a_home_of_its_own("unusable-start-new");
+}
+
+#[test]
+fn a_refused_reopen_beside_another_tab_of_claude_says_it_started_fresh() {
+    in_a_home_of_its_own("sideload-reopen-beside");
 }
 
 #[test]

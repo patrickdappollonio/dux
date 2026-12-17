@@ -341,6 +341,89 @@ fn a_stopped_tab_beside_a_folder_neighbour_says_on_its_card_that_it_starts_new()
     assert_eq!(card_note(&engine), None);
 }
 
+/// Two agents in one folder that have each run `claude`, a provider dux tracks
+/// as Claude, the second with a conversation its first tab reopens.
+fn two_on_tracked_claude(engine: &mut Engine, folder: &Path) -> AgentSession {
+    let claude = engine
+        .config
+        .providers
+        .commands
+        .get_mut("claude")
+        .expect("a claude provider");
+    claude.args = Vec::new();
+    claude.cli = Some("claude".to_string());
+    engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
+    let (_, second) = two_in_one_folder(engine, folder, "claude", "claude");
+    engine.record_tab_conversation_for_tests(
+        second.slot_tab_id().as_str(),
+        "claude",
+        "bb9c6591-ae2f-450d-9004-873c512a900a",
+    );
+    second
+}
+
+/// Run `request`, begun as its dispatch begins it, untracked after all, as its
+/// worker does when it cannot use dux's plugin folder.
+fn ready_untracked(engine: &mut Engine, request: &mut crate::worker::AgentLaunchRequest) {
+    assert!(
+        matches!(request.plan.start, TabStart::Reopen(_)),
+        "{:?}",
+        request.plan.start
+    );
+    assert!(engine.begin_tracked_launch(request).is_none());
+    request.run_untracked();
+    engine.tracked_launch_ready(request);
+}
+
+/// A Claude reopen that runs untracked after all beside a folder neighbour
+/// says, out loud, that it started new and why, as an untracked start does.
+#[test]
+fn a_reopen_that_runs_untracked_after_all_beside_a_folder_neighbour_says_why_it_started_new() {
+    let (mut engine, _tmp) = test_engine();
+    let folder = tempfile::tempdir().expect("folder");
+    two_on_tracked_claude(&mut engine, folder.path());
+
+    let mut request = launch(engine.reconnect_plan("second", ReconnectMode::Normal, (24, 80)));
+    ready_untracked(&mut engine, &mut request);
+    assert_eq!(
+        request.plan.start,
+        TabStart::AsToday(ConversationStart::Fresh)
+    );
+    let status = status_of(&request);
+    assert!(status.starts_with("Started fresh"), "{status}");
+    assert!(status.contains("first-title"), "{status}");
+    assert!(status.contains("same folder"), "{status}");
+    assert_eq!(request.status_quiet, crate::statusline::QuietSurfaces::LOUD);
+}
+
+/// The same reopen at startup says why it started new, as an untracked
+/// provider's reopen at startup does.
+#[test]
+fn the_reopen_at_startup_that_runs_untracked_after_all_says_why_it_started_new() {
+    let (mut engine, _tmp) = test_engine();
+    let folder = tempfile::tempdir().expect("folder");
+    let second = two_on_tracked_claude(&mut engine, folder.path());
+
+    let mut request = engine.build_agent_launch_request(
+        second,
+        ConversationStart::Resume,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    ready_untracked(&mut engine, &mut request);
+    let said: Vec<String> = engine
+        .unsaid_notices()
+        .into_iter()
+        .map(|status| status.message)
+        .filter(|said| said.contains("same folder"))
+        .collect();
+    let [said] = said.as_slice() else {
+        panic!("one sentence says why: {said:?}");
+    };
+    assert!(said.starts_with("Reopened agent"), "{said}");
+    assert!(said.contains("first-title"), "{said}");
+}
+
 /// Answer the folder probe of each agent in `ids`, as the drain does.
 fn probe_folders(engine: &mut Engine, ids: &[&str]) {
     for id in ids {
