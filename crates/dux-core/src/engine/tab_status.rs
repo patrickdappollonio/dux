@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::conversation::KnownCli;
 use crate::ids::{SessionIdRef, TabId, TabIdRef};
+use crate::known_cli::KnownCli;
 use crate::program_status::{ProgramRecord, ProgramState, ProgramStatus};
 
 use super::{AttentionIndicator, Engine};
@@ -101,7 +101,7 @@ pub(crate) enum OwnRecord {
 pub(crate) fn own_record(cli: Option<KnownCli>) -> OwnRecord {
     match cli {
         // Its record without an id sums up every OpenCode in the folder.
-        Some(KnownCli::OpenCode) => OwnRecord::Conversation,
+        Some(cli) if cli == crate::known_cli::opencode::CLI => OwnRecord::Conversation,
         _ => OwnRecord::Root,
     }
 }
@@ -385,7 +385,7 @@ mod tests {
         let opencode = |payloads: &[&str], conversation| {
             reading(
                 &records(payloads),
-                own_record(Some(KnownCli::OpenCode)),
+                own_record(Some(crate::known_cli::opencode::CLI)),
                 conversation,
             )
         };
@@ -409,7 +409,10 @@ mod tests {
             opencode(&["state=idle", "state=working:id=ses_b"], None),
             Some(Said::Working)
         );
-        assert_eq!(own_record(Some(KnownCli::Claude)), OwnRecord::Root);
+        assert_eq!(
+            own_record(Some(crate::known_cli::claude::CLI)),
+            OwnRecord::Root
+        );
         assert_eq!(own_record(None), OwnRecord::Root);
     }
 
