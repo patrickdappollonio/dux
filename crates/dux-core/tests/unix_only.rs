@@ -22,13 +22,14 @@ fn names_windows(code: &str) -> bool {
 
 #[test]
 fn no_rust_source_has_a_windows_or_non_unix_code_path() {
-    let hits = source_scan::hits(&source_scan::rust_files(), names_windows);
+    let sources = source_scan::sources();
+    let hits = source_scan::hits(&sources, names_windows);
     assert!(
         hits.is_empty(),
         "dux targets macOS and Linux only (Windows users run it in WSL2), so no code is \
          conditional on Windows or on not being Unix:\n{}",
         hits.iter()
-            .map(|h| format!("  crates/{}:{}: {}", h.file, h.line, h.code))
+            .map(|h| format!("  crates/{}:{}: {}", h.file(), h.line, h.code))
             .collect::<Vec<_>>()
             .join("\n")
     );

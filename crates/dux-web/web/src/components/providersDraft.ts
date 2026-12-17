@@ -66,7 +66,8 @@ export interface DraftProvider {
   trackConversations: boolean
   /** Whether dux shows the status the CLI reports for each tab. */
   trackStatus: boolean
-  /** Codex only: whether dux passes Codex its conversation hook. */
+  /** Whether dux passes its conversation hook to a CLI that asks to approve it; the dialog shows
+   * the setting only for a provider that runs one, see `hookAskingCli`. */
   approvalHook: boolean
 }
 

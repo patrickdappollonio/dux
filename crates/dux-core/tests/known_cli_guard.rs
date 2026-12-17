@@ -6,10 +6,10 @@
 //! Test code is exempt, found as `file_modes_guard.rs` finds it. It reads text: a
 //! name built at run time, or a CLI's display name in a sentence, is beyond it.
 
-use std::path::PathBuf;
-
 use dux_core::known_cli::KnownCli;
-use test_code::{test_item_lines, test_only_files};
+use std::path::Path;
+
+use test_code::{TestItems, test_only_files};
 
 mod source_scan;
 mod test_code;
@@ -110,6 +110,9 @@ fn names_cli(code: &str, name: &str) -> bool {
 }
 
 fn names_a_cli(code: &str) -> bool {
+    if !code.contains('"') && !code.contains("::") {
+        return false;
+    }
     KnownCli::ALL
         .iter()
         .any(|cli| names_cli(code, cli.as_str()))
@@ -130,25 +133,23 @@ fn a_cli_is_named_by_its_module_or_its_quoted_word() {
 
 #[test]
 fn only_known_cli_names_a_cli_outside_tests() {
-    let files = source_scan::rust_files();
-    let test_files = test_only_files(&files);
-    let production: Vec<PathBuf> = files
-        .into_iter()
-        .filter(|f| !test_files.contains(f))
-        .collect();
+    let sources = source_scan::sources();
+    let test_files = test_only_files(&sources);
+    let production = sources
+        .iter()
+        .filter(|s| !test_files.contains(Path::new(&s.file)));
+    let mut test_items = TestItems::default();
     let mut found = Vec::new();
     let mut in_allowed_files = Vec::new();
-    for hit in source_scan::hits(&production, names_a_cli) {
-        if hit.file.starts_with(KNOWN_CLI_FOLDER) {
+    for hit in source_scan::hits(production, names_a_cli) {
+        if hit.file().starts_with(KNOWN_CLI_FOLDER) {
             continue;
         }
-        if ALLOWED_FILES.iter().any(|(file, _)| hit.file == *file) {
-            in_allowed_files.push(hit.file);
+        if ALLOWED_FILES.iter().any(|(file, _)| hit.file() == *file) {
+            in_allowed_files.push(hit.file().to_string());
             continue;
         }
-        let text = std::fs::read_to_string(source_scan::crates_dir().join(&hit.file))
-            .expect("readable source");
-        if test_item_lines(&text).contains(&hit.line) {
+        if test_items.hold(&hit) {
             continue;
         }
         found.push(hit);
@@ -157,14 +158,19 @@ fn only_known_cli_names_a_cli_outside_tests() {
     for hit in &found {
         let allowed = ALLOWED
             .iter()
-            .find(|(file, line, _, _)| hit.file == *file && hit.code.starts_with(line));
+            .find(|(file, line, _, _)| hit.file() == *file && hit.code.starts_with(line));
         let Some((file, line, times, _)) = allowed else {
-            unexplained.push(format!("  crates/{}:{}: {}", hit.file, hit.line, hit.code));
+            unexplained.push(format!(
+                "  crates/{}:{}: {}",
+                hit.file(),
+                hit.line,
+                hit.code
+            ));
             continue;
         };
         let seen = found
             .iter()
-            .filter(|h| h.file == *file && h.code.starts_with(line))
+            .filter(|h| h.file() == *file && h.code.starts_with(line))
             .count();
         assert_eq!(
             seen, *times,
@@ -187,7 +193,7 @@ fn only_known_cli_names_a_cli_outside_tests() {
         assert!(
             found
                 .iter()
-                .any(|h| h.file == *file && h.code.starts_with(line)),
+                .any(|h| h.file() == *file && h.code.starts_with(line)),
             "the allowance for crates/{file} `{line}` matches nothing: remove it"
         );
     }
