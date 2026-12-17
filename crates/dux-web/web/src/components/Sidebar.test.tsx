@@ -626,6 +626,52 @@ describe("AppSidebar attention dot", () => {
   })
 })
 
+describe("AppSidebar collapsed rail failure look", () => {
+  function railIcon(over: Record<string, unknown>) {
+    const spine = makeSessionSpine(1) as unknown as { sessions: Record<string, unknown>[] }
+    Object.assign(spine.sessions[0], over)
+    mockState = makeState({
+      spine: spine as unknown as DuxState["spine"],
+      bootstrap: { title: "dux", dux_version: "v1", available_providers: ["claude"] },
+      createTabInFlight: [],
+    })
+    render(
+      <SidebarProvider defaultOpen={false}>
+        <AppSidebar />
+      </SidebarProvider>,
+    )
+    const rail = screen.getByTestId("collapsed-agent-rail")
+    const marked = rail.querySelector("[aria-label='Failed'], [aria-label='Needs attention']")
+    return {
+      label: marked?.getAttribute("aria-label") ?? null,
+      pulsing: marked?.querySelector(".motion-safe\\:animate-attention-pulse") != null,
+      error: marked?.querySelector(".text-dux-error") != null,
+    }
+  }
+
+  it("pulses the icon in the error color for a failed turn nobody has looked at", () => {
+    expect(railIcon({ turn_failed: true, turn_failed_unseen: true })).toEqual({
+      label: "Failed",
+      pulsing: true,
+      error: true,
+    })
+  })
+
+  it("leaves a failure already looked at without a pulse", () => {
+    expect(railIcon({ turn_failed: true, turn_failed_unseen: false })).toEqual({
+      label: null,
+      pulsing: false,
+      error: false,
+    })
+  })
+
+  it("lets an agent that needs the person keep its own look over a failure", () => {
+    expect(
+      railIcon({ needs_attention: true, turn_failed: true, turn_failed_unseen: true }),
+    ).toEqual({ label: "Needs attention", pulsing: true, error: false })
+  })
+})
+
 describe("AppSidebar flat agent row", () => {
   it("renders a display-only project label and a colored state word on line two", () => {
     // The flat model drops project headers: each agent row carries its project as

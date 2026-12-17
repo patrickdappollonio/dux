@@ -51,7 +51,11 @@ function makeSpine(overrides: Partial<Spine> = {}): Spine {
   }
 }
 
-function session(id: string, needsAttention: boolean): Spine["sessions"][number] {
+function session(
+  id: string,
+  needsAttention: boolean,
+  failedUnseen = false,
+): Spine["sessions"][number] {
   return {
     id,
     workspace: {
@@ -66,6 +70,7 @@ function session(id: string, needsAttention: boolean): Spine["sessions"][number]
     terminals: [],
     tabs: [],
     needs_attention: needsAttention,
+    turn_failed_unseen: failedUnseen,
   } as unknown as Spine["sessions"][number]
 }
 
@@ -134,6 +139,7 @@ afterEach(async () => {
   store.eventsSocket.dispose()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  vi.doUnmock("./favicon")
   document.head.innerHTML = ""
 })
 
@@ -204,5 +210,37 @@ describe("store attention chrome (browser-tab count)", () => {
       makeSpine({ sessions: [session("s1", true), session("s2", true)] }),
     )
     expect(document.title).toBe(`Editor — ${BASE_TITLE}`)
+  })
+
+  it("hands the favicon the call of the agents: a failure, needs-you over it, nothing when none", async () => {
+    const applyAttentionFavicon = vi.fn()
+    vi.doMock("./favicon", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./favicon")>()),
+      applyAttentionFavicon,
+    }))
+    spineBody = makeSpine({ sessions: [session("s1", false, true)] })
+    const mod = await loadStore()
+    expect(document.title).toBe(`(1) ${BASE_TITLE}`)
+    expect(applyAttentionFavicon.mock.lastCall?.[1]).toBe("failed")
+
+    await pushSpine(
+      mod,
+      makeSpine({ sessions: [session("s1", false, true), session("s2", true)] }),
+    )
+    expect(applyAttentionFavicon.mock.lastCall?.[1]).toBe("needs_you")
+
+    await pushSpine(mod, makeSpine({ sessions: [session("s1", false)] }))
+    expect(applyAttentionFavicon.mock.lastCall?.[1]).toBeNull()
+  })
+
+  it("draws no failure dot while the attention indicator is off", async () => {
+    // A failure counts as one already looked at, like a needs-you flag.
+    bootstrapBody = makeBootstrap({ attention_indicator: false })
+    spineBody = makeSpine({ sessions: [session("s1", false, true)] })
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+    await loadStore()
+    expect(document.title).toBe(BASE_TITLE)
+    expect(document.querySelector("link[rel='icon']")?.getAttribute("href")).toBe("/favicon.png")
+    expect(getContext).not.toHaveBeenCalled()
   })
 })
