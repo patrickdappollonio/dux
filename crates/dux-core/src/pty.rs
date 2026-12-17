@@ -1210,6 +1210,7 @@ impl PtyClient {
                 env,
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -1306,10 +1307,9 @@ while read -r _; do :; done"#;
     ) -> Result<Self> {
         let PtySpawnOptions {
             env,
-            track_agent_signals,
-            reads_conversation_reports,
             identity,
             agent_environment,
+            ..
         } = opts;
         // Test builds only: exec nothing but the harmless stand-ins, so no test
         // can reach a developer's real agent CLI.
@@ -1375,11 +1375,11 @@ while read -r _; do :; done"#;
             attention_notify: Arc::clone(&attention_notify),
             progress: Arc::clone(&progress),
             passthrough: Arc::clone(&passthrough),
-            track_agent_signals,
+            track_agent_signals: opts.track_agent_signals,
             conversation_reports: Arc::clone(&conversation_reports),
-            reads_conversation_reports,
+            reads_conversation_reports: opts.reads_conversation_reports,
             program_status: program_status.clone(),
-            answers_status_question: false,
+            answers_status_question: opts.answers_status_question,
             unreaped_child: Arc::clone(&unreaped_child),
         };
         let reader_thread = thread::spawn(move || Self::reader_loop(reader, &reader_state));
@@ -3171,6 +3171,9 @@ pub(crate) struct PtySpawnOptions<'a> {
     /// Whether the scanner also reads conversation reports: only for a launch
     /// whose conversation dux tracks.
     pub(crate) reads_conversation_reports: bool,
+    /// Whether the program's `OSC 7501` support question is answered: an agent
+    /// tab's launch that listens to its status, never a companion terminal.
+    pub(crate) answers_status_question: bool,
     /// The terminal-identity env mutation to apply before the caller env.
     pub identity: &'a crate::term_identity::TerminalIdentity,
     /// What an agent's CLI may inherit; `None` for a companion shell, which gets
@@ -3555,6 +3558,7 @@ mod tests {
             env: &env,
             track_agent_signals: false,
             reads_conversation_reports: false,
+            answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
         };
@@ -3604,6 +3608,7 @@ exec /bin/sleep 30"#;
             env: &env,
             track_agent_signals: false,
             reads_conversation_reports: false,
+            answers_status_question: true,
             identity: &crate::term_identity::TerminalIdentity::default(),
             agent_environment: None,
         };
@@ -3938,6 +3943,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -3970,6 +3976,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: true,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4013,6 +4020,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: true,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4053,6 +4061,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4086,6 +4095,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: false,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4119,6 +4129,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4165,6 +4176,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: true,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -4195,6 +4207,7 @@ exec /bin/sleep 30"#;
                 env: &[],
                 track_agent_signals: false,
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),
                 agent_environment: None,
             },
@@ -6138,13 +6151,24 @@ exec /bin/sleep 30"#;
     /// attributes query right after: if that answer comes first, it concludes the
     /// terminal does not. So the 7501 answer must leave before it, in the same
     /// write when they came in the same read, and replies to queries before the
-    /// question keep their place.
+    /// question keep their place. An open synchronized update (`CSI ? 2026 h`)
+    /// holds the emulator's own answers back until it ends; the 7501 answer does
+    /// not wait for it. A question in a tmux envelope is answered too, since the
+    /// emulator answers the wrapped queries beside it.
     #[test]
     fn the_status_question_is_answered_in_arrival_order() {
         let cases: &[(&[&[u8]], String)] = &[
             (
                 &[b"\x1b]7501;?\x1b\\\x1b[c"],
                 format!("{SUPPORT_REPLY}\x1b\\\x1b[?6c"),
+            ),
+            (
+                &[b"\x1b[?2026h\x1b[c\x1b]7501;?\x07\x1b[?2026l"],
+                format!("{SUPPORT_REPLY}\x07\x1b[?6c"),
+            ),
+            (
+                &[b"\x1bPtmux;\x1b\x1b[c\x1b\x1b]7501;?\x07\x1b\x1b[6n\x1b\\"],
+                format!("\x1b[?6c{SUPPORT_REPLY}\x07\x1b[1;1R"),
             ),
             (
                 &[b"\x1b[c\x1b]7501;?\x07\x1b[6n"],
@@ -6201,6 +6225,69 @@ exec /bin/sleep 30"#;
         let (_, status) = run_reader(&[b"\x1b]7501;state=done\x07\x1b", b"c"], |_| {});
         assert!(status.is_empty());
         assert!(status.has_reported());
+    }
+
+    /// A prompt start between other output ends the working and blocked records
+    /// it follows and none that come after it, with the program still running.
+    #[test]
+    fn a_prompt_start_in_the_middle_of_the_output_ends_running_records() {
+        let (state, _exited, _read_error, _writer_rx) = reader_loop_probe();
+        let mut scanner = crate::attention::AttentionScanner::new().reading_status();
+        let mut overflow_seen = 0;
+        let read: &[u8] =
+            b"out\x1b]7501;state=working:id=w\x07more\x1b]7501;state=blocked:id=b\x07\
+            text\x1b]133;A\x07$ \x1b]7501;state=working:id=after\x07tail";
+        let answers = state.scan_signals(&mut scanner, &mut overflow_seen, read);
+        assert!(answers.is_empty());
+        let status = state.program_status.current();
+        let left: Vec<_> = status
+            .records()
+            .map(crate::program_status::ProgramRecord::id)
+            .collect();
+        assert_eq!(left, vec![Some("after")]);
+    }
+
+    /// The spawn decides whether the support question is answered: an agent
+    /// tab's terminal echoes the answer it got, a companion terminal's has none.
+    #[test]
+    fn the_spawn_options_decide_whether_the_status_question_is_answered() {
+        let echoed = |answers: bool| {
+            let args = vec![
+                "-c".to_string(),
+                "printf '\\033]7501;?\\007\\033[c'; sleep 5".to_string(),
+            ];
+            let client = PtyClient::spawn_with_env_opts(
+                "/bin/sh",
+                &args,
+                Path::new("."),
+                5,
+                120,
+                100,
+                PtySpawnOptions {
+                    env: &[],
+                    track_agent_signals: true,
+                    reads_conversation_reports: false,
+                    answers_status_question: answers,
+                    identity: &crate::term_identity::TerminalIdentity::default(),
+                    agent_environment: None,
+                },
+            )
+            .expect("spawn pty");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let screen = client.visible_text_excerpt(usize::MAX);
+                if screen.contains("6c") {
+                    break screen.contains("states=idle");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no answer was echoed: {screen:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert!(echoed(true), "an agent tab answers");
+        assert!(!echoed(false), "a companion terminal does not");
     }
 
     fn spawn_status_reporter(script: &str) -> PtyClient {

@@ -2803,6 +2803,7 @@ mod tests {
             100,
             crate::pty::PtySpawnOptions {
                 reads_conversation_reports: false,
+                answers_status_question: true,
                 env: &[],
                 track_agent_signals: true,
                 identity: &crate::term_identity::TerminalIdentity::default(),

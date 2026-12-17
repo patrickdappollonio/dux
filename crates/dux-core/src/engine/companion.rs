@@ -321,6 +321,7 @@ impl Engine {
                 env,
                 track_agent_signals: false,
                 reads_conversation_reports: false,
+                answers_status_question: false,
                 // A companion shell still gets the terminal identity so it sees the
                 // same terminal an agent would.
                 identity: &self.resolved_identity(),

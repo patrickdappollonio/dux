@@ -221,6 +221,12 @@ pub(crate) fn signal_in_osc(
     prompt.then_some(StatusSignal::PromptStart)
 }
 
+/// Whether a launch of `provider` listens to its program's status, and so
+/// answers its support question. Every launch does.
+pub(crate) fn launch_listens(_provider: &crate::config::ProviderCommandConfig) -> bool {
+    true
+}
+
 /// The answer to the support question, ended like the question.
 pub(crate) fn support_reply(terminator: Terminator) -> Vec<u8> {
     [SUPPORT_REPLY, terminator.bytes()].concat()
@@ -262,6 +268,7 @@ fn parse_report(body: &[u8], sequence_len: usize) -> Option<Report> {
         }
         match key {
             b"state" => pairs.state = Some(value),
+            b"id" if !id_within_limits(value) => return None,
             b"id" => pairs.id = Some(value),
             b"kind" => pairs.kind = Some(value),
             b"progress" => pairs.progress = Some(value),
@@ -312,20 +319,22 @@ fn is_app(value: &[u8]) -> bool {
     (1..=MAX_APP_LEN).contains(&value.len()) && value.iter().all(|&b| is_name_byte(b))
 }
 
+/// Whether an id keeps to the limits on its length, its segments' lengths and
+/// its depth; one that breaks them drops its report whatever id follows it.
+fn id_within_limits(value: &[u8]) -> bool {
+    value.len() <= MAX_ID_LEN
+        && value.split(|&b| b == b'/').count() <= MAX_ID_DEPTH
+        && value
+            .split(|&b| b == b'/')
+            .all(|segment| segment.len() <= MAX_SEGMENT_LEN)
+}
+
 /// The id as text, or `None` when it breaks the grammar or a limit.
 fn record_id(value: &[u8]) -> Option<String> {
-    if value.len() > MAX_ID_LEN {
-        return None;
-    }
-    let mut depth = 0;
-    for segment in value.split(|&b| b == b'/') {
-        depth += 1;
-        let fits = (1..=MAX_SEGMENT_LEN).contains(&segment.len());
-        if depth > MAX_ID_DEPTH || !fits || !segment.iter().all(|&b| is_name_byte(b)) {
-            return None;
-        }
-    }
-    Some(ascii_string(value))
+    let grammatical = value
+        .split(|&b| b == b'/')
+        .all(|segment| !segment.is_empty() && segment.iter().all(|&b| is_name_byte(b)));
+    (id_within_limits(value) && grammatical).then(|| ascii_string(value))
 }
 
 fn ascii_string(value: &[u8]) -> String {
@@ -399,6 +408,8 @@ fn is_invisible(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
                 | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E007F}'
         )
@@ -409,6 +420,15 @@ struct Entry {
     record: ProgramRecord,
     /// When the record was last replaced, on the set's own clock.
     updated: u64,
+}
+
+/// The last generation handed out by any terminal's records, so no two changes
+/// anywhere share one.
+static LAST_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A generation no change has had before, in this process.
+fn next_generation() -> u64 {
+    LAST_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// The records one terminal holds, at most [`MAX_RECORDS`], one per id.
@@ -428,8 +448,8 @@ impl ProgramStatus {
         self.reported
     }
 
-    /// A number that changes whenever the records or [`Self::has_reported`] do;
-    /// 0 before anything happened.
+    /// A number that changes whenever the records or [`Self::has_reported`] do,
+    /// to one no terminal's records had before; 0 before anything happened.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -483,14 +503,14 @@ impl ProgramStatus {
             }
         };
         if changed || first_report {
-            self.generation += 1;
+            self.generation = next_generation();
         }
     }
 
     /// A full reset (`RIS`) removes every record.
     pub(crate) fn full_reset(&mut self) {
         if self.remove_where(|_| true) {
-            self.generation += 1;
+            self.generation = next_generation();
         }
     }
 
@@ -501,7 +521,7 @@ impl ProgramStatus {
         self.records
             .retain(|_, entry| !entry.record.state.is_running());
         if self.records.len() != before {
-            self.generation += 1;
+            self.generation = next_generation();
         }
     }
 
@@ -980,13 +1000,47 @@ mod tests {
         status.end_running();
         assert_eq!(status.generation(), 0);
         status.apply(Report::Clear { id: None });
-        assert_eq!((status.generation(), status.has_reported()), (1, true));
+        let first = status.generation();
+        assert!(first != 0 && status.has_reported());
         status.apply(Report::Clear { id: None });
-        assert_eq!(status.generation(), 1);
+        assert_eq!(status.generation(), first);
         let idle = || report(b"7501;state=idle").expect("a report");
         status.apply(idle());
+        let second = status.generation();
+        assert_ne!(second, first);
         status.apply(idle());
-        assert_eq!(status.generation(), 2);
+        assert_eq!(status.generation(), second);
+    }
+
+    #[test]
+    fn a_generation_is_never_repeated_by_another_launch() {
+        let idle = || report(b"7501;state=idle").expect("a report");
+        let mut first = ProgramStatus::default();
+        first.apply(idle());
+        let mut next = ProgramStatus::default();
+        next.apply(idle());
+        assert_ne!(first.generation(), next.generation());
+        assert_ne!(next.generation(), 0);
+    }
+
+    #[test]
+    fn an_over_long_id_drops_the_report_even_when_a_later_id_is_fine() {
+        let long_segment = "s".repeat(MAX_SEGMENT_LEN + 1);
+        let too_deep = ["a"; MAX_ID_DEPTH + 1].join("/");
+        let too_long = [&*"s".repeat(MAX_SEGMENT_LEN); 4].join("/") + "/x";
+        for bad in [long_segment, too_deep, too_long] {
+            let payload = format!("7501;state=idle:id={bad}:id=fine");
+            assert_eq!(report(payload.as_bytes()), None, "{bad}");
+        }
+        let malformed_then_fine = record(b"7501;state=idle:id=a,b:id=fine");
+        assert_eq!(malformed_then_fine.id(), Some("fine"));
+    }
+
+    #[test]
+    fn shorthand_format_controls_and_egyptian_format_controls_are_taken_out() {
+        let shown = "a\u{1BCA0}b\u{1BCA3}c\u{13430}d\u{1343F}e";
+        let read = record(format!("7501;state=idle:msg={}", b64(shown)).as_bytes());
+        assert_eq!(read.msg().map(ReportedText::as_str), Some("abcde"));
     }
 
     #[test]

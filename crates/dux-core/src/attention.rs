@@ -53,6 +53,9 @@ const MAX_REPORT_CARRY: usize = 64 * 1024;
 
 const REPORT_OSC: &[u8] = b"7577;";
 
+/// What a DCS payload starts with when it is a tmux envelope.
+const TMUX_PREFIX: &[u8] = b"tmux;";
+
 /// How a tmux envelope starts when it carries an `OSC 7501`.
 const TMUX_STATUS_START: &[u8] = b"\x1bPtmux;\x1b\x1b]7501;";
 
@@ -342,9 +345,7 @@ fn scan_buf(
                                 nested.as_mut(),
                             );
                             if let Some(found) = status.as_deref_mut() {
-                                found.extend(
-                                    nested.into_iter().flatten().filter(reaches_through_tmux),
-                                );
+                                found.extend(from_envelope(nested, inner, i));
                             }
                         }
                         i += 2 + inner_len + term_len;
@@ -390,14 +391,46 @@ fn status_in_osc(
     crate::program_status::signal_in_osc(payload, terminator, ends_at)
 }
 
-/// Whether a status signal inside a tmux envelope counts: the emulator neither
-/// resets on a wrapped `ESC c` nor sees a wrapped question, so dux does not answer it.
-fn reaches_through_tmux(signal: &crate::program_status::StatusSignal) -> bool {
+/// The status signals found in the unwrapped payload of the tmux envelope
+/// `inner`, whose DCS starts at `dcs_at`. The emulator acts on the doubled
+/// escapes too: it answers a wrapped query and resets on a wrapped `ESC c`. So
+/// every signal counts, and a support question ends where its wrapped bytes end.
+fn from_envelope(
+    nested: Option<Vec<crate::program_status::StatusSignal>>,
+    inner: &[u8],
+    dcs_at: usize,
+) -> impl Iterator<Item = crate::program_status::StatusSignal> {
     use crate::program_status::StatusSignal;
-    match signal {
-        StatusSignal::Report(_) | StatusSignal::PromptStart => true,
-        StatusSignal::SupportQuestion { .. } | StatusSignal::FullReset => false,
+    let wrapped = &inner[TMUX_PREFIX.len()..];
+    let wrapped_at = dcs_at + 2 + TMUX_PREFIX.len();
+    nested
+        .into_iter()
+        .flatten()
+        .map(move |signal| match signal {
+            StatusSignal::SupportQuestion {
+                ends_at,
+                terminator,
+            } => StatusSignal::SupportQuestion {
+                ends_at: wrapped_at + wrapped_len_of(wrapped, ends_at),
+                terminator,
+            },
+            other => other,
+        })
+}
+
+/// How many bytes of `wrapped` hold its first `unwrapped` bytes once every
+/// doubled ESC is read as one, as [`tmux_unwrap`] reads them.
+fn wrapped_len_of(wrapped: &[u8], unwrapped: usize) -> usize {
+    let (mut j, mut taken) = (0, 0);
+    while taken < unwrapped && j < wrapped.len() {
+        j += if wrapped[j] == ESC && wrapped.get(j + 1) == Some(&ESC) {
+            2
+        } else {
+            1
+        };
+        taken += 1;
     }
+    j
 }
 
 /// The conversation report an OSC payload carries: the bytes after `7577;`, or the text of a title
@@ -503,7 +536,7 @@ fn find_st(s: &[u8], start: usize) -> TermScan {
 /// Strips the prefix and un-doubles the escapes; `None` when `inner` is not a tmux
 /// passthrough.
 fn tmux_unwrap(inner: &[u8]) -> Option<Vec<u8>> {
-    let payload = inner.strip_prefix(b"tmux;")?;
+    let payload = inner.strip_prefix(TMUX_PREFIX)?;
     let mut out = Vec::with_capacity(payload.len());
     let mut j = 0;
     while j < payload.len() {
@@ -845,10 +878,31 @@ mod tests {
         assert_eq!(status_from(&bytes), expected);
     }
 
+    /// The emulator answers a query and resets inside a tmux envelope as it does
+    /// outside one, so a wrapped question ends where its wrapped bytes end. When
+    /// a later read completes the envelope, the emulator saw the question in the
+    /// read before, so its answer goes first in the read that completes it.
     #[test]
-    fn a_wrapped_question_or_reset_is_not_the_terminals() {
-        let stream = b"\x1bPtmux;\x1b\x1b]7501;?\x07\x1b\x1bc\x1b\x1b]133;A\x07\x1b\\";
-        assert_eq!(status_from(&[stream]), vec![StatusSignal::PromptStart]);
+    fn a_wrapped_question_and_reset_count_as_plain_ones() {
+        let stream: &[u8] = b"\x1bPtmux;\x1b\x1b]7501;?\x1b\x1b\\\x1b\x1bc\x1b\x1b]133;A\x07\x1b\\";
+        let question_end = b"\x1bPtmux;\x1b\x1b]7501;?\x1b\x1b\\".len();
+        for cut in 0..=stream.len() {
+            let ends_at = if (question_end..stream.len()).contains(&cut) {
+                cut
+            } else {
+                question_end
+            };
+            let expected = vec![
+                StatusSignal::SupportQuestion {
+                    ends_at,
+                    terminator: Terminator::St,
+                },
+                StatusSignal::FullReset,
+                StatusSignal::PromptStart,
+            ];
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(status_from(&[head, tail]), expected, "split at {cut}");
+        }
     }
 
     #[test]
