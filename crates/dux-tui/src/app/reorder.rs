@@ -175,10 +175,7 @@ impl App {
             .engine
             .sessions
             .iter()
-            .map(|s| {
-                self.engine.session_is_streaming(&s.id)
-                    || self.engine.session_needs_attention(&s.id)
-            })
+            .map(|s| dux_core::flat_list::agent_is_hot(self.engine.session_status(&s.id)))
             .collect();
         let has_terminal: Vec<bool> = self
             .engine

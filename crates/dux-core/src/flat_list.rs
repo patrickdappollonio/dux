@@ -9,13 +9,14 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::engine::tab_status::TabStatus;
 use crate::model::{AgentSession, SessionStatus};
 
 /// The display sort applied to the flat list. Mirrors the TUI's `AgentSortMode`
 /// and the web's `FlatSortKey`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlatSortMode {
-    /// Working / needs-attention agents float to the top (a stable float, not a
+    /// Hot agents ([`agent_is_hot`]) float to the top (a stable float, not a
     /// re-sort); the inactive tail sorts most-recently-active-first. The default.
     Active,
     /// Most recently updated first (`Reverse(updated_at)`).
@@ -79,7 +80,7 @@ pub struct TerminalRowFacts<'a> {
 
 /// What a surface knows about each agent beyond the session itself.
 pub struct AgentRowFacts<'a> {
-    /// Working or needing attention (used only by `Active`'s float).
+    /// Whether the agent floats, as [`agent_is_hot`] answers (used only by `Active`'s float).
     pub is_hot: &'a dyn Fn(usize) -> bool,
     /// A symmetric display filter: an index that fails it enters neither
     /// bucket.
@@ -93,6 +94,12 @@ impl std::fmt::Debug for AgentRowFacts<'_> {
         // The facts are closures, which have nothing to print.
         f.debug_struct("AgentRowFacts").finish_non_exhaustive()
     }
+}
+
+/// Whether an agent floats under [`FlatSortMode::Active`]: it works, needs the
+/// person, or has a failed turn nobody has looked at. The web's twin is `rowHot`.
+pub fn agent_is_hot(status: TabStatus) -> bool {
+    status.working || status.needs_you || status.turn_failed_unseen()
 }
 
 /// Whether a session is inactive: detached or exited. The web's twin is
@@ -459,6 +466,7 @@ mod tests {
     /// standalone terminals together, under every sort mode, with the tail rule.
     #[test]
     fn the_shared_flat_list_fixture_holds() {
+        use crate::engine::tab_status::TurnFailure;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/flat_list_cross_language.json");
         let source = std::fs::read_to_string(&path)
@@ -516,12 +524,22 @@ mod tests {
                 })
                 .collect();
             let flag = |index: usize, key: &str| agents[index][key].as_bool().expect(key);
+            let fact = |index: usize, key: &str| agents[index][key].as_bool().unwrap_or(false);
+            let status = |index: usize| TabStatus {
+                working: fact(index, "working"),
+                needs_you: fact(index, "needs_attention"),
+                failed: if fact(index, "turn_failed_unseen") {
+                    Some(TurnFailure::Unseen)
+                } else {
+                    fact(index, "turn_failed").then_some(TurnFailure::Seen)
+                },
+            };
             let rows = order_rows(
                 &sessions,
                 &terminals,
                 crate::config_effective::effective_agent_sort(case["mode"].as_str().expect("mode")),
                 &AgentRowFacts {
-                    is_hot: &|i| flag(i, "hot"),
+                    is_hot: &|i| agent_is_hot(status(i)),
                     is_visible: &|_| true,
                     has_running_terminal: &|i| flag(i, "running_terminal"),
                 },

@@ -136,7 +136,7 @@ function rowCreated(row: FlatRow): number {
 
 function rowHot(row: FlatRow): boolean {
   return row.kind === "agent"
-    ? row.session.working || row.session.needs_attention
+    ? row.session.working || row.session.needs_attention || row.session.turn_failed_unseen === true
     : row.terminal.working || row.terminal.typing
 }
 
@@ -315,7 +315,7 @@ export interface StateWord {
   className: string
 }
 
-const FAILED: StateWord = { label: "Failed", className: "text-destructive" }
+const FAILED: StateWord = { label: "Failed", className: "text-dux-error" }
 
 export function stateWord(session: SessionView): StateWord {
   // Priority order mirrors `dux_core::row_state::agent_row_state` (pinned by shared test vectors).
