@@ -12,7 +12,6 @@ use crate::engine::Engine;
 use crate::engine::conversations::ReportRejection;
 use crate::engine::test_support::{sample_project, sample_session, test_engine};
 use crate::ids::{TabId, TabIdRef};
-use crate::known_cli::KnownCli;
 use crate::known_cli::grok::{ListSnapshot, ListWatch, list_rows};
 use crate::model::{ConversationStart, ProviderKind};
 use crate::pty::PtyClient;
@@ -42,7 +41,7 @@ fn grok_engine(folder: &Path) -> (Engine, crate::test_scratch::ScratchDir) {
         .expect("a grok provider");
     provider.command = "grok".to_string();
     provider.args = Vec::new();
-    engine.know_provider_cli_for_tests("grok", KnownCli::Grok, "2.0.21");
+    engine.know_provider_cli_for_tests("grok", crate::known_cli::grok::CLI, "2.0.21");
     engine
         .projects
         .push(sample_project("p1", folder.to_string_lossy().as_ref()));
@@ -203,7 +202,7 @@ fn the_recorded_list_and_a_hook_move_the_record_through_new_a_return_fork_resume
     // hook names A at the next message.
     let mut prompt = fixture["hooks"]["prompt"].clone();
     prompt["sessionId"] = serde_json::Value::from(A);
-    let answer = KnownCli::Grok.helper_answer(
+    let answer = crate::known_cli::grok::CLI.helper_answer(
         &prompt,
         &crate::conversation::helper::HelperEnv {
             token: Some(SECRET.to_string()),
@@ -374,7 +373,7 @@ fn recorded_hook(name: &str, id: &str, time_ms: u64) -> SocketReport {
     let mut input = fixture["hooks"][name].clone();
     input["sessionId"] = serde_json::Value::from(id);
     input["session_id"] = serde_json::Value::from(id);
-    let answer = KnownCli::Grok.helper_answer(
+    let answer = crate::known_cli::grok::CLI.helper_answer(
         &input,
         &crate::conversation::helper::HelperEnv {
             token: Some(SECRET.to_string()),

@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
 use crate::worker::AgentLaunchRequest;
 
+use super::KnownCli;
 use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
 use crate::conversation::{
     ArgNames, ConversationId, LaunchPreparation, MissingWording, TabStart, UntrackingArg, Version,
@@ -382,6 +383,9 @@ fn server_args(args: &[String]) -> Vec<String> {
 #[derive(Debug)]
 pub(super) struct OpenCode;
 
+/// `OpenCode`, as one of the CLIs dux knows.
+pub const CLI: KnownCli = KnownCli::new(&OpenCode);
+
 impl Cli for OpenCode {
     fn name(&self) -> &'static str {
         "opencode"
@@ -533,6 +537,14 @@ impl Conversations for OpenCode {
 mod tests {
     use super::*;
     use crate::conversation::{UntrackingArg, UntrackingEffect};
+
+    /// What a person sees of `OpenCode` that no other test reads.
+    #[test]
+    fn opencodes_name_version_and_plain_continue_are_as_shipped() {
+        assert_eq!(CLI.display_name(), "OpenCode");
+        assert_eq!(CLI.first_tracked_version(), Version::parse("2.4.4"));
+        assert_eq!(CLI.plain_continue_args(), [["-c"]]);
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_string()).collect()

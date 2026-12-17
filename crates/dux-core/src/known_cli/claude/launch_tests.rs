@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 use crate::conversation::{ConversationId, TabStart};
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
-use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
@@ -152,7 +151,7 @@ fn engine_for(
         .providers
         .commands
         .insert("claude".to_string(), config);
-    engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
+    engine.know_provider_cli_for_tests("claude", crate::known_cli::claude::CLI, "2.1.348");
     let mut session = sample_standalone_session("s1", &agent.to_string_lossy());
     session.provider = ProviderKind::new("claude");
     if start == Start::Reopen {

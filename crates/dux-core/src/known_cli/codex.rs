@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
+use super::KnownCli;
 use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
 use crate::config::ProviderCommandConfig;
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
@@ -669,6 +670,9 @@ pub(crate) fn settle(unsettled: &Unsettled) -> Settled {
 #[derive(Debug)]
 pub(super) struct Codex;
 
+/// `OpenAI` Codex, as one of the CLIs dux knows.
+pub const CLI: KnownCli = KnownCli::new(&Codex);
+
 impl Cli for Codex {
     fn name(&self) -> &'static str {
         "codex"
@@ -777,6 +781,31 @@ mod tests {
     use super::*;
 
     const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex");
+
+    /// What a person sees of Codex, and what Codex gets, that no other test reads.
+    #[test]
+    fn codexs_name_version_switch_continue_resume_command_and_sentences_are_as_shipped() {
+        let id = ConversationId::parse("abc").expect("an id");
+        assert_eq!(CLI.display_name(), "Codex");
+        assert_eq!(CLI.first_tracked_version(), Version::parse("0.177.4"));
+        assert_eq!(
+            CLI.update_switch_args(),
+            ["-c", "check_for_update_on_startup=false"]
+        );
+        assert_eq!(CLI.new_conversation_id(), None, "Codex chooses its own");
+        assert_eq!(CLI.plain_continue_args(), [[""; 0]; 0]);
+        assert_eq!(CLI.resume_command_args(&id), ["resume", "abc"]);
+        for said in [
+            "Error: No saved session found with ID abc",
+            "Error: no rollout found for thread id abc",
+        ] {
+            assert_eq!(
+                CLI.missing_wording(&[said.to_string()]),
+                MissingWording::Gone,
+                "{said}"
+            );
+        }
+    }
 
     fn id(text: &str) -> ConversationId {
         ConversationId::parse(text).expect("an id")

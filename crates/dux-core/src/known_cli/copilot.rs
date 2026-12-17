@@ -12,6 +12,7 @@
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
+use super::KnownCli;
 use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
 use crate::conversation::{
     ArgNames, ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg,
@@ -146,6 +147,9 @@ fn signature(body: &str, secret: &str) -> String {
 #[derive(Debug)]
 pub(super) struct Copilot;
 
+/// GitHub Copilot CLI, as one of the CLIs dux knows.
+pub const CLI: KnownCli = KnownCli::new(&Copilot);
+
 impl Cli for Copilot {
     fn name(&self) -> &'static str {
         "copilot"
@@ -214,6 +218,78 @@ impl Conversations for Copilot {
     }
 }
 
+/// Copilot whose agents from before continue their earlier conversation once, for
+/// tests of continuing once that follow Copilot's reports.
+#[cfg(test)]
+pub(crate) mod continuing {
+    use super::{
+        Cli, ConversationId, Conversations, Copilot, FromBefore, KnownCli, MissingWording,
+        UntrackingArg, UpdateSwitch, Version,
+    };
+
+    /// The stand-in, equal to Copilot by name.
+    pub(crate) const CLI: KnownCli = KnownCli::new(&Continuing);
+
+    #[derive(Debug)]
+    struct Continuing;
+
+    impl Cli for Continuing {
+        fn name(&self) -> &'static str {
+            Copilot.name()
+        }
+
+        fn display_name(&self) -> &'static str {
+            Copilot.display_name()
+        }
+
+        fn update_switch(&self) -> UpdateSwitch {
+            Copilot.update_switch()
+        }
+
+        fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+            Copilot.launch_variables(secret)
+        }
+
+        fn conversations(&self) -> Option<&dyn Conversations> {
+            Some(self)
+        }
+    }
+
+    impl Conversations for Continuing {
+        fn first_version(&self) -> Version {
+            Copilot.first_version()
+        }
+
+        fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+            Copilot.create_args(id)
+        }
+
+        fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+            Copilot.reopen_args(id)
+        }
+
+        fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+            Copilot.untracking_arg(args)
+        }
+
+        fn agent_from_before(&self) -> FromBefore {
+            FromBefore::Continues
+        }
+
+        fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+            Copilot.resume_command_args(id)
+        }
+
+        fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+            Copilot.plain_continue()
+        }
+
+        fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+            Copilot.missing_sentences()
+        }
+    }
+}
+
 /// A report signed with `secret`, as Copilot writes it, for tests elsewhere.
 #[cfg(test)]
 pub(crate) fn signed_report(body: &str, secret: &str) -> String {
@@ -227,6 +303,29 @@ mod tests {
     const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
     const BODY: &str = "pid=2985685:time=1797355405:clear=1";
     const MAC: &str = "e68b9f254727b9f14f4fb3a3435012bb08c10c468213e153047c0e78b3f1df80";
+
+    /// What a person sees of Copilot, and what Copilot gets, that no other test reads.
+    #[test]
+    fn copilots_name_version_switch_earlier_list_resume_command_and_sentences_are_as_shipped() {
+        let id = ConversationId::parse("abc").expect("an id");
+        assert_eq!(CLI.display_name(), "Copilot");
+        assert_eq!(CLI.first_tracked_version(), Version::parse("1.0.127"));
+        assert_eq!(CLI.update_switch_args(), ["--no-auto-update"]);
+        assert!(!CLI.continues_from_before());
+        assert_eq!(CLI.earlier_conversations_command(), Some("/resume"));
+        assert_eq!(CLI.plain_continue_args(), [["--continue"]]);
+        assert_eq!(CLI.resume_command_args(&id), ["--resume=abc"]);
+        for (said, wording) in [
+            (
+                "No session, task, or name matched abc",
+                MissingWording::Gone,
+            ),
+            ("SessionInUseError: abc", MissingWording::OpenElsewhere),
+            ("Session in use", MissingWording::OpenElsewhere),
+        ] {
+            assert_eq!(CLI.missing_wording(&[said.to_string()]), wording, "{said}");
+        }
+    }
 
     fn b64(text: &str) -> String {
         base64::engine::general_purpose::STANDARD.encode(text)

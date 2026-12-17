@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use crate::conversation::TabStart;
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
-use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
@@ -76,7 +75,7 @@ fn launch(dir: &Path, start: Start, hook: Hook) -> (TabStart, Vec<String>, Recei
         .providers
         .commands
         .insert("codex".to_string(), config);
-    engine.know_provider_cli_for_tests("codex", KnownCli::Codex, "0.177.4");
+    engine.know_provider_cli_for_tests("codex", crate::known_cli::codex::CLI, "0.177.4");
     let session = sample_standalone_session("s1", &agent.to_string_lossy());
     engine
         .session_store

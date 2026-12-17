@@ -105,7 +105,7 @@ pub(crate) fn read_signed_line(
     let [named, pid, time_ms, id, used] = fields.as_slice() else {
         return Err(LineFault::Malformed);
     };
-    if KnownCli::parse(named) != Some(cli) {
+    if KnownCli::by_name(named) != Some(cli) {
         return Err(LineFault::OtherCli);
     }
     let pid = pid.parse::<u32>().map_err(|_| LineFault::Malformed)?;
@@ -245,7 +245,7 @@ impl SocketReport {
     /// The report, once checked against the launch that runs `cli`, as the
     /// engine accepts it; `Err` names what is wrong.
     pub(crate) fn read(&self, cli: KnownCli) -> Result<Report, LineFault> {
-        if KnownCli::parse(&self.cli) != Some(cli) {
+        if KnownCli::by_name(&self.cli) != Some(cli) {
             return Err(LineFault::OtherCli);
         }
         let id = || {
@@ -391,13 +391,14 @@ mod tests {
     #[test]
     fn a_signed_line_reads_back_and_a_changed_id_or_an_earlier_secret_does_not() {
         let line = signed_line(
-            KnownCli::Claude,
+            crate::known_cli::claude::CLI,
             4242,
             1_797_355_405_123,
             &showing("abc-1"),
             SECRET,
         );
-        let report = read_signed_line(line.as_bytes(), SECRET, KnownCli::Claude).unwrap();
+        let report =
+            read_signed_line(line.as_bytes(), SECRET, crate::known_cli::claude::CLI).unwrap();
         assert_eq!(report.event, showing("abc-1"));
         assert_eq!(report.pid, Some(4242));
         assert_eq!(report.time_ms, 1_797_355_405_123);
@@ -405,40 +406,53 @@ mod tests {
 
         let changed = line.replace(" abc-1 ", " abc-2 ");
         assert_eq!(
-            read_signed_line(changed.as_bytes(), SECRET, KnownCli::Claude),
+            read_signed_line(changed.as_bytes(), SECRET, crate::known_cli::claude::CLI),
             Err(LineFault::Signature)
         );
-        let earlier = signed_line(KnownCli::Claude, 4242, 1, &showing("abc-1"), EARLIER_SECRET);
+        let earlier = signed_line(
+            crate::known_cli::claude::CLI,
+            4242,
+            1,
+            &showing("abc-1"),
+            EARLIER_SECRET,
+        );
         assert_eq!(
-            read_signed_line(earlier.as_bytes(), SECRET, KnownCli::Claude),
+            read_signed_line(earlier.as_bytes(), SECRET, crate::known_cli::claude::CLI),
             Err(LineFault::Signature)
         );
     }
 
     #[test]
     fn a_signed_line_carries_a_thirty_two_digit_mac_of_the_text_before_it() {
-        let line = signed_line(KnownCli::OpenCode, 7, 10, &ReportEvent::NothingOpen, SECRET);
+        let line = signed_line(
+            crate::known_cli::opencode::CLI,
+            7,
+            10,
+            &ReportEvent::NothingOpen,
+            SECRET,
+        );
         let (body, mac) = line.rsplit_once(' ').unwrap();
         assert_eq!(body, "DUX1 opencode 7 10 - 0");
         let mut hasher = Sha256::new();
         hasher.update(format!("{body}:{SECRET}").as_bytes());
         let full = crate::text::hex_lower(&hasher.finalize());
         assert_eq!(mac, &full[..32]);
-        let report = read_signed_line(line.as_bytes(), SECRET, KnownCli::OpenCode).unwrap();
+        let report =
+            read_signed_line(line.as_bytes(), SECRET, crate::known_cli::opencode::CLI).unwrap();
         assert_eq!(report.event, ReportEvent::NothingOpen);
     }
 
     #[test]
     fn a_line_for_another_cli_or_with_an_invalid_id_is_refused_even_when_signed() {
-        let line = signed_line(KnownCli::Grok, 7, 10, &showing("abc"), SECRET);
+        let line = signed_line(crate::known_cli::grok::CLI, 7, 10, &showing("abc"), SECRET);
         assert_eq!(
-            read_signed_line(line.as_bytes(), SECRET, KnownCli::Claude),
+            read_signed_line(line.as_bytes(), SECRET, crate::known_cli::claude::CLI),
             Err(LineFault::OtherCli)
         );
         let body = "DUX1 claude 7 10 --resume 1";
         let forged_id = format!("{body} {}", line_signature(body, SECRET));
         assert_eq!(
-            read_signed_line(forged_id.as_bytes(), SECRET, KnownCli::Claude),
+            read_signed_line(forged_id.as_bytes(), SECRET, crate::known_cli::claude::CLI),
             Err(LineFault::InvalidId)
         );
     }
@@ -462,13 +476,13 @@ mod tests {
         };
         assert_eq!(
             report(SocketEvent::Used, Some("abc"), "codex")
-                .read(KnownCli::Codex)
+                .read(crate::known_cli::codex::CLI)
                 .map(|r| r.event),
             Ok(showing("abc"))
         );
         assert_eq!(
             report(SocketEvent::Showing, Some("abc"), "codex")
-                .read(KnownCli::Codex)
+                .read(crate::known_cli::codex::CLI)
                 .map(|r| r.event),
             Ok(ReportEvent::Showing {
                 id: ConversationId::parse("abc").unwrap(),
@@ -477,16 +491,16 @@ mod tests {
         );
         assert_eq!(
             report(SocketEvent::Nothing, None, "agy")
-                .read(KnownCli::Agy)
+                .read(crate::known_cli::agy::CLI)
                 .map(|r| r.event),
             Ok(ReportEvent::NothingOpen)
         );
         assert_eq!(
-            report(SocketEvent::Used, Some("abc"), "grok").read(KnownCli::Codex),
+            report(SocketEvent::Used, Some("abc"), "grok").read(crate::known_cli::codex::CLI),
             Err(LineFault::OtherCli)
         );
         assert_eq!(
-            report(SocketEvent::Used, None, "codex").read(KnownCli::Codex),
+            report(SocketEvent::Used, None, "codex").read(crate::known_cli::codex::CLI),
             Err(LineFault::InvalidId)
         );
     }

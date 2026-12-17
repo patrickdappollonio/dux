@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 
 use crate::worker::AgentLaunchRequest;
 
+use super::KnownCli;
 use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
 use crate::conversation::helper::{HelperAnswer, HelperEnv, HookReport};
 use crate::conversation::report::SocketEvent;
@@ -389,6 +390,9 @@ static SAID_NO_PATH: AtomicBool = AtomicBool::new(false);
 #[derive(Debug)]
 pub(super) struct Agy;
 
+/// Google Antigravity CLI, as one of the CLIs dux knows.
+pub const CLI: KnownCli = KnownCli::new(&Agy);
+
 impl Cli for Agy {
     fn name(&self) -> &'static str {
         "agy"
@@ -593,6 +597,20 @@ mod launch_tests;
 mod tests {
     use super::*;
     use crate::conversation::{UntrackingArg, UntrackingEffect};
+
+    /// What a person sees of Antigravity that no other test reads.
+    #[test]
+    fn agys_name_version_plain_continue_resume_command_and_sentence_are_as_shipped() {
+        let id = ConversationId::parse("abc").expect("an id");
+        assert_eq!(CLI.display_name(), "Antigravity");
+        assert_eq!(CLI.first_tracked_version(), Version::parse("1.5.31"));
+        assert_eq!(CLI.plain_continue_args(), [["-c"]]);
+        assert_eq!(CLI.resume_command_args(&id), ["--conversation", "abc"]);
+        assert_eq!(
+            CLI.missing_wording(&["Conversation \"abc\" not found".to_string()]),
+            MissingWording::Gone
+        );
+    }
 
     const INPUTS: &str = include_str!("../../tests/fixtures/agy_title_inputs.json");
 

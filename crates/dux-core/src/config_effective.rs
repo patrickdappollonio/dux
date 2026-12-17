@@ -969,7 +969,7 @@ fn capability_provider_and_editor_corrections(found: &mut Corrections, config: &
         let Some(cli) = provider.cli_setting() else {
             continue;
         };
-        if crate::known_cli::KnownCli::parse(cli).is_some() {
+        if crate::known_cli::KnownCli::by_name(cli).is_some() {
             continue;
         }
         found.note(&["providers", name, "cli"], &json(&cli), json(&""), &|| {
@@ -1236,7 +1236,8 @@ pub(crate) fn fixed_values(path: &[String]) -> Option<FixedValues> {
                 .collect(),
             or_empty: true,
             accepts: |value| {
-                value.trim().is_empty() || crate::known_cli::KnownCli::parse(value.trim()).is_some()
+                value.trim().is_empty()
+                    || crate::known_cli::KnownCli::by_name(value.trim()).is_some()
             },
         },
         ["editor", "default"] => FixedValues {

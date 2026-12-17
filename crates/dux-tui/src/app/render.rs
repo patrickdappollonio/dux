@@ -20655,7 +20655,6 @@ mod tests {
     /// keep says what a launch picks up instead.
     #[test]
     fn dormant_tab_card_says_whether_starting_it_reopens_its_conversation() {
-        use dux_core::known_cli::KnownCli;
         use dux_core::model::{AgentWorkspace, FolderWorkspace, ProviderKind, SessionStatus};
         let folder = tempfile::tempdir().expect("folder");
         let mut app = test_app(default_bindings());
@@ -20685,8 +20684,11 @@ mod tests {
                 )),
             });
         }
-        app.engine
-            .know_provider_cli_for_tests("tracked", KnownCli::Claude, "2.1.400");
+        app.engine.know_provider_cli_for_tests(
+            "tracked",
+            dux_core::known_cli::claude::CLI,
+            "2.1.400",
+        );
         let tracked = card_prose(&dormant_card_rows(&mut app, Some("tracked-slot"), 80, 24));
         assert!(
             tracked.contains("Starting it reopens this tab's conversation."),

@@ -182,7 +182,7 @@ mod tests {
         engine.provider_commands.learn(
             super::super::provider_commands::provider_cli_key(&config).expect("tracked"),
             crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
-                cli: crate::known_cli::KnownCli::Copilot,
+                cli: crate::known_cli::copilot::CLI,
                 version: crate::conversation::Version::parse("1.0.127").expect("version"),
             }),
         );
@@ -517,7 +517,7 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
-        for cli in KnownCli::ALL {
+        for &cli in KnownCli::ALL {
             let mut engine = restarted(root.path(), folder.path());
             let name = cli.as_str();
             // The test command's `-c` would read as Claude's "continue", which
@@ -535,7 +535,9 @@ mod tests {
                 crate::conversation::recognise::Recognition::Known(
                     crate::conversation::CliIdentity {
                         cli,
-                        version: cli.first_tracked_version(),
+                        version: cli
+                            .first_tracked_version()
+                            .expect("every CLI in the list keeps conversations"),
                     },
                 ),
             );
@@ -603,7 +605,7 @@ mod tests {
         let answer = std::collections::HashMap::from([(
             super::super::provider_commands::provider_cli_key(&config).expect("key"),
             crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
-                cli: crate::known_cli::KnownCli::Copilot,
+                cli: crate::known_cli::copilot::CLI,
                 version: crate::conversation::Version::parse("1.0.100").expect("version"),
             }),
         )]);
@@ -652,7 +654,7 @@ mod tests {
         let answer = std::collections::HashMap::from([(
             super::super::provider_commands::provider_cli_key(&config).expect("key"),
             crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
-                cli: crate::known_cli::KnownCli::Copilot,
+                cli: crate::known_cli::copilot::CLI,
                 version: crate::conversation::Version::parse("1.0.127").expect("version"),
             }),
         )]);

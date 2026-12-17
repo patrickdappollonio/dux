@@ -115,7 +115,7 @@ fn terminal_answer(
     let id = ConversationId::parse(input.get("session_id")?.as_str()?)?;
     let token = env.token.as_deref()?;
     let line = crate::conversation::report::signed_line(
-        KnownCli::Claude,
+        CLI,
         claude_pid,
         env.time_ms,
         &ReportEvent::Showing { id, used },
@@ -146,7 +146,7 @@ fn plugin_hooks(launcher: &Path) -> String {
     let launcher = shell_quoted(&launcher.to_string_lossy());
     let command = format!(
         "[ -x {launcher} ] || exit 0; exec {launcher} {}",
-        KnownCli::Claude.as_str()
+        Claude.name()
     );
     super::plugin_folder::hooks_text(serde_json::json!({ "type": "command", "command": command }))
 }
@@ -196,6 +196,9 @@ fn untracked_without_plugin() -> crate::prose::Prose {
 /// Claude Code.
 #[derive(Debug)]
 pub(super) struct Claude;
+
+/// Claude Code, as one of the CLIs dux knows.
+pub const CLI: KnownCli = KnownCli::new(&Claude);
 
 impl Cli for Claude {
     fn name(&self) -> &'static str {
@@ -281,6 +284,15 @@ mod tests {
     use crate::conversation::report::read_signed_line;
     use std::path::PathBuf;
 
+    /// What a person sees of Claude that no other test reads.
+    #[test]
+    fn claudes_name_its_plain_continue_and_its_resume_command_are_as_shipped() {
+        let id = ConversationId::parse("abc").expect("an id");
+        assert_eq!(CLI.display_name(), "Claude");
+        assert_eq!(CLI.plain_continue_args(), [["-c"]]);
+        assert_eq!(CLI.resume_command_args(&id), ["--resume", "abc"]);
+    }
+
     const SECRET: &str = "duxtrialtoken0123456789abcdefABCD";
     const CLAUDE_PID: u32 = 4242;
     const INPUTS: &str = include_str!("../../tests/fixtures/claude_hook_inputs.json");
@@ -307,7 +319,7 @@ mod tests {
             .strip_prefix("\u{1b}]1;")
             .and_then(|rest| rest.strip_suffix('\u{7}'))
             .expect("an icon name");
-        let report = read_signed_line(line.as_bytes(), SECRET, KnownCli::Claude).expect("signed");
+        let report = read_signed_line(line.as_bytes(), SECRET, CLI).expect("signed");
         assert_eq!(report.pid, Some(CLAUDE_PID), "names Claude's process");
         match report.event {
             ReportEvent::Showing { id, used } => Some((id.to_string(), used)),
@@ -603,19 +615,19 @@ mod tests {
             &lines("No conversation found with session ID: e9299973-83a6-42d5-987b-52e52e5afd0d")
         ));
         assert_eq!(
-            KnownCli::Claude.missing_wording(&lines(
+            CLI.missing_wording(&lines(
                 "No conversation found with session ID: e9299973-83a6-42d5-987b-52e52e5afd0d"
             )),
             MissingWording::Gone
         );
         assert_eq!(
-            KnownCli::Claude.missing_wording(&lines(
+            CLI.missing_wording(&lines(
                 "That session is running in the background (c4449b8f). Run `claude attach c4449b8f` to open it"
             )),
             MissingWording::OpenElsewhere
         );
         assert_eq!(
-            KnownCli::Claude.missing_wording(&[
+            CLI.missing_wording(&[
                 "That session is running in the".to_string(),
                 "background (c4449b8f).".to_string(),
             ]),

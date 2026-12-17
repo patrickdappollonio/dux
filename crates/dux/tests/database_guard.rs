@@ -49,6 +49,10 @@ enum Vetted {
     /// A type: the file it is defined in and its name; its `impl` blocks are
     /// read.
     Type(&'static str, &'static str),
+    /// A method of `KnownCli`: the file it is defined in and its name; its body is
+    /// read, and so is the `name` of every CLI in `KnownCli::ALL`, which must be a
+    /// string literal.
+    ListedNames(&'static str, &'static str),
     /// A constant or a plain data type with no code of its own.
     Data,
     /// Opens the database on purpose, for the reason given beside it.
@@ -313,19 +317,19 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "checks a variable's name",
     ),
     (
-        "dux_core::known_cli::KnownCli::parse",
-        Vetted::Function("crates/dux-core/src/known_cli/mod.rs", "parse"),
-        "matches a word against the names of the CLIs dux knows",
+        "dux_core::known_cli::KnownCli::by_name",
+        Vetted::ListedNames("crates/dux-core/src/known_cli/mod.rs", "by_name"),
+        "matches a word against the literal name of each CLI in the list",
     ),
     (
         "dux_core::known_cli::KnownCli::ALL",
         Vetted::Data,
-        "the list of CLIs dux knows; a constant with no code of its own",
+        "the list of CLIs dux knows, a constant that points at each one's answers",
     ),
     (
         "dux_core::known_cli::KnownCli::as_str",
-        Vetted::Function("crates/dux-core/src/known_cli/mod.rs", "as_str"),
-        "returns the name a CLI setting uses, from a match over the known CLIs",
+        Vetted::ListedNames("crates/dux-core/src/known_cli/mod.rs", "as_str"),
+        "answers the CLI's literal name",
     ),
     (
         "dux_core::answer::Reason",
@@ -728,6 +732,71 @@ fn block_end(code: &str) -> Option<usize> {
     None
 }
 
+/// The body of `name` in the `Cli` impl of every CLI in `KnownCli::ALL`, which
+/// `file` defines: each entry `<module>::CLI` is followed to `<module>.rs` beside
+/// `file`, to the type its `CLI` constant points at, and to that type's `name`,
+/// whose body must be one string literal.
+fn listed_cli_names(file: &str) -> Result<Vec<String>, String> {
+    let code = code_of(&read(file));
+    let list = code
+        .split_once("const ALL")
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .map(|(list, _)| list)
+        .ok_or("KnownCli::ALL was not found")?;
+    let modules: Vec<&str> = list
+        .match_indices("::CLI")
+        .map(|(at, _)| {
+            let before = &list[..at];
+            let start = before
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(0, |at| at + 1);
+            &before[start..]
+        })
+        .collect();
+    if modules.is_empty() {
+        return Err("KnownCli::ALL names no CLI".to_string());
+    }
+    let folder = Path::new(file)
+        .parent()
+        .expect("the list's file is in a folder");
+    let mut names = Vec::new();
+    for module in modules {
+        let path = folder.join(format!("{module}.rs"));
+        let cli_code = code_of(&read(&path.to_string_lossy()));
+        let ty = cli_code
+            .split_once("const CLI: KnownCli = KnownCli::new(&")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(ty, _)| ty.trim())
+            .ok_or_else(|| format!("{} has no CLI constant", path.display()))?;
+        let bodies: Vec<String> = impl_bodies(&cli_code, ty)
+            .iter()
+            .flat_map(|body| function_bodies(body, "name"))
+            .collect();
+        let [name] = bodies.as_slice() else {
+            return Err(format!("{} gives {ty} no one name", path.display()));
+        };
+        let literal = name
+            .trim()
+            .strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .map(str::trim)
+            .filter(|inner| {
+                inner.len() > 1
+                    && inner.starts_with('"')
+                    && inner.ends_with('"')
+                    && inner.matches('"').count() == 2
+            });
+        if literal.is_none() {
+            return Err(format!(
+                "the name {ty} gives in {} is not a string literal",
+                path.display()
+            ));
+        }
+        names.push(name.clone());
+    }
+    Ok(names)
+}
+
 /// Every `fn name` definition's body in `code` (a name defined in more than
 /// one `impl` is read in each).
 fn function_bodies(code: &str, name: &str) -> Vec<String> {
@@ -1000,6 +1069,14 @@ fn the_command_line_never_opens_the_session_database() {
             Vetted::Module(file) => vec![read_code(file)],
             Vetted::Function(file, name) => function_bodies(&read_code(file), name),
             Vetted::Type(file, name) => impl_bodies(&read_code(file), name),
+            Vetted::ListedNames(file, name) => {
+                let mut bodies = function_bodies(&read_code(file), name);
+                match listed_cli_names(file) {
+                    Ok(names) => bodies.extend(names),
+                    Err(problem) => problems.push(format!("{entry}: {problem}")),
+                }
+                bodies
+            }
             Vetted::Data | Vetted::Exception => continue,
         };
         if bodies.is_empty() {

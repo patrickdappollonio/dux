@@ -6,7 +6,6 @@ use crate::conversation::recognise::Recognition;
 use crate::conversation::{CliIdentity, TabStart, Version};
 use crate::engine::test_support::{sample_standalone_session, spawn_cat, test_engine};
 use crate::engine::{Engine, ReconnectMode, ReconnectPlan, ResumeStart};
-use crate::known_cli::KnownCli;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 
 /// A standalone agent called `id` in `folder` running `provider`, recorded.
@@ -51,7 +50,7 @@ fn two_copilot_agents_in_one_folder_both_run_with_their_own_conversations() {
     engine.provider_commands.learn(
         super::provider_commands::provider_cli_key(&config).expect("tracked"),
         Recognition::Known(CliIdentity {
-            cli: KnownCli::Copilot,
+            cli: crate::known_cli::copilot::CLI,
             version: Version::parse("1.0.127").expect("version"),
         }),
     );
@@ -353,7 +352,7 @@ fn two_on_tracked_claude(engine: &mut Engine, folder: &Path) -> AgentSession {
         .expect("a claude provider");
     claude.args = Vec::new();
     claude.cli = Some("claude".to_string());
-    engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
+    engine.know_provider_cli_for_tests("claude", crate::known_cli::claude::CLI, "2.1.348");
     let (_, second) = two_in_one_folder(engine, folder, "claude", "claude");
     engine.record_tab_conversation_for_tests(
         second.slot_tab_id().as_str(),
@@ -538,7 +537,7 @@ fn continuing_once_beside_a_link_waits_for_the_probe_and_is_blocked() {
     engine.provider_commands.learn(
         super::provider_commands::provider_cli_key(&config).expect("tracked"),
         Recognition::Known(CliIdentity {
-            cli: KnownCli::Copilot,
+            cli: crate::known_cli::copilot::continuing::CLI,
             version: Version::parse("1.0.127").expect("version"),
         }),
     );
@@ -562,7 +561,6 @@ fn continuing_once_beside_a_link_waits_for_the_probe_and_is_blocked() {
             })
             .expect("seed");
     }
-    crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
     let plan = |engine: &Engine| {
         engine.launch_plan(
             &second,
@@ -576,7 +574,6 @@ fn continuing_once_beside_a_link_waits_for_the_probe_and_is_blocked() {
     let waiting = plan(&engine);
     probe_folders(&mut engine, &["first", "second"]);
     let decided = plan(&engine);
-    crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
     assert!(
         waiting.awaiting.is_some(),
         "the decision waits for the folders"
@@ -879,13 +876,12 @@ fn a_start_waits_only_for_the_folders_its_decision_reads() {
 /// hold another agent's conversation.
 #[test]
 fn continuing_once_with_a_database_that_cannot_be_read_waits_for_every_folder() {
-    crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
     let (mut engine, _tmp) = test_engine();
     let config = engine.config.providers.commands["copilot"].clone();
     engine.provider_commands.learn(
         super::provider_commands::provider_cli_key(&config).expect("tracked"),
         Recognition::Known(CliIdentity {
-            cli: KnownCli::Copilot,
+            cli: crate::known_cli::copilot::continuing::CLI,
             version: Version::parse("1.0.127").expect("version"),
         }),
     );
@@ -904,7 +900,6 @@ fn continuing_once_with_a_database_that_cannot_be_read_waits_for_every_folder() 
         ConversationStart::Resume,
         ResumeStart::Required,
     );
-    crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
     waits.sort();
     assert_eq!(waits, ["first", "second"]);
 }
@@ -951,7 +946,7 @@ fn a_tab_that_opens_its_own_conversation_by_id_does_not_wait() {
     engine.provider_commands.learn(
         super::provider_commands::provider_cli_key(&config).expect("tracked"),
         Recognition::Known(CliIdentity {
-            cli: KnownCli::Copilot,
+            cli: crate::known_cli::copilot::CLI,
             version: Version::parse("1.0.127").expect("version"),
         }),
     );

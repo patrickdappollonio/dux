@@ -209,7 +209,7 @@ fn plugin_hooks(launcher: &Path) -> String {
     super::plugin_folder::hooks_text(serde_json::json!({
         "type": "command",
         "command": launcher.to_string_lossy(),
-        "args": [KnownCli::Grok.as_str()],
+        "args": [Grok.name()],
     }))
 }
 
@@ -563,6 +563,9 @@ fn list_report(id: ConversationId, time_ms: u64) -> Report {
 #[derive(Debug)]
 pub(super) struct Grok;
 
+/// Grok Build, as one of the CLIs dux knows.
+pub const CLI: KnownCli = KnownCli::new(&Grok);
+
 impl Cli for Grok {
     fn name(&self) -> &'static str {
         "grok"
@@ -670,6 +673,16 @@ mod tests {
     use super::super::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use super::*;
     use crate::conversation::helper::HelperEnv;
+
+    /// What a person sees of Grok that no other test reads.
+    #[test]
+    fn groks_name_version_plain_continue_and_resume_command_are_as_shipped() {
+        let id = ConversationId::parse("abc").expect("an id");
+        assert_eq!(CLI.display_name(), "Grok");
+        assert_eq!(CLI.first_tracked_version(), Version::parse("2.0.21"));
+        assert_eq!(CLI.plain_continue_args(), [["-c"]]);
+        assert_eq!(CLI.resume_command_args(&id), ["--resume", "abc"]);
+    }
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/grok_conversations.json");
 

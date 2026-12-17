@@ -1,0 +1,121 @@
+//! A CLI that gives only its two names: the smallest file a new CLI needs.
+
+use super::*;
+use crate::conversation::CliIdentity;
+use crate::model::{ConversationStart, ProviderKind};
+
+/// Acme, which dux knows by name and runs as configured.
+#[derive(Debug)]
+struct Acme;
+
+impl Cli for Acme {
+    fn name(&self) -> &'static str {
+        "acme"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Acme"
+    }
+}
+
+/// The launch of the first tab of an agent on provider `acme`, whose command dux
+/// knows as `acme` at version 3.1, started as `start`.
+fn launch(acme: KnownCli, start: ConversationStart) -> crate::worker::AgentLaunchRequest {
+    let (mut engine, _scratch) = crate::engine::test_support::test_engine();
+    let config = crate::config::ProviderCommandConfig {
+        command: "acme-wrapper".to_string(),
+        args: vec!["--mine".to_string()],
+        resume_args: Some(vec!["--again".to_string()]),
+        cli: Some("acme".to_string()),
+        ..crate::config::ProviderCommandConfig::default()
+    };
+    engine
+        .config
+        .providers
+        .commands
+        .insert("acme".to_string(), config);
+    engine.know_provider_cli_for_tests("acme", acme, "3.1");
+    let mut session = crate::engine::test_support::sample_session("s1", "p1", "feat");
+    session.provider = ProviderKind::new("acme");
+    session.started_providers = vec!["acme".to_string()];
+    engine.sessions.push(session.clone());
+    engine.build_tab_launch_request(
+        crate::ids::TabId::new("s1-slot"),
+        Some(ProviderKind::new("acme")),
+        session,
+        start,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    )
+}
+
+#[test]
+fn a_cli_that_gives_only_its_names_is_found_by_name_and_runs_as_configured() {
+    let acme = stand_ins::register(&Acme);
+    assert_eq!(KnownCli::by_name("acme"), Some(acme));
+    assert_eq!(
+        crate::conversation::recognise::named_cli("acme-wrapper", Some("acme")),
+        Some(acme)
+    );
+    assert_eq!(acme.to_string(), "acme");
+    for (start, args) in [
+        (ConversationStart::Fresh, vec!["--mine"]),
+        (ConversationStart::Resume, vec!["--mine", "--again"]),
+    ] {
+        let mut request = launch(acme, start);
+        assert_eq!(request.plan.cli, None, "{start:?}");
+        assert!(request.plan.env.is_empty(), "{start:?}");
+        assert_eq!(
+            crate::conversation::prepare_launch(&mut request, &[]).args,
+            args,
+            "{start:?}"
+        );
+    }
+}
+
+#[test]
+fn no_question_about_a_cli_whose_conversations_dux_does_not_keep_panics() {
+    let acme = KnownCli::new(&Acme);
+    let id = ConversationId::parse("abc").expect("an id");
+    let words = vec!["--resume".to_string(), "abc".to_string()];
+    let identity = CliIdentity {
+        cli: acme,
+        version: Version::new(&[3, 1]),
+    };
+    assert!(!identity.is_tracked_version());
+    assert_eq!(acme.first_tracked_version(), None);
+    assert_eq!(acme.display_name(), "Acme");
+    assert_eq!(acme.update_switch_args(), [""; 0]);
+    assert!(!acme.continues_from_before());
+    assert_eq!(acme.earlier_conversations_command(), None);
+    assert_eq!(acme.new_conversation_id(), None);
+    assert!(!acme.reports_only_over_socket());
+    assert!(!acme.first_report_confirms_reopen());
+    assert!(!acme.missing_reopen_opens_another());
+    assert_eq!(acme.create_args(Some(&id)), Vec::<String>::new());
+    assert_eq!(acme.reopen_args(&id), Vec::<String>::new());
+    assert_eq!(acme.resume_command_args(&id), Vec::<String>::new());
+    assert_eq!(acme.continue_args(), Vec::<String>::new());
+    assert!(!acme.chosen_id_taken(&id, &words));
+    assert_eq!(acme.untracking_arg(&words), None);
+    assert_eq!(acme.plain_continue_args(), [[""; 0]; 0]);
+    assert_eq!(acme.missing_wording(&words), MissingWording::DidNotOpen);
+    assert!(!acme.may_leave_out_duxs_options(&words));
+    assert!(!acme.refused_duxs_options(&words));
+    assert!(acme.leave_out_duxs_options().is_none());
+    assert!(!acme.tracked_only_with_duxs_options());
+    assert!(!acme.duxs_options_left_out());
+    assert!(!acme.report_runs_apart());
+    assert_eq!(acme.command_to_become(), None);
+    let env = helper::HelperEnv {
+        token: Some("secret".to_string()),
+        time_ms: 1,
+    };
+    assert_eq!(
+        acme.helper_answer(&serde_json::json!({ "session_id": "abc" }), &env),
+        helper::HelperAnswer::default()
+    );
+    let mut request = launch(acme, ConversationStart::Fresh);
+    assert!(acme.follow_list(&request).is_none());
+    assert_eq!(acme.prepare_launch(&mut request, &[]).args, ["--mine"]);
+}

@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use crate::conversation::{ConversationId, TabStart};
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
-use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
@@ -86,7 +85,7 @@ fn engine_for(
         .providers
         .commands
         .insert("agy".to_string(), config);
-    engine.know_provider_cli_for_tests("agy", KnownCli::Agy, "1.5.31");
+    engine.know_provider_cli_for_tests("agy", crate::known_cli::agy::CLI, "1.5.31");
     let mut session = sample_standalone_session("s1", &agent.to_string_lossy());
     session.provider = ProviderKind::new("agy");
     engine

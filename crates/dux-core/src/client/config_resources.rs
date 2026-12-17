@@ -260,7 +260,7 @@ fn provider_json(item: &ProviderItem) -> serde_json::Value {
         .settings
         .as_ref()
         .and_then(|settings| settings.cli_setting())
-        .filter(|cli| crate::known_cli::KnownCli::parse(cli).is_none())
+        .filter(|cli| crate::known_cli::KnownCli::by_name(cli).is_none())
     {
         object.insert(
             "note".into(),

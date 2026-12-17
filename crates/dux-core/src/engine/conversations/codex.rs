@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use crate::conversation::{ConversationId, Report, ReportEvent, ReportOrigin, TabStart};
 use crate::engine::EventReaction;
 use crate::ids::{TabId, TabIdRef};
-use crate::known_cli::KnownCli;
 use crate::known_cli::codex::{self, Settled, TitleOutcome};
 use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchRequest, WorkerEvent};
@@ -270,7 +269,7 @@ impl Engine {
             .tab_conversation(tab_id.as_str(), provider)
             .ok()
             .flatten()
-            .filter(|row| row.cli == KnownCli::Codex.as_str() && !row.used)
+            .filter(|row| row.cli == crate::known_cli::codex::CLI.as_str() && !row.used)
             .and_then(|row| {
                 row.conversation_id
                     .as_deref()
@@ -307,7 +306,7 @@ impl Engine {
         let tab_id = request.tab_id.clone();
         let key = (tab_id.clone(), request.provider.as_str().to_string());
         let settled = self.conversations.codex.settled.remove(&key);
-        if request.plan.cli != Some(KnownCli::Codex) {
+        if request.plan.cli != Some(crate::known_cli::codex::CLI) {
             return false;
         }
         let unused = match &request.plan.start {
@@ -476,7 +475,7 @@ impl Engine {
         else {
             return;
         };
-        if row.cli != KnownCli::Codex.as_str() {
+        if row.cli != crate::known_cli::codex::CLI.as_str() {
             return;
         }
         let next = TabConversation {
@@ -576,7 +575,7 @@ mod tests {
             .expect("codex")
             .args
             .clear();
-        engine.know_provider_cli_for_tests("codex", KnownCli::Codex, "0.177.4");
+        engine.know_provider_cli_for_tests("codex", crate::known_cli::codex::CLI, "0.177.4");
         engine
             .projects
             .push(sample_project("p1", folder.to_string_lossy().as_ref()));
@@ -837,8 +836,8 @@ mod tests {
     #[test]
     fn a_saved_conversation_is_kept_when_the_tab_switches_provider_before_the_look() {
         for (other, cli, version) in [
-            ("claude", KnownCli::Claude, "2.1.348"),
-            ("codex-2", KnownCli::Codex, "0.177.4"),
+            ("claude", crate::known_cli::claude::CLI, "2.1.348"),
+            ("codex-2", crate::known_cli::codex::CLI, "0.177.4"),
         ] {
             let folder = tempfile::tempdir().expect("folder");
             let (mut engine, _tmp) = codex_engine(folder.path());
@@ -848,12 +847,13 @@ mod tests {
             write_history(home.path(), A);
             engine.forget_tracked_launch(TabIdRef::new(TAB));
             // The tab now runs another provider, launched before the look answers.
-            let mut config = engine.config.providers.commands[if cli == KnownCli::Codex {
-                "codex"
-            } else {
-                other
-            }]
-            .clone();
+            let mut config =
+                engine.config.providers.commands[if cli == crate::known_cli::codex::CLI {
+                    "codex"
+                } else {
+                    other
+                }]
+                .clone();
             config.args.clear();
             engine
                 .config
@@ -960,7 +960,7 @@ mod tests {
         config.args = vec!["-c".to_string(), script, "-m".to_string(), "o4".to_string()];
         config.cli = Some("codex".to_string());
         config.approval_hook = Some(false);
-        engine.know_provider_cli_for_tests("codex", KnownCli::Codex, "0.177.4");
+        engine.know_provider_cli_for_tests("codex", crate::known_cli::codex::CLI, "0.177.4");
     }
 
     /// Start the agent's first tab, resuming, as a restart does: the launch is
@@ -1308,7 +1308,7 @@ mod tests {
             .providers
             .commands
             .insert("codex-work".to_string(), other);
-        engine.know_provider_cli_for_tests("codex-work", KnownCli::Codex, "0.177.4");
+        engine.know_provider_cli_for_tests("codex-work", crate::known_cli::codex::CLI, "0.177.4");
         let home = codex_home(&[]);
         launch(&mut engine, ConversationStart::Fresh, home.path());
         show_title(&mut engine, &unnamed(A));
@@ -1776,11 +1776,11 @@ mod tests {
     fn only_codex_adds_its_own_arguments_to_continuing_once() {
         let (engine, _tmp) = crate::engine::test_support::test_engine();
         for cli in [
-            KnownCli::Claude,
-            KnownCli::OpenCode,
-            KnownCli::Copilot,
-            KnownCli::Grok,
-            KnownCli::Agy,
+            crate::known_cli::claude::CLI,
+            crate::known_cli::opencode::CLI,
+            crate::known_cli::copilot::CLI,
+            crate::known_cli::grok::CLI,
+            crate::known_cli::agy::CLI,
         ] {
             let mut config = engine.config.providers.commands["copilot"].clone();
             config.args = vec!["--mine".to_string()];

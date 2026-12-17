@@ -1098,7 +1098,7 @@ impl Engine {
             TabStart::Reopen(id) => Some(id.clone()),
             TabStart::ContinueOnce => None,
         };
-        if cli == KnownCli::Codex {
+        if cli == crate::known_cli::codex::CLI {
             self.codex_launch_begun(&request.tab_id, &provider);
         }
         self.conversations.launches.insert(
@@ -1116,7 +1116,8 @@ impl Engine {
                 showing,
                 confirmed: false,
                 last: HashMap::new(),
-                codex: (cli == KnownCli::Codex).then(|| Self::codex_follow_for(request)),
+                codex: (cli == crate::known_cli::codex::CLI)
+                    .then(|| Self::codex_follow_for(request)),
                 may_leave_out_duxs_options: cli
                     .may_leave_out_duxs_options(&request.provider_config.args),
                 reopens_after: None,
@@ -1712,20 +1713,19 @@ impl Engine {
             .ok_or(ReportRejection::NoLaunch)?;
         let signed_line =
             payload.starts_with(crate::conversation::report::SIGNED_LINE_PREFIX.as_bytes());
-        let report = match launch.cli {
-            _ if signed_line => {
-                crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
-                    .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
-            }
-            KnownCli::Copilot => crate::known_cli::copilot::read_report(payload, &launch.secret)
-                .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?,
-            KnownCli::Codex => return self.follow_codex_title(tab_id, payload),
-            KnownCli::Claude | KnownCli::OpenCode | KnownCli::Grok | KnownCli::Agy => {
-                return Err(ReportRejection::Unreadable(format!(
-                    "{} sends no terminal report dux reads",
-                    launch.cli.display_name()
-                )));
-            }
+        let report = if signed_line {
+            crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
+                .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
+        } else if launch.cli == crate::known_cli::copilot::CLI {
+            crate::known_cli::copilot::read_report(payload, &launch.secret)
+                .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
+        } else if launch.cli == crate::known_cli::codex::CLI {
+            return self.follow_codex_title(tab_id, payload);
+        } else {
+            return Err(ReportRejection::Unreadable(format!(
+                "{} sends no terminal report dux reads",
+                launch.cli.display_name()
+            )));
         };
         if let Some(pid) = report.pid {
             match session_of(pid) {
@@ -1905,7 +1905,7 @@ impl Engine {
                         launch.cli.display_name()
                     ));
                 }
-                if launch.cli == KnownCli::Codex {
+                if launch.cli == crate::known_cli::codex::CLI {
                     self.codex_feature_report(tab_id, &id);
                 }
             }
@@ -2272,7 +2272,7 @@ mod tests {
         engine.provider_commands.learn(
             super::super::provider_commands::provider_cli_key(&config).expect("tracked"),
             Recognition::Known(CliIdentity {
-                cli: KnownCli::Copilot,
+                cli: crate::known_cli::copilot::CLI,
                 version: Version::parse("1.0.127").expect("version"),
             }),
         );
@@ -2541,9 +2541,13 @@ mod tests {
 
     #[test]
     fn a_conversation_another_tab_has_in_the_same_folder_blocks_continuing_once() {
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
         let folder = tempfile::tempdir().expect("folder");
         let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine.know_provider_cli_for_tests(
+            "copilot",
+            crate::known_cli::copilot::continuing::CLI,
+            "1.0.127",
+        );
         engine
             .agent_tabs
             .insert(TabId::new("t2"), sample_tab("t2", "s1", "copilot", 1));
@@ -2568,7 +2572,6 @@ mod tests {
             ConversationStart::Resume,
             ResumeStart::Eligible,
         );
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
         let TabStart::Blocked(blocked) = start else {
             panic!("continuing would pick the other tab's conversation: {start:?}");
         };
@@ -2581,12 +2584,16 @@ mod tests {
     /// folder, so its conversation blocks continuing once too.
     #[test]
     fn a_conversation_in_the_folder_through_a_link_blocks_continuing_once() {
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
         let folder = tempfile::tempdir().expect("folder");
         let links = tempfile::tempdir().expect("links");
         let link = links.path().join("shortcut");
         std::os::unix::fs::symlink(folder.path(), &link).expect("link");
         let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine.know_provider_cli_for_tests(
+            "copilot",
+            crate::known_cli::copilot::continuing::CLI,
+            "1.0.127",
+        );
         let mut other =
             crate::engine::test_support::sample_standalone_session("s2", &link.to_string_lossy());
         other.provider = ProviderKind::new("copilot");
@@ -2632,7 +2639,6 @@ mod tests {
             ConversationStart::Resume,
             ResumeStart::Eligible,
         );
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
         let TabStart::Blocked(blocked) = start else {
             panic!("continuing would pick the other agent's conversation: {start:?}");
         };
@@ -2870,18 +2876,36 @@ mod tests {
             id: ConversationId::parse(id).expect("id"),
             used: true,
         };
-        let good = signed_line(KnownCli::Copilot, 10, 100, &showing("aaaa"), SECRET);
+        let good = signed_line(
+            crate::known_cli::copilot::CLI,
+            10,
+            100,
+            &showing("aaaa"),
+            SECRET,
+        );
         let attempts = [
             good.replace(" aaaa ", " bbbb "),
             signed_line(
-                KnownCli::Copilot,
+                crate::known_cli::copilot::CLI,
                 10,
                 100,
                 &showing("cccc"),
                 "anEarlierLaunchSecret0123456789ab",
             ),
-            signed_line(KnownCli::Claude, 10, 100, &showing("dddd"), SECRET),
-            signed_line(KnownCli::Copilot, 666, 100, &showing("eeee"), SECRET),
+            signed_line(
+                crate::known_cli::claude::CLI,
+                10,
+                100,
+                &showing("dddd"),
+                SECRET,
+            ),
+            signed_line(
+                crate::known_cli::copilot::CLI,
+                666,
+                100,
+                &showing("eeee"),
+                SECRET,
+            ),
         ];
         for line in attempts {
             let got = engine.accept_terminal_report(tab, line.as_bytes(), Some(7), &session_seven);
@@ -3216,7 +3240,7 @@ mod tests {
             recognised.insert(
                 key,
                 Recognition::Known(CliIdentity {
-                    cli: KnownCli::Copilot,
+                    cli: crate::known_cli::copilot::CLI,
                     version: Version::parse("1.0.127").expect("version"),
                 }),
             );
@@ -3369,20 +3393,23 @@ mod tests {
         };
         assert!(!resume_args_are_plain(
             &config(Some(Vec::new())),
-            KnownCli::Claude
+            crate::known_cli::claude::CLI
         ));
-        assert!(resume_args_are_plain(&config(None), KnownCli::Claude));
+        assert!(resume_args_are_plain(
+            &config(None),
+            crate::known_cli::claude::CLI
+        ));
         assert!(resume_args_are_plain(
             &config(Some(vec!["--continue".into()])),
-            KnownCli::Claude
+            crate::known_cli::claude::CLI
         ));
         assert!(resume_args_are_plain(
             &config(Some(Vec::new())),
-            KnownCli::Copilot
+            crate::known_cli::copilot::CLI
         ));
         assert!(!resume_args_are_plain(
             &config(Some(vec!["--resume".into()])),
-            KnownCli::Copilot
+            crate::known_cli::copilot::CLI
         ));
     }
 
@@ -3429,6 +3456,11 @@ mod tests {
     /// `copilot-work` known as Copilot 1.0.127, `copilot-old` as 1.0.100, and
     /// `gemini` a command dux does not know, as a finished look leaves it.
     fn engine_after_upgrade(root: &Path) -> Engine {
+        engine_after_upgrade_as(root, crate::known_cli::copilot::CLI)
+    }
+
+    /// [`engine_after_upgrade`] with its Copilot providers known as `copilot_cli`.
+    fn engine_after_upgrade_as(root: &Path, copilot_cli: KnownCli) -> Engine {
         let mut engine = crate::engine::test_support::test_engine_at(root);
         let copilot = engine.config.providers.commands["copilot"].clone();
         let old = ProviderCommandConfig {
@@ -3453,7 +3485,7 @@ mod tests {
             recognised.insert(
                 super::super::provider_commands::provider_cli_key(config).expect("tracked"),
                 Recognition::Known(CliIdentity {
-                    cli: KnownCli::Copilot,
+                    cli: copilot_cli,
                     version: Version::parse(version).expect("version"),
                 }),
             );
@@ -3572,10 +3604,10 @@ mod tests {
 
     #[test]
     fn an_upgraded_database_continues_each_providers_earlier_conversation_once_and_only_once() {
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
         let root = tempfile::tempdir().expect("root");
         v0_6_0_database(root.path(), UPGRADED_AGENTS);
-        let mut engine = engine_after_upgrade(root.path());
+        let mut engine =
+            engine_after_upgrade_as(root.path(), crate::known_cli::copilot::continuing::CLI);
         engine.seed_earlier_conversations();
         let rows = engine.session_store.tab_conversations().expect("rows");
         let seeded: Vec<(String, String)> = rows
@@ -3645,7 +3677,8 @@ mod tests {
         drop(engine);
 
         // A second open adds nothing.
-        let mut engine = engine_after_upgrade(root.path());
+        let mut engine =
+            engine_after_upgrade_as(root.path(), crate::known_cli::copilot::continuing::CLI);
         engine.seed_earlier_conversations();
         assert_eq!(
             engine
@@ -3655,7 +3688,6 @@ mod tests {
                 .len(),
             3
         );
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
     }
 
     #[test]
@@ -3749,7 +3781,7 @@ mod tests {
         let answer = HashMap::from([(
             key,
             Recognition::Known(CliIdentity {
-                cli: KnownCli::Copilot,
+                cli: crate::known_cli::copilot::CLI,
                 version: Version::parse("1.0.127").expect("version"),
             }),
         )]);
@@ -3948,7 +3980,7 @@ mod tests {
             .expect("a claude provider");
         claude.args = Vec::new();
         claude.cli = Some("claude".to_string());
-        engine.know_provider_cli_for_tests("claude", KnownCli::Claude, "2.1.348");
+        engine.know_provider_cli_for_tests("claude", crate::known_cli::claude::CLI, "2.1.348");
     }
 
     #[test]
@@ -4262,7 +4294,7 @@ mod tests {
             .spawn()
             .expect("the copy");
         let line = crate::conversation::report::signed_line(
-            KnownCli::Claude,
+            crate::known_cli::claude::CLI,
             copy.id(),
             100,
             &ReportEvent::Showing {
@@ -4788,9 +4820,13 @@ mod tests {
 
     #[test]
     fn a_database_that_cannot_be_read_never_continues_another_agents_conversation() {
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
         let folder = tempfile::tempdir().expect("folder");
         let (mut engine, _tmp) = copilot_engine(folder.path());
+        engine.know_provider_cli_for_tests(
+            "copilot",
+            crate::known_cli::copilot::continuing::CLI,
+            "1.0.127",
+        );
         let mut other = crate::engine::test_support::sample_standalone_session(
             "s2",
             &folder.path().to_string_lossy(),
@@ -4820,7 +4856,6 @@ mod tests {
             ConversationStart::Resume,
             ResumeStart::Required,
         );
-        crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
         assert_eq!(start, TabStart::AsToday(ConversationStart::Fresh));
     }
 
@@ -4885,7 +4920,7 @@ mod tests {
         );
         assert!(engine.begin_tracked_launch(&request).is_none());
         let line = crate::conversation::report::signed_line(
-            KnownCli::Claude,
+            crate::known_cli::claude::CLI,
             10,
             100,
             &ReportEvent::Showing {

@@ -76,7 +76,7 @@ pub fn run(args: &[OsString]) -> ! {
     let cli = args
         .first()
         .and_then(|word| word.to_str())
-        .and_then(KnownCli::parse);
+        .and_then(KnownCli::by_name);
     let passes_input_on = args.get(1).is_some_and(|word| word == PASS_INPUT_ON);
     if let Some(cli) = cli.filter(|cli| cli.report_runs_apart() && !passes_input_on) {
         report_apart_and_become(cli, cli.command_to_become());
@@ -219,7 +219,7 @@ pub const TEST_ANSWER_VARIABLE: &str = "DUX_TEST_HELPER_ANSWERS_FOR";
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_answer(cli: KnownCli, input: &serde_json::Value) -> Option<HelperAnswer> {
     let asked = std::env::var(TEST_ANSWER_VARIABLE).ok()?;
-    if KnownCli::parse(&asked) != Some(cli) {
+    if KnownCli::by_name(&asked) != Some(cli) {
         return None;
     }
     let id = input.get("session_id")?.as_str()?.to_string();

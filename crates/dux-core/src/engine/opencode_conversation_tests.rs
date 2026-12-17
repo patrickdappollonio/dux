@@ -11,7 +11,6 @@ use crate::conversation::{MissingWording, TabStart};
 use crate::engine::Engine;
 use crate::engine::test_support::{sample_project, sample_session, test_engine};
 use crate::ids::{TabId, TabIdRef};
-use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;
@@ -34,7 +33,7 @@ fn opencode_engine(folder: &Path, command: &str) -> (Engine, crate::test_scratch
     provider.command = command.to_string();
     // The test engine's `-c` is OpenCode's own continue, which turns tracking off.
     provider.args = Vec::new();
-    engine.know_provider_cli_for_tests("opencode", KnownCli::OpenCode, "2.4.4");
+    engine.know_provider_cli_for_tests("opencode", crate::known_cli::opencode::CLI, "2.4.4");
     engine
         .projects
         .push(sample_project("p1", folder.to_string_lossy().as_ref()));

@@ -69,8 +69,8 @@ impl Recognition {
 fn cli_named(command: &str) -> Option<KnownCli> {
     let name = Path::new(command).file_name()?.to_str()?;
     match name {
-        "cursor-agent" | "agent-host" => Some(KnownCli::Grok),
-        other => KnownCli::parse(other),
+        "cursor-agent" | "agent-host" => Some(crate::known_cli::grok::CLI),
+        other => KnownCli::by_name(other),
     }
 }
 
@@ -78,7 +78,7 @@ fn cli_named(command: &str) -> Option<KnownCli> {
 /// command's file name. Nothing is run, so it is safe on any thread.
 pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
     match cli.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => KnownCli::parse(value),
+        Some(value) => KnownCli::by_name(value),
         None => cli_named(command.trim()),
     }
 }
@@ -391,13 +391,17 @@ fn read_answer(text: &str, expected: KnownCli, named_by: NamedBy) -> Option<CliI
     }
     let (cli, version) = match words.as_slice() {
         [version, rest @ ..] if rest.join(" ").starts_with("(Claude Code)") => {
-            (KnownCli::Claude, Version::parse(version)?)
+            (crate::known_cli::claude::CLI, Version::parse(version)?)
         }
-        ["codex-cli", version, ..] => (KnownCli::Codex, Version::parse(version)?),
-        ["opencode", version, ..] => (KnownCli::OpenCode, Version::parse(version)?),
-        ["grok", version, ..] => (KnownCli::Grok, Version::parse(version)?),
-        ["GitHub", "Copilot", "CLI", version, ..] => (KnownCli::Copilot, Version::parse(version)?),
-        [version] if expected == KnownCli::Agy => (KnownCli::Agy, Version::parse(version)?),
+        ["codex-cli", version, ..] => (crate::known_cli::codex::CLI, Version::parse(version)?),
+        ["opencode", version, ..] => (crate::known_cli::opencode::CLI, Version::parse(version)?),
+        ["grok", version, ..] => (crate::known_cli::grok::CLI, Version::parse(version)?),
+        ["GitHub", "Copilot", "CLI", version, ..] => {
+            (crate::known_cli::copilot::CLI, Version::parse(version)?)
+        }
+        [version] if expected == crate::known_cli::agy::CLI => {
+            (crate::known_cli::agy::CLI, Version::parse(version)?)
+        }
         _ => return None,
     };
     Some(CliIdentity { cli, version })
@@ -461,7 +465,7 @@ mod tests {
         );
         assert_eq!(
             recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER),
-            identity(KnownCli::Claude, "2.1.348")
+            identity(crate::known_cli::claude::CLI, "2.1.348")
         );
         assert_eq!(
             std::fs::read_to_string(&seen).expect("seen"),
@@ -489,10 +493,19 @@ mod tests {
                 check_environment(&allowed, inherited(&[("AWS_PROFILE", "work")]), &[]);
             recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER)
         };
-        assert_eq!(ask_under(&held_back), identity(KnownCli::Codex, "0.177.4"));
-        assert_eq!(ask_under(&held_back), identity(KnownCli::Codex, "0.177.4"));
+        assert_eq!(
+            ask_under(&held_back),
+            identity(crate::known_cli::codex::CLI, "0.177.4")
+        );
+        assert_eq!(
+            ask_under(&held_back),
+            identity(crate::known_cli::codex::CLI, "0.177.4")
+        );
         assert_eq!(runs(dir.path()).len(), 1, "the same settings ask once");
-        assert_eq!(ask_under(&passed), identity(KnownCli::Codex, "0.177.4"));
+        assert_eq!(
+            ask_under(&passed),
+            identity(crate::known_cli::codex::CLI, "0.177.4")
+        );
         assert_eq!(runs(dir.path()).len(), 2, "other settings ask again");
     }
 
@@ -523,7 +536,7 @@ mod tests {
         );
         assert_eq!(
             recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER),
-            identity(KnownCli::Claude, "2.1.348")
+            identity(crate::known_cli::claude::CLI, "2.1.348")
         );
         assert_eq!(
             std::fs::read_to_string(&seen).expect("seen"),
@@ -543,11 +556,11 @@ mod tests {
         ]);
         assert_eq!(
             super::recognise(command, None, &AgentEnvironment::default(), &broken),
-            identity(KnownCli::Codex, "0.177.4")
+            identity(crate::known_cli::codex::CLI, "0.177.4")
         );
         assert_eq!(
             super::recognise_in_look(command, None, &AgentEnvironment::default(), &broken),
-            identity(KnownCli::Codex, "0.177.4")
+            identity(crate::known_cli::codex::CLI, "0.177.4")
         );
         assert_eq!(global_env_of(&broken), Vec::new());
     }
@@ -611,7 +624,7 @@ mod tests {
         );
         assert_eq!(
             recognise(path.to_str().unwrap(), None),
-            identity(KnownCli::Grok, "2.0.21")
+            identity(crate::known_cli::grok::CLI, "2.0.21")
         );
         assert_eq!(runs(dir.path()), ["--version"]);
     }
@@ -640,7 +653,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).expect("link");
         assert_eq!(
             recognise(link.to_str().unwrap(), None),
-            identity(KnownCli::Claude, "2.1.348")
+            identity(crate::known_cli::claude::CLI, "2.1.348")
         );
     }
 
@@ -650,7 +663,7 @@ mod tests {
         let path = stand_in(dir.path(), "work-claude", "2.1.400 (Claude Code)", "0");
         assert_eq!(
             recognise(path.to_str().unwrap(), Some("claude")),
-            identity(KnownCli::Claude, "2.1.400")
+            identity(crate::known_cli::claude::CLI, "2.1.400")
         );
         assert_eq!(runs(dir.path()), ["--version"]);
     }
@@ -661,7 +674,7 @@ mod tests {
         let path = stand_in(dir.path(), "copilot", "GitHub Copilot CLI 1.0.127.", "0");
         assert_eq!(
             recognise(path.to_str().unwrap(), None),
-            identity(KnownCli::Copilot, "1.0.127")
+            identity(crate::known_cli::copilot::CLI, "1.0.127")
         );
         assert_eq!(runs(dir.path()), ["--no-auto-update --version"]);
     }
@@ -676,25 +689,31 @@ mod tests {
             })
         };
         assert_eq!(
-            read("2.1.348 (Claude Code)\n", KnownCli::Claude),
-            id(KnownCli::Claude, "2.1.348")
+            read("2.1.348 (Claude Code)\n", crate::known_cli::claude::CLI),
+            id(crate::known_cli::claude::CLI, "2.1.348")
         );
         assert_eq!(
-            read("codex-cli 0.177.4\n", KnownCli::Codex),
-            id(KnownCli::Codex, "0.177.4")
+            read("codex-cli 0.177.4\n", crate::known_cli::codex::CLI),
+            id(crate::known_cli::codex::CLI, "0.177.4")
         );
         assert_eq!(
-            read("opencode v2.4.4\n", KnownCli::OpenCode),
-            id(KnownCli::OpenCode, "2.4.4")
+            read("opencode v2.4.4\n", crate::known_cli::opencode::CLI),
+            id(crate::known_cli::opencode::CLI, "2.4.4")
         );
-        assert_eq!(read("1.5.31\n", KnownCli::Agy), id(KnownCli::Agy, "1.5.31"));
         assert_eq!(
-            read("1.5.31\n", KnownCli::Claude),
+            read("1.5.31\n", crate::known_cli::agy::CLI),
+            id(crate::known_cli::agy::CLI, "1.5.31")
+        );
+        assert_eq!(
+            read("1.5.31\n", crate::known_cli::claude::CLI),
             None,
             "a bare number names only agy"
         );
-        assert_eq!(read("Usage: thing [options]\n", KnownCli::Codex), None);
-        assert_eq!(read("", KnownCli::Agy), None);
+        assert_eq!(
+            read("Usage: thing [options]\n", crate::known_cli::codex::CLI),
+            None
+        );
+        assert_eq!(read("", crate::known_cli::agy::CLI), None);
     }
 
     #[test]
@@ -711,7 +730,7 @@ mod tests {
         );
         assert_eq!(
             recognise(path.to_str().unwrap(), None),
-            identity(KnownCli::Codex, "0.177.4")
+            identity(crate::known_cli::codex::CLI, "0.177.4")
         );
         assert_eq!(
             std::fs::read_to_string(&seen).expect("seen"),
@@ -722,7 +741,7 @@ mod tests {
     #[test]
     fn a_version_below_the_first_tracked_one_is_not_tracked() {
         let id = |v: &str| CliIdentity {
-            cli: KnownCli::Claude,
+            cli: crate::known_cli::claude::CLI,
             version: Version::parse(v).unwrap(),
         };
         assert!(!id("2.1.347").is_tracked_version());
@@ -742,18 +761,21 @@ mod tests {
             })
             .collect();
         for caller in callers {
-            assert_eq!(caller.join().unwrap(), identity(KnownCli::Codex, "0.177.4"));
+            assert_eq!(
+                caller.join().unwrap(),
+                identity(crate::known_cli::codex::CLI, "0.177.4")
+            );
         }
         assert_eq!(
             recognise(&command, None),
-            identity(KnownCli::Codex, "0.177.4")
+            identity(crate::known_cli::codex::CLI, "0.177.4")
         );
         assert_eq!(runs(dir.path()).len(), 1, "one check for three questions");
 
         stand_in(dir.path(), "codex", "codex-cli 0.180.10", "0");
         assert_eq!(
             recognise(&command, None),
-            identity(KnownCli::Codex, "0.180.10")
+            identity(crate::known_cli::codex::CLI, "0.180.10")
         );
     }
 
@@ -800,7 +822,7 @@ mod tests {
                 start + RETRY_AFTER * 2,
                 RETRY_AFTER
             ),
-            identity(KnownCli::Codex, "0.177.4")
+            identity(crate::known_cli::codex::CLI, "0.177.4")
         );
         assert_eq!(runs_of(&runs), 2);
         assert_eq!(
@@ -811,7 +833,7 @@ mod tests {
                 start + RETRY_AFTER * 4,
                 RETRY_AFTER
             ),
-            identity(KnownCli::Codex, "0.177.4"),
+            identity(crate::known_cli::codex::CLI, "0.177.4"),
             "an answer is kept for good"
         );
         assert_eq!(runs_of(&runs), 2);

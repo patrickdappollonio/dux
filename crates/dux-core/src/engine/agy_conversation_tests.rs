@@ -10,7 +10,6 @@ use crate::conversation::{ConversationId, MissingWording, TabStart};
 use crate::engine::Engine;
 use crate::engine::test_support::{sample_project, sample_session, test_engine};
 use crate::ids::{TabId, TabIdRef};
-use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;
@@ -38,7 +37,7 @@ fn agy_engine(folder: &Path) -> (Engine, crate::test_scratch::ScratchDir) {
         .get_mut("agy")
         .expect("an agy provider");
     provider.args = Vec::new();
-    engine.know_provider_cli_for_tests("agy", KnownCli::Agy, "1.5.31");
+    engine.know_provider_cli_for_tests("agy", crate::known_cli::agy::CLI, "1.5.31");
     engine
         .projects
         .push(sample_project("p1", folder.to_string_lossy().as_ref()));
@@ -132,7 +131,7 @@ fn post(engine: &mut Engine, input: &serde_json::Value, time_ms: u64) {
         token: Some(SECRET.to_string()),
         time_ms,
     };
-    let Some(report) = KnownCli::Agy.helper_answer(input, &env).report else {
+    let Some(report) = crate::known_cli::agy::CLI.helper_answer(input, &env).report else {
         return;
     };
     engine.accept_socket_report(&SocketReport {
@@ -320,7 +319,7 @@ fn without_a_control_socket_agy_continues_as_configured_and_records_nothing_whil
         .expect("a codex provider");
     codex.command = "codex".to_string();
     codex.args = Vec::new();
-    engine.know_provider_cli_for_tests("codex", KnownCli::Codex, "0.177.4");
+    engine.know_provider_cli_for_tests("codex", crate::known_cli::codex::CLI, "0.177.4");
     crate::conversation::report::test_hooks::SERVES_SOCKET.with(|serves| serves.set(false));
 
     let (requests, lines) = crate::logger::capture_for_test(|| {

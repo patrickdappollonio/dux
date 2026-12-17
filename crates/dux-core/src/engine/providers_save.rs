@@ -168,8 +168,9 @@ fn saved_cli(
     if existing.and_then(ProviderCommandConfig::cli_setting) == Some(raw) {
         return Ok(Some(raw.to_string()));
     }
-    let known = KnownCli::parse(raw).ok_or_else(|| {
-        let [choices @ .., last] = KnownCli::ALL.map(KnownCli::as_str);
+    let known = KnownCli::by_name(raw).ok_or_else(|| {
+        let names: Vec<&str> = KnownCli::ALL.iter().map(|cli| cli.as_str()).collect();
+        let (last, choices) = names.split_last().expect("dux knows at least one CLI");
         Refused::status(crate::status_text![
             "Provider ",
             q(name),

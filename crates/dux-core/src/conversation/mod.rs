@@ -111,7 +111,9 @@ pub struct CliIdentity {
 impl CliIdentity {
     /// Whether this version is new enough for dux to track its conversations.
     pub fn is_tracked_version(&self) -> bool {
-        self.version >= self.cli.first_tracked_version()
+        self.cli
+            .first_tracked_version()
+            .is_some_and(|first| self.version >= first)
     }
 }
 
@@ -709,16 +711,6 @@ pub(crate) fn settle_duxs_args(
     let duxs = std::mem::take(&mut request.plan.args);
     request.plan.args = settle(&request.provider_config, duxs);
     request.plan.launch_args(&request.provider_config)
-}
-
-/// Test-only switches. Some tests of continuing an earlier conversation once
-/// use Copilot's engine set-up, so they make Copilot act as a CLI that does.
-#[cfg(test)]
-pub(crate) mod test_hooks {
-    thread_local! {
-        /// Copilot continues an agent's earlier conversation once, on this thread.
-        pub(crate) static COPILOT_CONTINUES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
 }
 
 #[cfg(test)]

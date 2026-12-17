@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use crate::conversation::TabStart;
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
-use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
@@ -74,7 +73,7 @@ fn engine_with(
         .providers
         .commands
         .insert("grok".to_string(), config);
-    engine.know_provider_cli_for_tests("grok", KnownCli::Grok, "2.0.21");
+    engine.know_provider_cli_for_tests("grok", crate::known_cli::grok::CLI, "2.0.21");
     let mut session = sample_standalone_session("s1", &agent.to_string_lossy());
     session.provider = ProviderKind::new("grok");
     engine

@@ -2935,7 +2935,7 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
         None => out.push_str("# track_conversations = true\n"),
     }
     // A value already written stays, with the comment that explains it, wherever it sits.
-    if known != Some(dux_core::known_cli::KnownCli::Codex) && config.approval_hook.is_none() {
+    if known != Some(dux_core::known_cli::codex::CLI) && config.approval_hook.is_none() {
         return;
     }
     out.push_str(

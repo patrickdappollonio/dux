@@ -11783,7 +11783,7 @@ mod tests {
         app.engine.sessions[0].provider = ProviderKind::from_str("copilot");
         app.engine.know_provider_cli_for_tests(
             "copilot",
-            dux_core::known_cli::KnownCli::Copilot,
+            dux_core::known_cli::copilot::CLI,
             "1.0.127",
         );
 

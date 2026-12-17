@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::events::EventReaction;
 use super::{Engine, InFlightKey, spawn_worker::BackgroundWorkerSpec};
-use crate::conversation::CliIdentity;
 use crate::conversation::recognise::{CHECK_LIMIT, Recognition};
+use crate::conversation::{CliIdentity, Version};
 use crate::prose::Prose;
 use crate::worker::WorkerEvent;
 
@@ -61,7 +61,7 @@ impl ProviderCommandWarning {
 
 /// The quiet sentence for a known CLI older than the first version dux keeps
 /// each tab's conversation for.
-fn too_old_sentence(command: &str, identity: &CliIdentity) -> Prose {
+fn too_old_sentence(command: &str, identity: &CliIdentity, first: &Version) -> Prose {
     Prose::new()
         .text("The command ")
         .name(command)
@@ -71,7 +71,7 @@ fn too_old_sentence(command: &str, identity: &CliIdentity) -> Prose {
              each tab reopen its own conversation.",
             identity.cli.display_name(),
             identity.version,
-            identity.cli.first_tracked_version(),
+            first,
             identity.cli.display_name(),
         ))
 }
@@ -179,7 +179,8 @@ impl Engine {
             .recognised
             .get(&provider_cli_key(config)?)?
             .identity()?;
-        (!identity.is_tracked_version()).then(|| too_old_sentence(&config.command, identity))
+        let first = identity.cli.first_tracked_version()?;
+        (identity.version < first).then(|| too_old_sentence(&config.command, identity, &first))
     }
 
     /// Every configured provider with a warning, by provider name.

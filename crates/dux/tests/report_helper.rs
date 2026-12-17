@@ -626,11 +626,7 @@ fn copilot_dux() -> (
         .expect("agent");
     drop(store);
     let mut engine = dux_web::bootstrap::bootstrap_engine(&paths).expect("bootstrap");
-    engine.know_provider_cli_for_tests(
-        "copilot",
-        dux_core::known_cli::KnownCli::Copilot,
-        "1.0.127",
-    );
+    engine.know_provider_cli_for_tests("copilot", dux_core::known_cli::copilot::CLI, "1.0.127");
     assert_eq!(
         dux_core::control_socket::open(&mut engine.single_instance_lock, &paths.socket_path),
         None
