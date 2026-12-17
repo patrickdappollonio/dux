@@ -16,7 +16,7 @@ Oh, and it's fast and consumes low resources: more RAM is left for Claude, Codex
 
 Most AI coding tools give you one agent in one directory. dux gives you **unlimited agents across unlimited worktrees**, all visible at once. Spawn five agents on five branches and let them work in parallel. Fork a session to try a different approach without losing the original. Run several provider tabs inside a single agent to point, say, Claude and Codex at the very same checkout at once. Open companion terminals next to your agents for builds, tests, or just poking around.
 
-Every agent runs through a PTY, the same pseudo-terminal your shell uses. That means the CLI tool (Claude, Codex, Copilot, Grok, OpenCode, Antigravity, or literally anything else) runs exactly like it would in your regular terminal. Your MCP servers, hooks, skills, slash commands, and permission dialogs all work. We don't mess with your setup.
+Every agent runs through a PTY, the same pseudo-terminal your shell uses. That means the CLI tool (Claude, Codex, Copilot, Grok, OpenCode, Antigravity, or literally anything else) runs exactly like it would in your regular terminal. Your MCP servers, hooks, skills, slash commands, and permission dialogs all work. We don't mess with your setup. The one thing dux trims is the environment: an agent's CLI gets only the variables [`[agent_environment]`](https://getdux.app/docs/configuration#which-variables-an-agent-inherits) lets through, so a variable your CLI or one of its MCP servers needs may have to be named there.
 
 ## Two Front Ends, One Workspace
 
@@ -139,7 +139,7 @@ In the terminal UI, the interface has three panes:
 - **Center:** the agent's live terminal (or a file diff), with its companion terminals docked underneath. Focus it and type: your keystrokes go straight to the agent or the terminal you focused, right there in the window, while dux's own shortcuts keep working around it. When the agent and its terminals share the pane, the part without focus is drawn grey and faded
 - **Right:** changed files, staging, and diffs
 
-That sort order is one setting shared by the terminal UI and the browser (activity, last updated, recently created, name, or your own hand-placed order), so whichever surface you change it on, the other follows.
+That sort order is one setting shared by the terminal UI and the browser (activity, last updated, recently created, name, or your own hand-placed order, where a new agent or terminal row starts at the top), so whichever surface you change it on, the other follows.
 
 Move focus between the panes with the keyboard, and resize them with keyboard or mouse. Collapse the sidebar or Changes pane when you want more room. Toggle the agent fullscreen when you want every key and every cell to belong to it. It's your layout.
 

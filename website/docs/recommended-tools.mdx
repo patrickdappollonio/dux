@@ -10,7 +10,7 @@ import ToolCard from "../src/components/ToolCard.astro";
 
 dux runs your real CLI in a real terminal, with no protocol layer in between. So
 whatever providers, MCP servers, and skills you already use keep working inside a
-dux agent exactly as they do in your shell. Everything below is hand-picked to
+dux agent as they do in your shell. Everything below is hand-picked to
 genuinely pair well with a multi-agent dux workflow.
 
 ## Tools
@@ -36,7 +36,11 @@ ship bundled with dux, and any CLI can be added as one too (see
 
 Model Context Protocol servers extend what an agent can reach: repositories,
 browsers, live docs, and more. Configure them in your CLI the way you normally
-would, and they work unchanged inside a dux agent.
+would, and they work unchanged inside a dux agent. The one thing to check is the
+environment: an agent's CLI, and every MCP server it starts, gets only the variables
+dux lets through, so a server that reads an API key or a setting such as `KUBECONFIG`
+from your shell needs that name in `passthrough` (see
+[Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)).
 
 <ToolGrid>
   <ToolCard
