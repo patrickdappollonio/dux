@@ -513,6 +513,15 @@ fn names_versions_and_update_switches_are_as_the_match_gave() {
     );
 }
 
+/// `variables` without the control socket's path, which is the process's own and
+/// which other tests change between two reads.
+fn without_socket(variables: Vec<(String, String)>) -> Vec<(String, String)> {
+    variables
+        .into_iter()
+        .filter(|(name, _)| name != report::SOCKET_VARIABLE)
+        .collect()
+}
+
 #[test]
 fn how_conversations_start_and_reopen_is_as_the_match_gave() {
     let id = chosen();
@@ -572,8 +581,11 @@ fn how_conversations_start_and_reopen_is_as_the_match_gave() {
         );
         assert_eq!(cli.continue_args(), reference::continue_args(cli), "{cli}");
         assert_eq!(
-            cli.launch_variables("duxtrialtoken0123456789abcdefABCD"),
-            reference::launch_variables(cli, "duxtrialtoken0123456789abcdefABCD"),
+            without_socket(cli.launch_variables("duxtrialtoken0123456789abcdefABCD")),
+            without_socket(reference::launch_variables(
+                cli,
+                "duxtrialtoken0123456789abcdefABCD"
+            )),
             "{cli}"
         );
         assert_eq!(
