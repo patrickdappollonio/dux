@@ -306,6 +306,11 @@ change the parser those tests are the contract to read first. The web mirrors th
 test reads that file back so the two surfaces cannot drift into disagreeing about
 the same release.
 
+## Adding a CLI
+
+To make dux know another AI coding CLI, follow
+[`crates/dux-core/src/known_cli/README.md`](crates/dux-core/src/known_cli/README.md).
+
 ## Interactive testing
 
 Ask for a smoke test rather than assuming one: `cargo run` starts the TUI, and
