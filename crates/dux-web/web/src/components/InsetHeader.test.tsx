@@ -314,43 +314,61 @@ describe("InsetHeader branch drift cue", () => {
 })
 
 describe("InsetHeader chip tooltips", () => {
-  it("offers nothing to reveal while the value is fully readable", async () => {
-    // jsdom computes no layout, so scrollWidth === clientWidth === 0: nothing is
-    // truncated and no chip may offer to repeat what the user can already read.
-    const { headerChipTooltip } = await import("@/lib/headerSubject")
-    mockState = stateFor("main", "main")
+  function standaloneFolderState(): DuxState {
+    const state = stateFor("main", "main")
+    state.spine!.sessions[0].workspace = {
+      kind: "folder",
+      folder_path: "/home/u/.config/dux/agents/notes",
+      folder_label: "~/.config/dux/agents/notes",
+    } as never
+    return state
+  }
+
+  it("names a standalone agent's folder by its last element", () => {
+    mockState = standaloneFolderState()
     render(<InsetHeader />)
-    expect(
-      headerChipTooltip(
-        { kind: "project", label: "Project", value: "Repo" },
-        false,
-      ),
-    ).toBe("Project")
-    expect(document.body.textContent).not.toContain("Project · Repo")
+    expect(chipValue("directory")).toBe("notes")
   })
 
-  it("measures the overflow itself rather than assuming it", async () => {
-    // Truncation is a MEASUREMENT (scroll width against client width), which is
-    // what makes "only when actually cut off" possible at all. Drive it: make
-    // every element report an overflowing scroll width and the hook must read
-    // both sides.
-    const scrollWidth = vi
-      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
-      .mockReturnValue(400)
-    const clientWidth = vi
-      .spyOn(HTMLElement.prototype, "clientWidth", "get")
-      .mockReturnValue(40)
-    mockState = stateFor("main", "main")
+  it("opens on the title, the whole value and the hint, though nothing is cut", async () => {
+    mockState = standaloneFolderState()
     render(<InsetHeader />)
-    expect(scrollWidth).toHaveBeenCalled()
-    expect(clientWidth).toHaveBeenCalled()
-    const { headerChipTooltip } = await import("@/lib/headerSubject")
-    expect(
-      headerChipTooltip(
-        { kind: "project", label: "Project", value: "Repo" },
-        true,
-      ),
-    ).toBe("Project · Repo")
+    await act(async () => {
+      fireEvent.focus(chip("assistant")!)
+    })
+    const popup = await waitFor(() => {
+      const el = document.querySelector('[data-slot="tooltip-content"]')
+      expect(el).toBeTruthy()
+      return el as HTMLElement
+    })
+    const lines = [...popup.querySelectorAll("div > span")].map((l) => l.textContent)
+    expect(lines).toEqual(["Assistant:", "claude", "change it in the agent menu"])
+  })
+
+  it("shows the folder's whole path in its tooltip", async () => {
+    mockState = standaloneFolderState()
+    render(<InsetHeader />)
+    await act(async () => {
+      fireEvent.focus(chip("directory")!)
+    })
+    const popup = await waitFor(() => {
+      const el = document.querySelector('[data-slot="tooltip-content"]')
+      expect(el).toBeTruthy()
+      return el as HTMLElement
+    })
+    const lines = [...popup.querySelectorAll("div > span")].map((l) => l.textContent)
+    expect(lines).toEqual(["Folder:", "~/.config/dux/agents/notes"])
+  })
+
+  it("tells a screen reader the title, the whole value and the hint as one text", () => {
+    mockState = standaloneFolderState()
+    render(<InsetHeader />)
+    expect(chip("directory")!.getAttribute("aria-label")).toBe(
+      "Folder: ~/.config/dux/agents/notes",
+    )
+    expect(chip("assistant")!.getAttribute("aria-label")).toBe(
+      "Assistant: claude. change it in the agent menu",
+    )
   })
 })
 
@@ -574,7 +592,7 @@ describe("InsetHeader standalone terminal chips", () => {
     } as unknown as DuxState
     render(<InsetHeader />)
     expect(chipKindsInOrder()).toEqual(["directory", "terminal"])
-    expect(chipValue("directory")).toBe("~/code")
+    expect(chipValue("directory")).toBe("code")
     expect(chipValue("terminal")).toBe("Terminal 1")
     expect(screen.queryByText(/directory:/)).toBeNull()
   })

@@ -102,7 +102,9 @@ describe("insetHeaderChips", () => {
       terminalId: "t9",
       owner: { kind: "standalone" },
     })
-    expect(chips.find((c) => c.kind === "directory")?.value).toBe("~/code")
+    const folder = chips.find((c) => c.kind === "directory")
+    expect(folder?.value).toBe("code")
+    expect(folder?.fullValue).toBe("~/code")
   })
 
   it("says nothing about a terminal the spine no longer carries", () => {

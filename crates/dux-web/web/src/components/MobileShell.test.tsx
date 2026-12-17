@@ -392,7 +392,7 @@ describe("MobileShell standalone terminals", () => {
     // The screen's own header, naming where the terminal is. The hub would have
     // no Back control and no directory crumb at all.
     expect(screen.getByLabelText("Back")).toBeTruthy()
-    expect(screen.getByText("~/code")).toBeTruthy()
+    expect(screen.getByText("code")).toBeTruthy()
   })
 
   // ONE MACHINE PER SCREEN. The agent screen must not hold the flight hook above
@@ -610,7 +610,10 @@ describe("MobileShell phone header for a standalone agent", () => {
       terminalEpoch: 0,
     } as unknown as Partial<DuxState>)
     render(<MobileShell />)
-    expect(screen.getByText("~/notes")).toBeTruthy()
+    // The agent shares the folder's name, so read the folder from the lane under the agent.
+    const lane = document.querySelector<HTMLElement>(".text-\\[11px\\]")
+    expect(lane?.textContent).toContain("notes")
+    expect(lane?.textContent).not.toContain("~/notes")
   })
 })
 

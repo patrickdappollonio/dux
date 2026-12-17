@@ -38,7 +38,7 @@ import {
 import { topChromeHidden } from "@/lib/theater"
 import { flapMounted, flapVisible, flightAtRest, pillMounted } from "@/lib/theaterFlight"
 import { readStackMemory } from "@/lib/stackMemory"
-import { mobileHeaderLanes } from "@/lib/headerSubject"
+import { directoryChip, mobileHeaderLanes } from "@/lib/headerSubject"
 import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
 import { resolveInstanceTitle } from "@/lib/instanceTitle"
 import {
@@ -228,7 +228,7 @@ function StandaloneTerminalScreen({
     <AgentlessTerminalScreen
       owner={owner}
       terminalId={terminalId}
-      primary={cwd ?? "Standalone terminal"}
+      primary={cwd ? directoryChip(cwd).value : "Standalone terminal"}
     />
   )
 }

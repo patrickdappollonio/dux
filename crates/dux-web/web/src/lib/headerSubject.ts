@@ -1,3 +1,4 @@
+import { folderName } from "./agentWorkspace"
 import { formatRegularCount } from "./formatRegularCount"
 
 // Pure model for the header metadata chip strip shared across agent and terminal variants.
@@ -19,6 +20,8 @@ export interface HeaderChip {
   kind: HeaderChipKind
   label: string
   value: string
+  // The whole value when `value` is a shortened form of it.
+  fullValue?: string
   hint?: string
   primary?: boolean
 }
@@ -31,8 +34,25 @@ export function captionText(
   return parts.filter((p): p is string => !!p).join(CAPTION_SEPARATOR)
 }
 
-export function headerChipTooltip(chip: HeaderChip, truncated: boolean): string {
-  return captionText([chip.label, truncated ? chip.value : null, chip.hint])
+export interface HeaderChipTooltip {
+  title: string
+  value: string
+  hint?: string
+}
+
+// One shape for every chip: the title, the whole value and the hint, each on its own line.
+export function headerChipTooltip(chip: HeaderChip): HeaderChipTooltip {
+  return {
+    title: `${chip.label}:`,
+    value: chip.fullValue ?? chip.value,
+    hint: chip.hint,
+  }
+}
+
+// The tooltip's three parts as the one sentence a screen reader gets.
+export function headerChipSpokenText(chip: HeaderChip): string {
+  const { title, value, hint } = headerChipTooltip(chip)
+  return `${title} ${value}${hint ? `. ${hint}` : ""}`
 }
 
 export function terminalCountCaption(count: number): string | null {
@@ -117,8 +137,15 @@ export function focusedTerminalChip(
   }
 }
 
+// Names the folder by its last element; a label with none (`~`, `/`) stays whole.
 export function directoryChip(cwdLabel: string): HeaderChip {
-  return { kind: "directory", label: "Directory", value: cwdLabel }
+  const name = folderName(cwdLabel)
+  return {
+    kind: "directory",
+    label: "Folder",
+    value: name ?? cwdLabel,
+    fullValue: name !== null && name !== cwdLabel ? cwdLabel : undefined,
+  }
 }
 
 // Phone drops chips whose glyphs rely on hover tooltips (branch, terminal count).

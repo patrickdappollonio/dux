@@ -23,9 +23,12 @@ import {
   useRowDriverLabel,
 } from "@/hooks/use-agent-active-elsewhere"
 import { useAgentRowWatch } from "@/lib/paneCover"
-import { useIsTruncated } from "@/hooks/use-truncated"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
-import { headerChipTooltip, type HeaderChip } from "@/lib/headerSubject"
+import {
+  headerChipSpokenText,
+  headerChipTooltip,
+  type HeaderChip,
+} from "@/lib/headerSubject"
 import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
 import type { SessionView } from "@/lib/types"
 import { changesSummary } from "@/lib/changesSummary"
@@ -45,12 +48,24 @@ import { cn } from "@/lib/utils"
 
 // Non-primary chips carry a much larger shrink factor so the primary chip yields
 // last; clipping the container also hides a lone glyph once its text collapses.
-function Chip({ chip, mark }: { chip: HeaderChip; mark?: ProviderMark | null }) {
-  const { ref, truncated } = useIsTruncated<HTMLSpanElement>(chip.value)
+function ChipTooltip({ chip }: { chip: HeaderChip }) {
+  const { title, value, hint } = headerChipTooltip(chip)
   return (
-    <SimpleTooltip content={headerChipTooltip(chip, truncated)}>
+    <div className="flex flex-col gap-0.5">
+      <span className="font-medium">{title}</span>
+      <span className="[overflow-wrap:anywhere]">{value}</span>
+      {hint ? <span className="text-muted-foreground">{hint}</span> : null}
+    </div>
+  )
+}
+
+function Chip({ chip, mark }: { chip: HeaderChip; mark?: ProviderMark | null }) {
+  return (
+    <SimpleTooltip content={<ChipTooltip chip={chip} />}>
       <span
         data-chip={chip.kind}
+        role="group"
+        aria-label={headerChipSpokenText(chip)}
         className={
           "flex min-w-0 items-center gap-1.5 overflow-hidden text-sm text-muted-foreground " +
           (chip.primary ? "shrink" : "shrink-[9999]")
@@ -58,7 +73,6 @@ function Chip({ chip, mark }: { chip: HeaderChip; mark?: ProviderMark | null }) 
       >
         <HeaderChipGlyph kind={chip.kind} mark={mark} className="size-3.5 shrink-0" />
         <span
-          ref={ref}
           data-fold-name
           className="min-w-0 truncate font-medium text-foreground"
         >

@@ -7,6 +7,7 @@ import {
   captionText,
   directoryChip,
   focusedTerminalChip,
+  headerChipSpokenText,
   headerChipTooltip,
   mobileHeaderLanes,
   terminalCountCaption,
@@ -67,8 +68,9 @@ describe("a standalone agent's header", () => {
     expect(kinds).toEqual(["directory", "agent", "assistant"])
     expect(chips[0]).toEqual({
       kind: "directory",
-      label: "Directory",
-      value: "~/work/notes",
+      label: "Folder",
+      value: "notes",
+      fullValue: "~/work/notes",
     })
   })
 
@@ -214,7 +216,7 @@ describe("every chip names itself", () => {
       "Terminals",
       "Assistant",
       "Terminal",
-      "Directory",
+      "Folder",
     ])
   })
 
@@ -226,26 +228,45 @@ describe("every chip names itself", () => {
 describe("headerChipTooltip", () => {
   const project = { kind: "project" as const, label: "Project", value: "dux" }
 
-  it("says the field's name when the value is fully readable", () => {
-    expect(headerChipTooltip(project, false)).toBe("Project")
+  it("puts the title with a colon first and the value under it, even when nothing is cut", () => {
+    expect(headerChipTooltip(project)).toEqual({
+      title: "Project:",
+      value: "dux",
+    })
   })
 
-  it("adds the value only when it is actually cut off", () => {
-    expect(headerChipTooltip(project, true)).toBe("Project · dux")
+  it("shows the whole value rather than the shortened one the chip draws", () => {
+    expect(headerChipTooltip(directoryChip("~/work/notes"))).toEqual({
+      title: "Folder:",
+      value: "~/work/notes",
+    })
   })
 
-  it("keeps the hint after the value", () => {
+  it("keeps the hint apart from the value so it can sit on a line of its own", () => {
     const assistant = {
       kind: "assistant" as const,
       label: "Assistant",
       value: "claude",
       hint: ASSISTANT_HINT,
     }
-    expect(headerChipTooltip(assistant, false)).toBe(
-      `Assistant · ${ASSISTANT_HINT}`,
-    )
-    expect(headerChipTooltip(assistant, true)).toBe(
-      `Assistant · claude · ${ASSISTANT_HINT}`,
+    expect(headerChipTooltip(assistant)).toEqual({
+      title: "Assistant:",
+      value: "claude",
+      hint: ASSISTANT_HINT,
+    })
+  })
+})
+
+describe("headerChipSpokenText", () => {
+  it("reads the title, the whole value and the hint as one text", () => {
+    expect(
+      headerChipSpokenText({
+        ...directoryChip("~/work/notes"),
+        hint: "a hint",
+      }),
+    ).toBe("Folder: ~/work/notes. a hint")
+    expect(headerChipSpokenText({ kind: "agent", label: "Agent", value: "x" })).toBe(
+      "Agent: x",
     )
   })
 })
@@ -267,12 +288,23 @@ describe("focusedTerminalChip", () => {
 })
 
 describe("directoryChip", () => {
-  it("names WHERE a standalone terminal is, since it has no owner to name", () => {
+  it("names WHERE a standalone terminal is by the folder's last element, keeping the whole path", () => {
     expect(directoryChip("~/code")).toEqual({
       kind: "directory",
-      label: "Directory",
-      value: "~/code",
+      label: "Folder",
+      value: "code",
+      fullValue: "~/code",
     })
+    expect(directoryChip("/srv/app/").value).toBe("app")
+  })
+
+  it("keeps a label with no last element to name as it is", () => {
+    expect(directoryChip("/")).toEqual({
+      kind: "directory",
+      label: "Folder",
+      value: "/",
+    })
+    expect(directoryChip("~").value).toBe("~")
   })
 })
 
