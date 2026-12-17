@@ -20,13 +20,13 @@ dux has two front ends over one engine: a terminal UI and a web UI. Both are fir
 
 They are not identical, on purpose. Each surface does what its medium is good at. The terminal gives you full keyboard control, rebindable keys, a command palette and themes. The browser gives you reach: any device on your network, including a phone, plus editing files in the page and desktop notifications. Where a capability only makes sense on one side, it lives on one side. The app itself is the reference for which is which: the terminal's help overlay and command palette, the browser's cog menu and row menus.
 
-## Server mode, and the fact that it has no login
+## Server mode, and who can get in
 
 `dux server` serves the web UI over the same workspace: the same `config.toml`, the same projects, the same agents on the same worktrees, the same live PTYs. Nothing is mirrored or re-synced. By default it binds `127.0.0.1:3890`, loopback only, and if the `tailscale` CLI is around it also binds this machine's Tailscale address so your own tailnet devices can reach it.
 
-Before you serve it anywhere: **there is no login.** No password, no token, no user accounts. dux is a single-tenant, trusted-access tool and server mode is honest about that. Everyone who can reach the address shares one workspace: they can drive any agent or terminal, browse the server's filesystem, edit files in your worktrees, and see every session. That is deliberate, so access control is entirely a question of where you bind.
+Before you serve it anywhere: **the password is optional, and off until you set one.** `dux config set server.auth.password` asks for it. It is one password for one owner, with no user accounts: everyone who gets in shares one workspace, and can drive any agent or terminal, browse the server's filesystem, edit files in your worktrees, and see every session. Without a password, who gets in is entirely a question of where you bind.
 
-The safe shapes are loopback (the default), your own tailnet, or a reverse proxy you put in front and authenticate yourself, which is also where TLS would live since dux serves plain HTTP. A LAN or public address is not a safe shape: it puts your agents and worktrees in reach of anyone who can hit it, and the loud warning dux prints is the only thing standing there. Don't serve it to anyone you wouldn't hand a shell on that machine.
+The safe shapes are loopback (the default), your own tailnet, or a reverse proxy you put in front, with dux's password or sign-in of its own. The proxy is also where TLS lives, since dux serves plain HTTP. A LAN or public address with no password is not a safe shape: it puts your agents and worktrees in reach of anyone who can hit it, and the loud warning dux prints is the only thing standing there. Don't serve it to anyone you wouldn't hand a shell on that machine.
 
 ## Install with npm
 

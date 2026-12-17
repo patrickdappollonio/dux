@@ -609,7 +609,7 @@ dux agents [OPTIONS] <COMMAND>
 - [`dux agents rename`](#dux-agents-rename): Rename an agent. With `--rename-branch` its git branch takes the new name too, and the question warns when the branch has a pushed copy or an open pull request that keeps the old name.
 - [`dux agents set`](#dux-agents-set): Change an agent's settings: the provider it runs and whether it may reopen when dux starts. A provider change takes effect when the agent next starts; a running agent keeps its current provider.
 - [`dux agents add`](#dux-agents-add): Create an agent and print its id last.
-- [`dux agents rm`](#dux-agents-rm): Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it.
+- [`dux agents rm`](#dux-agents-rm): Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it and no other agent uses it.
 - [`dux agents stop`](#dux-agents-stop): Stop everything an agent runs. Its programs are asked to shut down and given the configured grace to do it, unless `--force` is given.
 - [`dux agents start`](#dux-agents-start): Start an agent, picking its conversation back up when its provider can.
 - [`dux agents recreate`](#dux-agents-recreate): Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. dux looks at the folder first, and a folder that is there is refused. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
@@ -719,7 +719,7 @@ dux agents add [OPTIONS] <--project <PROJECT>|--fork <AGENT>|--standalone <FOLDE
 
 Also: `remove`
 
-Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it.
+Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it and no other agent uses it.
 
 ```text
 dux agents rm [OPTIONS] <AGENT>
@@ -732,7 +732,7 @@ dux agents rm [OPTIONS] <AGENT>
 | Flag | Value | Description |
 |---|---|---|
 | `--delete-worktree` |  | Also remove the agent's worktree. |
-| `--delete-folder` |  | Delete the standalone agent's folder too, with everything in it. Only a folder dux created for the agent can be: for a folder you chose the delete is refused. With neither `--delete-folder` nor `--keep-folder`, a folder dux created goes and a folder you chose stays. Not with `--keep-folder` or `--delete-worktree`. |
+| `--delete-folder` |  | Delete the standalone agent's folder too, with everything in it. Only a folder dux created for the agent can be: for a folder you chose the delete is refused. With neither `--delete-folder` nor `--keep-folder`, a folder dux created goes and a folder you chose stays. A folder another agent still uses always stays. Not with `--keep-folder` or `--delete-worktree`. |
 | `--keep-folder` |  | Keep the standalone agent's folder, even one dux created for it. |
 | `--delete-branch` |  | Delete the branch its worktree is on, at the commit it points at now. Needs `--delete-worktree`: git will not delete a branch a worktree still has checked out. Not with `--keep-branch`. |
 | `--keep-branch` |  | Keep the branch its worktree is on. With `--delete-worktree`, the other branches it has been on are still decided as the delete dialog would tick them, unless `--keep-other-branches` or `--delete-other-branches` says otherwise. |
