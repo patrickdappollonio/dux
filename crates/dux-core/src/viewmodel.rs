@@ -102,7 +102,7 @@ pub struct BootstrapView {
     /// file and pastes the path; `0` switches it off.
     pub upload_pasted_text_chars: usize,
     /// Mirrors `config.ui.auto_reopen_agents`, the global startup auto-reopen
-    /// switch that per-agent opt-in can turn back on.
+    /// switch; a project or an agent can only opt out of it.
     pub auto_reopen_agents: bool,
     /// Mirrors `config.ui.attention_grace_seconds`: how long the attention
     /// indicators stay up after the browser tab returns to the foreground.
