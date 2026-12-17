@@ -604,6 +604,34 @@ describe("InsetHeader assistant chip over a dock terminal", () => {
     render(<InsetHeader />)
     expect(chipValue("assistant")).toBe("codex")
   })
+
+  it("draws the logo of that same tab beside the CLI's name", () => {
+    const base = stateFor("main", "main")
+    const session = base.spine!.sessions[0]
+    session.tabs = [
+      ...session.tabs,
+      { ...session.tabs[0], id: "s1-t2", provider: "codex", order: 1 },
+    ]
+    mockState = {
+      ...base,
+      bootstrap: {
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+          codex: { form: "bare", command_name: "codex" },
+        },
+      },
+      selectedTarget: { kind: "terminal", terminalId: "t1", owner: { kind: "session", sessionId: "s1" } },
+      spine: {
+        ...base.spine,
+        terminals: [{ id: "t1", owner: { kind: "session", session_id: "s1" }, label: "Terminal 1" }],
+      },
+    } as unknown as DuxState
+    localStorage.setItem("dux:stack:s1", JSON.stringify({ tab: "s1-t2" }))
+    render(<InsetHeader />)
+    const assistant = chip("assistant")!
+    expect(assistant.querySelector('[data-provider-mark="codex"]')).toBeTruthy()
+    expect(assistant.querySelector('[data-provider-mark="claude"]')).toBeNull()
+  })
 })
 
 describe("InsetHeader standalone terminal chips", () => {

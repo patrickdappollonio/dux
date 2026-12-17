@@ -256,7 +256,6 @@ function MobileHeaderLanes({
       <div className="flex min-w-0 items-center gap-1.5">
         <HeaderChipGlyph
           kind={lead.kind}
-          mark={assistantMark}
           className="size-3.5 shrink-0 text-muted-foreground"
         />
         <span className="truncate text-sm leading-tight font-medium">

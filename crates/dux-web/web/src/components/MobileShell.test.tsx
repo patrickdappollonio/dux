@@ -1838,7 +1838,7 @@ describe("MobileShell agent header PR chip", () => {
   })
 })
 
-// The phone header's two lanes: lane one is the agent's tool mark plus the
+// The phone header's two lanes: lane one is the agent's robot plus the
 // agent name, lane two is folder+project and chip+assistant at 11px muted. The
 // phone deliberately carries only those two secondary fields (no branch, no
 // terminal count) because there is no hover on a phone, so a glyph there can

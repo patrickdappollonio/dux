@@ -7,6 +7,7 @@ import {
   providerMarkForProgram,
   providerMarkForProvider,
   providerMarkForSession,
+  providerMarkForShownTab,
   providerMarkForTab,
 } from "@/lib/providerMark"
 
@@ -211,5 +212,20 @@ describe("providerMarkForSession", () => {
     const s = session({ id: "s1", provider: "work", tabs: [] })
     expect(providerMarkForSession({ work: profile("aider") }, s)).toBeNull()
     expect(providerMarkForSession(undefined, s)).toBeNull()
+  })
+})
+
+describe("providerMarkForShownTab", () => {
+  it("shows the logo of the program the shown tab was launched with, not the one its provider runs now", () => {
+    const configured = { work: profile("codex") }
+    const s = session({ id: "s1", provider: "work" })
+    const launched = tab({ id: "t1", provider: "work", drop_paste: profile("claude") })
+    expect(providerMarkForShownTab(configured, s, launched)).toBe("claude")
+  })
+
+  it("falls back to the session's own mark with no shown tab", () => {
+    const configured = { work: profile("codex") }
+    const s = session({ id: "s1", provider: "work" })
+    expect(providerMarkForShownTab(configured, s, undefined)).toBe("codex")
   })
 })
