@@ -958,7 +958,8 @@ down its side:
   dropped and pasted files stay hidden from git or long pastes become a file, and clickable
   hyperlinks.
 - **Attention and messages**: desktop notifications, status-message auto-clear, and the
-  attention indicator, its grace period and the terminal bell.
+  attention indicator, its grace period and the terminal bell, which counts for a CLI that
+  reports no status.
 - **New agents and startup**: reopening agents on startup, GitHub integration, whether new
   agents start with a random pet name, the welcome and what's-new screens, and the default
   provider.

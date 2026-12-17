@@ -79,17 +79,20 @@ See [Copilot](/docs/supported-agents#copilot).
 
 ### The working spinner drops to idle for a moment while you type or scroll
 
-For most agents, "working" means the agent printed something in the last second. Your own
-typing is echoed back, and scrolling makes the agent redraw, so dux ignores the agent's
-output for about a second after each key or scroll rather than calling your own echo
-work. Agents that report their own progress (Claude Code and Copilot) don't do this. The
-spinner comes back on its own as soon as the agent prints again.
+For an agent whose CLI reports nothing about its status, "working" means the agent printed
+something in the last second. Your own typing is echoed back, and scrolling makes the
+agent redraw, so dux ignores the agent's output for about a second after each key or
+scroll rather than calling your own echo work. An agent whose CLI reports its own status
+(all six that come wired in) does not do this. The spinner comes back on its own as soon as
+the agent prints again.
 
 ### "Needs you" sometimes misses, or fires when nothing is needed
 
-There is no standard way for a CLI to say it is waiting on you, so dux listens for the
-terminal bell and desktop-notification codes, and what each CLI sends depends on the CLI
-and its settings. Text an agent prints can also carry those codes by accident. See
+The six CLIs that come wired in tell dux when they wait on you, with a few gaps: Copilot
+says it is idle while it asks whether you trust a folder, and Codex and Grok say a turn is
+done while a command they left still runs. A CLI that reports nothing is judged by its
+terminal bell and desktop notifications, which depend on the CLI and its settings, and text
+an agent prints can carry them by accident. See
 [when nothing lights up](/docs/attention-indicators#when-nothing-lights-up).
 
 ### A custom agent shows as a failed run when its launcher exits right away

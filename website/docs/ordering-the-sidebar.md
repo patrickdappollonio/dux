@@ -23,7 +23,9 @@ Dormant agents fold away into a collapsible "Inactive" tail at the bottom.
   [the terminal dock](/docs/web-workspace#the-terminal-dock)). An agent you stopped while
   one of its terminals keeps running stays in the list, out of the Inactive tail, until its
   last terminal ends, and terminals are never in the tail.
-- **Every row** is two lines: the name, then who it belongs to and what it is doing.
+- **Every row** is two lines: the name, then who it belongs to and what it is doing: Needs
+  you, Failed, Typing, Working or Idle. [Attention indicators](/docs/attention-indicators)
+  says what each means.
 
 The terminal UI looks like this (the `※` before a project name marks the project, and the
 spinner glyph animates while an agent works):
@@ -98,8 +100,8 @@ keeps the `↳` arrow pointing at its owner.
 On the web, use the **Sort** dropdown above the agent list. In the terminal UI, run the
 `sort-agents` command from the command palette, which cycles the modes. The modes:
 
-- **Active first**: anything working or waiting on you floats to the top, and everything else
-  keeps its order. This is the default. The Inactive tail is ordered most recently active
+- **Active first**: anything working, waiting on you, or whose last turn failed and you have
+  not looked at floats to the top, and everything else keeps its order. This is the default. The Inactive tail is ordered most recently active
   first.
 - **Recently updated** and **Recently created**: newest at the top.
 - **Name (A to Z)**: alphabetical by the agent's name, or by its branch when it has no name,

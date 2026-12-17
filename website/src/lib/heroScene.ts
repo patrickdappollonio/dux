@@ -21,6 +21,7 @@ import {
   RIPPLE,
   RippleRing,
   SPINNER_FRAMES,
+  SPINNER_FRAME_MS,
   SUCCESS,
   TEXT,
   WARNING,
@@ -382,7 +383,7 @@ export function mountHeroScene(
     if (p.def.state === "run") {
       ctx.fillStyle = p.pal[SUCCESS];
       ctx.fillText(
-        SPINNER_FRAMES[Math.floor(t * 11) % SPINNER_FRAMES.length],
+        SPINNER_FRAMES[Math.floor((t * 1000) / SPINNER_FRAME_MS) % SPINNER_FRAMES.length],
         PAD + 14,
         cy,
       );

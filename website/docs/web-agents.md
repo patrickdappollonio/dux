@@ -357,12 +357,12 @@ use the provider's own history command.
 
 ## Attention and notifications
 
-When an agent needs you (a permission prompt, a finished turn), its sidebar icon turns cyan
-and pulses, its tab-strip pill gains a small cyan dot, the browser tab title gains a count
-like `(2) dux`, and the favicon grows a small blinking cyan dot. The sidebar icon is the
-tool's own mark when dux recognises the program the provider runs, and the robot otherwise.
-The flag clears the moment you look at that agent. The whole model, and how to make sure
-your agents emit the signal, is in
+When an agent needs you (a question, a permission prompt, a turn that finished while you
+were elsewhere), its sidebar icon turns cyan and pulses, its tab-strip pill gains a small
+cyan dot, the browser tab title gains a count like `(2) dux`, and the favicon grows a small
+blinking cyan dot. A failed turn does the same in red. The sidebar icon is the tool's own
+mark when dux recognises the program the provider runs, and the robot otherwise. The
+states, what clears each one, and the settings are in
 [Attention indicators](/docs/attention-indicators).
 
 Server mode can also raise a **real browser desktop notification** when an agent asks for

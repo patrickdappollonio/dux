@@ -22,7 +22,7 @@ once the agent has a second tab or a second terminal, or while the setting is on
 > the strip away along with the rest of the chrome. The tabs keep running, and leaving
 > theater brings the strip back where you left it.
 >
-> While you are in it, a tab that needs you shows up like this:
+> While you are in it, a tab that needs you, or whose last turn failed, shows up like this:
 >
 > - **Agents list and the tab's pill:** both come back when you leave theater.
 > - **Desktop notification:** only if you turned them on and the dux window is in the
@@ -165,7 +165,7 @@ in-app help overlay shows your current bindings.
   visible address.
 - **Activity:** a tab reports what its own session is up to, with the same cues the agent
   list uses: a spinner while that tab's provider is working, and a blinking dot when it
-  wants you.
+  wants you (cyan) or its last turn failed (red).
 - **Highlight:** the tab you are looking at is the highlighted one.
 - **The dock:** while an agent's [terminal dock](/docs/ordering-the-sidebar#terminals-beside-their-agent)
   has focus, the next and previous tab keys, the switch-by-number keys and the move-tab

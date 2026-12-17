@@ -29,7 +29,9 @@ export const PANE_PALETTE = [
   PURPLE,
 ] as const;
 
-export const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+/** The terminal UI's spinner: its frames, and how long each one shows. */
+export const SPINNER_FRAMES = "⡆⠇⠋⠙⠸⢰⣠⣄";
+export const SPINNER_FRAME_MS = 80;
 
 /** Scrollback the feed panes cycle through, as (line, colour) pairs. */
 export const FEED: ReadonlyArray<readonly [string, string]> = [

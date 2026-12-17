@@ -115,7 +115,7 @@ The full documentation lives at **[getdux.app/docs](https://getdux.app/docs)**. 
 
 - **Dropping and pasting files**, in the browser: drag, paste, or pick a file, and dux saves it on the server and pastes its path into the agent.
 - **Theater mode and the phone shell**: the hub-and-spoke layout on a small screen, and the mode that hands the whole page to one terminal.
-- **Attention indicators**: how dux notices an agent is waiting on you, and lights up the sidebar, the browser tab and the favicon.
+- **Attention indicators**: how dux shows whether an agent is working, waiting on you, failed or idle, in the sidebar, the tab strips, the browser tab and the favicon, which CLIs report it themselves, and the `track_status` switch.
 - **Agent tabs**: several provider sessions inside one agent, all sharing the one worktree.
 - **The in-browser editor's reach**: a real Monaco editor over any file in a worktree, with previews, path search, and diffs against `HEAD`, or rooted at a terminal's directory (no diff view there, since a plain directory has nothing committed to compare against).
 - **Pull request banner settings**: including whether the banner sits above or below the terminal.
