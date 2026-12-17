@@ -23095,7 +23095,7 @@ mod tests {
             let cues = app.agent_row_cues(&session);
             assert_eq!(app.agent_row_glyph(cues, "●"), glyph, "row at {elapsed}ms");
 
-            let items = app.tab_strip_items(&session, &[slot_tab.clone()]);
+            let items = app.tab_strip_items(&session, std::slice::from_ref(&slot_tab));
             assert_eq!(items[0].failed, Some(TurnFailure::Unseen));
             let cells = tab_strip_label_row(&mut app, 80);
             let pill = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
