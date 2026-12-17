@@ -6,18 +6,19 @@
 //! other name is never run, because a program that ignores `--version` would start
 //! working. A `cli` setting names the CLI behind a wrapper, which is asked the same way.
 //!
-//! The check gets the variables the CLI's agents get under `[agent_environment]` and the
-//! switches that keep it from updating, and nothing else dux inherited.
+//! The check gets the variables the CLI's agents get under `[agent_environment]`, the global
+//! `[env]` laid over them, and the switches that keep it from updating, and nothing else
+//! dux inherited. A project's own `env` is not part of it.
 //!
 //! Answers are kept for the life of the process by resolved path, size, modification
 //! time and the variables the check got, so an update or a change of
-//! `[agent_environment]` is asked about again; callers asking about one file while its
+//! `[agent_environment]` or `[env]` is asked about again; callers asking about one file while its
 //! check runs share the answer. A failed or timed-out check is kept only for
 //! [`RETRY_AFTER`], or [`LOOK_RETRY_AFTER`] for the periodic look: callers within it
 //! get "no answer" at once and the first after it asks again. A check writes to
 //! `dux.log` only when its outcome differs from the last one logged.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,8 +84,13 @@ pub fn named_cli(command: &str, cli: Option<&str>) -> Option<KnownCli> {
 /// Which CLI `command` runs, asked with what `allowed` lets its agents inherit; a `cli`
 /// setting naming no known CLI means it is never run. Blocks up to the check's time
 /// limit on a file's first check: call it from a worker.
-pub fn recognise(command: &str, cli: Option<&str>, allowed: &AgentEnvironment) -> Recognition {
-    let environment = check_environment(allowed, std::env::vars_os());
+pub fn recognise(
+    command: &str,
+    cli: Option<&str>,
+    allowed: &AgentEnvironment,
+    global_env: &BTreeMap<String, String>,
+) -> Recognition {
+    let environment = check_environment(allowed, std::env::vars_os(), &global_env_of(global_env));
     recognise_at(command, cli, &environment, Instant::now(), RETRY_AFTER)
 }
 
@@ -94,30 +100,41 @@ pub fn recognise_in_look(
     command: &str,
     cli: Option<&str>,
     allowed: &AgentEnvironment,
+    global_env: &BTreeMap<String, String>,
 ) -> Recognition {
-    let environment = check_environment(allowed, std::env::vars_os());
+    let environment = check_environment(allowed, std::env::vars_os(), &global_env_of(global_env));
     recognise_at(command, cli, &environment, Instant::now(), LOOK_RETRY_AFTER)
 }
 
+/// The global `[env]` as a launch resolves it, without a project's. One that cannot be
+/// resolved gives nothing: the check runs without it, and the launch says why it is refused.
+fn global_env_of(global_env: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    crate::config::resolve_agent_env(global_env, &BTreeMap::new()).unwrap_or_default()
+}
+
 /// The whole environment of a check: what `allowed` keeps of `inherited`, without the marks
-/// a launch drops, then the update switches.
+/// a launch drops, then the resolved global `[env]` over it, then the update switches over both.
 fn check_environment(
     allowed: &AgentEnvironment,
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    global_env: &[(String, String)],
 ) -> Vec<(OsString, OsString)> {
     let inherited: Vec<(OsString, OsString)> = inherited.into_iter().collect();
     let marks = super::marks_to_remove(inherited.iter().filter_map(|(name, _)| name.to_str()));
-    inherited
+    let mut environment: Vec<(OsString, OsString)> = inherited
         .into_iter()
         .filter(|(name, _)| {
             allowed.allows(name) && !marks.iter().any(|mark| name.as_os_str() == mark.as_str())
         })
-        .chain(
-            UPDATE_SWITCH_VARIABLES
-                .iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
-        )
-        .collect()
+        .collect();
+    let laid_over = global_env
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    for (name, value) in laid_over.chain(UPDATE_SWITCH_VARIABLES.iter().copied()) {
+        environment.retain(|(held, _)| held.as_os_str() != name);
+        environment.push((OsString::from(name), OsString::from(value)));
+    }
+    environment
 }
 
 /// [`recognise`] at the instant `now` with `environment`, where a failed check is asked
@@ -391,12 +408,12 @@ mod tests {
 
     /// [`super::recognise`] with what an agent gets under the default `[agent_environment]`.
     fn recognise(command: &str, cli: Option<&str>) -> Recognition {
-        super::recognise(command, cli, &AgentEnvironment::default())
+        super::recognise(command, cli, &AgentEnvironment::default(), &BTreeMap::new())
     }
 
     /// The environment of a check under the default `[agent_environment]`.
     fn everyday() -> Vec<(OsString, OsString)> {
-        check_environment(&AgentEnvironment::default(), std::env::vars_os())
+        check_environment(&AgentEnvironment::default(), std::env::vars_os(), &[])
     }
 
     /// `pairs` as an inherited environment, with this process's `PATH` so a stand-in runs.
@@ -438,6 +455,7 @@ mod tests {
                 ("AWS_SECRET", "held"),
                 ("CLAUDECODE", "1"),
             ]),
+            &[],
         );
         assert_eq!(
             recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER),
@@ -465,7 +483,8 @@ mod tests {
         };
         let ask_under = |groups: &AgentEnvironmentConfig| {
             let allowed = AgentEnvironment::for_command(groups, command, None);
-            let environment = check_environment(&allowed, inherited(&[("AWS_PROFILE", "work")]));
+            let environment =
+                check_environment(&allowed, inherited(&[("AWS_PROFILE", "work")]), &[]);
             recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER)
         };
         assert_eq!(ask_under(&held_back), identity(KnownCli::Codex, "0.177.4"));
@@ -473,6 +492,80 @@ mod tests {
         assert_eq!(runs(dir.path()).len(), 1, "the same settings ask once");
         assert_eq!(ask_under(&passed), identity(KnownCli::Codex, "0.177.4"));
         assert_eq!(runs(dir.path()).len(), 2, "other settings ask again");
+    }
+
+    #[test]
+    fn a_check_gets_the_global_env_over_what_the_agents_inherit_and_the_update_switch_wins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seen = dir.path().join("seen");
+        let path = dir.path().join("claude");
+        crate::conversation::test_scripts::write(
+            &path,
+            &format!(
+                "echo \"$WRAPPER_TOKEN|$ANTHROPIC_API_KEY|$DISABLE_AUTOUPDATER|$FROM_HOME\" >> '{}'\necho '2.1.348 (Claude Code)'\n",
+                seen.display()
+            ),
+        );
+        let command = path.to_str().unwrap();
+        let allowed =
+            AgentEnvironment::for_command(&AgentEnvironmentConfig::default(), command, None);
+        let global_env = [
+            ("WRAPPER_TOKEN".to_string(), "from-env".to_string()),
+            ("ANTHROPIC_API_KEY".to_string(), "from-env-too".to_string()),
+            ("DISABLE_AUTOUPDATER".to_string(), "0".to_string()),
+        ];
+        let environment = check_environment(
+            &allowed,
+            inherited(&[("ANTHROPIC_API_KEY", "inherited")]),
+            &global_env,
+        );
+        assert_eq!(
+            recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER),
+            identity(KnownCli::Claude, "2.1.348")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&seen).expect("seen"),
+            "from-env|from-env-too|1|\n",
+            "[env] reaches the check and replaces an inherited value; the update switch wins"
+        );
+    }
+
+    #[test]
+    fn a_global_env_that_cannot_be_resolved_leaves_the_check_running_without_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = stand_in(dir.path(), "codex", "codex-cli 0.177.4", "0");
+        let command = path.to_str().unwrap();
+        let broken = BTreeMap::from([
+            ("GOOD".to_string(), "fine".to_string()),
+            ("BROKEN".to_string(), "${NEVER_CLOSED".to_string()),
+        ]);
+        assert_eq!(
+            super::recognise(command, None, &AgentEnvironment::default(), &broken),
+            identity(KnownCli::Codex, "0.177.4")
+        );
+        assert_eq!(
+            super::recognise_in_look(command, None, &AgentEnvironment::default(), &broken),
+            identity(KnownCli::Codex, "0.177.4")
+        );
+        assert_eq!(global_env_of(&broken), Vec::new());
+    }
+
+    #[test]
+    fn an_answer_is_asked_again_when_the_global_env_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = stand_in(dir.path(), "codex", "codex-cli 0.177.4", "0");
+        let command = path.to_str().unwrap();
+        let allowed = AgentEnvironment::default();
+        let ask_under = |value: &str| {
+            let global_env = [("WRAPPER_TOKEN".to_string(), value.to_string())];
+            let environment = check_environment(&allowed, inherited(&[]), &global_env);
+            recognise_at(command, None, &environment, Instant::now(), RETRY_AFTER)
+        };
+        ask_under("one");
+        ask_under("one");
+        assert_eq!(runs(dir.path()).len(), 1, "the same [env] asks once");
+        ask_under("two");
+        assert_eq!(runs(dir.path()).len(), 2, "another [env] asks again");
     }
 
     /// A script at `dir/name` that appends a line to `dir/runs` each time it is

@@ -3235,10 +3235,12 @@ fn prepare_standalone_launch(
 }
 
 /// How a new agent's first launch starts its conversation: what its provider
-/// runs decides, once dux has asked it with what `allowed` lets its agents inherit.
+/// runs decides, once dux has asked it with what `allowed` lets its agents inherit and the
+/// global `[env]`.
 fn new_agent_plan(
     provider_config: &crate::config::ProviderCommandConfig,
     allowed: &AgentEnvironment,
+    global_env: &std::collections::BTreeMap<String, String>,
     start: crate::model::ConversationStart,
 ) -> crate::worker::LaunchPlan {
     let recognition = if provider_config.tracks_conversations() {
@@ -3246,6 +3248,7 @@ fn new_agent_plan(
             &provider_config.command,
             provider_config.cli_setting(),
             allowed,
+            global_env,
         )
     } else {
         crate::conversation::recognise::Recognition::NotKnown
@@ -3313,6 +3316,7 @@ fn launch_standalone_session(
         plan: new_agent_plan(
             &prepared.provider_config,
             &agent_environment,
+            &config.env,
             crate::model::ConversationStart::Fresh,
         ),
         session,
@@ -3628,7 +3632,7 @@ impl ProvisionedCreate {
         let (cols, rows) = term_size;
         let birth_identity = birth_identity_of(&session, &repo_path).map(Box::new);
         let agent_environment = AgentEnvironment::new(&config.agent_environment, &provider_cfg);
-        let plan = new_agent_plan(&provider_cfg, &agent_environment, start);
+        let plan = new_agent_plan(&provider_cfg, &agent_environment, &config.env, start);
         let request = AgentLaunchRequest {
             // Create is always the session-slot tab, effective provider ==
             // session.provider. (Evaluated before `session` is moved.)

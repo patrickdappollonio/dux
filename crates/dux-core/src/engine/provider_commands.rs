@@ -108,6 +108,8 @@ pub struct ProviderCommandProbe {
     covered_clis: BTreeSet<ProviderCliKey>,
     /// The `[agent_environment]` the latest look asked under.
     covered_environment: Option<crate::config::AgentEnvironmentConfig>,
+    /// The global `[env]` the latest look asked under.
+    covered_global_env: Option<std::collections::BTreeMap<String, String>>,
     /// Stamp of the latest look: a result carrying another one is discarded.
     generation: u64,
     /// When the latest look was dispatched, which the interval counts from.
@@ -259,11 +261,12 @@ impl Engine {
 
     /// Whether the configured commands and the commands the last look covered
     /// are different sets, a tracked provider's command or `cli` setting moved,
-    /// or `[agent_environment]` changed.
+    /// or `[agent_environment]` or the global `[env]` changed.
     fn provider_commands_changed_since_look(&self) -> bool {
         if self.configured_cli_keys() != self.provider_commands.covered_clis
             || self.provider_commands.covered_environment.as_ref()
                 != Some(&self.config.agent_environment)
+            || self.provider_commands.covered_global_env.as_ref() != Some(&self.config.env)
         {
             return true;
         }
@@ -304,6 +307,8 @@ impl Engine {
         self.provider_commands.covered_clis.clone_from(&clis);
         let groups = self.config.agent_environment.clone();
         self.provider_commands.covered_environment = Some(groups.clone());
+        let global_env = self.config.env.clone();
+        self.provider_commands.covered_global_env = Some(global_env.clone());
         let generation = self.provider_commands.generation;
         // The generation, stamp and covered set are already recorded, so an
         // unspawnable worker is looked for again only when the interval passes
@@ -341,6 +346,7 @@ impl Engine {
                             &key.0,
                             key.1.as_deref(),
                             &allowed,
+                            &global_env,
                         );
                         (key, recognition)
                     })
@@ -818,6 +824,17 @@ mod tests {
             engine.provider_commands.generation,
             first + 3,
             "a change of [agent_environment] looks again"
+        );
+        settle(&mut engine);
+        engine
+            .config
+            .env
+            .insert("WRAPPER_TOKEN".to_string(), "one".to_string());
+        engine.poll_provider_command_schedule();
+        assert_eq!(
+            engine.provider_commands.generation,
+            first + 4,
+            "a change of [env] looks again"
         );
     }
 
