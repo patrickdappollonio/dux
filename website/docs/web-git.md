@@ -416,8 +416,8 @@ The confirmation spells out all three cases, and the message afterwards names th
 
 - **Claude** never notices. A running Claude tab carries on in the recreated folder with its conversation intact. dux treats **Grok** the same way, which it has not measured separately.
 - **Codex** cannot follow the folder. It answers every turn with an invalid-directory error from the moment the folder goes, and stays stuck after the recreate until it is restarted.
-- **OpenCode**, and any other CLI that can pick its conversation back up, gets the same cautious treatment as Codex.
-- **Copilot**, and any CLI that cannot pick a conversation back up, is never restarted, because that would lose its conversation. The confirmation says it is left running. If it cannot follow the folder, stop and start that tab yourself.
+- **OpenCode**, **Copilot** and **Antigravity**, and any other CLI that can pick its conversation back up, get the same cautious treatment as Codex.
+- A CLI that cannot pick a conversation back up, such as a command of your own with no `resume_args`, is never restarted, because that would lose its conversation. The confirmation says it is left running. If it cannot follow the folder, stop and start that tab yourself.
 
 **The restart box.** For the cautious CLIs, the confirmation has a **Restart the Codex tab so it continues in the new copy** box, ticked by default and naming the CLIs it would restart. Leave it ticked and, once the working copy is back:
 
