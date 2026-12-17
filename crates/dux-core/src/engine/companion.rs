@@ -1690,11 +1690,13 @@ mod tests {
             .to_string();
         assert_ne!(project_row, standalone_row);
 
+        // Wide enough that the line a tab reports never wraps, however long the folder's path.
+        const WIDE: u16 = 1000;
         let (project_tab, _) = engine
-            .create_terminal_row_tab(&project_row, 24, 80)
+            .create_terminal_row_tab(&project_row, 24, WIDE)
             .expect("a second tab of the project row");
         let (standalone_tab, _) = engine
-            .create_terminal_row_tab(&standalone_row, 24, 80)
+            .create_terminal_row_tab(&standalone_row, 24, WIDE)
             .expect("a second tab of the standalone row");
 
         let repo_dir = std::fs::canonicalize(repo.path()).expect("canonical project dir");

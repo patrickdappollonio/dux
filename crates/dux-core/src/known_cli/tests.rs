@@ -167,7 +167,7 @@ fn a_cli_whose_conversations_dux_does_not_keep_starts_before_its_version_is_know
 fn the_second_tab_of_a_cli_that_keeps_no_conversations_does_not_return_at_startup() {
     stand_ins::register(&Acme);
     let returning = |cli: Option<&str>| -> Vec<String> {
-        let (mut engine, _scratch) = crate::engine::test_support::test_engine();
+        let (mut engine, scratch) = crate::engine::test_support::test_engine();
         engine.config.ui.auto_reopen_agents = true;
         let config = crate::config::ProviderCommandConfig {
             command: "acme-wrapper".to_string(),
@@ -183,6 +183,13 @@ fn the_second_tab_of_a_cli_that_keeps_no_conversations_does_not_return_at_startu
         let mut session = crate::engine::test_support::sample_session("s1", "p1", "feat");
         session.provider = ProviderKind::new("acme");
         session.auto_reopen_enabled = true;
+        // A folder of its own: dux remembers for the whole process that a folder is gone,
+        // and the sample session's is the same in every test.
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = scratch.path().display().to_string();
         let first = session.slot_tab_id().to_owned();
         engine.sessions.push(session);
         engine.agent_tabs.insert(

@@ -233,7 +233,7 @@ fn a_program_that_ended_has_no_status_while_its_child_keeps_the_terminal() {
     let (mut engine, _tmp) = test_engine();
     let _cli = fake_cli(
         &mut engine,
-        "stty -echo; setsid sleep 5 & printf ready; exec cat",
+        "stty -echo; setsid sh -c 'printf ready; exec sleep 5' & exec cat",
     );
     say(&engine, "state=working");
     engine.poll_agent_signals();

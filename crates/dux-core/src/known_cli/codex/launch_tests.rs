@@ -238,6 +238,11 @@ fn launch_codex_for_every_start_and_hook() {
     let Some(home) = std::env::var_os(CHILD_ENV) else {
         return;
     };
+    assert_eq!(
+        home::home_dir().as_deref(),
+        Some(Path::new(&home)),
+        "this test writes a Codex config under HOME, so HOME must be the folder it was given"
+    );
     crate::conversation::launcher::test_home::choose(Path::new(&home));
     let launcher = crate::conversation::launcher::launcher_path(Path::new(&home));
     let definition = super::hook_definition(&launcher).expect("the definition");
