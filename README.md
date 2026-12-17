@@ -156,7 +156,7 @@ args = ["--some-flag"]
 resume_args = ["--continue"]
 ```
 
-In the browser, a provider that runs a tool dux recognises wears that tool's own mark instead of the robot; the match is on the program's file name, so it follows the command and not the name you gave the provider, and every other program keeps the robot.
+In the browser, a provider that runs a tool dux recognises wears that tool's own mark instead of the robot; the match is on the program's file name, so it follows the command and not the name you gave the provider, and every other program keeps the robot. The header above the terminal is the exception: the robot always stands for the agent, and the mark sits beside the tool's name.
 
 `resume_args` is your CLI's own resume flag. For a command whose conversations dux does not track, such as one of your own, when dux relaunches the provider in a worktree it has already run in, it passes those args so the CLI picks its own conversation for that directory back up. dux is not reattaching to a live process, it is starting a new one that continues where the old one left off. Omit `resume_args` if your CLI doesn't support resuming; dux will just relaunch it fresh. Two tabs of the *same* such provider can't both resume the one conversation, so only the first one up does; different providers in one agent each resume their own. A CLI whose conversations dux tracks uses them at most once, as the next paragraphs say.
 
