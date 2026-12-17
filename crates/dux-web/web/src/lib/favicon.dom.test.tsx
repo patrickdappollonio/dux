@@ -126,7 +126,7 @@ describe("applyAttentionFavicon", () => {
   })
 
   it("restores the clean base icon when there is no attention", () => {
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", null)
     const links = iconLinks()
     expect(links).toHaveLength(1)
     expect(links[0].getAttribute("href")).toBe("/favicon.png")
@@ -137,8 +137,8 @@ describe("applyAttentionFavicon", () => {
     // resolves/rejects to a no-op. The meaningful guarantee: the icon stays the
     // clean base PNG, with no half-composed or dotted data-URL icon ever applied.
     vi.spyOn(console, "warn").mockImplementation(() => {})
-    applyAttentionFavicon("", false)
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", null)
+    applyAttentionFavicon("", "needs_you")
     // Flush the compose promise chain.
     await Promise.resolve()
     await Promise.resolve()
@@ -181,9 +181,9 @@ describe("applyAttentionFavicon", () => {
       },
     )
 
-    applyAttentionFavicon("", false) // clean base established
-    applyAttentionFavicon("", true) // request a dot: compose starts, in flight
-    applyAttentionFavicon("", false) // attention clears BEFORE the compose resolves
+    applyAttentionFavicon("", null) // clean base established
+    applyAttentionFavicon("", "needs_you") // request a dot: compose starts, in flight
+    applyAttentionFavicon("", null) // attention clears BEFORE the compose resolves
 
     // Now let the in-flight compose finish. It resolves the composed data URL, but
     // the dot is no longer wanted, so it must be dropped.
@@ -198,8 +198,8 @@ describe("applyAttentionFavicon", () => {
   })
 
   it("restores the base after attention clears", () => {
-    applyAttentionFavicon("", true) // no-op compose under jsdom
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", "needs_you") // no-op compose under jsdom
+    applyAttentionFavicon("", null)
     const links = iconLinks()
     expect(links).toHaveLength(1)
     expect(links[0].getAttribute("href")).toBe("/favicon.png")
@@ -213,6 +213,7 @@ describe("applyAttentionFavicon blink", () => {
   let composes = 0
   let lastAlpha = 1
   let fills = 0
+  let fillStyles: string[] = []
   let images: Array<{ onload?: () => void; onerror?: () => void; src?: string }> = []
 
   function installCanvas() {
@@ -226,6 +227,7 @@ describe("applyAttentionFavicon blink", () => {
       fill: () => {
         fills += 1
         lastAlpha = ctx.globalAlpha
+        fillStyles.push(ctx.fillStyle)
       },
       fillStyle: "",
       globalAlpha: 1,
@@ -311,13 +313,14 @@ describe("applyAttentionFavicon blink", () => {
     vi.useFakeTimers()
     composes = 0
     images = []
+    fillStyles = []
     installCanvas()
     reducedMotion(false)
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", null)
   })
 
   afterEach(() => {
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", null)
     // Drop the per-test visibility override, back to jsdom's own getter.
     delete (document as unknown as Record<string, unknown>).visibilityState
     vi.useRealTimers()
@@ -326,8 +329,22 @@ describe("applyAttentionFavicon blink", () => {
     document.head.innerHTML = ""
   })
 
+  it("paints a failed turn's dot in the error red, and composes the cyan one anew for needs-you", async () => {
+    applyAttentionFavicon("", "failed")
+    await loadImages()
+    expect(shownHref()).toMatch(/ON-/)
+    expect(fillStyles).toContain("#fb2c36")
+    expect(fillStyles).not.toContain("#cffafe")
+
+    fillStyles = []
+    applyAttentionFavicon("", "needs_you")
+    await loadImages()
+    expect(fillStyles).toContain("#cffafe")
+    expect(fillStyles).not.toContain("#fb2c36")
+  })
+
   it("blinks between the dotted icon and the plain one on the shared rhythm while attention holds", async () => {
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(shownHref()).toContain("ON")
 
@@ -340,11 +357,11 @@ describe("applyAttentionFavicon blink", () => {
   })
 
   it("stops exactly when attention clears, restoring the configured favicon and leaving no timer", async () => {
-    applyAttentionFavicon("violet", true)
+    applyAttentionFavicon("violet", "needs_you")
     await loadImages()
     expect(vi.getTimerCount()).toBeGreaterThan(0)
 
-    applyAttentionFavicon("violet", false)
+    applyAttentionFavicon("violet", null)
     expect(shownHref().startsWith("data:image/svg+xml,")).toBe(true)
     expect(iconLinks()[0].getAttribute("type")).toBe("image/svg+xml")
     expect(vi.getTimerCount()).toBe(0)
@@ -354,7 +371,7 @@ describe("applyAttentionFavicon blink", () => {
 
   it("holds a steady dot under reduced motion, with no timer running", async () => {
     reducedMotion(true)
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(shownHref()).toContain("ON")
     expect(vi.getTimerCount()).toBe(0)
@@ -363,42 +380,42 @@ describe("applyAttentionFavicon blink", () => {
   })
 
   it("pre-renders both frames once per favicon and never re-encodes per tick", async () => {
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(composes).toBe(2)
     vi.advanceTimersByTime(ATTENTION_PULSE_PERIOD_MS * 4)
     expect(composes).toBe(2)
 
     // Another favicon composes its own pair; coming back reuses the cache.
-    applyAttentionFavicon("blue", true)
+    applyAttentionFavicon("blue", "needs_you")
     await loadImages()
     expect(composes).toBe(4)
-    applyAttentionFavicon("", false)
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", null)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(composes).toBe(4)
     expect(shownHref()).toContain("ON")
   })
 
   it("keeps blinking through the store's repeat calls while attention still holds", async () => {
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     const frames: string[] = []
     for (let t = 0; t < ATTENTION_PULSE_PERIOD_MS; t += 10) {
       vi.advanceTimersByTime(10)
       // The store re-applies on every spine push.
-      applyAttentionFavicon("", true)
+      applyAttentionFavicon("", "needs_you")
       frames.push(shownHref().includes("OFF") ? "dim" : "on")
     }
     expect(frames).toContain("dim")
   })
 
   it("stops the old tint's blink the moment the favicon changes, showing the new plain favicon while it draws", async () => {
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(vi.getTimerCount()).toBeGreaterThan(0)
 
-    applyAttentionFavicon("blue", true) // new frames not drawn yet
+    applyAttentionFavicon("blue", "needs_you") // new frames not drawn yet
     expect(vi.getTimerCount()).toBe(0)
     expect(shownHref().startsWith("data:image/svg+xml,")).toBe(true)
     vi.advanceTimersByTime(ATTENTION_PULSE_PERIOD_MS * 2)
@@ -411,10 +428,10 @@ describe("applyAttentionFavicon blink", () => {
 
   it("keeps the new plain favicon, not the old tint's blink, when drawing the new frames fails", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {})
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
 
-    applyAttentionFavicon("blue", true)
+    applyAttentionFavicon("blue", "needs_you")
     for (const img of images.splice(0)) img.onerror?.()
     await Promise.resolve()
     await Promise.resolve()
@@ -426,7 +443,7 @@ describe("applyAttentionFavicon blink", () => {
   })
 
   it("stills a running blink when reduced motion turns on, and resumes it when it turns off", async () => {
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(vi.getTimerCount()).toBeGreaterThan(0)
 
@@ -446,13 +463,13 @@ describe("applyAttentionFavicon blink", () => {
     expect(seen).toEqual(new Set(["on", "dim"]))
 
     // Clearing attention stops listening to the preference.
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", null)
     expect(motionListeners.size).toBe(0)
   })
 
   it("follows the reduced-motion preference through old Safari's addListener", async () => {
     reducedMotion(false, true)
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     expect(motionListeners.size).toBe(1)
 
@@ -460,13 +477,13 @@ describe("applyAttentionFavicon blink", () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(shownHref()).toContain("ON")
 
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", null)
     expect(motionListeners.size).toBe(0)
   })
 
   it("switches to the even blink when the tab is hidden with only the page's own timers, and back when it returns", async () => {
     const t0 = Date.now()
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
 
     // 200 ms in, the rhythm is in its first dip...
@@ -490,12 +507,12 @@ describe("applyAttentionFavicon blink", () => {
   it("stops listening for visibility changes once attention clears", async () => {
     const add = vi.spyOn(document, "addEventListener")
     const remove = vi.spyOn(document, "removeEventListener")
-    applyAttentionFavicon("", true)
+    applyAttentionFavicon("", "needs_you")
     await loadImages()
     const handler = add.mock.calls.find(([type]) => type === "visibilitychange")?.[1]
     expect(handler).toBeTruthy()
 
-    applyAttentionFavicon("", false)
+    applyAttentionFavicon("", null)
     expect(remove).toHaveBeenCalledWith("visibilitychange", handler)
     // A late visibility change starts nothing.
     setHidden(true)

@@ -212,13 +212,15 @@ impl App {
         })
     }
 
-    /// Whether an attention glyph is actually painted somewhere. Without this
-    /// the blink phase would advance the gate on rows that carry no dot.
+    /// Whether an attention glyph, of a need or of an unseen failure, is actually
+    /// painted somewhere. Without this the blink phase would advance the gate on
+    /// rows that carry no dot.
     fn attention_cue_visible(&self) -> bool {
         self.engine.config.ui.attention_indicator
             && self.engine.sessions.iter().any(|session| {
+                let status = self.engine.session_status(&session.id);
                 matches!(session.status, crate::model::SessionStatus::Active)
-                    && self.engine.session_needs_attention(&session.id)
+                    && (status.needs_you || status.turn_failed_unseen())
             })
     }
 
@@ -646,6 +648,93 @@ mod tests {
             "the row's failed turn is a change the sidebar shows"
         );
         assert!(!app.refresh_row_activity(), "and only once");
+    }
+
+    /// The blink's frames are asked for while a failure nobody has looked at is
+    /// painted, and not for one already looked at or with the indicator off.
+    #[test]
+    fn an_unseen_failure_asks_for_the_blink_and_a_seen_one_does_not() {
+        use dux_core::engine::tab_status::TurnFailure;
+        let (mut app, _terminal, start) = app_at_rest();
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        let blink = |app: &App| {
+            app.animation_phase_at(start + Duration::from_millis(100))
+                .and_then(|phase| phase.attention_on)
+        };
+        assert_eq!(blink(&app), None);
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Seen,
+        );
+        assert_eq!(blink(&app), None, "a failure looked at paints no dot");
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Unseen,
+        );
+        assert!(blink(&app).is_some(), "the dot is painted, so it blinks");
+
+        app.engine.config.ui.attention_indicator = false;
+        assert_eq!(blink(&app), None, "with the indicator off it is looked at");
+    }
+
+    /// A block counts only once it has lasted, with no output, key or other event
+    /// after it: the tick that finds it lasted marks the frame, and it draws.
+    #[test]
+    fn a_block_that_lasted_draws_on_the_tick_that_finds_it() {
+        let (mut app, mut terminal, _start) = app_at_rest();
+        app.engine.config.ui.attention_indicator = true;
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        let script = "printf '\\033]7501;state=blocked:kind=permission\\007'; sleep 5";
+        let client = dux_core::pty::PtyClient::spawn_with_env(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            std::path::Path::new("."),
+            5,
+            40,
+            100,
+            &[],
+        )
+        .expect("spawn");
+        let reported = Instant::now();
+        while client.program_status().is_empty() {
+            assert!(
+                reported.elapsed() < Duration::from_secs(10),
+                "no report arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.engine
+            .providers
+            .insert(dux_core::ids::TabId::new("session-1-slot"), client);
+        loop {
+            assert!(
+                reported.elapsed() < Duration::from_secs(5),
+                "the block never needed the person"
+            );
+            app.run_tick_work();
+            if app.engine.session_status("session-1").needs_you {
+                break;
+            }
+            tick(&mut app, &mut terminal, Instant::now());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reported.elapsed() >= dux_core::engine::tab_status::BLOCKED_SETTLE);
+        let renders = app.redraw.renders;
+        assert!(
+            app.redraw.dirty,
+            "the tick that found the block marked the frame"
+        );
+        assert_ne!(
+            app.redraw.rows.get("session-1").copied().unwrap_or(0) & ROW_ATTENTION,
+            0,
+            "for a row that needs the person"
+        );
+        tick(&mut app, &mut terminal, Instant::now());
+        assert_eq!(app.redraw.renders, renders + 1, "and it draws");
     }
 
     #[test]

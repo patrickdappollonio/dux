@@ -91,7 +91,10 @@ const fixture = JSON.parse(
       status: SessionView["status"]
       created: string
       updated: string
-      hot: boolean
+      working: boolean
+      needs_attention?: boolean
+      turn_failed?: boolean
+      turn_failed_unseen?: boolean
       running_terminal: boolean
     }[]
     terminals: {
@@ -127,7 +130,10 @@ describe("the shared flat list fixture", () => {
           status: a.status,
           created_at: a.created,
           updated_at: a.updated,
-          working: a.hot,
+          working: a.working,
+          needs_attention: a.needs_attention ?? false,
+          turn_failed: a.turn_failed ?? false,
+          turn_failed_unseen: a.turn_failed_unseen ?? false,
         }),
       )
       const terminals = [
@@ -403,7 +409,7 @@ describe("stateWord", () => {
   it("puts an unseen failure below needs-you and above typing and working", () => {
     const unseen = { turn_failed: true, turn_failed_unseen: true }
     const word = stateWord(makeSession({ id: "a", ...unseen }))
-    expect(word).toEqual({ label: "Failed", className: "text-destructive" })
+    expect(word).toEqual({ label: "Failed", className: "text-dux-error" })
     expect(stateWord(makeSession({ id: "a", ...unseen, needs_attention: true })).label).toBe(
       "Needs you",
     )

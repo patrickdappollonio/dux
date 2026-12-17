@@ -222,9 +222,9 @@ pub(crate) fn signal_in_osc(
 }
 
 /// Whether a launch of `provider` listens to its program's status, and so
-/// answers its support question. Every launch does.
-pub(crate) fn launch_listens(_provider: &crate::config::ProviderCommandConfig) -> bool {
-    true
+/// answers its support question: yes unless the provider's `track_status` is false.
+pub(crate) fn launch_listens(provider: &crate::config::ProviderCommandConfig) -> bool {
+    provider.tracks_status()
 }
 
 /// The answer to the support question, ended like the question.

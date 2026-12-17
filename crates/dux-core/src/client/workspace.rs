@@ -409,6 +409,21 @@ struct Activity {
     working: bool,
     #[serde(default)]
     needs_attention: bool,
+    #[serde(default)]
+    turn_failed_unseen: bool,
+}
+
+impl Activity {
+    /// Whether the agent floats under the activity sort, by the sidebar's rule.
+    fn is_hot(self) -> bool {
+        crate::flat_list::agent_is_hot(crate::engine::tab_status::TabStatus {
+            working: self.working,
+            needs_you: self.needs_attention,
+            failed: self
+                .turn_failed_unseen
+                .then_some(crate::engine::tab_status::TurnFailure::Unseen),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4375,7 +4390,7 @@ fn sidebar_plan(state: &SidebarState) -> SidebarPlan {
     let hot: Vec<bool> = state
         .sessions
         .iter()
-        .map(|agent| agent.activity.working || agent.activity.needs_attention)
+        .map(|agent| agent.activity.is_hot())
         .collect();
     let own_terminal: Vec<bool> = state
         .sessions
@@ -4775,12 +4790,7 @@ fn predicted_rows(
     let hot_by_id: BTreeMap<&str, bool> = state
         .sessions
         .iter()
-        .map(|agent| {
-            (
-                agent.id.as_str(),
-                agent.activity.working || agent.activity.needs_attention,
-            )
-        })
+        .map(|agent| (agent.id.as_str(), agent.activity.is_hot()))
         .collect();
     let terminal_by_id: BTreeMap<&str, bool> = state
         .sessions
@@ -7771,6 +7781,24 @@ mod ordering_tests {
             agent("a2", "beta", "a2-slot", &["a2-slot"]),
         ];
         dux_that_takes(vec![sessions(&stored)], &[], "manual")
+    }
+
+    #[test]
+    fn under_the_activity_sort_a_failure_nobody_has_looked_at_counts_from_the_top() {
+        let mut failed: Value =
+            serde_json::from_str(&agent("a2", "beta", "a2-slot", &["a2-slot"])).unwrap();
+        failed["turn_failed"] = json!(true);
+        failed["turn_failed_unseen"] = json!(true);
+        let stored = vec![
+            agent("a1", "alpha", "a1-slot", &["a1-slot"]),
+            failed.to_string(),
+        ];
+        let dux = dux_that_takes(vec![sessions(&stored)], &[], "active");
+        let planned = agents_move(&dux.client, "beta", MoveTo::Top).unwrap();
+        assert_eq!(
+            planned.nothing_message(),
+            Some("Agent beta is already at the top of the sidebar, so nothing moved.\n")
+        );
     }
 
     #[test]

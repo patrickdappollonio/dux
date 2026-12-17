@@ -229,6 +229,16 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "formats the prose refusal when a bare pull-request number is given for a standalone agent",
     ),
     (
+        "dux_core::engine::tab_status::TabStatus",
+        Vetted::Type("crates/dux-core/src/engine/tab_status.rs", "TabStatus"),
+        "a tab's working, needs-you and failed-turn facts, and how two tabs' facts roll up",
+    ),
+    (
+        "dux_core::engine::tab_status::TurnFailure",
+        Vetted::Data,
+        "whether somebody has looked at a failed turn; it has no code of its own",
+    ),
+    (
         "dux_core::engine::pull_requests::hidden_move_refusal",
         Vetted::Function(
             "crates/dux-core/src/engine/pull_requests.rs",
@@ -523,6 +533,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "dux_core::flat_list::AgentRowFacts",
         Vetted::Type("crates/dux-core/src/flat_list.rs", "AgentRowFacts"),
         "what a surface knows about each agent for the ordering decision, and nothing that reads state",
+    ),
+    (
+        "dux_core::flat_list::agent_is_hot",
+        Vetted::Function("crates/dux-core/src/flat_list.rs", "agent_is_hot"),
+        "whether an agent floats under the activity sort, from its status facts",
     ),
     (
         "dux_core::flat_list::order_rows",

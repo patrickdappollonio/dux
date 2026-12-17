@@ -299,11 +299,19 @@ function AgentTabPill({
       icon={
         <WorkingGlyph
           mark={providerMarkForTab(configured, tab)}
-          working={tab.working && !tab.typing && !tab.needs_attention}
+          working={
+            tab.working && !tab.typing && !tab.needs_attention && !tab.turn_failed_unseen
+          }
           className="size-3.5"
         />
       }
-      badge={tab.needs_attention ? <AttentionDot /> : null}
+      badge={
+        tab.needs_attention ? (
+          <AttentionDot />
+        ) : tab.turn_failed_unseen ? (
+          <AttentionDot call="failed" />
+        ) : null
+      }
       label={label}
       marker={
         pinned ? (

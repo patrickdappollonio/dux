@@ -339,6 +339,7 @@ impl App {
                     label: label.to_lowercase(),
                     working: self.engine.terminal_is_working(id),
                     needs_attention: false,
+                    failed: None,
                     glyph_tone: tone,
                     pinned: false,
                 })

@@ -149,6 +149,9 @@ describe("phoneSwitch", () => {
 
   it.each([
     [{ needs_attention: true, working: true }, "attention"],
+    [{ needs_attention: true, turn_failed_unseen: true }, "attention"],
+    [{ turn_failed_unseen: true, working: true }, "failed"],
+    [{ turn_failed: true }, "plain"],
     [{ working: true }, "working"],
     [{ working: true, typing: true }, "plain"],
     [{ working: true, status: "detached" }, "plain"],

@@ -175,10 +175,7 @@ impl App {
             .engine
             .sessions
             .iter()
-            .map(|s| {
-                self.engine.session_is_streaming(&s.id)
-                    || self.engine.session_needs_attention(&s.id)
-            })
+            .map(|s| dux_core::flat_list::agent_is_hot(self.engine.session_status(&s.id)))
             .collect();
         let has_terminal: Vec<bool> = self
             .engine
@@ -1407,6 +1404,49 @@ mod tests {
                 .contains("Select a project or standalone terminal in the agents list"),
             "{}",
             app.status.text()
+        );
+    }
+
+    /// Under the sort by activity a failed turn nobody has looked at floats with
+    /// the working agents, on screen and in the order a drop is computed against;
+    /// once looked at, or with the attention indicator off, it stays where it was.
+    #[test]
+    fn an_unseen_failure_floats_under_the_sort_by_activity() {
+        use dux_core::engine::tab_status::TurnFailure;
+        let order = |app: &App| -> Vec<String> {
+            app.left_items()
+                .iter()
+                .filter_map(|item| match item {
+                    crate::app::LeftItem::Session(i) => Some(app.engine.sessions[*i].id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let baseline = |app: &App| -> Vec<String> {
+            app.list_drag_baseline()
+                .into_iter()
+                .filter_map(|row| match row {
+                    LeftRow::Agent(id) => Some(id),
+                    LeftRow::Terminal(_) | LeftRow::InactiveToggle => None,
+                })
+                .collect()
+        };
+
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        report_a_failed_turn(&mut app, "s3-slot", TurnFailure::Unseen);
+        app.rebuild_left_items();
+        assert_eq!(order(&app), ["s3", "s1", "s2"]);
+        assert_eq!(baseline(&app)[..3], ["s3", "s1", "s2"]);
+
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = "active".to_string();
+        report_a_failed_turn(&mut app, "s3-slot", TurnFailure::Seen);
+        app.rebuild_left_items();
+        assert_eq!(
+            order(&app),
+            ["s1", "s2", "s3"],
+            "a failure looked at stays put"
         );
     }
 }

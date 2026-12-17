@@ -2316,6 +2316,38 @@ describe("FlatAgentList working cue", () => {
     )
   })
 
+  // A failed turn nobody has looked at calls the way Needs you does, in red; once
+  // somebody has looked, the icon is an idle agent's and only the word stays red.
+  it("pulses a failed turn nobody has looked at in red, and rests once somebody has", () => {
+    const base = makeState("name")
+    const withSession = (over: Partial<SessionView>) =>
+      ({
+        ...base,
+        spine: {
+          ...base.spine,
+          sessions: [makeSession({ id: "alpha", title: "Alpha", turn_failed: true, ...over })],
+          terminals: [],
+        },
+      }) as DuxState
+    mockState = withSession({ working: true, turn_failed_unseen: true })
+    const { container, rerender } = render(<FlatAgentList handlers={handlers} />)
+    const glyph = () => container.querySelector("svg.lucide-bot")!
+    expect(screen.getByText("Failed").className).toContain("text-dux-error")
+    expect(screen.getByLabelText("Failed")).toBeTruthy()
+    expect(glyph().getAttribute("class")).not.toContain(PULSE)
+    expect(frameOf(glyph()).getAttribute("class")).toContain("text-dux-error")
+    expect(frameOf(glyph()).getAttribute("class")).toContain(
+      "motion-safe:animate-attention-pulse",
+    )
+
+    mockState = withSession({ turn_failed_unseen: false })
+    rerender(<FlatAgentList handlers={handlers} />)
+    expect(screen.getByText("Failed").className).toContain("text-dux-error")
+    expect(screen.queryByLabelText("Failed")).toBeNull()
+    expect(frameOf(glyph()).getAttribute("class")).not.toContain("animate-attention-pulse")
+    expect(frameOf(glyph()).getAttribute("class")).not.toContain("text-dux-error")
+  })
+
   it("pulses a running terminal row the same way", () => {
     const base = makeState("name")
     mockState = {

@@ -264,9 +264,25 @@ struct AgentRowCues {
     /// What the state word is decided from; its `needs_attention` is not gated
     /// on the agent being active.
     facts: dux_core::row_state::AgentRowFacts,
-    /// Animation is Active-only; the static state word still uses the ungated flag.
-    attention_cue: bool,
+    /// The leading glyph; it animates for an Active agent only, while the static
+    /// state word still uses the ungated facts.
+    mark: AgentRowMark,
     deleting: bool,
+}
+
+/// What an agent row's leading glyph shows, from the same ladder as its state word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentRowMark {
+    /// The blinking dot in the attention color: the agent needs the person.
+    NeedsYou,
+    /// The blinking dot in the error color: a failed turn nobody has looked at.
+    Failed,
+    /// The typing glyph.
+    Typing,
+    /// The working spinner.
+    Working,
+    /// The status's steady dot.
+    Steady,
 }
 
 struct PrReferenceResolutionAnswer {
@@ -6504,9 +6520,10 @@ impl App {
         }
         let attention_on = self.engine.config.ui.attention_indicator;
         let agents = self.engine.sessions.iter().any(|s| {
+            let status = self.engine.session_status(&s.id);
             matches!(s.status, crate::model::SessionStatus::Active)
-                && (self.engine.session_is_streaming(&s.id)
-                    || (attention_on && self.engine.session_needs_attention(&s.id)))
+                && (status.working
+                    || (attention_on && (status.needs_you || status.turn_failed_unseen())))
         });
         // `terminal_is_working`, not `is_agent_streaming`: a terminal running a quiet foreground
         // app is "Running" even with no output streaming.
@@ -7816,10 +7833,7 @@ impl App {
             .engine
             .sessions
             .iter()
-            .map(|s| {
-                self.engine.session_is_streaming(&s.id)
-                    || self.engine.session_needs_attention(&s.id)
-            })
+            .map(|s| dux_core::flat_list::agent_is_hot(self.engine.session_status(&s.id)))
             .collect();
         // Precomputed like the hot bits, so the closures below borrow a plain Vec.
         let matches = self.agent_search_matches();
@@ -13660,6 +13674,37 @@ leading_branch = "main"
         // must animate for it too, not only for PTY-streaming rows.
         add_shell_terminal(&mut app, Some("vim"));
         assert!(app.any_row_animating());
+    }
+
+    #[test]
+    fn any_row_animating_tracks_an_unseen_failure_only_while_the_dot_is_drawn() {
+        use dux_core::engine::tab_status::TurnFailure;
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        assert!(!app.any_row_animating());
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Seen,
+        );
+        assert!(
+            !app.any_row_animating(),
+            "a failure looked at does not blink"
+        );
+
+        crate::app::test_support::report_a_failed_turn(
+            &mut app,
+            "session-1-slot",
+            TurnFailure::Unseen,
+        );
+        assert!(app.any_row_animating(), "the blinking dot needs frames");
+
+        app.engine.config.ui.attention_indicator = false;
+        assert!(
+            !app.any_row_animating(),
+            "with the indicator off the failure is drawn as looked at"
+        );
     }
 
     #[test]

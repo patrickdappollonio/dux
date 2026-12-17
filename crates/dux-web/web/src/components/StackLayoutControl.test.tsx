@@ -76,6 +76,18 @@ describe("StackLayoutControl", () => {
     expect(act).toHaveBeenCalledTimes(2)
   })
 
+  it("shows a failed turn nobody has looked at as a red dot beside the maximized terminal", () => {
+    const control = draw("terminal", vi.fn(), {
+      working: true,
+      turn_failed: true,
+      turn_failed_unseen: true,
+    })
+    const dot = control.querySelector("[aria-label='Failed']") as HTMLElement
+    expect(dot).not.toBeNull()
+    expect(dot.innerHTML).toContain("text-dux-error")
+    expect(control.querySelector("[aria-label='The agent is working']")).toBeNull()
+  })
+
   it("shows the agent's state dot beside the maximized terminal's button, outside it", () => {
     const control = draw("terminal", vi.fn(), { needs_attention: true })
     const dot = control.querySelector("[aria-label='Needs attention']") as HTMLElement

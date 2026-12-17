@@ -13,7 +13,7 @@ import { MacroPopover } from "@/components/MacroPopover"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
 import { Button } from "@/components/ui/button"
-import { ATTENTION_LOOK } from "@/lib/agentRow"
+import { ATTENTION_LOOK, FAILED_LOOK } from "@/lib/agentRow"
 import { changesSummary } from "@/lib/changesSummary"
 import { providerMarkForSession } from "@/lib/providerMark"
 import { phoneSwitch, type PartCue, type PhoneView } from "@/lib/layoutModel"
@@ -180,12 +180,14 @@ function KeysToggleButton({ target }: { target: SelectedTarget }) {
 
 const PART_CUE_LOOK: Record<PartCue, string | undefined> = {
   attention: ATTENTION_LOOK,
+  failed: FAILED_LOOK,
   working: "text-dux-working",
   plain: undefined,
 }
 
 const PART_CUE_WORDS: Record<PartCue, string> = {
   attention: ", needs you",
+  failed: ", failed",
   working: ", working",
   plain: "",
 }

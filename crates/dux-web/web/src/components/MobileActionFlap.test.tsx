@@ -595,6 +595,21 @@ describe("the agent/terminals switch in the docked flap", () => {
     expect(icon().getAttribute("class")).not.toContain("working-pulse")
   })
 
+  it("pulses the agent's icon red over its terminals for a failed turn nobody has looked at", () => {
+    phone()
+    mockState = withTerminals([term("t1")], {
+      working: true,
+      turn_failed: true,
+      turn_failed_unseen: true,
+    })
+    flap(dockTarget)
+    const toggle = screen.getByTestId("pane-part-switch")
+    expect(toggle.getAttribute("aria-label")).toBe("Show the agent, failed")
+    expect(look()).toContain("text-dux-error")
+    expect(look()).toContain("motion-safe:animate-attention-pulse")
+    expect(icon().getAttribute("class")).not.toContain("working-pulse")
+  })
+
   it("draws the agent's tool mark over its terminals", () => {
     phone()
     mockState = withTerminals([term("t1")])

@@ -28,19 +28,20 @@ use super::pr_clone::{PrFolder, PrReviewQuestion, PullRequestClone};
 use super::pty_ownership::PtyTakeoverCard;
 use super::text_input::TextInput;
 use super::{
-    AgentInfoTone, AgentRowCues, AgentTerminalContext, App, BranchHolder, BrowseProjectsFooterKeys,
-    BrowsePurpose, CenterMode, CenterPart, ChangeAgentProviderMode, CloneProjectFocus,
-    ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus, ConfirmNonDefaultBranchFocus,
-    CpuWindow, DeleteAgentFocus, DeleteAgentTarget, DeleteWorktreeFocus, DiffRowCache,
-    DiscardFileFate, FieldEngagement, FocusPane, FullscreenOverlay, InputTarget, KillRunningFocus,
-    KillRunningFooterAction, KillRunningPrompt, KillableRuntimeKind, LeftItem, Listing,
-    MacroEditFocus, MacroEditState, ManageWorktreeVisualRow, ManagerSelection, NameNewAgentFocus,
-    OverlayCheckbox, OverlayCheckboxId, OverlayMouseLayout, PillStrip, ProjectActionsTarget,
-    ProjectChooserEntry, ProjectChooserIntent, ProjectWorktreeVisualRow, PromptState,
-    PullRequestInputFocus, RecreateWorkingCopyFocus, RenameSessionFocus, RightSection,
-    RuntimeTargetId, SelectionOrigin, SidebarListGeometry, StartupCommandLogFocus,
-    TerminalSidebarRow, VisualRow, WorkingCopy, build_visual_rows, first_load,
-    manage_worktree_visual_rows, pick_project_matches, project_worktree_visual_rows,
+    AgentInfoTone, AgentRowCues, AgentRowMark, AgentTerminalContext, App, BranchHolder,
+    BrowseProjectsFooterKeys, BrowsePurpose, CenterMode, CenterPart, ChangeAgentProviderMode,
+    CloneProjectFocus, ConfigReloadFailedFocus, ConfigureFieldFocus, ConfirmFocus,
+    ConfirmNonDefaultBranchFocus, CpuWindow, DeleteAgentFocus, DeleteAgentTarget,
+    DeleteWorktreeFocus, DiffRowCache, DiscardFileFate, FieldEngagement, FocusPane,
+    FullscreenOverlay, InputTarget, KillRunningFocus, KillRunningFooterAction, KillRunningPrompt,
+    KillableRuntimeKind, LeftItem, Listing, MacroEditFocus, MacroEditState,
+    ManageWorktreeVisualRow, ManagerSelection, NameNewAgentFocus, OverlayCheckbox,
+    OverlayCheckboxId, OverlayMouseLayout, PillStrip, ProjectActionsTarget, ProjectChooserEntry,
+    ProjectChooserIntent, ProjectWorktreeVisualRow, PromptState, PullRequestInputFocus,
+    RecreateWorkingCopyFocus, RenameSessionFocus, RightSection, RuntimeTargetId, SelectionOrigin,
+    SidebarListGeometry, StartupCommandLogFocus, TerminalSidebarRow, VisualRow, WorkingCopy,
+    build_visual_rows, first_load, manage_worktree_visual_rows, pick_project_matches,
+    project_worktree_visual_rows,
 };
 use crate::config::MacroSurface;
 use crate::git;
@@ -209,6 +210,8 @@ enum TabActivityGlyph {
     /// This tab wants the user: the shared attention dot, drawn in the theme's
     /// attention accent, exactly as the agent row draws it.
     Attention,
+    /// This tab's failed turn wants the user: the same dot in the error color.
+    Failed,
 }
 
 /// The one activity cue a tab pill's glyph slot carries, highest first.
@@ -216,6 +219,8 @@ enum TabActivityGlyph {
 enum TabCue {
     /// The tab asked for attention.
     NeedsAttention,
+    /// The tab's failed turn has not been looked at.
+    Failed,
     /// The tab is working.
     Working,
     /// Nothing to show.
@@ -682,14 +687,20 @@ enum ConfigureKind {
     GlobalEnv,
 }
 
-/// Resolve a tab pill's glyph from its cue: attention beats the working spinner,
-/// because a flagged tab may still be streaming the prompt it wants answered.
+/// Resolve a tab pill's glyph from its cue: the blinking dot of attention or of an
+/// unseen failure beats the working spinner, because a flagged tab may still be
+/// streaming the prompt it wants answered.
 fn tab_activity_glyph(cue: TabCue, blink: BlinkPhase, spinner_idx: usize) -> TabActivityGlyph {
-    if cue == TabCue::NeedsAttention {
+    let lit = match cue {
+        TabCue::NeedsAttention => Some(TabActivityGlyph::Attention),
+        TabCue::Failed => Some(TabActivityGlyph::Failed),
+        TabCue::Working | TabCue::Quiet => None,
+    };
+    if let Some(lit) = lit {
         // The hidden half of the blink is blank rather than a fall-through to the
         // spinner: dot and spinner alternating would read as two cues, not one blink.
         return if blink == BlinkPhase::Lit {
-            TabActivityGlyph::Attention
+            lit
         } else {
             TabActivityGlyph::Blank
         };
@@ -708,6 +719,8 @@ pub(super) struct TabStripItem {
     pub(super) label: String,
     pub(super) working: bool,
     pub(super) needs_attention: bool,
+    /// The tab's failed last turn, while its agent is Active.
+    pub(super) failed: Option<dux_core::engine::tab_status::TurnFailure>,
     /// The spinner's lifecycle tone: the session status glyph color, not the pill's
     /// title style, or a focused working pill and a flagged one would share a color.
     pub(super) glyph_tone: Color,
@@ -716,11 +729,13 @@ pub(super) struct TabStripItem {
 }
 
 impl TabStripItem {
-    /// The one cue this pill carries: attention beats working, as on the agent row,
-    /// because a flagged tab may still be streaming the prompt it wants answered.
+    /// The one cue this pill carries: attention, then an unseen failure, then working,
+    /// as on the agent row; a flagged tab may still be streaming the prompt it wants answered.
     fn cue(&self) -> TabCue {
         if self.needs_attention {
             TabCue::NeedsAttention
+        } else if self.failed == Some(dux_core::engine::tab_status::TurnFailure::Unseen) {
+            TabCue::Failed
         } else if self.working {
             TabCue::Working
         } else {
@@ -848,6 +863,28 @@ pub(crate) fn agent_state_word(
         RowState::Idle => "Idle",
         RowState::Detached => "Detached",
         RowState::Exited => "Exited",
+    }
+}
+
+/// An agent row's leading glyph, read off the state word's ladder so the two never
+/// disagree; the blinking dots are drawn for an Active agent only.
+fn agent_row_mark(
+    status: crate::model::SessionStatus,
+    facts: dux_core::row_state::AgentRowFacts,
+) -> AgentRowMark {
+    use dux_core::row_state::RowState;
+    let active = matches!(status, crate::model::SessionStatus::Active);
+    match dux_core::row_state::agent_row_state(status, facts) {
+        RowState::NeedsAttention if active => AgentRowMark::NeedsYou,
+        RowState::FailedUnseen if active => AgentRowMark::Failed,
+        RowState::Typing => AgentRowMark::Typing,
+        RowState::Busy => AgentRowMark::Working,
+        RowState::NeedsAttention
+        | RowState::FailedUnseen
+        | RowState::Failed
+        | RowState::Idle
+        | RowState::Detached
+        | RowState::Exited => AgentRowMark::Steady,
     }
 }
 
@@ -2540,34 +2577,33 @@ impl App {
         let attention_on = self.engine.config.ui.attention_indicator;
         let status = self.engine.session_status(&session.id);
         let needs_attention = attention_on && status.needs_you;
+        let facts = dux_core::row_state::AgentRowFacts {
+            working: active && status.working,
+            typing: active && self.engine.session_is_typing(&session.id),
+            needs_attention,
+            failed: status.failed,
+        };
         AgentRowCues {
-            facts: dux_core::row_state::AgentRowFacts {
-                working: active && status.working,
-                typing: active && self.engine.session_is_typing(&session.id),
-                needs_attention,
-                failed: status.failed,
-            },
-            attention_cue: needs_attention && active,
+            facts,
+            mark: agent_row_mark(session.status, facts),
             deleting: self.engine.pending_deletions.contains(&session.id),
         }
     }
 
     fn agent_row_glyph(&self, cues: AgentRowCues, steady_dot: &str) -> String {
-        if cues.attention_cue {
-            return if self.attention_blink_on() {
+        match cues.mark {
+            AgentRowMark::NeedsYou | AgentRowMark::Failed => if self.attention_blink_on() {
                 crate::theme::ATTENTION_GLYPH
             } else {
                 " "
             }
-            .to_string();
+            .to_string(),
+            AgentRowMark::Typing => crate::theme::TYPING_GLYPH.to_string(),
+            AgentRowMark::Working => {
+                crate::theme::SPINNER_FRAMES[self.spinner_frame_index()].to_string()
+            }
+            AgentRowMark::Steady => steady_dot.to_string(),
         }
-        if cues.facts.typing {
-            return crate::theme::TYPING_GLYPH.to_string();
-        }
-        if cues.facts.working {
-            return crate::theme::SPINNER_FRAMES[self.spinner_frame_index()].to_string();
-        }
-        steady_dot.to_string()
     }
 
     fn agent_row_colors(
@@ -2585,10 +2621,12 @@ impl App {
         };
         let glyph_color = if cues.deleting {
             self.theme.session_deleting
-        } else if cues.attention_cue {
-            self.theme.session_attention
         } else {
-            steady_color
+            match cues.mark {
+                AgentRowMark::NeedsYou => self.theme.session_attention,
+                AgentRowMark::Failed => self.theme.status_error_fg,
+                AgentRowMark::Typing | AgentRowMark::Working | AgentRowMark::Steady => steady_color,
+            }
         };
         (base_color, glyph_color)
     }
@@ -3084,21 +3122,11 @@ impl App {
                     let Some(session) = self.engine.sessions.get(*index) else {
                         return ListItem::new(Line::from(""));
                     };
-                    // Flat icon rail: one status dot per agent, the spinner while any
-                    // tab streams and the steady status dot otherwise.
-                    let (dot, dot_color) =
-                        if matches!(session.status, crate::model::SessionStatus::Active)
-                            && self.engine.session_is_streaming(&session.id)
-                        {
-                            (
-                                crate::theme::SPINNER_FRAMES[self.spinner_frame_index()]
-                                    .to_string(),
-                                self.theme.session_active,
-                            )
-                        } else {
-                            let (glyph, color) = self.theme.session_dot(session.status);
-                            (glyph.to_string(), color)
-                        };
+                    // Flat icon rail: one glyph per agent, the mark of the full row.
+                    let cues = self.agent_row_cues(session);
+                    let (steady_dot, steady_color) = self.theme.session_dot(session.status);
+                    let dot = self.agent_row_glyph(cues, steady_dot);
+                    let (_, dot_color) = self.agent_row_colors(session.status, cues, steady_color);
                     // Project warnings appear in the narrow rail; standalone
                     // agents have no project and therefore no warning glyph.
                     let found = session.project_id().and_then(|project_id| {
@@ -4458,6 +4486,7 @@ impl App {
             .map(|(id, label)| TabStripItem {
                 working: session_active && self.engine.is_agent_streaming(id),
                 needs_attention: attention_on && self.engine.tab_needs_attention(id),
+                failed: self.engine.tab_status(id).failed.filter(|_| session_active),
                 pinned: tab_ids.len() >= 2
                     && self.engine.is_slot_tab_of(session_ref, TabIdRef::new(id)),
                 id: id.clone(),
@@ -4497,6 +4526,10 @@ impl App {
             TabActivityGlyph::Attention => {
                 cell.set_symbol(crate::theme::ATTENTION_GLYPH)
                     .set_style(Style::default().fg(self.theme.session_attention));
+            }
+            TabActivityGlyph::Failed => {
+                cell.set_symbol(crate::theme::ATTENTION_GLYPH)
+                    .set_style(Style::default().fg(self.theme.status_error_fg));
             }
         }
     }
@@ -19483,6 +19516,77 @@ mod tests {
         );
     }
 
+    /// The leading glyph of a failed turn nobody has looked at is the attention
+    /// dot in the error color, never the spinner under the word Failed; once
+    /// somebody has looked it is the steady dot of an idle agent.
+    #[test]
+    fn a_failed_turn_marks_the_row_like_needs_you_until_somebody_looks() {
+        use crate::model::SessionStatus::{Active, Detached};
+        use dux_core::engine::tab_status::TurnFailure;
+        use dux_core::row_state::AgentRowFacts;
+        let unseen = AgentRowFacts {
+            failed: Some(TurnFailure::Unseen),
+            ..AgentRowFacts::default()
+        };
+        let seen = AgentRowFacts {
+            failed: Some(TurnFailure::Seen),
+            ..AgentRowFacts::default()
+        };
+        assert_eq!(agent_row_mark(Active, unseen), AgentRowMark::Failed);
+        assert_eq!(
+            agent_row_mark(
+                Active,
+                AgentRowFacts {
+                    working: true,
+                    typing: true,
+                    ..unseen
+                }
+            ),
+            AgentRowMark::Failed,
+            "the row says Failed, so it neither spins nor shows the typing glyph"
+        );
+        assert_eq!(
+            agent_row_mark(
+                Active,
+                AgentRowFacts {
+                    needs_attention: true,
+                    ..unseen
+                }
+            ),
+            AgentRowMark::NeedsYou
+        );
+        assert_eq!(agent_row_mark(Detached, unseen), AgentRowMark::Steady);
+        assert_eq!(agent_row_mark(Active, seen), AgentRowMark::Steady);
+        assert_eq!(
+            agent_row_mark(
+                Active,
+                AgentRowFacts {
+                    working: true,
+                    ..seen
+                }
+            ),
+            AgentRowMark::Working,
+            "a looked-at failure sits below working, as the word does"
+        );
+
+        let app = test_app(default_bindings());
+        let cues = |mark| AgentRowCues {
+            facts: unseen,
+            mark,
+            deleting: false,
+        };
+        assert_eq!(
+            app.agent_row_colors(Active, cues(AgentRowMark::Failed), Color::Reset)
+                .1,
+            app.theme.status_error_fg
+        );
+        assert_eq!(
+            app.agent_row_colors(Active, cues(AgentRowMark::NeedsYou), Color::Reset)
+                .1,
+            app.theme.session_attention
+        );
+    }
+
     #[test]
     fn agent_state_word_typing_sits_below_attention_and_above_working() {
         use crate::model::SessionStatus::{Active, Detached, Exited};
@@ -22331,6 +22435,7 @@ mod tests {
                 label: "claude".to_string(),
                 working,
                 needs_attention,
+                failed: None,
                 glyph_tone: Color::Reset,
                 pinned: false,
             };
@@ -22367,6 +22472,38 @@ mod tests {
             TabActivityGlyph::Blank,
             "a flagged AND working tab goes blank in the hidden blink phase; a slot \
              that alternated dot and spinner would read as two cues"
+        );
+    }
+
+    /// A tab whose failed turn nobody has looked at blinks the dot in the error
+    /// color, over the spinner and under a tab that needs the person.
+    #[test]
+    fn a_failed_tab_blinks_its_own_dot_below_needs_you() {
+        let item = |working: bool, needs_attention: bool| TabStripItem {
+            id: "tab".to_string(),
+            label: "claude".to_string(),
+            working,
+            needs_attention,
+            failed: Some(dux_core::engine::tab_status::TurnFailure::Unseen),
+            glyph_tone: Color::Reset,
+            pinned: false,
+        };
+        let glyph = |item: TabStripItem, blink| tab_activity_glyph(item.cue(), blink, 3);
+        assert_eq!(
+            glyph(item(false, false), BlinkPhase::Lit),
+            TabActivityGlyph::Failed
+        );
+        assert_eq!(
+            glyph(item(true, false), BlinkPhase::Lit),
+            TabActivityGlyph::Failed
+        );
+        assert_eq!(
+            glyph(item(true, false), BlinkPhase::Dark),
+            TabActivityGlyph::Blank
+        );
+        assert_eq!(
+            glyph(item(false, true), BlinkPhase::Lit),
+            TabActivityGlyph::Attention
         );
     }
 
@@ -22920,6 +23057,78 @@ mod tests {
                 .all(|c| crate::theme::SPINNER_FRAMES.contains(&c)),
             "the working spinner is not gated by the attention preference"
         );
+    }
+
+    /// The first agent's glyph on the collapsed rail; the selection bar paints over
+    /// its color, so only the symbol is read.
+    fn rail_glyph(app: &mut App) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        app.panes.left_collapsed = true;
+        app.rebuild_left_items();
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let list = app.mouse_layout.left_list;
+        terminal.backend().buffer()[(list.x, list.y)]
+            .symbol()
+            .to_string()
+    }
+
+    /// A failed turn nobody has looked at blinks the error-colored dot on the
+    /// agent row, the collapsed rail and the tab's pill, and the hidden half of
+    /// the blink is blank, never the spinner.
+    #[test]
+    fn an_unseen_failure_blinks_on_the_row_the_rail_and_the_tab() {
+        use crate::app::test_support::report_a_failed_turn;
+        use dux_core::engine::tab_status::TurnFailure;
+        for (elapsed, glyph) in [(800u64, crate::theme::ATTENTION_GLYPH), (650, " ")] {
+            let (mut app, _session_id, slot_tab) = tab_activity_app(elapsed);
+            report_a_failed_turn(&mut app, &slot_tab, TurnFailure::Unseen);
+            // A failed agent that is also streaming still shows the dot, not the spinner.
+            app.engine
+                .pty_activity
+                .insert(slot_tab.clone(), Instant::now());
+            let error = app.theme.status_error_fg;
+
+            let session = app.engine.sessions[0].clone();
+            let cues = app.agent_row_cues(&session);
+            assert_eq!(app.agent_row_glyph(cues, "●"), glyph, "row at {elapsed}ms");
+
+            let items = app.tab_strip_items(&session, std::slice::from_ref(&slot_tab));
+            assert_eq!(items[0].failed, Some(TurnFailure::Unseen));
+            let cells = tab_strip_label_row(&mut app, 80);
+            let pill = &cells[usize::from(tab_glyph_col(&app, &slot_tab))];
+            assert_eq!(pill.0, glyph, "pill at {elapsed}ms");
+            if glyph != " " {
+                assert_eq!(pill.1, error);
+            }
+
+            assert_eq!(rail_glyph(&mut app), glyph, "rail at {elapsed}ms");
+        }
+    }
+
+    /// Once somebody has looked, a failure is an idle agent's steady dot on the
+    /// row and the rail and a blank pill, and with the attention indicator off a
+    /// failure nobody looked at is drawn the same way.
+    #[test]
+    fn a_failure_looked_at_or_with_the_indicator_off_draws_no_blink() {
+        use crate::app::test_support::report_a_failed_turn;
+        use dux_core::engine::tab_status::TurnFailure;
+        for (failure, indicator) in [(TurnFailure::Seen, true), (TurnFailure::Unseen, false)] {
+            let (mut app, _session_id, slot_tab) = tab_activity_app(800);
+            app.engine.config.ui.attention_indicator = indicator;
+            report_a_failed_turn(&mut app, &slot_tab, failure);
+
+            let session = app.engine.sessions[0].clone();
+            let cues = app.agent_row_cues(&session);
+            assert_eq!(app.agent_row_glyph(cues, "●"), "●");
+            assert_eq!(rail_glyph(&mut app), "●");
+            let cells = tab_strip_label_row(&mut app, 80);
+            assert_eq!(cells[usize::from(tab_glyph_col(&app, &slot_tab))].0, " ");
+        }
     }
 
     /// The animation cadence is chosen by `any_row_animating`, which only counts

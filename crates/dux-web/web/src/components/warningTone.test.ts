@@ -86,7 +86,12 @@ const STATE_TOKENS: { token: string; uses: Record<string, string> }[] = [
   { token: "dux-info", uses: { "components/ui/sonner.tsx": "text-dux-info" } },
   {
     token: "dux-error",
-    uses: { "components/ConnDot.tsx": "bg-dux-error" },
+    uses: {
+      "components/ConnDot.tsx": "bg-dux-error",
+      "components/AttentionDot.tsx": "bg-dux-error",
+      "lib/agentRow.ts": "text-dux-error",
+      "lib/flatList.ts": "text-dux-error",
+    },
   },
   { token: "dux-pr-open", uses: { "lib/pr.ts": "text-dux-pr-open" } },
   { token: "dux-pr-open-hover", uses: { "lib/pr.ts": "hover:text-dux-pr-open-hover" } },

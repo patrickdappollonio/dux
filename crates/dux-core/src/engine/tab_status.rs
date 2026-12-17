@@ -90,33 +90,47 @@ impl From<ProgramState> for Said {
 /// Which of a tab's records speaks for the tab itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnRecord {
-    /// The record without an id.
+    /// The record without an id; every record counts.
     Root,
-    /// The record whose id is the tab's conversation. The record without an id
-    /// is never read: it sums up more than the tab.
+    /// The record whose id is the tab's conversation, and the records beneath
+    /// that id: no other record speaks for the tab.
     Conversation,
 }
 
-/// Which of its records speaks for a tab whose tracked launch runs `cli`.
+/// Which of its records speaks for a tab whose launch runs `cli`.
 pub(crate) fn own_record(cli: Option<KnownCli>) -> OwnRecord {
     match cli {
-        // Its record without an id sums up every OpenCode in the folder.
+        // Its records are of every conversation open in the folder, and the
+        // record without an id sums them up.
         Some(cli) if cli == crate::known_cli::opencode::CLI => OwnRecord::Conversation,
         _ => OwnRecord::Root,
     }
 }
 
-/// What `status` says of its tab, `conversation` being the tab's when `own`
-/// asks for it; `None` when no record counts. Any blocked record is blocked;
-/// else the tab's own record decides; else a working one is working.
+/// What `status` says of its tab, `None` while no record counts. Of those that count,
+/// any blocked one is blocked, else the tab's own decides, else a working one is working;
+/// a conversation's tab with none left is idle when `had_own` names its conversation.
 pub(crate) fn reading(
     status: &ProgramStatus,
     own: OwnRecord,
     conversation: Option<&str>,
+    had_own: Option<&str>,
 ) -> Option<Said> {
-    let counts = |record: &&ProgramRecord| own == OwnRecord::Root || record.id().is_some();
+    let own_id = match own {
+        OwnRecord::Root => None,
+        OwnRecord::Conversation => Some(conversation?),
+    };
+    let counts = |record: &&ProgramRecord| match own_id {
+        None => true,
+        Some(own_id) => record.id().is_some_and(|id| {
+            id.strip_prefix(own_id)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }),
+    };
     let mut records = status.records().filter(counts).peekable();
-    records.peek()?;
+    if records.peek().is_none() {
+        return (own_id.is_some() && had_own == own_id).then_some(Said::Idle);
+    }
     let mut working = false;
     for record in records {
         match Said::from(record.state()) {
@@ -125,11 +139,7 @@ pub(crate) fn reading(
             Said::Idle | Said::Done | Said::Error => {}
         }
     }
-    let own_id = match own {
-        OwnRecord::Root => Some(None),
-        OwnRecord::Conversation => conversation.map(Some),
-    };
-    if let Some(record) = own_id.and_then(|id| status.get(id)) {
+    if let Some(record) = status.get(own_id) {
         return Some(record.state().into());
     }
     Some(if working { Said::Working } else { Said::Idle })
@@ -142,6 +152,8 @@ pub struct ReportedTab {
     records: ProgramStatus,
     /// What counts now; `None` while no record does, and dux guesses.
     counted: Option<Said>,
+    /// The conversation whose own record the tab has had.
+    had_own: Option<String>,
     /// Since when the records have said blocked, which counts only once it lasted.
     blocked_since: Option<Instant>,
     /// A finished turn nobody has looked at.
@@ -151,6 +163,17 @@ pub struct ReportedTab {
 }
 
 impl ReportedTab {
+    /// A tab whose CLI reported a failed turn, as the surfaces' tests need one.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn failed_turn(failure: TurnFailure) -> Self {
+        Self {
+            counted: Some(Said::Error),
+            failed: Some(failure),
+            ..Self::default()
+        }
+    }
+
     /// Take what the records say at `now`, `presence` saying whether the person
     /// looks at the tab or types into it.
     fn observe(
@@ -189,7 +212,12 @@ impl ReportedTab {
                         TurnFailure::Seen
                     });
                 }
-                Some(Said::Idle | Said::Working | Said::Blocked) => self.failed = None,
+                Some(Said::Working) => {
+                    // The CLI went on by itself: the finished turn is no longer the last.
+                    self.finished_unseen = false;
+                    self.failed = None;
+                }
+                Some(Said::Idle | Said::Blocked) => self.failed = None,
             }
             self.counted = counted;
         }
@@ -303,20 +331,39 @@ impl Engine {
         }
     }
 
-    /// What the records of `tab` say of it, `None` while none counts or its
-    /// program has ended.
+    /// What the records of `tab` say of it, `None` while none counts, its
+    /// program has ended or its launch does not listen to its status.
     fn said_by(&mut self, tab: &TabIdRef) -> Option<Said> {
-        let records = &self.reported_tabs.get(tab)?.records;
-        if records.is_empty() || !self.program_runs(tab) {
+        let client = self.providers.get(tab)?;
+        if !client.listens_to_status() || !self.program_runs(tab) {
             return None;
         }
-        let own = own_record(self.tracked_cli(tab));
+        let own = own_record(self.launched_cli(tab));
         let conversation = match own {
             OwnRecord::Root => None,
-            OwnRecord::Conversation => self.launch_conversation(tab),
+            OwnRecord::Conversation => self.reported_conversation(tab),
         };
-        let records = &self.reported_tabs.get(tab)?.records;
-        reading(records, own, conversation.as_deref())
+        let reported = self.reported_tabs.get_mut(tab)?;
+        if let Some(id) = &conversation
+            && reported.records.get(Some(id)).is_some()
+        {
+            reported.had_own = Some(id.clone());
+        }
+        reading(
+            &reported.records,
+            own,
+            conversation.as_deref(),
+            reported.had_own.as_deref(),
+        )
+    }
+
+    /// The known CLI the program in `tab` was launched as, whether or not dux
+    /// tracks its conversation.
+    fn launched_cli(&self, tab: &TabIdRef) -> Option<KnownCli> {
+        self.tracked_cli(tab).or_else(|| {
+            let launched = &self.pinned_provider_configs.get(tab)?.config;
+            crate::conversation::recognise::named_cli(&launched.command, launched.cli_setting())
+        })
     }
 
     /// Whether `tab` has a record that counts, so its bell and notifications
@@ -357,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_blocked_record_anywhere_is_blocked_then_the_tabs_own_record_decides() {
-        let root = |payloads: &[&str]| reading(&records(payloads), OwnRecord::Root, None);
+        let root = |payloads: &[&str]| reading(&records(payloads), OwnRecord::Root, None, None);
         assert_eq!(root(&[]), None);
         assert_eq!(
             root(&["state=idle", "state=blocked:id=startup/trust"]),
@@ -378,42 +425,80 @@ mod tests {
             None,
             "nothing left counts"
         );
+        assert_eq!(
+            own_record(Some(crate::known_cli::claude::CLI)),
+            OwnRecord::Root
+        );
     }
 
     #[test]
-    fn a_conversation_tab_reads_its_conversations_record_and_never_the_sum() {
-        let opencode = |payloads: &[&str], conversation| {
+    fn a_conversation_tab_reads_only_its_conversations_records() {
+        let opencode = |payloads: &[&str], conversation, had_own| {
             reading(
                 &records(payloads),
                 own_record(Some(crate::known_cli::opencode::CLI)),
                 conversation,
+                had_own,
             )
         };
         assert_eq!(
-            opencode(&["state=blocked"], Some("ses_a")),
+            opencode(
+                &[
+                    "state=blocked",
+                    "state=blocked:id=ses_b",
+                    "state=working:id=ses_c"
+                ],
+                Some("ses_a"),
+                None
+            ),
             None,
-            "the sum alone is no record of the tab's"
+            "the sum and another conversation's records are no record of the tab's"
         );
         assert_eq!(
             opencode(
                 &[
                     "state=working",
                     "state=done:id=ses_a",
-                    "state=idle:id=ses_b"
+                    "state=blocked:id=ses_b"
                 ],
-                Some("ses_a")
+                Some("ses_a"),
+                None
             ),
             Some(Said::Done)
         );
         assert_eq!(
-            opencode(&["state=idle", "state=working:id=ses_b"], None),
-            Some(Said::Working)
+            opencode(
+                &["state=idle:id=ses_a", "state=blocked:id=ses_a/child"],
+                Some("ses_a"),
+                None
+            ),
+            Some(Said::Blocked),
+            "a record beneath the conversation counts"
         );
         assert_eq!(
-            own_record(Some(crate::known_cli::claude::CLI)),
-            OwnRecord::Root
+            opencode(&["state=working:id=ses_ab"], Some("ses_a"), None),
+            None,
+            "an id that only starts like the conversation's is another"
         );
-        assert_eq!(own_record(None), OwnRecord::Root);
+        assert_eq!(
+            opencode(
+                &["state=idle", "state=working:id=ses_b"],
+                None,
+                Some("ses_b")
+            ),
+            None,
+            "with no conversation known, nothing counts"
+        );
+        assert_eq!(
+            opencode(&["state=idle"], Some("ses_a"), Some("ses_a")),
+            Some(Said::Idle),
+            "the tab's own record was there and is gone"
+        );
+        assert_eq!(
+            opencode(&["state=idle"], Some("ses_a"), Some("ses_b")),
+            None,
+            "another conversation's record was"
+        );
     }
 
     #[test]

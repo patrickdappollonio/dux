@@ -368,6 +368,7 @@ function AgentPickRow({
     session.working,
     session.needs_attention,
     session.typing,
+    session.turn_failed_unseen,
   )
   return (
     <button

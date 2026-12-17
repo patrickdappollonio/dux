@@ -1,9 +1,9 @@
 // Pure model builder for the "full vitals" agent tooltip, shared by the collapsed icon rail
 // and the expanded sidebar agent rows (components/AgentVitalsTooltip.tsx).
 
-import { statusDotColorClass } from "@/lib/agentRow"
 import { changedFileCount } from "@/lib/changedFiles"
 import { formatRegularCount } from "@/lib/formatRegularCount"
+import { stateWord } from "@/lib/flatList"
 import type { ChangesSlice } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 import {
@@ -26,13 +26,6 @@ export interface AgentVitalsModel {
   statusColorClass: string
   projectName: string
   rows: AgentVitalsRow[]
-}
-
-function vitalsStatusLabel(session: SessionView): string {
-  if (session.needs_attention) return "Needs attention"
-  if (session.status === "active" && session.working) return "Working"
-  if (session.status === "active") return "Active"
-  return session.status.charAt(0).toUpperCase() + session.status.slice(1)
 }
 
 // Null for a single-tab agent since the status line already shows its liveness.
@@ -137,14 +130,12 @@ export function buildAgentVitals(
     })
   }
 
+  const word = stateWord(session)
   return {
     name: sessionLabel(session),
     provider: providersSummary(session),
-    statusLabel: vitalsStatusLabel(session),
-    statusColorClass: statusDotColorClass(
-      session.status,
-      session.needs_attention,
-    ),
+    statusLabel: word.label,
+    statusColorClass: word.className,
     projectName,
     rows,
   }

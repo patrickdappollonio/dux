@@ -944,6 +944,11 @@ fn test_app_cannot_launch_a_real_agent_cli() {
 /// Spawn a shell that echoes what it is given for half a second and install it
 /// as the fixture agent's slot provider.
 pub(crate) fn install_cat_pty(app: &mut App) {
+    install_cat_pty_at(app, "session-1-slot");
+}
+
+/// [`install_cat_pty`] for the tab `tab_id`.
+pub(crate) fn install_cat_pty_at(app: &mut App, tab_id: &str) {
     let client = crate::pty::PtyClient::spawn(
         "sh",
         &["-c".to_string(), "cat; sleep 0.5".to_string()],
@@ -955,7 +960,21 @@ pub(crate) fn install_cat_pty(app: &mut App) {
     .expect("spawn pty");
     app.engine
         .providers
-        .insert(dux_core::ids::TabId::new("session-1-slot"), client);
+        .insert(dux_core::ids::TabId::new(tab_id), client);
+}
+
+/// The tab `tab_id` runs a program that reported a failed turn, `failure` saying
+/// whether anybody has looked at the tab since.
+pub(crate) fn report_a_failed_turn(
+    app: &mut App,
+    tab_id: &str,
+    failure: dux_core::engine::tab_status::TurnFailure,
+) {
+    install_cat_pty_at(app, tab_id);
+    app.engine.reported_tabs.insert(
+        dux_core::ids::TabId::new(tab_id),
+        dux_core::engine::tab_status::ReportedTab::failed_turn(failure),
+    );
 }
 
 /// A changed file as the changes lists record it: `path` under `status`, with
