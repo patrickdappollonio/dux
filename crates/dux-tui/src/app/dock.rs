@@ -1569,7 +1569,7 @@ mod tests {
         let (label, border) = dock_rows(&mut app, 143);
         assert_eq!(
             label.trim_end(),
-            "  │ 1   terminal 1   │   2 ◝ tail       3   terminal 3                                                                   agent | split | term"
+            "  │ 1   terminal 1   │   2 ⠋ tail       3   terminal 3                                                                   agent | split | term"
         );
         assert_eq!(
             border,
@@ -1601,7 +1601,7 @@ mod tests {
         let (label, border) = dock_rows(&mut app, 68);
         assert_eq!(
             label.trim_end(),
-            "  │ 1   terminal 1   │   2 ◞ tail     …       agent | split | term"
+            "  │ 1   terminal 1   │   2 ⠙ tail     …       agent | split | term"
         );
         assert_eq!(
             border,

@@ -248,7 +248,8 @@ impl App {
         let poll_ms = 100u64.min(self.max_poll_ms());
         let held = self.terminal_input.take_bytes();
         let first: &[u8] = if held.is_empty() {
-            if !self.wait_for_terminal(terminal, Duration::from_millis(poll_ms))? {
+            let wait = self.input_wait(Instant::now(), Duration::from_millis(poll_ms));
+            if !self.wait_for_terminal(terminal, wait)? {
                 return self.resolve_pending_bare_esc(terminal, &mut buf);
             }
             let n = self.read_terminal(terminal, &mut buf)?;

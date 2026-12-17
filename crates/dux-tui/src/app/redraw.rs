@@ -1,10 +1,10 @@
-//! The run loop's redraw gate: the loop polls at its usual cadence, but a full
-//! `render` runs only when something it draws could have changed, or the
-//! one-second backstop comes due.
+//! The run loop's redraw gate: the loop polls at its usual cadence, waking too
+//! when a spinner frame is due, but a full `render` runs only when something it
+//! draws could have changed, or the one-second backstop comes due.
 
 use super::{App, CenterMode, CenterPart, FullscreenOverlay, PromptState, attention_blink_phase};
 use crate::app::pty_ownership::PtyTakeoverCard;
-use crate::numeric::u128_to_usize_wrapping;
+use crate::numeric::{u128_to_u64_wrapping, u128_to_usize_wrapping};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -185,10 +185,11 @@ impl App {
             .any(|id| self.engine.terminal_is_working(id))
     }
 
-    /// Whether a spinner is painted anywhere: working rows, a provider with no
-    /// output yet, or the project browser's listing. A frozen spinner reads as hung.
+    /// Whether a spinner is painted anywhere: working rows, a busy status line, a
+    /// provider with no output yet, or the project browser's listing. A frozen
+    /// spinner reads as hung.
     fn spinner_cue_visible(&self) -> bool {
-        if self.any_row_working() {
+        if self.any_row_working() || self.status.tone() == dux_core::statusline::StatusTone::Busy {
             return true;
         }
         if matches!(
@@ -235,6 +236,19 @@ impl App {
             && !phase.refusal_on
             && phase.status_countdown.is_none();
         (!resting).then_some(phase)
+    }
+
+    /// How long the run loop may wait for input from `now`: `longest`, cut short
+    /// while a spinner is on screen so the loop wakes when its next frame is due.
+    pub(crate) fn input_wait(&self, now: Instant, longest: Duration) -> Duration {
+        if !self.spinner_cue_visible() {
+            return longest;
+        }
+        let frame = crate::theme::SPINNER_FRAME_MS * 1_000_000;
+        let into_frame = now.saturating_duration_since(self.start_time).as_nanos() % frame;
+        longest.min(Duration::from_nanos(u128_to_u64_wrapping(
+            frame - into_frame,
+        )))
     }
 
     /// Whether the run loop should draw this iteration. Consumes the dirty mark
@@ -421,10 +435,9 @@ mod tests {
         app.redraw.renders
     }
 
-    #[test]
-    fn a_spinning_row_draws_at_the_spinner_cadence_not_the_poll_cadence() {
-        let (mut app, mut terminal, _start) = app_at_rest();
-        // A spinner with no working cue beside it: the project browser's listing.
+    /// Put the project browser on screen, still listing: a spinner with no
+    /// working cue beside it.
+    fn browse_projects_loading(app: &mut App) {
         app.prompt = PromptState::BrowseProjects {
             purpose: crate::app::BrowsePurpose::AddProject,
             current_dir: std::path::PathBuf::from("/tmp"),
@@ -439,6 +452,13 @@ mod tests {
             tab_index: 0,
             project_chooser: crate::app::StandaloneProjectChooser::default(),
         };
+    }
+
+    #[test]
+    fn a_spinning_row_draws_at_the_spinner_cadence_not_the_poll_cadence() {
+        let (mut app, mut terminal, _start) = app_at_rest();
+        // A spinner with no working cue beside it: the project browser's listing.
+        browse_projects_loading(&mut app);
 
         let drawn = frames_per_simulated_second(&mut app, &mut terminal);
         let spinner_rate = 1_000
@@ -819,5 +839,126 @@ mod tests {
         assert!(app.note_draw_succeeded(), "the run of failures ended");
         assert!(!app.note_draw_succeeded());
         assert!(app.note_draw_failed(), "a new run is reported again");
+    }
+
+    /// The run loop over three seconds of a test clock with a spinner on
+    /// screen: it draws, asks how long to wait, and the clock moves by that wait.
+    /// Every seventh wait ends a third of the way in on a key, as input or a
+    /// resize would end it.
+    #[test]
+    fn the_loop_wakes_for_every_spinner_frame_and_draws_each_once_on_time() {
+        let (mut app, mut terminal, _) = app_at_rest();
+        browse_projects_loading(&mut app);
+        let start = Instant::now();
+        app.start_time = start;
+        let frame = Duration::from_millis(
+            u64::try_from(crate::theme::SPINNER_FRAME_MS)
+                .expect("a frame period in milliseconds fits in a u64"),
+        );
+        let renders_before = app.redraw.renders;
+        let mut now = start;
+        let mut shown: Vec<(Duration, usize)> = Vec::new();
+        let mut keys = 0u64;
+        let mut waits = 0u32;
+        while now < start + Duration::from_secs(3) {
+            let keyed = app.redraw.dirty;
+            if app.frame_needed(now) {
+                terminal.draw(|frame| app.render(frame)).expect("draw");
+                let spinner = app.redraw.phase.and_then(|phase| phase.spinner);
+                let index = spinner.expect("the browser's spinner is on screen");
+                if shown.last().map(|&(_, last)| last) == Some(index) {
+                    assert!(keyed, "frame {index} was drawn twice at {:?}", now - start);
+                } else {
+                    shown.push((now - start, index));
+                }
+            }
+            let wait = app.input_wait(now, Duration::from_millis(100));
+            waits += 1;
+            if waits.is_multiple_of(7) {
+                now += wait / 3;
+                app.mark_frame_dirty();
+                keys += 1;
+            } else {
+                now += wait;
+            }
+        }
+
+        let due = u32::try_from(Duration::from_secs(3).as_nanos() / frame.as_nanos())
+            .expect("a few seconds of frames fit in a u32")
+            + 1;
+        assert_eq!(shown.len(), usize::try_from(due).expect("fits"));
+        for (k, &(at, index)) in (0u32..).zip(&shown) {
+            assert_eq!(at, frame * k, "frame {k} must be drawn when it is due");
+            assert_eq!(
+                index,
+                usize::try_from(k).expect("fits") % crate::theme::SPINNER_FRAMES.len(),
+                "frame {k} must follow the one before it"
+            );
+        }
+        assert_eq!(
+            app.redraw.renders - renders_before,
+            u64::from(due) + keys,
+            "a draw for each frame and each key, and no other"
+        );
+    }
+
+    /// With nothing moving, the loop waits as long as its reader asks.
+    #[test]
+    fn an_idle_loop_waits_the_whole_wait() {
+        let (app, _terminal, start) = app_at_rest();
+        let longest = Duration::from_millis(100);
+        assert_eq!(app.input_wait(start, longest), longest);
+    }
+
+    /// The status line's spinner and a working row's spinner are one spinner:
+    /// at any moment they show the same frame.
+    #[test]
+    fn the_status_line_spins_in_step_with_the_rows() {
+        let (mut app, mut terminal, _) = app_at_rest();
+        make_the_row_work(&mut app);
+        let frame_ms = u64::try_from(crate::theme::SPINNER_FRAME_MS)
+            .expect("a frame period in milliseconds fits in a u64");
+        // Halfway through the third frame, so the draw below cannot cross a
+        // frame boundary, while the status started half a frame later.
+        app.start_time = Instant::now()
+            .checked_sub(Duration::from_millis(frame_ms * 5 / 2))
+            .expect("the monotonic clock reads past the offset a test steps back");
+        app.status.set(
+            Instant::now()
+                .checked_sub(Duration::from_millis(frame_ms))
+                .expect("the monotonic clock reads past the offset a test steps back"),
+            None,
+            dux_core::statusline::StatusTone::Busy,
+            "Pulling\u{2026}",
+        );
+        terminal.draw(|frame| app.render(frame)).expect("draw");
+        let buf = terminal.backend().buffer();
+        let spinners_on = |row: u16| -> Vec<char> {
+            (0..buf.area.width)
+                .filter_map(|x| buf[(x, row)].symbol().chars().next())
+                .filter(|c| crate::theme::SPINNER_FRAMES.contains(c))
+                .collect()
+        };
+        // The header names the agent too; its row in the list is the last.
+        let agent_row = (0..buf.area.height)
+            .rev()
+            .find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("agent-branch")
+            })
+            .expect("the agent's row is drawn");
+        let third = crate::theme::SPINNER_FRAMES[2];
+        assert_eq!(
+            spinners_on(agent_row).first(),
+            Some(&third),
+            "the working row shows the third frame"
+        );
+        assert_eq!(
+            spinners_on(buf.area.height - 1),
+            [third],
+            "the status line shows the same frame"
+        );
     }
 }

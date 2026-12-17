@@ -203,7 +203,7 @@ enum TabActivityGlyph {
     /// Nothing to report: an idle tab, a dormant one with no PTY behind it, or
     /// a flagged tab in the hidden half of its blink.
     Blank,
-    /// This tab's provider is producing output: the shared arc spinner
+    /// This tab's provider is producing output: the shared spinner
     /// frame for this instant, drawn in the pill's own title style.
     Working(char),
     /// This tab wants the user: the shared attention dot, drawn in the theme's
@@ -6171,10 +6171,11 @@ impl App {
     /// The rendered column width of the status line's message (spinner and chip
     /// padding included), excluding the leading dot prefix and right countdown.
     fn status_tui_display_width(&self) -> usize {
-        let Some((_, spinner, status_text)) = self.status.most_recent_tui_status() else {
+        let Some((_, spins, status_text)) = self.status.most_recent_tui_status() else {
             return 0;
         };
-        let spinner_w = spinner.map_or(0, |s| display_width(s) + 1);
+        // A spinner frame is one cell, and a space follows it.
+        let spinner_w = if spins { 2 } else { 0 };
         let body_w = match status_text.prose() {
             Some(prose) => prose
                 .segments()
@@ -6192,9 +6193,9 @@ impl App {
     /// The status line wrapped to the rows the footer gave it, cut with the mark on its
     /// last row; wrapped here so the cut lands on what is actually shown.
     fn footer_status_rows(&self, status_area: Rect) -> (Vec<Line<'static>>, Color) {
-        let (tone, spinner, status_text) = self.status.most_recent_tui_status().unwrap_or((
+        let (tone, busy, status_text) = self.status.most_recent_tui_status().unwrap_or((
             StatusTone::Info,
-            None,
+            false,
             dux_core::status_text::StatusText::default(),
         ));
         let (dot, dot_color) = self.theme.status_dot(tone);
@@ -6210,7 +6211,8 @@ impl App {
             prefix,
             Style::default().fg(dot_color).bg(status_bg),
         )];
-        if let Some(spinner) = spinner {
+        if busy {
+            let spinner = crate::theme::SPINNER_FRAMES[self.spinner_frame_index()];
             spans.push(Span::styled(format!("{spinner} "), text_style));
         }
         match status_text.prose() {
@@ -18475,7 +18477,7 @@ mod tests {
                             working: true,
                             typing: false,
                         },
-                        spinner: '◠',
+                        spinner: '⠇',
                         display_title: Some("cargo test"),
                         owner_name: "proj",
                         owner: TerminalOwnerKind::Owned,
@@ -18556,7 +18558,7 @@ mod tests {
                     working: false,
                     typing: false,
                 },
-                spinner: '◜',
+                spinner: '⡆',
                 display_title: None,
                 owner_name: "my-branch",
                 owner: TerminalOwnerKind::Owned,
@@ -18595,7 +18597,7 @@ mod tests {
                     working: true,
                     typing: false,
                 },
-                spinner: '◠',
+                spinner: '⠇',
                 display_title: Some("cargo test"),
                 owner_name: "proj",
                 owner: TerminalOwnerKind::Owned,
@@ -18608,7 +18610,7 @@ mod tests {
         );
         assert!(line_text(&working0).contains("cargo test"));
         assert!(!line_text(&working0).contains("zsh"));
-        assert!(line_text(&working0).contains('◠'));
+        assert!(line_text(&working0).contains('⠇'));
         assert_eq!(working0.spans[0].style.fg, Some(theme.session_active));
         // The label is the glyph span plus one plain name span, never a band of
         // per-character spans: the name does not animate any more.
@@ -18648,7 +18650,7 @@ mod tests {
                     working: true,
                     typing: true,
                 },
-                spinner: '◝',
+                spinner: '⠋',
                 display_title: Some("vim"),
                 owner_name: "proj",
                 owner: TerminalOwnerKind::Owned,
@@ -18685,7 +18687,7 @@ mod tests {
                     working: false,
                     typing: false,
                 },
-                spinner: '◜',
+                spinner: '⡆',
                 display_title: None,
                 owner_name: "~/notes",
                 owner: TerminalOwnerKind::Standalone,
@@ -21459,7 +21461,7 @@ mod tests {
 
     const TWO_WIDE_LABEL: &str = "  │ 1   claude ⚲ │   2   agy";
     const TWO_WIDE_BORDER: &str = "╭─╯              ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────Claude agent╮";
-    const FIVE_WIDE_LABEL: &str = "    1   claude ⚲     2 ◝ agy     │ 3   codex   │   4 ● opencode-deepseek-flash       5   grok";
+    const FIVE_WIDE_LABEL: &str = "    1   claude ⚲     2 ⠋ agy     │ 3   codex   │   4 ● opencode-deepseek-flash       5   grok";
     const FIVE_WIDE_BORDER: &str = "╭────────────────────────────────╯             ╰───────────────────────────────────────────────────────────────────────────────────Codex agent╮";
     const FIVE_120_LABEL: &str = " …   4   opencode-deepseek-flash     │ 5   grok   │";
     const FIVE_120_BORDER: &str =
@@ -22617,9 +22619,9 @@ mod tests {
     }
 
     /// The spinner advances one frame every `SPINNER_FRAME_MS` of wall-clock
-    /// time and completes a turn after six, whatever the event loop is doing.
+    /// time and completes a turn after eight, whatever the event loop is doing.
     #[test]
-    fn spinner_advances_one_frame_per_cadence_and_turns_in_six() {
+    fn spinner_advances_one_frame_per_cadence_and_turns_in_eight() {
         let frame = u64::try_from(crate::theme::SPINNER_FRAME_MS)
             .expect("a frame period in milliseconds fits in a u64");
         let index_at = |elapsed_ms: u64| {
@@ -22636,9 +22638,9 @@ mod tests {
             "still the first frame just before the boundary"
         );
         assert_eq!(index_at(frame + 5), 1, "the second frame right after it");
-        assert_eq!(index_at(frame * 5 + 5), 5, "the last frame of the turn");
+        assert_eq!(index_at(frame * 7 + 5), 7, "the last frame of the turn");
         assert_eq!(
-            index_at(frame * 6 + 5),
+            index_at(frame * 8 + 5),
             0,
             "one full turn wraps to the start"
         );
@@ -25995,7 +25997,7 @@ mod tests {
                         working: false,
                         typing: false,
                     },
-                    spinner: '◜',
+                    spinner: '⡆',
                     display_title: None,
                     owner_name: owner,
                     owner: if standalone {

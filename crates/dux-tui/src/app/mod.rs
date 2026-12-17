@@ -5841,7 +5841,8 @@ impl App {
 
             self.prepare_run_tick();
             self.refresh_run_terminal(terminal);
-            // The loop keeps polling at its own cadence; only the DRAW is gated.
+            // The loop polls at its own cadence, and wakes for a spinner frame;
+            // only the DRAW is gated.
             self.draw_and_forward(Instant::now(), |app| app.draw_run_frame(terminal));
 
             if let Some(flip) = self.pending_server_flip.take() {
@@ -6250,7 +6251,8 @@ impl App {
         if !self.terminal_input.has_unread() {
             let idle_poll_ms = if self.any_row_animating() { 33 } else { 100 };
             let poll_ms = idle_poll_ms.min(self.max_poll_ms());
-            match self.read_terminal_into_input(terminal, Duration::from_millis(poll_ms)) {
+            let wait = self.input_wait(Instant::now(), Duration::from_millis(poll_ms));
+            match self.read_terminal_into_input(terminal, wait) {
                 Ok(true) => {}
                 Ok(false) => return false,
                 Err(err) => {
@@ -6481,7 +6483,7 @@ impl App {
         }
     }
 
-    /// Returns the current arc spinner frame index based on wall-clock time
+    /// Returns the current spinner frame index based on wall-clock time
     /// (`SPINNER_FRAME_MS` per frame), constant-speed regardless of event-loop frequency.
     pub(crate) fn spinner_frame_index(&self) -> usize {
         u128_to_usize_wrapping(

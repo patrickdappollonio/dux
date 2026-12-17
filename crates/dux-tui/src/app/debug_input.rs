@@ -320,7 +320,8 @@ impl App {
         // background web server's engine servicer too.
         let mut buf = [0u8; 4096];
         let poll_ms = 100u64.min(self.max_poll_ms());
-        if !self.wait_for_terminal(fd, Duration::from_millis(poll_ms))? {
+        let wait = self.input_wait(Instant::now(), Duration::from_millis(poll_ms));
+        if !self.wait_for_terminal(fd, wait)? {
             return self.resolve_pending_debug_esc(fd, &mut buf);
         }
         let n = self.read_terminal(fd, &mut buf)?;
