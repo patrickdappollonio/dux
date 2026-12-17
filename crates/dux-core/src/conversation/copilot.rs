@@ -12,28 +12,17 @@
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
-use super::helper::{HelperAnswer, HelperEnv};
 use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
 use super::{
     ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg, Version,
 };
-
-/// `resume_args` that are the plain "continue". The shipped value is empty.
-pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["--continue"]];
-
-/// What Copilot says when a conversation does not open, and how dux words it.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
-    ("No session, task, or name matched", MissingWording::Gone),
-    ("SessionInUseError", MissingWording::OpenElsewhere),
-    ("Session in use", MissingWording::OpenElsewhere),
-];
 
 /// The variable Copilot reads its report secret from, and removes from its own
 /// environment at start.
 const SECRET_VARIABLE: &str = "OSC7577_TOKEN";
 
 /// The update switch: Copilot does not update itself inside dux.
-pub(super) const NO_UPDATE: &str = "--no-auto-update";
+const NO_UPDATE: &str = "--no-auto-update";
 
 /// The person's arguments that choose the conversation.
 const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
@@ -53,39 +42,6 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
     long: &["--prompt", "--acp"],
     short: &['p'],
 };
-
-pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(id) = id {
-        args.push(format!("--session-id={id}"));
-    }
-    args.push(NO_UPDATE.to_string());
-    args
-}
-
-pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    vec![format!("--resume={id}"), NO_UPDATE.to_string()]
-}
-
-pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
-    vec![format!("--resume={id}")]
-}
-
-pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    vec![(SECRET_VARIABLE.to_string(), secret.to_string())]
-}
-
-pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
-}
-
-/// Copilot reports by itself, so its hooks never run the helper.
-pub(super) fn helper_answer(
-    _input: &serde_json::Value,
-    _env: &super::helper::HelperEnv,
-) -> super::helper::HelperAnswer {
-    super::helper::HelperAnswer::default()
-}
 
 /// Why a Copilot report was not accepted. Never carries the secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,11 +158,7 @@ impl Cli for Copilot {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        launch_variables(secret)
-    }
-
-    fn read_hook(&self, input: &serde_json::Value, env: &HelperEnv) -> HelperAnswer {
-        helper_answer(input, env)
+        vec![(SECRET_VARIABLE.to_string(), secret.to_string())]
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -220,15 +172,18 @@ impl Conversations for Copilot {
     }
 
     fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-        create_args(id)
+        id.map(|id| format!("--session-id={id}"))
+            .into_iter()
+            .chain([NO_UPDATE.to_string()])
+            .collect()
     }
 
     fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-        reopen_args(id)
+        vec![format!("--resume={id}"), NO_UPDATE.to_string()]
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        untracking_arg(args)
+        super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
     }
 
     /// Copilot's shipped `resume_args` are empty, so there is no earlier
@@ -240,15 +195,20 @@ impl Conversations for Copilot {
     }
 
     fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-        resume_command_args(id)
+        vec![format!("--resume={id}")]
     }
 
+    /// The shipped `resume_args` are empty.
     fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-        PLAIN_CONTINUE
+        &[&["--continue"]]
     }
 
     fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-        SENTENCES
+        &[
+            ("No session, task, or name matched", MissingWording::Gone),
+            ("SessionInUseError", MissingWording::OpenElsewhere),
+            ("Session in use", MissingWording::OpenElsewhere),
+        ]
     }
 }
 
@@ -328,22 +288,22 @@ mod tests {
             })
         };
         assert_eq!(
-            untracking_arg(&args(&["--model", "x", "--resume=abc"])),
+            Copilot.untracking_arg(&args(&["--model", "x", "--resume=abc"])),
             found(
                 "--resume=abc",
                 super::super::UntrackingEffect::ChoosesConversation
             )
         );
         assert_eq!(
-            untracking_arg(&args(&["-yp"])),
+            Copilot.untracking_arg(&args(&["-yp"])),
             found("-yp", super::super::UntrackingEffect::RunsWithoutScreen)
         );
         assert_eq!(
-            untracking_arg(&args(&["--acp", "-n", "mine"])),
+            Copilot.untracking_arg(&args(&["--acp", "-n", "mine"])),
             found("--acp", super::super::UntrackingEffect::RunsWithoutScreen),
             "the first one written"
         );
-        assert_eq!(untracking_arg(&args(&["--model", "gpt"])), None);
-        assert_eq!(untracking_arg(&args(&["--prompts-dir"])), None);
+        assert_eq!(Copilot.untracking_arg(&args(&["--model", "gpt"])), None);
+        assert_eq!(Copilot.untracking_arg(&args(&["--prompts-dir"])), None);
     }
 }

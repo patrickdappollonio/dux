@@ -38,18 +38,6 @@ use super::launcher::ReporterFile;
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
 use super::{ConversationId, KnownCli, MissingWording, ReportEvent, UntrackingArg, Version};
 
-/// `resume_args` that are the plain "continue", besides the shipped `--continue`.
-pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
-
-/// What Claude says when a conversation does not open, and how dux words it.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
-    ("No conversation found", MissingWording::Gone),
-    (
-        "is running in the background",
-        MissingWording::OpenElsewhere,
-    ),
-];
-
 /// What Claude says when a new conversation's id already has a transcript,
 /// around the id.
 const ID_TAKEN: (&str, &str) = ("Session ID ", " is already in use");
@@ -102,53 +90,6 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
     long: &["--bg", "--background", "--print"],
     short: &['p'],
 };
-
-/// dux's arguments for a new conversation; its `--plugin-dir` joins on the
-/// launch worker, in [`PluginFolder::prepare_launch`].
-pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
-    id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
-}
-
-/// dux's arguments to reopen `id`; its `--plugin-dir` joins on the launch worker.
-pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    vec!["--resume".to_string(), id.to_string()]
-}
-
-/// dux's arguments after the provider's own "continue": none; its `--plugin-dir`
-/// joins on the launch worker.
-pub(super) fn continue_args() -> Vec<String> {
-    Vec::new()
-}
-
-pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
-    vec!["--resume".to_string(), id.to_string()]
-}
-
-pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    super::report::launch_variables(NO_UPDATE, secret)
-}
-
-pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
-}
-
-/// Whether the run's last lines say that `id`, the id dux chose, already has a
-/// conversation.
-pub(super) fn chosen_id_taken(id: &ConversationId, excerpt: &[String]) -> bool {
-    super::excerpt_says(excerpt, &format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1))
-}
-
-/// The hook's answer: a signed line naming Claude's own process, the hook's
-/// parent, which writes it to the tab's terminal.
-pub(super) fn helper_answer(
-    input: &Value,
-    env: &super::helper::HelperEnv,
-) -> super::helper::HelperAnswer {
-    super::helper::HelperAnswer {
-        report: None,
-        output: terminal_answer(input, env, std::os::unix::process::parent_id()),
-    }
-}
 
 /// The `terminalSequence` answer for `input`, signed as `claude_pid`; `None` for a
 /// subagent's hook, an unfollowed event, an invalid id or a launch without a secret.
@@ -267,11 +208,16 @@ impl Cli for Claude {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        launch_variables(secret)
+        super::report::launch_variables(NO_UPDATE, secret)
     }
 
+    /// A signed line naming Claude's own process, the hook's parent, which writes
+    /// it to the tab's terminal.
     fn read_hook(&self, input: &Value, env: &HelperEnv) -> HelperAnswer {
-        helper_answer(input, env)
+        HelperAnswer {
+            report: None,
+            output: terminal_answer(input, env, std::os::unix::process::parent_id()),
+        }
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -284,40 +230,40 @@ impl Conversations for Claude {
         Version(vec![2, 1, 348])
     }
 
+    /// Its `--plugin-dir` joins on the launch worker, in
+    /// [`PluginFolder::prepare_launch`], as it does for every start.
     fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-        create_args(id)
+        id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
     }
 
     fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-        reopen_args(id)
+        vec!["--resume".to_string(), id.to_string()]
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        untracking_arg(args)
+        super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
     }
 
     fn agent_from_before(&self) -> FromBefore {
         FromBefore::Continues
     }
 
-    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-        resume_command_args(id)
-    }
-
-    fn continue_args(&self) -> Vec<String> {
-        continue_args()
-    }
-
     fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-        PLAIN_CONTINUE
+        &[&["-c"]]
     }
 
     fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-        SENTENCES
+        &[
+            ("No conversation found", MissingWording::Gone),
+            (
+                "is running in the background",
+                MissingWording::OpenElsewhere,
+            ),
+        ]
     }
 
     fn says_id_taken(&self, id: &ConversationId, last_lines: &[String]) -> bool {
-        chosen_id_taken(id, last_lines)
+        super::excerpt_says(last_lines, &format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1))
     }
 }
 
@@ -406,7 +352,7 @@ mod tests {
 
     #[test]
     fn the_helper_names_its_parent_and_posts_nothing() {
-        let answer = helper_answer(&input("prompt"), &env());
+        let answer = Claude.read_hook(&input("prompt"), &env());
         assert_eq!(answer.report, None, "the line travels in the terminal only");
         let output = answer.output.expect("an answer");
         assert!(
@@ -599,31 +545,32 @@ mod tests {
     fn the_persons_conversation_choosing_arguments_are_found_in_every_form() {
         let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         assert_eq!(
-            untracking_arg(&args(&["--model", "x", "--resume=abc"])),
+            Claude.untracking_arg(&args(&["--model", "x", "--resume=abc"])),
             Some(super::super::UntrackingArg {
                 arg: "--resume=abc".to_string(),
                 effect: super::super::UntrackingEffect::ChoosesConversation
             })
         );
         assert_eq!(
-            untracking_arg(&args(&["-dp"])),
+            Claude.untracking_arg(&args(&["-dp"])),
             Some(super::super::UntrackingArg {
                 arg: "-dp".to_string(),
                 effect: super::super::UntrackingEffect::RunsWithoutScreen
             })
         );
         assert_eq!(
-            untracking_arg(&args(&["--model", "opus", "--settings", "s"])),
+            Claude.untracking_arg(&args(&["--model", "opus", "--settings", "s"])),
             None
         );
-        assert_eq!(untracking_arg(&args(&["--print-config"])), None);
+        assert_eq!(Claude.untracking_arg(&args(&["--print-config"])), None);
     }
 
     #[test]
     fn only_claudes_sentence_about_the_chosen_id_says_it_is_taken() {
         let id = "bb9c6591-ae2f-450d-9004-873c512a900a";
-        let taken =
-            |list: &[&str]| chosen_id_taken(&ConversationId::parse(id).expect("id"), &words(list));
+        let taken = |list: &[&str]| {
+            Claude.says_id_taken(&ConversationId::parse(id).expect("id"), &words(list))
+        };
         assert!(taken(&[&format!(
             "Error: Session ID {id} is already in use."
         )]));
@@ -648,7 +595,7 @@ mod tests {
     fn the_in_use_sentence_is_told_apart_from_a_missing_conversation() {
         let lines = |text: &str| vec![text.to_string()];
         let id = ConversationId::parse("e9299973-83a6-42d5-987b-52e52e5afd0d").expect("id");
-        assert!(!chosen_id_taken(
+        assert!(!Claude.says_id_taken(
             &id,
             &lines("No conversation found with session ID: e9299973-83a6-42d5-987b-52e52e5afd0d")
         ));

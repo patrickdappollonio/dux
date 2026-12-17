@@ -102,7 +102,9 @@ mod reference {
             return None;
         }
         Some(match cli {
-            KnownCli::OpenCode => opencode::new_id(),
+            KnownCli::OpenCode => opencode::OpenCode
+                .new_id()
+                .expect("OpenCode takes dux's id"),
             KnownCli::Claude
             | KnownCli::Codex
             | KnownCli::Copilot
@@ -142,29 +144,29 @@ mod reference {
 
     pub(super) fn create_args(cli: KnownCli, id: Option<&ConversationId>) -> Vec<String> {
         match cli {
-            KnownCli::Claude => claude::create_args(id),
-            KnownCli::Codex => codex::create_args(id),
-            KnownCli::OpenCode => opencode::create_args(id),
-            KnownCli::Copilot => copilot::create_args(id),
-            KnownCli::Grok => grok::create_args(id),
-            KnownCli::Agy => agy::create_args(id),
+            KnownCli::Claude => claude::Claude.create_args(id),
+            KnownCli::Codex => codex::Codex.create_args(id),
+            KnownCli::OpenCode => opencode::OpenCode.create_args(id),
+            KnownCli::Copilot => copilot::Copilot.create_args(id),
+            KnownCli::Grok => grok::Grok.create_args(id),
+            KnownCli::Agy => agy::Agy.create_args(id),
         }
     }
 
     pub(super) fn reopen_args(cli: KnownCli, id: &ConversationId) -> Vec<String> {
         match cli {
-            KnownCli::Claude => claude::reopen_args(id),
-            KnownCli::Codex => codex::reopen_args(id),
-            KnownCli::OpenCode => opencode::reopen_args(id),
-            KnownCli::Copilot => copilot::reopen_args(id),
-            KnownCli::Grok => grok::reopen_args(id),
-            KnownCli::Agy => agy::reopen_args(id),
+            KnownCli::Claude => claude::Claude.reopen_args(id),
+            KnownCli::Codex => codex::Codex.reopen_args(id),
+            KnownCli::OpenCode => opencode::OpenCode.reopen_args(id),
+            KnownCli::Copilot => copilot::Copilot.reopen_args(id),
+            KnownCli::Grok => grok::Grok.reopen_args(id),
+            KnownCli::Agy => agy::Agy.reopen_args(id),
         }
     }
 
     pub(super) fn chosen_id_taken(cli: KnownCli, id: &ConversationId, excerpt: &[String]) -> bool {
         match cli {
-            KnownCli::Claude => claude::chosen_id_taken(id, excerpt),
+            KnownCli::Claude => claude::Claude.says_id_taken(id, excerpt),
             KnownCli::Codex
             | KnownCli::OpenCode
             | KnownCli::Copilot
@@ -231,11 +233,8 @@ mod reference {
                 LaunchPreparation::with_args(settle_duxs_args(request, codex::settle_args))
             }
             KnownCli::Grok => settle_plugin_args(cli, request, &grok::PLUGIN),
-            KnownCli::OpenCode => {
-                let args = request.plan.launch_args(&request.provider_config);
-                opencode::prepare_launch(args, request, launch_env)
-            }
-            KnownCli::Agy => agy::prepare_launch(request, launch_env),
+            KnownCli::OpenCode => opencode::OpenCode.prepare_launch(request, launch_env),
+            KnownCli::Agy => agy::Agy.prepare_launch(request, launch_env),
             KnownCli::Copilot => {
                 LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config))
             }
@@ -268,7 +267,7 @@ mod reference {
         request: &crate::worker::AgentLaunchRequest,
     ) -> Option<grok::ListFollow> {
         match cli {
-            KnownCli::Grok => Some(grok::follow_list(request)),
+            KnownCli::Grok => grok::Grok.follow_list(request),
             KnownCli::Claude
             | KnownCli::Codex
             | KnownCli::OpenCode
@@ -279,42 +278,42 @@ mod reference {
 
     pub(super) fn resume_command_args(cli: KnownCli, id: &ConversationId) -> Vec<String> {
         match cli {
-            KnownCli::Claude => claude::resume_command_args(id),
-            KnownCli::Codex => codex::resume_command_args(id),
-            KnownCli::OpenCode => opencode::resume_command_args(id),
-            KnownCli::Copilot => copilot::resume_command_args(id),
-            KnownCli::Grok => grok::resume_command_args(id),
-            KnownCli::Agy => agy::resume_command_args(id),
+            KnownCli::Claude => claude::Claude.resume_command_args(id),
+            KnownCli::Codex => codex::Codex.resume_command_args(id),
+            KnownCli::OpenCode => opencode::OpenCode.resume_command_args(id),
+            KnownCli::Copilot => copilot::Copilot.resume_command_args(id),
+            KnownCli::Grok => grok::Grok.resume_command_args(id),
+            KnownCli::Agy => agy::Agy.resume_command_args(id),
         }
     }
 
     pub(super) fn launch_variables(cli: KnownCli, secret: &str) -> Vec<(String, String)> {
         match cli {
-            KnownCli::Claude => claude::launch_variables(secret),
-            KnownCli::Codex => codex::launch_variables(secret),
-            KnownCli::OpenCode => opencode::launch_variables(secret),
-            KnownCli::Copilot => copilot::launch_variables(secret),
-            KnownCli::Grok => grok::launch_variables(secret),
-            KnownCli::Agy => agy::launch_variables(secret),
+            KnownCli::Claude => claude::Claude.launch_variables(secret),
+            KnownCli::Codex => codex::Codex.launch_variables(secret),
+            KnownCli::OpenCode => opencode::OpenCode.launch_variables(secret),
+            KnownCli::Copilot => copilot::Copilot.launch_variables(secret),
+            KnownCli::Grok => grok::Grok.launch_variables(secret),
+            KnownCli::Agy => agy::Agy.launch_variables(secret),
         }
     }
 
     pub(super) fn continue_args(cli: KnownCli) -> Vec<String> {
         match cli {
-            KnownCli::Claude => claude::continue_args(),
-            KnownCli::Codex => codex::continue_args(),
+            KnownCli::Claude => claude::Claude.continue_args(),
+            KnownCli::Codex => codex::Codex.continue_args(),
             KnownCli::OpenCode | KnownCli::Copilot | KnownCli::Grok | KnownCli::Agy => Vec::new(),
         }
     }
 
     pub(super) fn untracking_arg(cli: KnownCli, args: &[String]) -> Option<UntrackingArg> {
         match cli {
-            KnownCli::Claude => claude::untracking_arg(args),
-            KnownCli::Codex => codex::untracking_arg(args),
-            KnownCli::OpenCode => opencode::untracking_arg(args),
-            KnownCli::Copilot => copilot::untracking_arg(args),
-            KnownCli::Grok => grok::untracking_arg(args),
-            KnownCli::Agy => agy::untracking_arg(args),
+            KnownCli::Claude => claude::Claude.untracking_arg(args),
+            KnownCli::Codex => codex::Codex.untracking_arg(args),
+            KnownCli::OpenCode => opencode::OpenCode.untracking_arg(args),
+            KnownCli::Copilot => copilot::Copilot.untracking_arg(args),
+            KnownCli::Grok => grok::Grok.untracking_arg(args),
+            KnownCli::Agy => agy::Agy.untracking_arg(args),
         }
     }
 
@@ -335,12 +334,12 @@ mod reference {
             return answer;
         }
         match cli {
-            KnownCli::Claude => claude::helper_answer(input, env),
-            KnownCli::Codex => codex::helper_answer(input, env),
-            KnownCli::OpenCode => opencode::helper_answer(input, env),
-            KnownCli::Copilot => copilot::helper_answer(input, env),
-            KnownCli::Grok => grok::helper_answer(input, env),
-            KnownCli::Agy => agy::helper_answer(input, env),
+            KnownCli::Claude => claude::Claude.read_hook(input, env),
+            KnownCli::Codex => codex::Codex.read_hook(input, env),
+            KnownCli::OpenCode => opencode::OpenCode.read_hook(input, env),
+            KnownCli::Copilot => copilot::Copilot.read_hook(input, env),
+            KnownCli::Grok => grok::Grok.read_hook(input, env),
+            KnownCli::Agy => agy::Agy.read_hook(input, env),
         }
     }
 
@@ -357,7 +356,7 @@ mod reference {
 
     pub(super) fn command_to_become(cli: KnownCli) -> Option<String> {
         match cli {
-            KnownCli::Agy => agy::command_to_become(),
+            KnownCli::Agy => agy::Agy.command_to_become(),
             KnownCli::Claude
             | KnownCli::Codex
             | KnownCli::OpenCode

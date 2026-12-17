@@ -24,17 +24,8 @@ use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Ve
 use crate::config::ProviderCommandConfig;
 use crate::worker::AgentLaunchRequest;
 
-/// `resume_args` that are the plain "continue", besides the shipped `resume --last`.
-pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[];
-
-/// What Codex says when a conversation does not open, and how dux words it.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
-    ("No saved session found with ID", MissingWording::Gone),
-    ("no rollout found for thread id", MissingWording::Gone),
-];
-
 /// The `-c` setting that keeps Codex from checking for an update at start.
-pub(super) const NO_UPDATE_CHECK: &str = "check_for_update_on_startup=false";
+const NO_UPDATE_CHECK: &str = "check_for_update_on_startup=false";
 
 /// dux's arguments for every tracked launch: no shared background server, no
 /// update check, and a title that carries the conversation's id and name.
@@ -136,33 +127,9 @@ const OPTIONS_WITH_VALUE: &[&str] = &[
 /// Options that take every argument up to the next option as their values.
 const OPTIONS_WITH_VALUES: &[&str] = &["-i", "--image"];
 
-pub(super) fn create_args(_id: Option<&ConversationId>) -> Vec<String> {
+/// dux's arguments for every tracked launch, as words.
+fn base_args() -> Vec<String> {
     BASE_ARGS.iter().map(|arg| (*arg).to_string()).collect()
-}
-
-pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    let mut args = create_args(None);
-    args.extend(resume_command_args(id));
-    args
-}
-
-/// dux's arguments before the provider's `resume_args`, which for Codex are a
-/// subcommand, when an agent from before continues its conversation once.
-pub(super) fn continue_args() -> Vec<String> {
-    create_args(None)
-}
-
-pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
-    vec!["resume".to_string(), id.as_str().to_string()]
-}
-
-pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    super::report::report_variables(secret)
-}
-
-pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
-        .or_else(|| first_plain_word(args))
 }
 
 /// The person's first word that is not an option or an option's value: a subcommand
@@ -199,35 +166,6 @@ fn first_plain_word(args: &[String]) -> Option<super::UntrackingArg> {
         });
     }
     None
-}
-
-/// Reports the conversation the hook's input names, except a subagent's. Prints
-/// nothing: a `SessionStart` hook's output becomes text for the model.
-pub(super) fn helper_answer(
-    input: &serde_json::Value,
-    _env: &super::helper::HelperEnv,
-) -> super::helper::HelperAnswer {
-    let Some(id) = input
-        .get("session_id")
-        .and_then(serde_json::Value::as_str)
-        .and_then(ConversationId::parse)
-    else {
-        return super::helper::HelperAnswer::default();
-    };
-    let transcript = input
-        .get("transcript_path")
-        .and_then(serde_json::Value::as_str);
-    if transcript.is_some_and(|path| history_is_subagent(Path::new(path))) {
-        return super::helper::HelperAnswer::default();
-    }
-    super::helper::HelperAnswer {
-        report: Some(super::helper::HookReport {
-            event: super::report::SocketEvent::Used,
-            id: Some(id.as_str().to_string()),
-            transcript_path: transcript.map(str::to_string),
-        }),
-        output: None,
-    }
 }
 
 /// The arguments the launch worker adds for the hook: none while `approval_hook` is
@@ -742,10 +680,6 @@ impl Cli for Codex {
         }
     }
 
-    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        launch_variables(secret)
-    }
-
     fn prepare_launch(
         &self,
         request: &mut AgentLaunchRequest,
@@ -754,8 +688,30 @@ impl Cli for Codex {
         LaunchPreparation::with_args(super::settle_duxs_args(request, settle_args))
     }
 
-    fn read_hook(&self, input: &serde_json::Value, env: &HelperEnv) -> HelperAnswer {
-        helper_answer(input, env)
+    /// Reports the conversation the hook's input names, except a subagent's. Prints
+    /// nothing: a `SessionStart` hook's output becomes text for the model.
+    fn read_hook(&self, input: &serde_json::Value, _env: &HelperEnv) -> HelperAnswer {
+        let Some(id) = input
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(ConversationId::parse)
+        else {
+            return HelperAnswer::default();
+        };
+        let transcript = input
+            .get("transcript_path")
+            .and_then(serde_json::Value::as_str);
+        if transcript.is_some_and(|path| history_is_subagent(Path::new(path))) {
+            return HelperAnswer::default();
+        }
+        HelperAnswer {
+            report: Some(super::helper::HookReport {
+                event: super::report::SocketEvent::Used,
+                id: Some(id.as_str().to_string()),
+                transcript_path: transcript.map(str::to_string),
+            }),
+            output: None,
+        }
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -768,16 +724,19 @@ impl Conversations for Codex {
         Version(vec![0, 177, 4])
     }
 
-    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-        create_args(id)
+    fn create_args(&self, _id: Option<&ConversationId>) -> Vec<String> {
+        base_args()
     }
 
     fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-        reopen_args(id)
+        let mut args = base_args();
+        args.extend(self.resume_command_args(id));
+        args
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        untracking_arg(args)
+        super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
+            .or_else(|| first_plain_word(args))
     }
 
     fn agent_from_before(&self) -> FromBefore {
@@ -790,19 +749,19 @@ impl Conversations for Codex {
     }
 
     fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-        resume_command_args(id)
+        vec!["resume".to_string(), id.as_str().to_string()]
     }
 
+    /// The provider's `resume_args` that follow are a subcommand.
     fn continue_args(&self) -> Vec<String> {
-        continue_args()
-    }
-
-    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-        PLAIN_CONTINUE
+        base_args()
     }
 
     fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-        SENTENCES
+        &[
+            ("No saved session found with ID", MissingWording::Gone),
+            ("no rollout found for thread id", MissingWording::Gone),
+        ]
     }
 }
 
@@ -975,7 +934,7 @@ mod tests {
             "hook_event_name": "SessionStart",
             "source": "startup",
         });
-        let answer = helper_answer(&input, &env);
+        let answer = Codex.read_hook(&input, &env);
         assert_eq!(answer.output, None, "a SessionStart hook prints nothing");
         let report = answer.report.expect("a report");
         assert_eq!(report.event, super::super::report::SocketEvent::Used);
@@ -989,11 +948,11 @@ mod tests {
             "transcript_path": format!("{FIXTURES}/session-meta-subagent.jsonl"),
         });
         assert_eq!(
-            helper_answer(&subagent, &env),
+            Codex.read_hook(&subagent, &env),
             super::super::helper::HelperAnswer::default()
         );
         assert_eq!(
-            helper_answer(&serde_json::json!({"session_id": "--evil"}), &env),
+            Codex.read_hook(&serde_json::json!({"session_id": "--evil"}), &env),
             super::super::helper::HelperAnswer::default()
         );
     }
@@ -1105,7 +1064,7 @@ mod tests {
 
     #[test]
     fn subcommands_folder_options_and_an_opening_prompt_turn_tracking_off() {
-        let found = |list: &[&str]| untracking_arg(&args(list)).map(|found| found.arg);
+        let found = |list: &[&str]| Codex.untracking_arg(&args(list)).map(|found| found.arg);
         assert_eq!(found(&["exec", "do it"]), Some("exec".into()));
         assert_eq!(found(&["-m", "o4", "resume"]), Some("resume".into()));
         assert_eq!(found(&["-C", "/elsewhere"]), Some("-C".into()));
@@ -1121,7 +1080,7 @@ mod tests {
             "remote-control",
             "responses-api-proxy",
         ] {
-            let found = untracking_arg(&args(&[word])).expect("a subcommand");
+            let found = Codex.untracking_arg(&args(&[word])).expect("a subcommand");
             assert_eq!(
                 (found.arg.as_str(), found.effect),
                 (word, super::super::UntrackingEffect::RunsWithoutScreen),
@@ -1140,7 +1099,9 @@ mod tests {
         );
         // Codex takes a subcommand only before a prompt, so a prompt leaves no
         // room for dux's `resume`.
-        let prompt = untracking_arg(&args(&["-m", "o4", "fix the build"])).expect("a prompt");
+        let prompt = Codex
+            .untracking_arg(&args(&["-m", "o4", "fix the build"]))
+            .expect("a prompt");
         assert_eq!(prompt.arg, "fix the build");
         assert_eq!(
             prompt.effect,

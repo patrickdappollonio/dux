@@ -17,16 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
 use crate::worker::AgentLaunchRequest;
 
-use super::helper::{HelperAnswer, HelperEnv};
 use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
 use super::{ConversationId, LaunchPreparation, MissingWording, TabStart, UntrackingArg, Version};
-
-/// `resume_args` that are the plain "continue", besides the shipped `--continue`.
-pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
-
-/// What `OpenCode` says when a conversation does not open, and how dux words it.
-/// A missing one opens empty and says nothing, so dux asks before a reopen.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[];
 
 /// The option that names the conversation, to make or to open.
 const SESSION_OPTION: &str = "--session";
@@ -106,130 +98,6 @@ const SUBCOMMANDS: &[&str] = &[
 /// The options that pick the server `OpenCode` talks to.
 const SERVER_OPTION: &str = "--server";
 const STANDALONE_OPTION: &str = "--standalone";
-
-/// A new id in `OpenCode`'s own shape: `ses_`, 12 hex digits made from the time
-/// so a newer one sorts first, and 14 random letters and digits.
-pub(super) fn new_id() -> ConversationId {
-    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    static LAST: Mutex<(u64, u64)> = Mutex::new((0, 0));
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        });
-    let count = {
-        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.0 == now_ms {
-            last.1 += 1;
-        } else {
-            *last = (now_ms, 1);
-        }
-        last.1
-    };
-    let time = !(now_ms.wrapping_mul(0x1000).wrapping_add(count)) & 0xffff_ffff_ffff;
-    let mut raw = [0u8; 14];
-    getrandom::fill(&mut raw)
-        .expect("Linux and macOS always give randomness to a process that asks");
-    let random: String = raw
-        .iter()
-        .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
-        .collect();
-    ConversationId(format!("ses_{time:012x}{random}"))
-}
-
-pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
-    id.map_or_else(Vec::new, reopen_args)
-}
-
-pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    vec![SESSION_OPTION.to_string(), id.as_str().to_string()]
-}
-
-pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
-    reopen_args(id)
-}
-
-pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    vec![
-        (NO_UPDATE.0.to_string(), NO_UPDATE.1.to_string()),
-        (
-            super::report::TOKEN_VARIABLE.to_string(),
-            secret.to_string(),
-        ),
-    ]
-}
-
-pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg_or_subcommand(
-        args,
-        &CHOOSES_CONVERSATION,
-        &RUNS_WITHOUT_SCREEN,
-        OPTIONS_WITH_VALUE,
-        SUBCOMMANDS,
-    )
-}
-
-/// The plugin reports by itself, so no hook runs the helper.
-pub(super) fn helper_answer(
-    _input: &serde_json::Value,
-    _env: &super::helper::HelperEnv,
-) -> super::helper::HelperAnswer {
-    super::helper::HelperAnswer::default()
-}
-
-/// Before `OpenCode` starts, on the launch's worker: asks whether the conversation a reopen
-/// names exists and passes the plugin, with `launch_env` over what the launch inherits.
-pub(super) fn prepare_launch(
-    args: Vec<String>,
-    request: &AgentLaunchRequest,
-    launch_env: &[(String, String)],
-) -> LaunchPreparation {
-    let cwd = Path::new(request.session.directory());
-    let environment = crate::pty::launch_environment(
-        cwd,
-        launch_env,
-        &request.identity,
-        Some(&request.agent_environment),
-    );
-    let lookup = |name: &str| super::environment_text(&environment, name);
-    if let TabStart::Reopen(id) = &request.plan.start {
-        let existence = conversation_exists(
-            &request.provider_config.command,
-            &request.provider_config.args,
-            id,
-            cwd,
-            &environment,
-            EXISTENCE_LIMIT,
-        );
-        crate::logger::debug(&format!(
-            "asked OpenCode whether conversation {id} of tab {} exists: {existence:?}",
-            request.tab_id
-        ));
-        if existence == Existence::NotFound {
-            return LaunchPreparation {
-                missing: Some(MissingWording::Gone),
-                ..LaunchPreparation::with_args(args)
-            };
-        }
-    }
-    match plugin_variable(super::launcher::launch_home(), &lookup) {
-        Ok(value) => LaunchPreparation {
-            env: vec![(CONFIG_VARIABLE.to_string(), value)],
-            ..LaunchPreparation::with_args(args)
-        },
-        Err(why) => {
-            crate::logger::warn(&format!(
-                "tab {} starts OpenCode without dux's plugin: {}",
-                request.tab_id,
-                why.plain()
-            ));
-            LaunchPreparation {
-                warning: Some(why),
-                ..LaunchPreparation::with_args(args)
-            }
-        }
-    }
-}
 
 /// [`CONFIG_VARIABLE`] for a launch, after writing dux's plugin into the reporters
 /// folder under `home`; the error is what the person is told when it cannot be passed.
@@ -520,20 +388,68 @@ impl Cli for OpenCode {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        launch_variables(secret)
+        vec![
+            (NO_UPDATE.0.to_string(), NO_UPDATE.1.to_string()),
+            (
+                super::report::TOKEN_VARIABLE.to_string(),
+                secret.to_string(),
+            ),
+        ]
     }
 
+    /// Asks whether the conversation a reopen names exists and passes the plugin,
+    /// with `launch_env` over what the launch inherits.
     fn prepare_launch(
         &self,
         request: &mut AgentLaunchRequest,
         launch_env: &[(String, String)],
     ) -> LaunchPreparation {
         let args = request.plan.launch_args(&request.provider_config);
-        prepare_launch(args, request, launch_env)
-    }
-
-    fn read_hook(&self, input: &serde_json::Value, env: &HelperEnv) -> HelperAnswer {
-        helper_answer(input, env)
+        let cwd = Path::new(request.session.directory());
+        let environment = crate::pty::launch_environment(
+            cwd,
+            launch_env,
+            &request.identity,
+            Some(&request.agent_environment),
+        );
+        let lookup = |name: &str| super::environment_text(&environment, name);
+        if let TabStart::Reopen(id) = &request.plan.start {
+            let existence = conversation_exists(
+                &request.provider_config.command,
+                &request.provider_config.args,
+                id,
+                cwd,
+                &environment,
+                EXISTENCE_LIMIT,
+            );
+            crate::logger::debug(&format!(
+                "asked OpenCode whether conversation {id} of tab {} exists: {existence:?}",
+                request.tab_id
+            ));
+            if existence == Existence::NotFound {
+                return LaunchPreparation {
+                    missing: Some(MissingWording::Gone),
+                    ..LaunchPreparation::with_args(args)
+                };
+            }
+        }
+        match plugin_variable(super::launcher::launch_home(), &lookup) {
+            Ok(value) => LaunchPreparation {
+                env: vec![(CONFIG_VARIABLE.to_string(), value)],
+                ..LaunchPreparation::with_args(args)
+            },
+            Err(why) => {
+                crate::logger::warn(&format!(
+                    "tab {} starts OpenCode without dux's plugin: {}",
+                    request.tab_id,
+                    why.plain()
+                ));
+                LaunchPreparation {
+                    warning: Some(why),
+                    ..LaunchPreparation::with_args(args)
+                }
+            }
+        }
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -547,41 +463,65 @@ impl Conversations for OpenCode {
     }
 
     fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-        create_args(id)
+        id.map_or_else(Vec::new, |id| self.reopen_args(id))
     }
 
     fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-        reopen_args(id)
+        vec![SESSION_OPTION.to_string(), id.as_str().to_string()]
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        untracking_arg(args)
+        super::first_untracking_arg_or_subcommand(
+            args,
+            &CHOOSES_CONVERSATION,
+            &RUNS_WITHOUT_SCREEN,
+            OPTIONS_WITH_VALUE,
+            SUBCOMMANDS,
+        )
     }
 
     fn agent_from_before(&self) -> FromBefore {
         FromBefore::Continues
     }
 
+    /// A new id in `OpenCode`'s own shape: `ses_`, 12 hex digits made from the time
+    /// so a newer one sorts first, and 14 random letters and digits.
     fn new_id(&self) -> Option<ConversationId> {
-        Some(new_id())
-    }
-
-    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-        resume_command_args(id)
+        const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        static LAST: Mutex<(u64, u64)> = Mutex::new((0, 0));
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        let count = {
+            let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+            if last.0 == now_ms {
+                last.1 += 1;
+            } else {
+                *last = (now_ms, 1);
+            }
+            last.1
+        };
+        let time = !(now_ms.wrapping_mul(0x1000).wrapping_add(count)) & 0xffff_ffff_ffff;
+        let mut raw = [0u8; 14];
+        getrandom::fill(&mut raw)
+            .expect("Linux and macOS always give randomness to a process that asks");
+        let random: String = raw
+            .iter()
+            .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
+            .collect();
+        Some(ConversationId(format!("ses_{time:012x}{random}")))
     }
 
     fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-        PLAIN_CONTINUE
+        &[&["-c"]]
     }
 
-    /// The plugin's first report shows the home screen instead of the
-    /// conversation dux asked for.
+    /// For a conversation that is gone, `OpenCode` opens its home screen, so the
+    /// plugin's first report does not name the conversation asked for.
     fn missing_reopen(&self) -> MissingReopen {
         MissingReopen::StaysOpen
-    }
-
-    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-        SENTENCES
     }
 }
 
@@ -598,7 +538,7 @@ mod tests {
     fn ids_have_opencodes_shape_and_ten_thousand_are_all_different() {
         let mut seen = std::collections::HashSet::new();
         for _ in 0..10_000 {
-            let id = new_id();
+            let id = OpenCode.new_id().expect("OpenCode takes dux's id");
             let text = id.as_str();
             let body = text.strip_prefix("ses_").expect("starts with ses_");
             assert_eq!(body.chars().count(), 26, "{text}");
@@ -615,9 +555,9 @@ mod tests {
 
     #[test]
     fn a_newer_id_sorts_before_an_older_one_as_opencodes_own_do() {
-        let older = new_id();
+        let older = OpenCode.new_id().expect("OpenCode takes dux's id");
         std::thread::sleep(Duration::from_millis(2));
-        let newer = new_id();
+        let newer = OpenCode.new_id().expect("OpenCode takes dux's id");
         assert!(
             newer.as_str()[..16] < older.as_str()[..16],
             "{newer} {older}"
@@ -627,10 +567,16 @@ mod tests {
     #[test]
     fn creating_and_reopening_name_the_conversation_and_keep_updates_off() {
         let id = ConversationId::parse("ses_d854af984ffeUVp84sjuxNt8Fc").unwrap();
-        assert_eq!(create_args(Some(&id)), args(&["--session", id.as_str()]));
-        assert_eq!(reopen_args(&id), args(&["--session", id.as_str()]));
-        assert_eq!(resume_command_args(&id), args(&["--session", id.as_str()]));
-        let variables = launch_variables("secret");
+        assert_eq!(
+            OpenCode.create_args(Some(&id)),
+            args(&["--session", id.as_str()])
+        );
+        assert_eq!(OpenCode.reopen_args(&id), args(&["--session", id.as_str()]));
+        assert_eq!(
+            OpenCode.resume_command_args(&id),
+            args(&["--session", id.as_str()])
+        );
+        let variables = OpenCode.launch_variables("secret");
         assert!(variables.contains(&(
             "OPENCODE_DISABLE_AUTOUPDATE".to_string(),
             "true".to_string()
@@ -656,49 +602,49 @@ mod tests {
             (&["--session=ses_x"][..], "--session=ses_x"),
         ] {
             assert_eq!(
-                untracking_arg(&args(given)),
+                OpenCode.untracking_arg(&args(given)),
                 found(arg, UntrackingEffect::ChoosesConversation),
                 "{given:?}"
             );
         }
         assert_eq!(
-            untracking_arg(&args(&["--prompt", "hi"])),
+            OpenCode.untracking_arg(&args(&["--prompt", "hi"])),
             found("--prompt", UntrackingEffect::RunsWithoutScreen)
         );
         assert_eq!(
-            untracking_arg(&args(&["--server", "http://h", "run", "x"])),
+            OpenCode.untracking_arg(&args(&["--server", "http://h", "run", "x"])),
             found("run", UntrackingEffect::RunsWithoutScreen),
             "a subcommand after a flag's value"
         );
         assert_eq!(
-            untracking_arg(&args(&["--standalone", "/work/run"])),
+            OpenCode.untracking_arg(&args(&["--standalone", "/work/run"])),
             None,
             "the folder to start in is not a subcommand"
         );
         assert_eq!(
-            untracking_arg(&args(&["/work", "run"])),
+            OpenCode.untracking_arg(&args(&["/work", "run"])),
             None,
             "only the first word that is not an option can be one"
         );
-        assert_eq!(untracking_arg(&args(&["--auto"])), None);
+        assert_eq!(OpenCode.untracking_arg(&args(&["--auto"])), None);
     }
 
     #[test]
     fn the_subcommands_and_valued_options_are_those_of_the_installed_opencode() {
         assert_eq!(
-            untracking_arg(&args(&["reload"])),
+            OpenCode.untracking_arg(&args(&["reload"])),
             Some(UntrackingArg {
                 arg: "reload".to_string(),
                 effect: UntrackingEffect::RunsWithoutScreen,
             })
         );
         assert_eq!(
-            untracking_arg(&args(&["login"])),
+            OpenCode.untracking_arg(&args(&["login"])),
             None,
             "a folder to start in"
         );
         assert_eq!(
-            untracking_arg(&args(&["--log-level", "debug"])),
+            OpenCode.untracking_arg(&args(&["--log-level", "debug"])),
             None,
             "the level's value is not the debug subcommand"
         );

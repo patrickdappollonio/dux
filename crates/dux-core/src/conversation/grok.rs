@@ -43,19 +43,6 @@ use super::{
     Version,
 };
 
-/// `resume_args` that are the plain "continue", besides the shipped `--continue`.
-pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
-
-/// What Grok says when a conversation does not open, and how dux words it.
-/// Grok stays open after either, so the list's first report decides.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
-    ("No session found with ID", MissingWording::Gone),
-    (
-        "is open in another Grok window",
-        MissingWording::OpenElsewhere,
-    ),
-];
-
 /// What Grok says when it does not know [`PLUGIN_DIR_OPTION`].
 const PLUGIN_DIR_REFUSED: &str = "error: unexpected argument '--plugin-dir'";
 
@@ -185,47 +172,8 @@ const SUBCOMMANDS: &[&str] = &[
     "wrap",
 ];
 
-/// dux's arguments for a new conversation; its `--plugin-dir` joins on the
-/// launch worker, in [`PluginFolder::prepare_launch`].
-pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
-    id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
-}
-
-/// dux's arguments to reopen `id`; its `--plugin-dir` joins on the launch worker.
-pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    vec!["--resume".to_string(), id.to_string()]
-}
-
-pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
-    reopen_args(id)
-}
-
-pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    super::report::launch_variables(NO_UPDATE, secret)
-}
-
-pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    super::first_untracking_arg_or_subcommand(
-        args,
-        &CHOOSES_CONVERSATION,
-        &RUNS_WITHOUT_SCREEN,
-        OPTIONS_WITH_VALUE,
-        SUBCOMMANDS,
-    )
-}
-
 /// The hook's report of the conversation its input names, chosen when Grok loaded
-/// it or the person sent a message in it; none for a subagent's prompt. Prints nothing.
-pub(super) fn helper_answer(
-    input: &Value,
-    _env: &super::helper::HelperEnv,
-) -> super::helper::HelperAnswer {
-    super::helper::HelperAnswer {
-        report: hook_report(input),
-        output: None,
-    }
-}
-
+/// it or the person sent a message in it; none for a subagent's prompt.
 fn hook_report(input: &Value) -> Option<super::helper::HookReport> {
     if input.get("subagentType").is_some() {
         return None;
@@ -610,24 +558,6 @@ fn list_report(id: ConversationId, time_ms: u64) -> Report {
     }
 }
 
-/// Follow the list of the launch `request` makes, in the home its own variables
-/// give Grok; the worker reads them, so nothing here touches the disk.
-pub(crate) fn follow_list(request: &crate::worker::AgentLaunchRequest) -> ListFollow {
-    let cwd = PathBuf::from(request.session.directory());
-    let mut env = request.env.clone();
-    env.extend(request.plan.env.iter().cloned());
-    let identity = request.identity.clone();
-    let agent_environment = request.agent_environment.clone();
-    ListFollow::new(watch_list(
-        move || {
-            let environment =
-                crate::pty::launch_environment(&cwd, &env, &identity, Some(&agent_environment));
-            list_path(&|name: &str| super::environment_text(&environment, name))
-        },
-        request.tab_id.to_string(),
-    ))
-}
-
 /// Grok Build.
 #[derive(Debug)]
 pub(super) struct Grok;
@@ -646,15 +576,33 @@ impl Cli for Grok {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        launch_variables(secret)
+        super::report::launch_variables(NO_UPDATE, secret)
     }
 
+    /// Follows the list in the home the launch's own variables give Grok; the worker
+    /// reads them.
     fn follow_list(&self, request: &crate::worker::AgentLaunchRequest) -> Option<ListFollow> {
-        Some(follow_list(request))
+        let cwd = PathBuf::from(request.session.directory());
+        let mut env = request.env.clone();
+        env.extend(request.plan.env.iter().cloned());
+        let identity = request.identity.clone();
+        let agent_environment = request.agent_environment.clone();
+        Some(ListFollow::new(watch_list(
+            move || {
+                let environment =
+                    crate::pty::launch_environment(&cwd, &env, &identity, Some(&agent_environment));
+                list_path(&|name: &str| super::environment_text(&environment, name))
+            },
+            request.tab_id.to_string(),
+        )))
     }
 
-    fn read_hook(&self, input: &Value, env: &HelperEnv) -> HelperAnswer {
-        helper_answer(input, env)
+    /// Prints nothing.
+    fn read_hook(&self, input: &Value, _env: &HelperEnv) -> HelperAnswer {
+        HelperAnswer {
+            report: hook_report(input),
+            output: None,
+        }
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -667,28 +615,32 @@ impl Conversations for Grok {
         Version(vec![2, 0, 21])
     }
 
+    /// Its `--plugin-dir` joins on the launch worker, in
+    /// [`PluginFolder::prepare_launch`], as it does for every start.
     fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-        create_args(id)
+        id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
     }
 
     fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-        reopen_args(id)
+        vec!["--resume".to_string(), id.to_string()]
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        untracking_arg(args)
+        super::first_untracking_arg_or_subcommand(
+            args,
+            &CHOOSES_CONVERSATION,
+            &RUNS_WITHOUT_SCREEN,
+            OPTIONS_WITH_VALUE,
+            SUBCOMMANDS,
+        )
     }
 
     fn agent_from_before(&self) -> FromBefore {
         FromBefore::Continues
     }
 
-    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-        resume_command_args(id)
-    }
-
     fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-        PLAIN_CONTINUE
+        &[&["-c"]]
     }
 
     /// Grok opens a picker over a new conversation of its own, which the list
@@ -697,8 +649,15 @@ impl Conversations for Grok {
         MissingReopen::OpensAnother
     }
 
+    /// Grok stays open after either, so the list's first report decides.
     fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-        SENTENCES
+        &[
+            ("No session found with ID", MissingWording::Gone),
+            (
+                "is open in another Grok window",
+                MissingWording::OpenElsewhere,
+            ),
+        ]
     }
 }
 
@@ -736,7 +695,7 @@ mod tests {
     fn each_recorded_hook_reports_its_conversation_a_load_or_message_as_chosen_and_a_subagents_nothing()
      {
         let reported = |name: &str| {
-            let answer = helper_answer(&hook(name), &env());
+            let answer = Grok.read_hook(&hook(name), &env());
             assert_eq!(answer.output, None, "{name} prints nothing");
             answer.report.map(|report| (report.event, report.id))
         };
@@ -751,7 +710,7 @@ mod tests {
         assert_eq!(reported("stop"), None);
         let mut forged = hook("start");
         forged["sessionId"] = Value::from("--resume");
-        assert_eq!(helper_answer(&forged, &env()).report, None);
+        assert_eq!(Grok.read_hook(&forged, &env()).report, None);
     }
 
     #[test]
@@ -872,8 +831,10 @@ mod tests {
     fn the_persons_conversation_choosing_or_screenless_arguments_and_subcommands_turn_tracking_off()
     {
         use super::super::UntrackingEffect::{ChoosesConversation, RunsWithoutScreen};
-        let effect =
-            |list: &[&str]| untracking_arg(&words(list)).map(|found| (found.arg, found.effect));
+        let effect = |list: &[&str]| {
+            Grok.untracking_arg(&words(list))
+                .map(|found| (found.arg, found.effect))
+        };
         assert_eq!(
             effect(&["--model", "x", "--resume=abc"]),
             Some(("--resume=abc".to_string(), ChoosesConversation))

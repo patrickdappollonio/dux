@@ -27,12 +27,6 @@ use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
 use super::report::SocketEvent;
 use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version};
 
-/// `resume_args` that are the plain "continue", besides the shipped `--continue`.
-pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
-
-/// What Antigravity says when a conversation does not open, and how dux words it.
-pub(super) const SENTENCES: &[(&str, MissingWording)] = &[("\" not found", MissingWording::Gone)];
-
 /// The variable that carries the person's title command, which dux's takes the
 /// place of, to the helper.
 pub const TITLE_COMMAND_VARIABLE: &str = "DUX_REPORT_TITLE_COMMAND";
@@ -106,25 +100,6 @@ const SUBCOMMANDS: &[&str] = &[
     "update",
     "usage",
 ];
-
-/// dux's arguments for a new conversation: none; its `--settings` joins on the
-/// launch worker.
-pub(super) fn create_args(_id: Option<&ConversationId>) -> Vec<String> {
-    Vec::new()
-}
-
-/// dux's arguments to reopen `id`; its `--settings` joins on the launch worker.
-pub(super) fn reopen_args(id: &ConversationId) -> Vec<String> {
-    vec![CONVERSATION_OPTION.to_string(), id.to_string()]
-}
-
-pub(super) fn resume_command_args(id: &ConversationId) -> Vec<String> {
-    reopen_args(id)
-}
-
-pub(super) fn launch_variables(secret: &str) -> Vec<(String, String)> {
-    super::report::launch_variables(NO_UPDATE, secret)
-}
 
 /// One word of agy's arguments read as an option: its name without the one or two
 /// dashes agy accepts, and its value after `=`; `None` for a word that is not one.
@@ -201,37 +176,6 @@ fn settings_value(text: &str) -> SettingsValue {
     }
 }
 
-pub(super) fn untracking_arg(args: &[String]) -> Option<super::UntrackingArg> {
-    use super::{UntrackingArg, UntrackingEffect};
-    let found = |arg: &String, effect| UntrackingArg {
-        arg: arg.clone(),
-        effect,
-    };
-    words(args)
-        .into_iter()
-        .find_map(|word| match word {
-            Word::Option(arg, name, _) => [
-                (CHOOSES_CONVERSATION, UntrackingEffect::ChoosesConversation),
-                (RUNS_WITHOUT_SCREEN, UntrackingEffect::RunsWithoutScreen),
-                (OPENS_WITH_PROMPT, UntrackingEffect::OpensWithPrompt),
-            ]
-            .into_iter()
-            .find(|(names, _)| names.contains(&name))
-            .map(|(_, effect)| found(arg, effect)),
-            Word::Plain(word) => SUBCOMMANDS
-                .contains(&word.as_str())
-                .then(|| found(word, UntrackingEffect::RunsWithoutScreen)),
-        })
-        .or_else(|| {
-            let (arg, value) = last_settings(args)?;
-            match settings_value(value) {
-                SettingsValue::Inline(_) => None,
-                SettingsValue::File => Some(found(arg, UntrackingEffect::NamesSettingsFile)),
-                SettingsValue::NotJson => Some(found(arg, UntrackingEffect::SettingsNotJson)),
-            }
-        })
-}
-
 /// The report for one input of agy's title command; `None` in agy's other states
 /// (sign-in, the trust question, an id that is not yet the one it opens). Every
 /// conversation agy shows reopens, so each id counts as used.
@@ -254,26 +198,6 @@ fn report_of(input: &Value) -> Option<HookReport> {
         id,
         transcript_path: None,
     })
-}
-
-/// The helper's answer to agy's title command: a report, and no text of its
-/// own; the person's title command prints the title.
-pub(super) fn helper_answer(
-    input: &Value,
-    _env: &super::helper::HelperEnv,
-) -> super::helper::HelperAnswer {
-    HelperAnswer {
-        report: report_of(input),
-        output: None,
-    }
-}
-
-/// The person's title command the helper becomes, from
-/// [`TITLE_COMMAND_VARIABLE`].
-pub(super) fn command_to_become() -> Option<String> {
-    std::env::var(TITLE_COMMAND_VARIABLE)
-        .ok()
-        .filter(|command| !command.trim().is_empty())
 }
 
 /// A title command, and the settings object it is in.
@@ -459,87 +383,6 @@ fn title_notice(provider: &str, trouble: &TitleTrouble) -> (String, crate::prose
 /// settings because this dux does not know its own path.
 static SAID_NO_PATH: AtomicBool = AtomicBool::new(false);
 
-/// Before agy starts, on the launch's worker: merges dux's title into the person's
-/// settings, reading agy's settings file when theirs has no title. The person's
-/// arguments then run without their `--settings`.
-pub(super) fn prepare_launch(
-    request: &mut AgentLaunchRequest,
-    launch_env: &[(String, String)],
-) -> LaunchPreparation {
-    let Some(dux) = super::report::report_binary() else {
-        if !SAID_NO_PATH.swap(true, Ordering::Relaxed) {
-            crate::logger::warn(
-                "Antigravity starts without dux's title command, so its tabs do not follow a \
-                 switch of conversation: this dux does not know its own path.",
-            );
-        }
-        return LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config));
-    };
-    let environment = crate::pty::launch_environment(
-        Path::new(request.session.directory()),
-        launch_env,
-        &request.identity,
-        Some(&request.agent_environment),
-    );
-    let home = environment
-        .iter()
-        .find(|(name, _)| name == "HOME")
-        .map(|(_, value)| PathBuf::from(value))
-        .filter(|home| !home.as_os_str().is_empty());
-    let agy = super::KnownCli::Agy.as_str();
-    // The launcher's path stays when an update removes this dux, so agy's title
-    // goes on; without the launcher, the title names this dux.
-    let duxs_command = match super::launcher::launcher_for_user() {
-        Some(launcher) => format!(
-            "{} {agy}",
-            crate::shell_quote::single_quote(&launcher.to_string_lossy())
-        ),
-        None => format!(
-            "{} {} {agy}",
-            crate::shell_quote::single_quote(&dux.to_string_lossy()),
-            super::helper::SUBCOMMAND
-        ),
-    };
-    let Some((settled, trouble)) = settle(
-        &request.provider_config.args,
-        &duxs_command,
-        home.as_deref(),
-    ) else {
-        return LaunchPreparation::with_args(request.plan.launch_args(&request.provider_config));
-    };
-    match &trouble {
-        Some(TitleTrouble::FileUnread(path, why)) => crate::logger::warn(&format!(
-            "tab {} starts Antigravity without the title command of {}, because dux could not \
-             read it: {why}.",
-            request.tab_id,
-            path.display()
-        )),
-        Some(TitleTrouble::NotACommand(_)) => crate::logger::warn(&format!(
-            "tab {} starts Antigravity with dux's title command in place of your title, which \
-             is not a command dux can run beside its own.",
-            request.tab_id
-        )),
-        None => {}
-    }
-    request
-        .plan
-        .args
-        .extend([format!("--{SETTINGS_OPTION}"), settled.settings]);
-    let config = crate::config::ProviderCommandConfig {
-        args: settled.persons_args,
-        ..request.provider_config.clone()
-    };
-    LaunchPreparation {
-        env: settled
-            .title_command
-            .map(|command| (TITLE_COMMAND_VARIABLE.to_string(), command))
-            .into_iter()
-            .collect(),
-        said_once: trouble.map(|trouble| title_notice(request.provider.as_str(), &trouble)),
-        ..LaunchPreparation::with_args(request.plan.launch_args(&config))
-    }
-}
-
 /// Google Antigravity CLI.
 #[derive(Debug)]
 pub(super) struct Agy;
@@ -554,19 +397,100 @@ impl Cli for Agy {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        launch_variables(secret)
+        super::report::launch_variables(NO_UPDATE, secret)
     }
 
+    /// Merges dux's title into the person's settings, reading agy's settings file
+    /// when theirs has no title. The person's arguments then run without their `--settings`.
     fn prepare_launch(
         &self,
         request: &mut AgentLaunchRequest,
         launch_env: &[(String, String)],
     ) -> LaunchPreparation {
-        prepare_launch(request, launch_env)
+        let Some(dux) = super::report::report_binary() else {
+            if !SAID_NO_PATH.swap(true, Ordering::Relaxed) {
+                crate::logger::warn(
+                    "Antigravity starts without dux's title command, so its tabs do not follow a \
+                     switch of conversation: this dux does not know its own path.",
+                );
+            }
+            return LaunchPreparation::with_args(
+                request.plan.launch_args(&request.provider_config),
+            );
+        };
+        let environment = crate::pty::launch_environment(
+            Path::new(request.session.directory()),
+            launch_env,
+            &request.identity,
+            Some(&request.agent_environment),
+        );
+        let home = environment
+            .iter()
+            .find(|(name, _)| name == "HOME")
+            .map(|(_, value)| PathBuf::from(value))
+            .filter(|home| !home.as_os_str().is_empty());
+        let agy = self.name();
+        // The launcher's path stays when an update removes this dux, so agy's title
+        // goes on; without the launcher, the title names this dux.
+        let duxs_command = match super::launcher::launcher_for_user() {
+            Some(launcher) => format!(
+                "{} {agy}",
+                crate::shell_quote::single_quote(&launcher.to_string_lossy())
+            ),
+            None => format!(
+                "{} {} {agy}",
+                crate::shell_quote::single_quote(&dux.to_string_lossy()),
+                super::helper::SUBCOMMAND
+            ),
+        };
+        let Some((settled, trouble)) = settle(
+            &request.provider_config.args,
+            &duxs_command,
+            home.as_deref(),
+        ) else {
+            return LaunchPreparation::with_args(
+                request.plan.launch_args(&request.provider_config),
+            );
+        };
+        match &trouble {
+            Some(TitleTrouble::FileUnread(path, why)) => crate::logger::warn(&format!(
+                "tab {} starts Antigravity without the title command of {}, because dux could not \
+                 read it: {why}.",
+                request.tab_id,
+                path.display()
+            )),
+            Some(TitleTrouble::NotACommand(_)) => crate::logger::warn(&format!(
+                "tab {} starts Antigravity with dux's title command in place of your title, which \
+                 is not a command dux can run beside its own.",
+                request.tab_id
+            )),
+            None => {}
+        }
+        request
+            .plan
+            .args
+            .extend([format!("--{SETTINGS_OPTION}"), settled.settings]);
+        let config = crate::config::ProviderCommandConfig {
+            args: settled.persons_args,
+            ..request.provider_config.clone()
+        };
+        LaunchPreparation {
+            env: settled
+                .title_command
+                .map(|command| (TITLE_COMMAND_VARIABLE.to_string(), command))
+                .into_iter()
+                .collect(),
+            said_once: trouble.map(|trouble| title_notice(request.provider.as_str(), &trouble)),
+            ..LaunchPreparation::with_args(request.plan.launch_args(&config))
+        }
     }
 
-    fn read_hook(&self, input: &Value, env: &HelperEnv) -> HelperAnswer {
-        helper_answer(input, env)
+    /// A report, and no text of its own: the person's title command prints the title.
+    fn read_hook(&self, input: &Value, _env: &HelperEnv) -> HelperAnswer {
+        HelperAnswer {
+            report: report_of(input),
+            output: None,
+        }
     }
 
     /// agy waits for its title command to exit and its output to close.
@@ -574,8 +498,11 @@ impl Cli for Agy {
         true
     }
 
+    /// The person's title command, from [`TITLE_COMMAND_VARIABLE`].
     fn command_to_become(&self) -> Option<String> {
-        command_to_become()
+        std::env::var(TITLE_COMMAND_VARIABLE)
+            .ok()
+            .filter(|command| !command.trim().is_empty())
     }
 
     fn conversations(&self) -> Option<&dyn Conversations> {
@@ -588,16 +515,44 @@ impl Conversations for Agy {
         Version(vec![1, 5, 31])
     }
 
-    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
-        create_args(id)
+    /// None: its `--settings` joins on the launch worker, as it does for every start.
+    fn create_args(&self, _id: Option<&ConversationId>) -> Vec<String> {
+        Vec::new()
     }
 
     fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
-        reopen_args(id)
+        vec![CONVERSATION_OPTION.to_string(), id.to_string()]
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        untracking_arg(args)
+        use super::UntrackingEffect;
+        let found = |arg: &String, effect| UntrackingArg {
+            arg: arg.clone(),
+            effect,
+        };
+        words(args)
+            .into_iter()
+            .find_map(|word| match word {
+                Word::Option(arg, name, _) => [
+                    (CHOOSES_CONVERSATION, UntrackingEffect::ChoosesConversation),
+                    (RUNS_WITHOUT_SCREEN, UntrackingEffect::RunsWithoutScreen),
+                    (OPENS_WITH_PROMPT, UntrackingEffect::OpensWithPrompt),
+                ]
+                .into_iter()
+                .find(|(names, _)| names.contains(&name))
+                .map(|(_, effect)| found(arg, effect)),
+                Word::Plain(word) => SUBCOMMANDS
+                    .contains(&word.as_str())
+                    .then(|| found(word, UntrackingEffect::RunsWithoutScreen)),
+            })
+            .or_else(|| {
+                let (arg, value) = last_settings(args)?;
+                match settings_value(value) {
+                    SettingsValue::Inline(_) => None,
+                    SettingsValue::File => Some(found(arg, UntrackingEffect::NamesSettingsFile)),
+                    SettingsValue::NotJson => Some(found(arg, UntrackingEffect::SettingsNotJson)),
+                }
+            })
     }
 
     fn agent_from_before(&self) -> FromBefore {
@@ -609,12 +564,8 @@ impl Conversations for Agy {
         None
     }
 
-    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
-        resume_command_args(id)
-    }
-
     fn plain_continue(&self) -> &'static [&'static [&'static str]] {
-        PLAIN_CONTINUE
+        &[&["-c"]]
     }
 
     /// agy opens a missing conversation empty.
@@ -623,7 +574,7 @@ impl Conversations for Agy {
     }
 
     fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
-        SENTENCES
+        &[("\" not found", MissingWording::Gone)]
     }
 
     /// Its title command reports through dux's helper, which reaches dux only over
@@ -649,15 +600,16 @@ mod tests {
     }
 
     fn untracking(list: &[&str]) -> Option<(String, UntrackingEffect)> {
-        untracking_arg(&args(list)).map(|UntrackingArg { arg, effect }| (arg, effect))
+        Agy.untracking_arg(&args(list))
+            .map(|UntrackingArg { arg, effect }| (arg, effect))
     }
 
     #[test]
     fn creating_starts_plain_and_reopening_names_the_conversation() {
         let id = ConversationId::parse("4d22f7eb-e419-43a0-8ba7-2f38970ca8e2").unwrap();
-        assert_eq!(create_args(None), Vec::<String>::new());
-        assert_eq!(reopen_args(&id), args(&["--conversation", id.as_str()]));
-        assert!(launch_variables("secret").contains(&(
+        assert_eq!(Agy.create_args(None), Vec::<String>::new());
+        assert_eq!(Agy.reopen_args(&id), args(&["--conversation", id.as_str()]));
+        assert!(Agy.launch_variables("secret").contains(&(
             "AGY_CLI_DISABLE_AUTO_UPDATE".to_string(),
             "true".to_string()
         )));
@@ -918,7 +870,7 @@ mod tests {
             token: Some("t".repeat(32)),
             time_ms: 1,
         };
-        let answer = helper_answer(&all["whole_input"], &env);
+        let answer = Agy.read_hook(&all["whole_input"], &env);
         assert_eq!(
             answer.output, None,
             "the person's own command prints the title"

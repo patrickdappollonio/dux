@@ -10,8 +10,9 @@ use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Ve
 use crate::worker::AgentLaunchRequest;
 
 /// One CLI dux knows: what dux does differently for it than for any other command.
-/// Only the two names are required; every default is what dux does for a command
-/// it does not know.
+/// Only the two names are required. Every default but [`Self::launch_variables`],
+/// which only a launch whose conversations dux keeps asks for, is what dux does for
+/// a command it does not know.
 pub(super) trait Cli: std::fmt::Debug + Sync {
     /// The word for it in a `cli` setting, in the database and in its reports; also
     /// its command's usual file name.
