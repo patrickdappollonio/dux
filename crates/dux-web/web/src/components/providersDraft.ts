@@ -31,6 +31,7 @@ export type ShippedField =
   | "web_dragdrop_paste"
   | "cli"
   | "track_conversations"
+  | "track_status"
   | "approval_hook"
 
 export type EditableProviderField =
@@ -62,6 +63,8 @@ export interface DraftProvider {
    * picks another, and offered in the select so they can come back to it. */
   savedUnknownCli: string | null
   trackConversations: boolean
+  /** Whether dux shows the status the CLI reports for each tab. */
+  trackStatus: boolean
   /** Codex only: whether dux passes Codex its conversation hook. */
   approvalHook: boolean
 }
@@ -79,6 +82,7 @@ export type DraftProviderPatch = Partial<
     | "webDragDropPaste"
     | "cli"
     | "trackConversations"
+    | "trackStatus"
     | "approvalHook"
   >
 >
@@ -170,6 +174,10 @@ export function trackingLabel(track: boolean): string {
   return track ? "Each tab keeps its own" : "As configured"
 }
 
+export function statusSourceLabel(track: boolean): string {
+  return track ? "As the CLI reports it" : "From the screen"
+}
+
 export function approvalHookLabel(passed: boolean): string {
   return passed ? "Passed to Codex" : "Not passed"
 }
@@ -248,6 +256,7 @@ function entryToDraft(entry: ProviderEntry, key: number): DraftProvider {
     savedUnknownCli:
       entry.settings.cli !== null && !isKnownCli(entry.settings.cli) ? entry.settings.cli : null,
     trackConversations: entry.settings.track_conversations,
+    trackStatus: entry.settings.track_status,
     approvalHook: entry.settings.approval_hook,
   }
 }
@@ -320,6 +329,7 @@ export function addProvider(
     cli: null,
     savedUnknownCli: null,
     trackConversations: true,
+    trackStatus: true,
     approvalHook: true,
   }
   return { items: [...items, created], key }
@@ -403,6 +413,7 @@ export function resetToShipped(
       webDragDropPaste: item.shipped.web_dragdrop_paste,
       cli: item.shipped.cli,
       trackConversations: item.shipped.track_conversations,
+      trackStatus: item.shipped.track_status,
       approvalHook: item.shipped.approval_hook,
     }
   })
@@ -490,6 +501,8 @@ function fieldDiffersFromSettings(
       return item.cli !== ref.cli
     case "track_conversations":
       return item.trackConversations !== ref.track_conversations
+    case "track_status":
+      return item.trackStatus !== ref.track_status
     case "approval_hook":
       return item.approvalHook !== ref.approval_hook
   }
@@ -505,6 +518,7 @@ const ALL_SHIPPED_FIELDS: readonly ShippedField[] = [
   "web_dragdrop_paste",
   "cli",
   "track_conversations",
+  "track_status",
   "approval_hook",
 ]
 
@@ -550,6 +564,8 @@ export function shippedFieldNote(item: DraftProvider, field: ShippedField): Pros
         : prose`dux ships ${cliLabel(s.cli)} for this provider.`
     case "track_conversations":
       return prose`dux ships ${trackingLabel(s.track_conversations)} for this provider.`
+    case "track_status":
+      return prose`dux ships ${statusSourceLabel(s.track_status)} for this provider.`
     case "approval_hook":
       return prose`dux ships ${approvalHookLabel(s.approval_hook)} for this provider.`
   }
@@ -733,6 +749,7 @@ export function isBlankNewProvider(item: DraftProvider): boolean {
     item.webDragDropPaste === "bare" &&
     item.cli === null &&
     item.trackConversations &&
+    item.trackStatus &&
     item.approvalHook
   )
 }
@@ -787,6 +804,7 @@ export function buildSaveRequest(edit: ProvidersEdit): SaveProvidersRequest {
         web_dragdrop_paste: item.webDragDropPaste,
         cli: item.cli,
         track_conversations: item.trackConversations,
+        track_status: item.trackStatus,
         approval_hook: item.approvalHook,
       },
     }

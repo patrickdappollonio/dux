@@ -27,6 +27,8 @@ export interface ProviderSettings {
   cli: string | null
   /** Whether each tab of a known CLI keeps its own conversation. */
   track_conversations: boolean
+  /** Whether dux shows the status the CLI reports for each tab. */
+  track_status: boolean
   /** Codex only: whether dux passes Codex its conversation hook. */
   approval_hook: boolean
 }
