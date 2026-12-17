@@ -153,9 +153,11 @@ names, dux's value is the one the command sees.
 
 > [!IMPORTANT]
 > The `DUX_*` variables exist **only** for startup commands. Agent sessions and
-> companion terminals do not get them. They inherit dux's own environment, plus the
-> `TERM`, `COLORTERM` and terminal-identity values dux sets, with your `[env]` and
-> `[[projects]] env` keys layered on top.
+> companion terminals do not get them. A companion terminal inherits dux's own
+> environment, and an agent's CLI the part of it that `[agent_environment]` lets through
+> (see [which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)).
+> Both get the `TERM`, `COLORTERM` and terminal-identity values dux sets, with your
+> `[env]` and `[[projects]] env` keys layered on top.
 
 A standalone terminal belongs to no project, so it gets the global `[env]` and nothing
 else, and it runs no startup command. Neither does a project terminal: a startup command
