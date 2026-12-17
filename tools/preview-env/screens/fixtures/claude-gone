@@ -5,6 +5,11 @@
 # runs the report hook dux gave it, as Claude does when a prompt is submitted, so that
 # dux counts the conversation as used. A reopen ends the way Claude does when the
 # transcript is not there.
+#
+# A check steers it through two files beside the script's own path: a start writes
+# the id it was given to <script>-last-id; where <script>-reports-as holds an id, the
+# report names that conversation instead, as a Claude does after the person picks
+# another one inside it.
 if [ "$1" = "--version" ]; then
   echo "2.1.348 (Claude Code)"
   exit 0
@@ -23,6 +28,10 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 echo "Welcome to the assistant. Working in $(pwd)"
+if [ -n "$id" ]; then
+  printf '%s' "$id" > "$0-last-id"
+  [ -f "$0-reports-as" ] && id=$(cat "$0-reports-as")
+fi
 if [ -n "$plugin" ] && [ -n "$id" ]; then
   # The hook names its parent as Claude, so it runs as a child of this script and not of
   # a subshell that would be gone before dux looks for it.
