@@ -618,6 +618,12 @@ impl Cli for Grok {
         true
     }
 
+    /// With `TMUX` set, Grok never asks its terminal whether it reads program
+    /// status, so it reports none.
+    fn withheld_variables(&self) -> &'static [&'static str] {
+        &["TMUX", "TMUX_PANE"]
+    }
+
     fn plugin_folder(&self) -> Option<&'static PluginFolder> {
         Some(&PLUGIN)
     }

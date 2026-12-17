@@ -187,6 +187,11 @@ impl KnownCli {
     pub(crate) fn notice_while_working(self) -> NoticeWhileWorking {
         self.0.notice_while_working()
     }
+
+    /// Variables of dux's own environment no launch of this CLI gets.
+    pub(crate) fn withheld_variables(self) -> &'static [&'static str] {
+        self.0.withheld_variables()
+    }
 }
 
 /// The variables that keep the CLIs whose switch is a variable from updating

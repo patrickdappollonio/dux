@@ -431,6 +431,32 @@ fn check_their_old(dir: &Path) {
     );
 }
 
+/// A launch while dux runs inside tmux: Grok gets neither of tmux's variables,
+/// so it asks its terminal for program status, and keeps its terminal's name.
+fn check_under_tmux(dir: &Path) {
+    let (engine, _tmp) = engine_in(dir);
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::agent_job::run_agent_launch_job(request(&engine), &tx, &engine.spawn_gate());
+    let client = loop {
+        match rx.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+            WorkerEvent::AgentLaunchReady(ready) => break ready.client,
+            WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
+            _ => {}
+        }
+    };
+    let (_, env) = received(dir);
+    client.terminate();
+    let got = |name: &str| {
+        env.iter()
+            .find(|(got, _)| got == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(got("TMUX"), None);
+    assert_eq!(got("TMUX_PANE"), None);
+    assert_eq!(got("TERM_PROGRAM"), Some("tmux"));
+    assert!(got("TERM").is_some(), "{env:?}");
+}
+
 /// The scratch folder and home of the process of its own; `None` outside it.
 fn child_dir() -> Option<(PathBuf, PathBuf)> {
     let dir = PathBuf::from(std::env::var_os(DIR_ENV)?);
@@ -452,6 +478,7 @@ fn launch_grok_in_a_home_of_its_own() {
         Ok("old") => check_old(&dir),
         Ok("their-old") => check_their_old(&dir),
         Ok("unusable") => check_unusable(&dir, &home),
+        Ok("tmux") => check_under_tmux(&dir),
         other => panic!("no launch named: {other:?}"),
     }
 }
@@ -459,6 +486,11 @@ fn launch_grok_in_a_home_of_its_own() {
 /// Run [`launch_grok_in_a_home_of_its_own`] for `which` in a process whose
 /// home is a scratch folder.
 fn in_a_home_of_its_own(which: &str) {
+    in_a_home_of_its_own_with(which, &[]);
+}
+
+/// [`in_a_home_of_its_own`], the process also getting `env`.
+fn in_a_home_of_its_own_with(which: &str, env: &[(&str, &str)]) {
     let dir = tempfile::tempdir().expect("dir");
     let home = dir.path().join("home");
     std::fs::create_dir(&home).expect("home");
@@ -473,6 +505,7 @@ fn in_a_home_of_its_own(which: &str) {
         .env(CHILD_ENV, which)
         .env(DIR_ENV, dir.path())
         .env("HOME", &home)
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run the child");
@@ -508,4 +541,16 @@ fn a_plugin_folder_that_cannot_be_used_is_said_once_and_grok_stays_tracked() {
 #[test]
 fn a_refusal_of_the_persons_own_plugin_folder_ends_with_groks_words_and_starts_nothing_again() {
     in_a_home_of_its_own("their-old");
+}
+
+#[test]
+fn grok_under_tmux_gets_neither_of_tmuxs_variables_and_keeps_its_terminals_name() {
+    in_a_home_of_its_own_with(
+        "tmux",
+        &[
+            ("TMUX", "/tmp/tmux-1000/default,4242,0"),
+            ("TMUX_PANE", "%3"),
+            ("TERM_PROGRAM", "tmux"),
+        ],
+    );
 }

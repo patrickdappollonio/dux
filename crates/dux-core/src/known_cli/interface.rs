@@ -180,6 +180,12 @@ pub(super) trait Cli: std::fmt::Debug + Sync {
     fn notice_while_working(&self) -> NoticeWhileWorking {
         NoticeWhileWorking::default()
     }
+
+    /// Variables of dux's own environment none of its launches gets; by default
+    /// none.
+    fn withheld_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// Which of a tab's `OSC 7501` records speaks for the tab itself.

@@ -4202,15 +4202,36 @@ fn folder_to_start_in(
     }
 }
 
+/// Leave out of `request`'s launch the variables of dux's own environment its CLI
+/// never gets, whether or not dux keeps its conversations.
+fn withhold_cli_variables(request: &mut AgentLaunchRequest) {
+    let config = &request.provider_config;
+    let cli = request.plan.cli.or_else(|| {
+        crate::conversation::recognise::named_cli(&config.command, config.cli_setting())
+    });
+    let withheld = cli.map_or(&[][..], crate::known_cli::KnownCli::withheld_variables);
+    for name in withheld {
+        if !request
+            .identity
+            .remove
+            .iter()
+            .any(|removed| removed == name)
+        {
+            request.identity.remove.push((*name).to_string());
+        }
+    }
+}
+
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
 /// worktree back if the launch fails.
 fn run_agent_launch_job_with(
-    request: AgentLaunchRequest,
+    mut request: AgentLaunchRequest,
     worker_tx: &Sender<WorkerEvent>,
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
     let mut launch_env = launch_variables(&request.env, &request.plan.env);
+    withhold_cli_variables(&mut request);
 
     // Every failure ends the same way: take back what the create made, then
     // tell the engine the launch failed.
@@ -4235,7 +4256,6 @@ fn run_agent_launch_job_with(
         return;
     }
 
-    let mut request = request;
     let launch_args = match ready_launch(&mut request, &mut launch_env, worker_tx) {
         Ok(args) => args,
         Err(message) => {
