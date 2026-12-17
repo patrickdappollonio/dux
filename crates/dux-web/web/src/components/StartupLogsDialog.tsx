@@ -50,7 +50,7 @@ function StartupLogsBody({ open, emptyMessage }: { open: boolean; emptyMessage: 
     </div>
   ) : !hasLogs && startupLogsLoading ? (
     <div className="flex h-64 items-center justify-center">
-      <Spinner kind="glyph" size="lg" tone="muted" />
+      <Spinner size="lg" tone="muted" />
     </div>
   ) : !hasLogs ? (
     <div className="flex h-64 items-center justify-center">
@@ -90,7 +90,7 @@ function StartupLogsBody({ open, emptyMessage }: { open: boolean; emptyMessage: 
           </pre>
           {startupLogsLoading ? (
             <div className="absolute inset-0 flex items-center justify-center bg-background/60">
-              <Spinner kind="glyph" size="lg" tone="muted" />
+              <Spinner size="lg" tone="muted" />
             </div>
           ) : null}
         </div>

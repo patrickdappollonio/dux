@@ -222,17 +222,6 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     18% { opacity: 1; }
 }
 
-/* U+25DC-U+25E1 come from "Dux Mono Fill" (pinned by terminalFonts.test.ts);
-   fixed 1em / flex: none prevents label jitter while font-display: swap loads. */
-.glyph-spinner {
-    display: inline-block;
-    flex: none;
-    width: 1em;
-    line-height: 1;
-    text-align: center;
-    font-family: "Dux Mono Fill", ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
 /* Transition eases opacity back to 0.6 when --on stops pulsing. */
 .agent-status-dot {
     opacity: 0.6;

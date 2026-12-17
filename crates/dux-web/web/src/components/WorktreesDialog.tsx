@@ -536,7 +536,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
         <ScrollList scroll="enclosing">
           {attachWorktreeLoading ? (
             <div className="flex h-64 items-center justify-center max-md:h-40">
-              <Spinner kind="glyph" size="lg" tone="muted" />
+              <Spinner size="lg" tone="muted" />
             </div>
           ) : adoptable.length === 0 &&
             attached.length === 0 &&

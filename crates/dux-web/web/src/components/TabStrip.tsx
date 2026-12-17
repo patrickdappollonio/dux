@@ -135,7 +135,7 @@ export function TabStripButton({
       size={look.size}
       className={cn(STRIP_BUTTON, AS_THE_STRIP)}
     >
-      {loading ? <Spinner kind="ring" size="md" /> : props.children}
+      {loading ? <Spinner size="md" /> : props.children}
     </Button>
   )
 }

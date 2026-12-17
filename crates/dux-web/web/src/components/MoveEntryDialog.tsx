@@ -191,7 +191,7 @@ function MoveEntryDialogBody({
           )}
           {state.status === "loading" ? (
             <ListLine>
-              <Spinner kind="ring" size="md" tone="muted" />
+              <Spinner size="md" tone="muted" />
             </ListLine>
           ) : state.status === "error" ? (
             <FailedLoad

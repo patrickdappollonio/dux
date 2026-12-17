@@ -80,7 +80,7 @@ export function AgentNameInput({
       />
       {generating && (
         <span className="absolute right-3 top-1/2 flex -translate-y-1/2">
-          <Spinner kind="glyph" size="text" tone="muted" />
+          <Spinner size="md" tone="muted" />
         </span>
       )}
     </div>

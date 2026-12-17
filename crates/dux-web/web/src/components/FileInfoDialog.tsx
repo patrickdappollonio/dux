@@ -122,7 +122,7 @@ function FileInfoPanel({
         </ErrorLine>
       ) : info === null ? (
         <ListLine>
-          <Spinner kind="ring" size="md" tone="muted" />
+          <Spinner size="md" tone="muted" />
         </ListLine>
       ) : (
         <dl className="flex flex-col gap-2">

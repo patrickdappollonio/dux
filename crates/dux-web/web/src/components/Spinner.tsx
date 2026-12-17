@@ -1,16 +1,9 @@
 import { Loader2 } from "lucide-react"
-import { useEffect, useState, type ReactNode } from "react"
+import type { ReactNode } from "react"
 
-import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
-import {
-  GLYPH_SPINNER_CLASS,
-  SPINNER_FRAMES,
-  SPINNER_FRAME_MS,
-} from "@/lib/spinnerFrames"
 import { cn } from "@/lib/utils"
 
-// Decorative loading indicator: `glyph` for inline text arcs or `ring` for
-// icon slots. Inherits text color and freezes under reduced motion.
+// Decorative loading ring. Inherits text color and freezes under reduced motion.
 
 const TONES = {
   current: "",
@@ -19,11 +12,6 @@ const TONES = {
 } as const
 
 export type SpinnerTone = keyof typeof TONES
-
-const GLYPH_SIZES = {
-  text: "",
-  lg: "text-lg",
-} as const
 
 const RING_SIZES = {
   xs: "size-3",
@@ -34,50 +22,22 @@ const RING_SIZES = {
 
 export type RingSize = keyof typeof RING_SIZES
 
-export type SpinnerProps =
-  | { kind: "glyph"; size: keyof typeof GLYPH_SIZES; tone?: SpinnerTone }
-  | { kind: "ring"; size: RingSize; tone?: SpinnerTone }
-
-export function Spinner(props: SpinnerProps) {
-  const tone = TONES[props.tone ?? "current"]
-  if (props.kind === "glyph") {
-    return <GlyphFrames className={cn(GLYPH_SIZES[props.size], tone)} />
-  }
+export function Spinner({ size, tone = "current" }: { size: RingSize; tone?: SpinnerTone }) {
   return (
     <Loader2
       aria-hidden="true"
-      className={cn("shrink-0 motion-safe:animate-spin", RING_SIZES[props.size], tone)}
+      className={cn("shrink-0 motion-safe:animate-spin", RING_SIZES[size], TONES[tone])}
     />
-  )
-}
-
-function GlyphFrames({ className }: { className: string }) {
-  const reduceMotion = usePrefersReducedMotion()
-  const [i, setI] = useState(0)
-  useEffect(() => {
-    if (reduceMotion) return
-    const t = setInterval(
-      () => setI((n) => (n + 1) % SPINNER_FRAMES.length),
-      SPINNER_FRAME_MS,
-    )
-    return () => clearInterval(t)
-  }, [reduceMotion])
-  return (
-    <span aria-hidden="true" className={cn(GLYPH_SPINNER_CLASS, className)}>
-      {SPINNER_FRAMES[reduceMotion ? 0 : i]}
-    </span>
   )
 }
 
 // Muted inline spinner paired with loading text; callers own outer spacing.
 // Set `announce` to mark the text `role="status"` when it appears unsolicited.
 export function LoadingSentence({
-  spinner,
   size,
   announce = false,
   children,
 }: {
-  spinner: SpinnerProps["kind"]
   size: "sm" | "xs"
   announce?: boolean
   children: ReactNode
@@ -89,11 +49,7 @@ export function LoadingSentence({
         size === "sm" ? "text-sm" : "text-xs",
       )}
     >
-      {spinner === "glyph" ? (
-        <Spinner kind="glyph" size="text" />
-      ) : (
-        <Spinner kind="ring" size={size === "sm" ? "md" : "sm"} />
-      )}
+      <Spinner size={size === "sm" ? "md" : "sm"} />
       <span role={announce ? "status" : undefined}>{children}</span>
     </span>
   )
