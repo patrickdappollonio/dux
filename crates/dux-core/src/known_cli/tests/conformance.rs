@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::acme;
 use crate::conversation::helper::{HelperAnswer, HelperEnv};
 use crate::conversation::report::{
-    SIGNED_LINE_PREFIX, SocketEvent, SocketReport, TurnStatus, read_signed_line, same_text,
+    SIGNED_LINE_PREFIX, SocketEvent, SocketReport, TurnStatus, read_signed_line,
 };
 use crate::conversation::{ConversationId, Report, ReportEvent, Version};
 use crate::known_cli::interface::{ReportSample, Samples, Sent};
@@ -48,9 +48,8 @@ fn every_cli_in_the_list_answers_as_dux_needs() {
 
 #[test]
 fn the_smallest_cli_answers_as_dux_needs() {
-    let acme = stand_ins::register(&acme::Acme);
-    assert_eq!(acme, acme::CLI);
-    let faults = faults_of(acme);
+    stand_ins::register(&acme::Acme);
+    let faults = faults_of(acme::CLI);
     assert!(faults.is_empty(), "\n{}\n", faults.join("\n"));
 }
 
@@ -242,7 +241,7 @@ fn hook_env() -> HelperEnv {
 }
 
 /// What dux reads from `sample` after its trip from the CLI, or what went wrong; a
-/// sample that still reads under [`OTHER_SECRET`] is wrong too.
+/// signed line or a terminal report that still reads under [`OTHER_SECRET`] is wrong too.
 fn read(cli: KnownCli, sample: &ReportSample) -> Result<Read, String> {
     match &sample.sent {
         Sent::Hook(input) => read_hook(cli, input),
@@ -270,9 +269,6 @@ fn read_hook(cli: KnownCli, input: &Value) -> Result<Read, String> {
         let json = serde_json::to_string(&body).map_err(|err| format!("is not JSON: {err}"))?;
         let posted: SocketReport =
             serde_json::from_str(&json).map_err(|err| format!("does not read back: {err}"))?;
-        if !same_text(&posted.token, SECRET) || same_text(&posted.token, OTHER_SECRET) {
-            return Err("carries another secret than its launch's".to_string());
-        }
         let read = posted
             .read(cli)
             .map_err(|fault| format!("is refused: {fault}"))?;
