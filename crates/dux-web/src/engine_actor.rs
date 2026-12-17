@@ -13,6 +13,7 @@ use dux_core::config::{
     server_log_viewer_settings_changed,
 };
 use dux_core::config_reload_status::ConfigReloadOutcome;
+use dux_core::engine::tab_status::TabStatus;
 use dux_core::engine::{
     Command, Engine, EventReaction, InFlightKey, ProjectPersistenceView, PrunedPtyKind,
 };
@@ -2938,7 +2939,7 @@ pub(crate) struct EngineService {
     streaming_version: u64,
     /// Per-agent last-seen streaming flag, carried across ticks so transitions can
     /// be detected O(1) without re-deriving history each tick.
-    prev_streaming: std::collections::HashMap<String, bool>,
+    prev_streaming: std::collections::HashMap<String, TabStatus>,
     /// Per-tick snapshot of the engine's needs-attention set, so a set or clear opens
     /// the spine-change gate promptly.
     prev_attention: std::collections::HashSet<TabId>,
@@ -4563,26 +4564,29 @@ impl SpineCheck {
     }
 }
 
-/// Track each agent's `is_agent_streaming()` value and bump `*streaming_version` on any
-/// transition. It walks the existing activity map, so it is allocation-free on the hot path.
+/// Track the status of every tab with a running program or a moving screen, and bump
+/// `*streaming_version` on any change, also one its CLI reported with a still screen.
+/// It walks the existing maps, so it allocates only when a status changes.
 fn poll_streaming_transitions(
     engine: &Engine,
-    prev_streaming: &mut std::collections::HashMap<String, bool>,
+    prev_streaming: &mut std::collections::HashMap<String, TabStatus>,
     streaming_version: &mut u64,
 ) {
-    for session_id in engine.pty_activity.keys() {
-        let now = engine.is_agent_streaming(session_id);
-        match prev_streaming.get(session_id) {
-            Some(&was) if was == now => {}
-            _ => {
-                *streaming_version = streaming_version.wrapping_add(1);
-                prev_streaming.insert(session_id.clone(), now);
-            }
+    let ids = engine
+        .pty_activity
+        .keys()
+        .map(String::as_str)
+        .chain(engine.providers.keys().map(TabId::as_str));
+    for id in ids {
+        let now = engine.tab_status(id);
+        if prev_streaming.get(id) != Some(&now) {
+            *streaming_version = streaming_version.wrapping_add(1);
+            prev_streaming.insert(id.to_string(), now);
         }
     }
-    if prev_streaming.len() > engine.pty_activity.len() {
-        prev_streaming.retain(|id, _| engine.pty_activity.contains_key(id));
-    }
+    prev_streaming.retain(|id, _| {
+        engine.pty_activity.contains_key(id) || engine.providers.contains_key(TabIdRef::new(id))
+    });
 }
 
 /// Bump `*version` whenever the engine's needs-attention set changed since the last
@@ -10774,7 +10778,7 @@ mod tests {
         seed_session(&paths, "s1");
         let mut engine = bootstrap_engine(&paths).expect("bootstrap");
 
-        let mut prev_streaming: std::collections::HashMap<String, bool> =
+        let mut prev_streaming: std::collections::HashMap<String, TabStatus> =
             std::collections::HashMap::new();
         let mut streaming_version = 0u64;
 
@@ -10821,6 +10825,49 @@ mod tests {
             check.fp_call_count, 1,
             "a streaming_version change must open the gate"
         );
+    }
+
+    /// A tab whose CLI reports a change of status while its screen stays still
+    /// still opens the spine check, also at the moment a block has lasted.
+    #[test]
+    fn a_reported_status_change_with_a_still_screen_triggers_a_check() {
+        let (_tmp, paths) = temp_paths();
+        seed_session(&paths, "s1");
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+        engine.config.ui.attention_indicator = true;
+        let script = "printf '\\033]7501;state=blocked\\007'; sleep 5";
+        let client = PtyClient::spawn_with_env(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            &paths.root,
+            24,
+            80,
+            100,
+            &[],
+        )
+        .expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while client.program_status().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no report arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        engine.providers.insert(TabId::new("s1-slot"), client);
+        let mut prev_streaming = std::collections::HashMap::default();
+        let mut streaming_version = 0u64;
+        engine.poll_agent_signals();
+        poll_streaming_transitions(&engine, &mut prev_streaming, &mut streaming_version);
+        let first = streaming_version;
+        assert!(!engine.tab_needs_attention("s1-slot"));
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        engine.poll_agent_signals();
+        poll_streaming_transitions(&engine, &mut prev_streaming, &mut streaming_version);
+        assert!(engine.tab_needs_attention("s1-slot"));
+        assert_ne!(
+            streaming_version, first,
+            "the block that lasted is a change the browser must get"
+        );
+        assert!(engine.pty_activity.is_empty(), "the screen never moved");
     }
 
     #[test]

@@ -801,6 +801,9 @@ pub(crate) fn agent_row_branch_segment(session: &AgentSession) -> Option<String>
 /// word it pulses without a second copy of the literal beside it.
 pub(crate) const AGENT_WORKING_WORD: &str = "Working";
 
+/// The word on an agent row whose last turn failed, drawn in the error color.
+const AGENT_FAILED_WORD: &str = "Failed";
+
 /// The busy word on a terminal row: a terminal runs a process, it does not work
 /// at one.
 pub(crate) const TERMINAL_WORKING_WORD: &str = "Running";
@@ -839,6 +842,7 @@ pub(crate) fn agent_state_word(
     use dux_core::row_state::RowState;
     match dux_core::row_state::agent_row_state(status, facts) {
         RowState::NeedsAttention => "Needs you",
+        RowState::FailedUnseen | RowState::Failed => AGENT_FAILED_WORD,
         RowState::Typing => "Typing",
         RowState::Busy => AGENT_WORKING_WORD,
         RowState::Idle => "Idle",
@@ -2533,13 +2537,15 @@ impl App {
 
     fn agent_row_cues(&self, session: &AgentSession) -> AgentRowCues {
         let active = matches!(session.status, crate::model::SessionStatus::Active);
-        let needs_attention = self.engine.config.ui.attention_indicator
-            && self.engine.session_needs_attention(&session.id);
+        let attention_on = self.engine.config.ui.attention_indicator;
+        let status = self.engine.session_status(&session.id);
+        let needs_attention = attention_on && status.needs_you;
         AgentRowCues {
             facts: dux_core::row_state::AgentRowFacts {
-                working: active && self.engine.session_is_streaming(&session.id),
+                working: active && status.working,
                 typing: active && self.engine.session_is_typing(&session.id),
                 needs_attention,
+                failed: status.failed,
             },
             attention_cue: needs_attention && active,
             deleting: self.engine.pending_deletions.contains(&session.id),
@@ -2665,6 +2671,7 @@ impl App {
         }
         match word {
             "Needs you" => self.theme.session_attention,
+            AGENT_FAILED_WORD => self.theme.status_error_fg,
             "Typing" => self.theme.session_typing,
             "Detached" => steady_color,
             _ => self.theme.provider_label_fg,
@@ -18260,11 +18267,7 @@ mod tests {
         );
         let word = agent_state_word(
             app.engine.sessions[0].status,
-            dux_core::row_state::AgentRowFacts {
-                working: false,
-                typing: false,
-                needs_attention: false,
-            },
+            dux_core::row_state::AgentRowFacts::default(),
         );
         assert_eq!(
             run(mx + 6, my, 3 + usize_to_u16_wrapping(word.chars().count())),
@@ -18357,7 +18360,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: true,
                     typing: false,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Working"
@@ -18368,7 +18372,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: false,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Idle"
@@ -18379,7 +18384,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: false,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Detached"
@@ -18390,7 +18396,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: false,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Exited"
@@ -18402,7 +18409,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: true,
                     typing: false,
-                    needs_attention: true
+                    needs_attention: true,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Needs you"
@@ -18413,7 +18421,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: false,
-                    needs_attention: true
+                    needs_attention: true,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Needs you"
@@ -19449,6 +19458,31 @@ mod tests {
         assert_eq!(buf[(gx + 1, y0 + 2)].fg, tint, "bottom edge is the tint");
     }
 
+    /// A failed turn shows the word Failed in the error color, seen or not; only
+    /// its rung on the ladder differs.
+    #[test]
+    fn a_failed_turn_shows_failed_in_the_error_color() {
+        use crate::model::SessionStatus::Active;
+        use dux_core::engine::tab_status::TurnFailure;
+        use dux_core::row_state::AgentRowFacts;
+        let unseen = AgentRowFacts {
+            failed: Some(TurnFailure::Unseen),
+            working: true,
+            ..AgentRowFacts::default()
+        };
+        assert_eq!(agent_state_word(Active, unseen), "Failed");
+        let seen = AgentRowFacts {
+            failed: Some(TurnFailure::Seen),
+            ..AgentRowFacts::default()
+        };
+        assert_eq!(agent_state_word(Active, seen), "Failed");
+        let app = test_app(default_bindings());
+        assert_eq!(
+            app.agent_row_state_color("Failed", RowDeletion::Settled, Color::Reset),
+            app.theme.status_error_fg
+        );
+    }
+
     #[test]
     fn agent_state_word_typing_sits_below_attention_and_above_working() {
         use crate::model::SessionStatus::{Active, Detached, Exited};
@@ -19459,7 +19493,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: true,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Typing"
@@ -19471,7 +19506,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: true,
-                    needs_attention: true
+                    needs_attention: true,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Needs you"
@@ -19483,7 +19519,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: true,
                     typing: true,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Typing"
@@ -19495,7 +19532,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: true,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Detached"
@@ -19506,7 +19544,8 @@ mod tests {
                 dux_core::row_state::AgentRowFacts {
                     working: false,
                     typing: true,
-                    needs_attention: false
+                    needs_attention: false,
+                    ..dux_core::row_state::AgentRowFacts::default()
                 }
             ),
             "Exited"

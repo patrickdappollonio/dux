@@ -1,0 +1,242 @@
+//! A tab's status comes from what its CLI reports through OSC 7501 once it has
+//! a record, and from dux's guess while it has none.
+
+use std::time::{Duration, Instant};
+
+use crate::engine::Engine;
+use crate::engine::test_support::test_engine;
+use crate::ids::{TabId, TabIdRef};
+use crate::pty::PtyClient;
+
+const TAB: &str = "s1";
+
+/// How long a block lasts before it counts.
+const BLOCK_LASTS: Duration = Duration::from_millis(500);
+
+/// A stand-in CLI in tab [`TAB`]: whatever line the test types, it prints back
+/// unchanged, so the test decides what it reports and when.
+fn fake_cli(engine: &mut Engine, script: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a folder");
+    let args = vec!["-c".to_string(), script.to_string()];
+    let client = PtyClient::spawn_with_env_opts(
+        "/bin/sh",
+        &args,
+        dir.path(),
+        5,
+        80,
+        100,
+        crate::pty::PtySpawnOptions {
+            env: &[],
+            track_agent_signals: true,
+            reads_conversation_reports: false,
+            answers_status_question: true,
+            identity: &crate::term_identity::TerminalIdentity::default(),
+            agent_environment: None,
+        },
+    )
+    .expect("spawn the stand-in");
+    wait_for("the stand-in to start", || client.has_output());
+    engine.providers.insert(TabId::new(TAB), client);
+    dir
+}
+
+/// A stand-in that prints back every line it reads.
+fn echoing_cli(engine: &mut Engine) -> tempfile::TempDir {
+    fake_cli(engine, "stty -echo; printf ready; exec cat")
+}
+
+fn client(engine: &Engine) -> &PtyClient {
+    engine
+        .providers
+        .get(TabIdRef::new(TAB))
+        .expect("the tab runs")
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Have the stand-in print `before` and then the report `body`, and wait until
+/// its records changed.
+fn say_after(engine: &Engine, before: &str, body: &str) {
+    let seen = client(engine).program_status().generation();
+    client(engine)
+        .write_bytes(format!("{before}\x1b]7501;{body}\x07\n").as_bytes())
+        .expect("type into the stand-in");
+    wait_for(body, || {
+        client(engine).program_status().generation() != seen
+    });
+}
+
+fn say(engine: &Engine, body: &str) {
+    say_after(engine, "", body);
+}
+
+#[test]
+fn a_tab_that_says_it_works_is_working_with_a_still_screen() {
+    let (mut engine, _tmp) = test_engine();
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    assert!(engine.is_agent_streaming(TAB));
+}
+
+#[test]
+fn once_a_tab_reported_its_screen_and_bell_decide_nothing() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    engine.config.ui.attention_on_bell = true;
+    let _cli = echoing_cli(&mut engine);
+    say_after(&engine, "\x07", "state=idle");
+    engine.pty_activity.insert(TAB.to_string(), Instant::now());
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB), "the bell decides nothing");
+    assert!(
+        !engine.is_agent_streaming(TAB),
+        "the moving screen decides nothing"
+    );
+}
+
+#[test]
+fn a_tab_with_no_record_left_is_guessed_as_today() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    engine.config.ui.attention_on_bell = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=idle");
+    engine.poll_agent_signals();
+    say_after(&engine, "\x07", "state=clear");
+    engine.pty_activity.insert(TAB.to_string(), Instant::now());
+    engine.poll_agent_signals();
+    assert!(engine.is_agent_streaming(TAB), "the screen moved");
+    assert!(engine.tab_needs_attention(TAB), "the bell rang");
+}
+
+#[test]
+fn blocked_needs_the_person_once_it_lasted_and_until_the_cli_says_otherwise() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say(&engine, "state=blocked:kind=permission");
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "a block that has not lasted counts for nothing yet"
+    );
+    assert!(
+        engine.is_agent_streaming(TAB),
+        "until then the tab shows what it showed before"
+    );
+    std::thread::sleep(BLOCK_LASTS);
+    engine.poll_agent_signals();
+    assert!(engine.tab_needs_attention(TAB));
+    assert!(!engine.is_agent_streaming(TAB));
+
+    engine.note_agent_viewed(TAB);
+    engine.note_pty_input(TAB);
+    engine.poll_agent_signals();
+    assert!(
+        engine.tab_needs_attention(TAB),
+        "looking and typing do not end a block"
+    );
+
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB));
+}
+
+#[test]
+fn a_block_ended_before_it_lasted_never_needs_the_person() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=blocked");
+    engine.poll_agent_signals();
+    say(&engine, "state=working");
+    std::thread::sleep(BLOCK_LASTS);
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB));
+    assert!(engine.is_agent_streaming(TAB));
+}
+
+#[test]
+fn a_finished_turn_needs_the_person_until_they_look() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say(&engine, "state=done");
+    engine.poll_agent_signals();
+    assert!(engine.tab_needs_attention(TAB));
+    assert!(!engine.is_agent_streaming(TAB));
+    engine.note_agent_viewed(TAB);
+    assert!(!engine.tab_needs_attention(TAB));
+
+    say(&engine, "state=done:app=again");
+    engine.poll_agent_signals();
+    assert!(
+        !engine.tab_needs_attention(TAB),
+        "a repeated finish raises nothing"
+    );
+}
+
+#[test]
+fn a_turn_that_finishes_while_the_person_looks_raises_nothing() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    engine.note_agent_viewed(TAB);
+    say(&engine, "state=done");
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB));
+}
+
+#[test]
+fn a_tab_whose_program_ended_has_no_status_from_a_report() {
+    let (mut engine, _tmp) = test_engine();
+    engine.config.ui.attention_indicator = true;
+    let _cli = echoing_cli(&mut engine);
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    say(&engine, "state=done");
+    engine.poll_agent_signals();
+    assert!(engine.tab_needs_attention(TAB));
+    client(&engine)
+        .write_bytes(b"\x04")
+        .expect("end the stand-in's input");
+    wait_for("the stand-in to end", || client(&engine).is_exited());
+    engine.poll_agent_signals();
+    assert!(!engine.tab_needs_attention(TAB));
+}
+
+#[test]
+fn a_program_that_ended_has_no_status_while_its_child_keeps_the_terminal() {
+    let (mut engine, _tmp) = test_engine();
+    let _cli = fake_cli(
+        &mut engine,
+        "stty -echo; setsid sleep 5 & printf ready; exec cat",
+    );
+    say(&engine, "state=working");
+    engine.poll_agent_signals();
+    assert!(engine.is_agent_streaming(TAB));
+    client(&engine)
+        .write_bytes(b"\x04")
+        .expect("end the stand-in's input");
+    let program = engine
+        .providers
+        .get_mut(TabIdRef::new(TAB))
+        .expect("the tab runs");
+    wait_for("the stand-in to be reaped", || program.try_wait().is_some());
+    assert!(!client(&engine).is_exited(), "the child keeps it open");
+    engine.poll_agent_signals();
+    assert!(!engine.is_agent_streaming(TAB));
+}

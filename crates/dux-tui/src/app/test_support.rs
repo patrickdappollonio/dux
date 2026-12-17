@@ -354,6 +354,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pty_pointer: std::collections::HashMap::new(),
         pty_used: std::collections::HashSet::new(),
         needs_attention: std::collections::HashSet::new(),
+        reported_tabs: std::collections::HashMap::new(),
         failed_tab_runs: std::collections::HashMap::new(),
         pty_progress: std::collections::HashMap::new(),
         agent_viewed: std::collections::HashMap::new(),

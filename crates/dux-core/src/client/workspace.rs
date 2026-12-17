@@ -277,8 +277,39 @@ struct Tab {
     working: bool,
     #[serde(default)]
     needs_attention: bool,
+    #[serde(flatten)]
+    failure: TurnFailure,
     #[serde(default)]
     created_at_ms: i64,
+}
+
+/// A tab's failed last turn, as the wire carries its two halves.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+struct TurnFailure {
+    #[serde(default)]
+    turn_failed: bool,
+    #[serde(default)]
+    turn_failed_unseen: bool,
+}
+
+impl Tab {
+    /// The tab's state as `dux agents tabs ls` prints it, highest first: the
+    /// agents list's ladder, a failed turn being "failed" seen or not.
+    fn state(&self) -> &'static str {
+        if self.needs_attention {
+            "needs you"
+        } else if self.failure.turn_failed_unseen {
+            "failed"
+        } else if self.working {
+            "working"
+        } else if self.failure.turn_failed {
+            "failed"
+        } else if self.has_live_process {
+            "running"
+        } else {
+            "stopped"
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -944,15 +975,7 @@ pub fn tabs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, Cli
         .iter()
         .zip(agent.tab_labels())
         .map(|(tab, label)| {
-            let state = if tab.needs_attention {
-                "needs you"
-            } else if tab.working {
-                "working"
-            } else if tab.has_live_process {
-                "running"
-            } else {
-                "stopped"
-            };
+            let state = tab.state();
             Row {
                 id: tab.id.clone(),
                 cells: vec![
@@ -9989,6 +10012,28 @@ mod repair_tests {
         assert_eq!(
             projects_startup_logs(c, "bare", LogPick::List).unwrap(),
             "NAME   MODIFIED\n"
+        );
+    }
+
+    #[test]
+    fn a_tabs_state_climbs_the_agents_ladder() {
+        let state = |facts: &str| {
+            let tab: Tab = serde_json::from_str(&format!(
+                r#"{{"id":"t","provider":"claude","has_live_process":true{facts}}}"#
+            ))
+            .expect("a tab");
+            tab.state()
+        };
+        assert_eq!(state(""), "running");
+        assert_eq!(state(r#","turn_failed":true"#), "failed");
+        assert_eq!(state(r#","turn_failed":true,"working":true"#), "working");
+        assert_eq!(
+            state(r#","turn_failed":true,"turn_failed_unseen":true,"working":true"#),
+            "failed"
+        );
+        assert_eq!(
+            state(r#","turn_failed":true,"turn_failed_unseen":true,"needs_attention":true"#),
+            "needs you"
         );
     }
 }

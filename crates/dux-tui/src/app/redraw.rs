@@ -34,6 +34,8 @@ const ROW_ACTIVE: u8 = 1 << 0;
 const ROW_WORKING: u8 = 1 << 1;
 const ROW_TYPING: u8 = 1 << 2;
 const ROW_ATTENTION: u8 = 1 << 3;
+const ROW_FAILED: u8 = 1 << 4;
+const ROW_FAILED_UNSEEN: u8 = 1 << 5;
 
 #[derive(Default)]
 pub(crate) struct RedrawGate {
@@ -138,14 +140,21 @@ impl App {
             if active {
                 flags |= ROW_ACTIVE;
             }
-            if engine.session_is_streaming(&session.id) {
+            let status = engine.session_status(&session.id);
+            if status.working {
                 flags |= ROW_WORKING;
             }
             if engine.session_is_typing(&session.id) {
                 flags |= ROW_TYPING;
             }
-            if attention_enabled && engine.session_needs_attention(&session.id) {
+            if attention_enabled && status.needs_you {
                 flags |= ROW_ATTENTION;
+            }
+            if status.turn_failed() {
+                flags |= ROW_FAILED;
+            }
+            if attention_enabled && status.turn_failed_unseen() {
+                flags |= ROW_FAILED_UNSEEN;
             }
             record(&session.id, flags);
             live += 1;
@@ -601,6 +610,42 @@ mod tests {
             !app.refresh_row_activity(),
             "still working: nothing the sidebar shows has changed"
         );
+    }
+
+    /// A failed turn a hidden tab's CLI reports moves its row with no output on
+    /// screen: one frame.
+    #[test]
+    fn a_reported_failure_on_a_hidden_row_costs_exactly_one_frame() {
+        let (mut app, _terminal, _start) = app_at_rest();
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        app.refresh_row_activity();
+        assert!(!app.refresh_row_activity(), "the fixture starts settled");
+
+        let script = "printf '\\033]7501;state=error\\007'; sleep 5";
+        let client = dux_core::pty::PtyClient::spawn_with_env(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            std::path::Path::new("."),
+            5,
+            40,
+            100,
+            &[],
+        )
+        .expect("spawn");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.program_status().is_empty() {
+            assert!(Instant::now() < deadline, "no report arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.engine
+            .providers
+            .insert(dux_core::ids::TabId::new("session-1-slot"), client);
+        app.engine.poll_agent_signals();
+        assert!(
+            app.refresh_row_activity(),
+            "the row's failed turn is a change the sidebar shows"
+        );
+        assert!(!app.refresh_row_activity(), "and only once");
     }
 
     #[test]
