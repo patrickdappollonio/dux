@@ -17,6 +17,11 @@ work out which terminal they are in. Hand one a bare, unrecognized terminal and 
 agents, Claude Code among them, quietly send nothing. So dux tells the agent what
 terminal it is really sitting in.
 
+The status dux shows for a CLI that reports it does not depend on the identity. The
+identity matters to the notifications you forward to your terminal or browser, and to the
+status of a CLI that reports nothing; see
+[Attention indicators](/docs/attention-indicators#a-cli-that-reports-nothing).
+
 ```toml
 [capabilities]
 terminal_identity = "auto"
@@ -99,6 +104,9 @@ clipboard_passthrough = "focused" # the default
   while the tab has focus (and lands only near a key press or click, as described
   [below](#browser-notifications-web-ui)).
 
+Text you copy inside Grok goes by `clipboard_passthrough` too, under tmux as well as
+outside it.
+
 > [!IMPORTANT]
 > `passthrough` does **not** switch off browser desktop notifications. `web_notifications`
 > below is the only setting for those. Clipboard **read** requests are never forwarded on
@@ -111,6 +119,13 @@ Which agents' notifications go out depends on the surface:
   precisely the one you want.
 - **Web UI:** only the agent whose view is open can raise a notification, and progress
   reports are not bridged at all.
+
+In the terminal UI, Codex is the one agent whose notifications dux holds back while you
+are at its tab: dux has it notify whether or not it thinks its terminal has focus, so that
+dux can see its questions, and passes its notifications on to your terminal only while
+nobody is at that tab, as Codex's own default does. When your own Codex config or the launch's profile sets
+`tui.notification_condition`, dux leaves the setting to you and passes on what Codex
+sends.
 
 > [!WARNING]
 > Under tmux, forwarded notifications reach your terminal only if tmux is told to let

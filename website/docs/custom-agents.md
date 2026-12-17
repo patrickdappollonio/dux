@@ -27,7 +27,8 @@ hand. Open the cog menu and choose **Configuration → Edit agent providers…**
 - **Add, edit and duplicate:** add your own providers, duplicate an existing one as a
   starting point, or tune a built-in provider's command, arguments, resume settings, install
   hint, scrolling mode, dropped file path quoting (with a live preview), which CLI a
-  wrapper runs, and whether each tab keeps its own conversation.
+  wrapper runs, whether each tab keeps its own conversation, and whether its status comes
+  from what the CLI reports or from the screen.
 - **Built-in providers:** keep their names and cannot be deleted, mark any field that differs
   from what dux ships with, and can be put back to the shipped values from the `⋯` menu on
   their row in the list.
@@ -142,6 +143,20 @@ An unrecognized value falls back to `bare` silently.
 > [Dropping and pasting files onto an agent](/docs/dropping-files). In short: if a dropped
 > path arrives as plain text instead of attaching, try `single_quoted`; if it arrives
 > mangled with stray quotes or backslashes, the CLI wants it `bare`.
+
+## A CLI of your own and its status
+
+A CLI of your own gets the same status as the six that come wired in if it speaks the
+Program Status Protocol (`OSC 7501`), which a CLI uses to tell its terminal whether it is
+working, waiting on you, finished or failed. Look the name up if you write one. dux
+answers the CLI's question about it and shows what it reports; there is nothing to
+configure. A CLI that does not speak it is judged by its screen, its bell and its
+notifications. [Attention indicators](/docs/attention-indicators) has the states and
+what makes each go away.
+
+`track_status` is the one switch: `false` keeps only the screen's reading for that
+provider, and a change applies to a tab at its next start. See
+[where each CLI's status comes from](/docs/attention-indicators#where-each-clis-status-comes-from).
 
 ## What a custom command inherits
 

@@ -24,6 +24,10 @@ The same treatment, whichever CLI is behind the agent:
 - The mouse wheel forwarded to it whenever it asks for the mouse, and page keys when it
   takes over the whole screen.
 - Files dropped or pasted onto its pane land in the worktree and the path is typed for it.
+- Its status in the sidebar, the tab strips and the browser tab: Working, Needs you,
+  Failed or Idle, as the CLI reports it, with nothing for you to set. A CLI that reports
+  nothing is judged by its screen. [Attention indicators](/docs/attention-indicators) has
+  the states, which versions report, and the few gaps.
 - Several tabs in one worktree, each its own provider session. A tab of the six CLIs
   below keeps its own conversation; [agent tabs](/docs/agent-tabs#how-resume-works) says
   how any other command resumes.
@@ -37,17 +41,17 @@ The same treatment, whichever CLI is behind the agent:
   [Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)
   has the groups and how to see what was held back.
 
-Where the agents differ is in resuming, in how they announce that they need you, and in
-how they read a pasted path. That is what the table and notes below cover.
+Where the agents differ is in resuming, in what each one says about its own status, and
+in how they read a pasted path. That is what the table and notes below cover.
 
-| Agent | Command | Resumes its conversation | Attention signal |
-|---|---|---|---|
-| Claude Code | `claude` | Yes, each tab its own | Yes, out of the box |
-| Codex | `codex` | Yes, each tab its own | After a one-line setting |
-| OpenCode | `opencode` | Yes, each tab its own | No signal today |
-| Copilot | `copilot` | Yes, each tab its own | Progress yes, finished turn after a setting |
-| Grok | `grok` | Yes, each tab its own | Not verified yet |
-| Antigravity | `agy` | Yes, each tab its own | Not verified yet |
+| Agent | Command | Resumes its conversation |
+|---|---|---|
+| Claude Code | `claude` | Yes, each tab its own |
+| Codex | `codex` | Yes, each tab its own |
+| OpenCode | `opencode` | Yes, each tab its own |
+| Copilot | `copilot` | Yes, each tab its own |
+| Grok | `grok` | Yes, each tab its own |
+| Antigravity | `agy` | Yes, each tab its own |
 
 When an agent's CLI is missing, dux says so and prints its install line for you:
 
@@ -72,7 +76,9 @@ own. A command with any other name is never run to find out: it simply runs as c
 
 For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
 provider block, and dux asks the wrapper instead. `track_conversations = false` turns all
-of this off for one provider, which then runs like any other command.
+of this off for one provider, which then runs like any other command. `track_status = false`
+leaves that provider's status to its screen; see
+[where each CLI's status comes from](/docs/attention-indicators#where-each-clis-status-comes-from).
 
 Each tab keeps its own conversation from these versions on:
 
@@ -158,8 +164,10 @@ The default provider.
 - **In the background:** a copy that `/background` or `/fork` starts keeps loading dux's
   folder, so `claude attach` and `claude respawn` keep working, in dux or outside it.
   Attaching one in a tab never changes which conversation that tab keeps.
-- **Needs-you indicator:** works with no setup. If yours stays dark, set
-  `preferredNotifChannel: "terminal_bell"` in Claude's own settings.
+- **Status:** reported by Claude Code itself from 2.1.295, with nothing to set. It reads
+  Working while a command Claude left running still runs. An older Claude is judged by its
+  screen; [Attention indicators](/docs/attention-indicators#a-cli-that-reports-nothing)
+  says what helps.
 - **Pasted paths:** handed over exactly as written. Claude strips one pair of quotes and
   then unescapes, so quoting would only corrupt an apostrophe in the path.
 
@@ -189,8 +197,14 @@ The default provider.
   name showed in the title.
 - **Agents from before this version:** the first start of a Codex agent that ran before
   continues its folder's last conversation once, and the tab keeps that one from then on.
-- **Needs-you indicator:** set `tui.notification_method` in Codex's config to any value
-  to light up dux's attention indicators.
+- **Status:** reported by Codex itself from 0.164.0, with nothing to set. Codex says its
+  turn is done while a command or subagent it left still runs, so the agent reads Idle,
+  or Needs you if you were away, until the work ends. dux has Codex notify whether or
+  not it thinks its terminal has focus, which is how a question asked in the middle of a
+  turn reaches it. When your
+  own Codex config or the launch's profile sets `tui.notification_condition`, dux leaves
+  it as you set it, and that question shows only as far as your setting lets Codex send
+  it.
 - **Pasted paths:** single-quoted, because Codex reads its input like a shell and takes
   only one token: a bare path with a space in it would fail silently.
 - **Attachment length:** Codex accepts at most 1000 characters in one attachment. Past
@@ -230,9 +244,10 @@ The default provider.
 - **Run as configured:** an older OpenCode, or one dux does not track, resumes per
   worktree. If resuming hangs before OpenCode shows anything, dux waits three seconds,
   then starts it fresh instead of leaving you with a blank screen.
-- **Needs-you indicator:** none that dux can see today, because its notifications go
-  through plugins. Its rows never light up on their own; when a future version rings a
-  bell, dux picks it up with no change on your side.
+- **Status:** from dux's plugin, which reports each tab's own conversation, so two tabs
+  of one agent never show each other's state. The plugin also says a command left running
+  is Working, and a failed turn is Failed. A tab OpenCode starts without the plugin is
+  judged by its screen.
 - **Pasted paths:** go in as written.
 
 ## Copilot
@@ -251,11 +266,9 @@ The default provider.
 - **Agents from before this version:** the first start of a Copilot agent that ran before
   starts a new conversation, and the status line and a browser notice say the earlier ones
   are in Copilot's own `/resume` list.
-- **Progress:** Copilot reports it on its own, so the working spinner is accurate with
-  no setup.
-- **Needs-you indicator:** its finished-turn bell ships switched off (since v1.0.55), so
-  turn the terminal bell back on in Copilot's config if you want a completed turn
-  flagged.
+- **Status:** reported by Copilot itself from 1.0.107, with nothing to set. It reads
+  Working while a command Copilot left running still runs. Copilot says it is idle while
+  it asks whether you trust a folder, so that one question does not light up.
 - **Pasted paths:** go in as written. Copilot is closed source, so that form is the safe
   default rather than a measured one, and `web_dragdrop_paste` in its provider block
   changes it if your version wants quoting.
@@ -310,7 +323,11 @@ does for Claude Code.
   recent conversation for that worktree's directory with its own `--continue`. If
   resuming hangs before Grok shows anything, dux waits three seconds, then starts it
   fresh.
-- **Needs-you indicator:** not verified yet, so its rows may not light up on their own.
+- **Status:** reported by Grok itself from 1.0.52, with nothing to set, under tmux too.
+  Grok says its turn is done while a command or subagent it left still runs, so the agent
+  reads Idle, or Needs you if you were away, until the work ends.
+- **Copying:** text you copy inside Grok goes by `clipboard_passthrough`, under tmux too;
+  see [Terminal capabilities](/docs/terminal-capabilities#forwarding-what-the-agent-emits).
 - **Pasted paths:** go in as written, the form dux uses for Claude Code. That is assumed
   rather than measured for Grok, and `web_dragdrop_paste` in its provider block
   changes it if your version wants quoting.
@@ -352,7 +369,10 @@ Google's Antigravity CLI, started as `agy`.
   from it but the title setting, never writes it, and keeps nothing else of what agy
   hands the title command. If dux cannot read the file, or your title is not a command,
   the launch goes on without your title and dux says so once, with what to change.
-- **Needs-you indicator:** not verified yet, so its rows may not light up on their own.
+- **Status:** reported by agy itself from 1.4.0, with nothing to set. It reads Working
+  while a command agy left running still runs. An agy that reports nothing shows Needs
+  you for an approval, a question or a plan to review that waits on you, and Working while
+  it or a command it left runs.
 - **Pasted paths:** go in as written; not measured for `agy`, and `web_dragdrop_paste` in
   its provider block changes it.
 - **Your own block:** a `[providers.agy]` you already had keeps every value exactly as you
