@@ -195,29 +195,65 @@ pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
 }
 
 /// dux's `args` after the hook and the notification setting, so a `resume` among
-/// them still follows both; it may write the launcher, so it runs on the launch worker.
-pub(super) fn settle_args(config: &ProviderCommandConfig, args: Vec<String>) -> Vec<String> {
+/// them still follows both; it may write the launcher and reads Codex's config under
+/// `codex_home`, so it runs on the launch worker.
+pub(super) fn settle_args(
+    config: &ProviderCommandConfig,
+    codex_home: Option<&Path>,
+    args: Vec<String>,
+) -> Vec<String> {
     let mut settled = hook_args(config);
-    settled.extend(notification_args(&config.args));
+    settled.extend(notification_args(&config.args, codex_home));
     settled.extend(args);
     settled
 }
 
-/// The arguments that make Codex notify always, unless the person's `args` set
-/// [`NOTIFICATION_CONDITION`] themselves.
-fn notification_args(args: &[String]) -> Vec<String> {
-    let theirs = config_values(args).any(|(key, value)| {
-        toml::from_str::<toml::Table>(&format!("{key} = {value}")).is_ok_and(|set| {
-            set.get("tui")
-                .and_then(|tui| tui.get("notification_condition"))
-                .is_some()
-        }) || key == NOTIFICATION_CONDITION
+/// The arguments that make Codex notify always, unless the person sets
+/// [`NOTIFICATION_CONDITION`] themselves: in their `args`, in `config.toml` under
+/// `codex_home`, or in the file of the profile their `args` name. Reads files.
+fn notification_args(args: &[String], codex_home: Option<&Path>) -> Vec<String> {
+    let in_args = config_values(args).any(|(key, value)| {
+        toml::from_str::<toml::Table>(&format!("{key} = {value}"))
+            .is_ok_and(|set| sets_notification(&set))
+            || key == NOTIFICATION_CONDITION
     });
+    let theirs = in_args
+        || codex_home
+            .is_some_and(|home| files_set_notification(home, profile_arg(args).as_deref()));
     if theirs {
         Vec::new()
     } else {
         vec!["-c".to_string(), NOTIFY_ALWAYS.to_string()]
     }
+}
+
+/// Whether the Codex config `config` sets [`NOTIFICATION_CONDITION`].
+fn sets_notification(config: &toml::Table) -> bool {
+    config
+        .get("tui")
+        .and_then(|tui| tui.get("notification_condition"))
+        .is_some()
+}
+
+/// Whether `config.toml` under `codex_home`, or the file of `profile`, sets
+/// [`NOTIFICATION_CONDITION`]; a file that is missing or not TOML sets nothing.
+fn files_set_notification(codex_home: &Path, profile: Option<&str>) -> bool {
+    let sets = |name: &str| {
+        std::fs::read_to_string(codex_home.join(name))
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+            .is_some_and(|config| sets_notification(&config))
+    };
+    sets("config.toml")
+        || profile
+            .filter(|profile| !profile.is_empty() && !profile.contains('/'))
+            .is_some_and(|profile| sets(&format!("{profile}.config.toml")))
+}
+
+/// Whether dux's own arguments `args` make Codex notify always, so a
+/// notification while the person is at its tab is one Codex would not send.
+pub(crate) fn notifies_for_dux(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == NOTIFY_ALWAYS)
 }
 
 /// Whether dux's own arguments `args` pass the hook.
@@ -351,6 +387,17 @@ fn config_values(args: &[String]) -> impl Iterator<Item = (&str, &str)> {
             }
         }
     })
+}
+
+/// Where Codex keeps its files for the launch of `request`: [`codex_home`], with
+/// the inherited `CODEX_HOME` only when the agent's environment lets it through.
+pub(crate) fn launch_home(request: &AgentLaunchRequest) -> Option<PathBuf> {
+    let inherited = if request.agent_environment.allows("CODEX_HOME") {
+        std::env::var_os("CODEX_HOME")
+    } else {
+        None
+    };
+    codex_home(&request.env, inherited)
 }
 
 /// Where Codex keeps its files for a launch: `CODEX_HOME` from dux's `[env]`, else
@@ -595,6 +642,8 @@ pub(crate) struct TitleFollow {
     pub approval_unchecked: bool,
     /// A cut id no file completed yet.
     pub pending: Option<String>,
+    /// Whether dux's arguments made this launch notify always: see [`notifies_for_dux`].
+    pub notifies_for_dux: bool,
 }
 
 impl TitleFollow {
@@ -767,7 +816,11 @@ impl Cli for Codex {
         request: &mut AgentLaunchRequest,
         _launch_env: &[(String, String)],
     ) -> LaunchPreparation {
-        LaunchPreparation::with_args(crate::conversation::settle_duxs_args(request, settle_args))
+        let home = launch_home(request);
+        LaunchPreparation::with_args(crate::conversation::settle_duxs_args(
+            request,
+            |config, args| settle_args(config, home.as_deref(), args),
+        ))
     }
 
     /// Reports the conversation the hook's input names, except a subagent's. Prints
@@ -1166,7 +1219,7 @@ mod tests {
             &["-c", r#"tui={notification_condition="never"}"#],
         ] {
             assert_eq!(
-                notification_args(&args(theirs)),
+                notification_args(&args(theirs), None),
                 Vec::<String>::new(),
                 "{theirs:?}"
             );
@@ -1176,8 +1229,29 @@ mod tests {
             &["-m", "tui.notification_condition"],
             &[],
         ] {
-            assert_eq!(notification_args(&args(not_it)), ours, "{not_it:?}");
+            assert_eq!(notification_args(&args(not_it), None), ours, "{not_it:?}");
         }
+    }
+
+    #[test]
+    fn the_condition_in_codexs_config_or_the_launchs_profile_keeps_dux_from_setting_it() {
+        let ours = args(&["-c", NOTIFY_ALWAYS]);
+        let none = Vec::<String>::new();
+        let theirs = "[tui]\nnotification_condition = \"unfocused\"\n";
+        let home = tempfile::tempdir().expect("home");
+        let notices = |person: &[&str]| notification_args(&args(person), Some(home.path()));
+        assert_eq!(notices(&[]), ours, "no config");
+        std::fs::write(home.path().join("config.toml"), "[tui").expect("write");
+        assert_eq!(notices(&[]), ours, "a config that is not TOML");
+        std::fs::write(home.path().join("work.config.toml"), theirs).expect("write");
+        assert_eq!(
+            notices(&["-p", "work"]),
+            none,
+            "the profile the launch uses"
+        );
+        assert_eq!(notices(&[]), ours, "a profile the launch does not use");
+        std::fs::write(home.path().join("config.toml"), theirs).expect("write");
+        assert_eq!(notices(&[]), none, "config.toml");
     }
 
     #[test]

@@ -55,6 +55,8 @@ enum Notices {
     Ours,
     /// The person, with a `-c` of their own.
     Theirs,
+    /// The person, in Codex's `config.toml`.
+    InTheirConfig,
 }
 
 /// The person's own notification condition.
@@ -64,6 +66,26 @@ const THEIR_NOTICES: &str = r#"tui.notification_condition="never""#;
 struct Received {
     args: Vec<String>,
     env: Vec<String>,
+}
+
+/// Set the notification condition as `notices` says: in the person's `args`, or in
+/// Codex's `config.toml` under `HOME`, whose path it answers.
+fn set_notices(args: &mut Vec<String>, notices: Notices) -> Option<std::path::PathBuf> {
+    match notices {
+        Notices::Ours => None,
+        Notices::Theirs => {
+            args.extend(["-c".into(), THEIR_NOTICES.into()]);
+            None
+        }
+        Notices::InTheirConfig => {
+            let codex = home::home_dir().expect("the test's home").join(".codex");
+            std::fs::create_dir_all(&codex).expect("folder");
+            let config = codex.join("config.toml");
+            std::fs::write(&config, "[tui]\nnotification_condition = \"never\"\n")
+                .expect("their config");
+            Some(config)
+        }
+    }
 }
 
 /// Launch agent `s1`'s first tab on the stand-in in `dir`, and answer the
@@ -87,9 +109,7 @@ fn launch(
         Hook::Off => config.approval_hook = Some(false),
         Hook::TheirOwn => config.args.extend(["-c".into(), "hooks.Stop=[]".into()]),
     }
-    if let Notices::Theirs = notices {
-        config.args.extend(["-c".into(), THEIR_NOTICES.into()]);
-    }
+    let codex_config = set_notices(&mut config.args, notices);
     engine
         .config
         .providers
@@ -158,6 +178,9 @@ fn launch(
         std::thread::sleep(Duration::from_millis(20));
     }
     client.terminate();
+    if let Some(codex_config) = codex_config {
+        std::fs::remove_file(codex_config).expect("their config");
+    }
     let read = |suffix: &str| {
         std::fs::read_to_string(agent.join(format!("record.{suffix}")))
             .expect("the record")
@@ -183,7 +206,7 @@ fn expected(start: &TabStart, hook: Hook, notices: Notices, hook_definition: &st
     }
     match notices {
         Notices::Theirs => args.extend(["-c".to_string(), THEIR_NOTICES.to_string()]),
-        Notices::Ours => {}
+        Notices::Ours | Notices::InTheirConfig => {}
     }
     if let Hook::On = hook {
         args.extend(["-c".to_string(), hook_definition.to_string()]);
@@ -193,7 +216,7 @@ fn expected(start: &TabStart, hook: Hook, notices: Notices, hook_definition: &st
             "-c".to_string(),
             r#"tui.notification_condition="always""#.to_string(),
         ]),
-        Notices::Theirs => {}
+        Notices::Theirs | Notices::InTheirConfig => {}
     }
     args.extend(DUX_ARGS.iter().map(|arg| (*arg).to_string()));
     match start {
@@ -223,7 +246,9 @@ fn launch_codex_for_every_start_and_hook() {
     for (start, hook, notices) in starts
         .into_iter()
         .flat_map(|start| hooks.map(|hook| (start, hook)))
-        .flat_map(|(start, hook)| [Notices::Ours, Notices::Theirs].map(|n| (start, hook, n)))
+        .flat_map(|(start, hook)| {
+            [Notices::Ours, Notices::Theirs, Notices::InTheirConfig].map(|n| (start, hook, n))
+        })
     {
         let dir = tempfile::tempdir().expect("dir");
         let (plan_start, env, received) = launch(dir.path(), start, hook, notices);
@@ -259,6 +284,7 @@ fn every_codex_start_gets_duxs_arguments_and_the_hook_as_set() {
         ])
         .env(CHILD_ENV, home.path())
         .env("HOME", home.path())
+        .env_remove("CODEX_HOME")
         .output()
         .expect("run the child");
     let stdout = String::from_utf8_lossy(&out.stdout);

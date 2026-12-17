@@ -49,12 +49,13 @@ impl Engine {
         // A new agent's launch is begun after its worker ran, so its arguments
         // already say whether it passed the hook.
         let mut follow = codex::TitleFollow {
-            codex_home: Self::codex_home_for(request),
+            codex_home: codex::launch_home(request),
             profile: codex::profile_arg(&request.provider_config.args),
             approval_unchecked: codex::asks_about_hook(
                 &request.provider_config.args,
                 &request.plan.args,
             ),
+            notifies_for_dux: codex::notifies_for_dux(&request.plan.args),
             ..codex::TitleFollow::default()
         };
         if let TabStart::Reopen(id) = &request.plan.start {
@@ -63,13 +64,14 @@ impl Engine {
         follow
     }
 
-    fn codex_home_for(request: &AgentLaunchRequest) -> Option<std::path::PathBuf> {
-        let inherited = if request.agent_environment.allows("CODEX_HOME") {
-            std::env::var_os("CODEX_HOME")
-        } else {
-            None
-        };
-        codex::codex_home(&request.env, inherited)
+    /// Whether a notification from `tab` is one its Codex sends only because dux's
+    /// arguments made it notify always.
+    pub(in crate::engine) fn codex_notifies_for_dux(&self, tab: &TabIdRef) -> bool {
+        self.conversations
+            .launches
+            .get(tab)
+            .and_then(|launch| launch.codex.as_ref())
+            .is_some_and(|follow| follow.notifies_for_dux)
     }
 
     /// The launch of `request` started: whether its CLI runs tracked, and whether it
@@ -93,6 +95,7 @@ impl Engine {
         if let Some(follow) = launch.codex.as_mut() {
             follow.approval_unchecked =
                 codex::asks_about_hook(&request.provider_config.args, &request.plan.args);
+            follow.notifies_for_dux = codex::notifies_for_dux(&request.plan.args);
         }
     }
 
@@ -321,7 +324,7 @@ impl Engine {
             }
             let left = left.unwrap_or_default();
             let unsettled = codex::Unsettled {
-                codex_home: Self::codex_home_for(request),
+                codex_home: codex::launch_home(request),
                 seen: left.seen,
                 pending: left.pending,
                 unused,
@@ -1566,6 +1569,71 @@ mod tests {
         engine.process_worker_event(looks.next().expect("the newer look"));
         assert!(!engine.codex_settling(TabIdRef::new(TAB)));
         assert_eq!(recorded(&engine), (Some(B.to_string()), true));
+    }
+
+    /// A program in the tab that sends a notification, once its passthrough holds it.
+    fn notifying(engine: &mut Engine, folder: &Path) {
+        let client = crate::pty::PtyClient::spawn_with_env_opts(
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                "printf '\\033]9;hi\\007X'; exec cat".to_string(),
+            ],
+            folder,
+            5,
+            40,
+            100,
+            crate::pty::PtySpawnOptions {
+                env: &[],
+                track_agent_signals: true,
+                conversation_reports_of: None,
+                answers_status_question: true,
+                identity: &crate::term_identity::TerminalIdentity::default(),
+                agent_environment: None,
+            },
+        )
+        .expect("spawn");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.passthrough_pending() == 0 {
+            assert!(Instant::now() < deadline, "no notification");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        engine.providers.insert(TabId::new(TAB), client);
+    }
+
+    #[test]
+    fn a_notification_codex_sends_only_for_dux_is_passed_on_only_while_nobody_is_at_the_tab() {
+        let folder = tempfile::tempdir().expect("folder");
+        for (dux_asked, at_tab, passed_on) in [
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+        ] {
+            let (mut engine, _tmp) = codex_engine(folder.path());
+            engine.config.capabilities.passthrough = true;
+            let home = tempfile::tempdir().expect("home");
+            let mut request = launch(&mut engine, ConversationStart::Fresh, home.path());
+            if dux_asked {
+                request.plan.args.extend([
+                    "-c".to_string(),
+                    r#"tui.notification_condition="always""#.to_string(),
+                ]);
+            }
+            engine.tracked_launch_ready(&mut request);
+            notifying(&mut engine, folder.path());
+            if at_tab {
+                engine.note_agent_viewed(TAB);
+            }
+            let out = engine.take_host_passthrough(None, crate::engine::PassthroughWrap::Plain);
+            assert_eq!(
+                out.windows(4).any(|w| w == b"]9;h"),
+                passed_on,
+                "dux asked: {dux_asked}, at the tab: {at_tab}"
+            );
+            if let Some(client) = engine.providers.remove(TabIdRef::new(TAB)) {
+                client.terminate();
+            }
+        }
     }
 
     /// A launch that passed the hook, with Codex's `config.toml` from `fixture`.

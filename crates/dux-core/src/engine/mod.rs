@@ -2974,6 +2974,7 @@ impl Engine {
         // config load/reload.
         let clipboard_mode =
             crate::config_effective::effective_clipboard_passthrough(&self.config.capabilities);
+        let now = Instant::now();
         let mut out = Vec::new();
         for (tab_id, provider) in &self.providers {
             // Always drain (keeps the ring bounded even for a headless server).
@@ -2981,6 +2982,9 @@ impl Engine {
             if !master {
                 continue;
             }
+            // Codex's own default notifies only while nobody is at its tab.
+            let notices_held = self.codex_notifies_for_dux(tab_id)
+                && attention_engaged(&self.agent_viewed, &self.pty_input, tab_id, now);
             for seq in seqs {
                 let forward = match seq.kind {
                     crate::attention::CapturedKind::ClipboardSet => match clipboard_mode {
@@ -2990,8 +2994,10 @@ impl Engine {
                             focused_tab == Some(tab_id.as_str())
                         }
                     },
-                    // Notifications and progress forward from every tab.
-                    _ => true,
+                    crate::attention::CapturedKind::Notify
+                    | crate::attention::CapturedKind::KittyNotify => !notices_held,
+                    // Progress forwards from every tab.
+                    crate::attention::CapturedKind::Progress => true,
                 };
                 if !forward {
                     continue;
