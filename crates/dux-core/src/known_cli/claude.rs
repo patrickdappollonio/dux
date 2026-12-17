@@ -32,11 +32,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::helper::{HelperAnswer, HelperEnv};
+use super::KnownCli;
 use super::interface::{Cli, Conversations, FromBefore};
-use super::launcher::ReporterFile;
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
-use super::{ConversationId, KnownCli, MissingWording, ReportEvent, UntrackingArg, Version};
+use crate::conversation::helper::{HelperAnswer, HelperEnv};
+use crate::conversation::launcher::ReporterFile;
+use crate::conversation::{
+    ArgNames, ConversationId, MissingWording, ReportEvent, UntrackingArg, Version,
+};
 
 /// What Claude says when a new conversation's id already has a transcript,
 /// around the id.
@@ -69,7 +72,7 @@ const PLUGIN_MANIFEST: ReporterFile<'static> = ReporterFile {
 pub(super) const NO_UPDATE: (&str, &str) = ("DISABLE_AUTOUPDATER", "1");
 
 /// The person's arguments that choose which conversation Claude runs.
-const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+const CHOOSES_CONVERSATION: ArgNames = ArgNames {
     long: &[
         "--continue",
         "--resume",
@@ -86,7 +89,7 @@ const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
 };
 
 /// The person's arguments that run Claude without a screen.
-const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+const RUNS_WITHOUT_SCREEN: ArgNames = ArgNames {
     long: &["--bg", "--background", "--print"],
     short: &['p'],
 };
@@ -95,7 +98,7 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
 /// subagent's hook, an unfollowed event, an invalid id or a launch without a secret.
 fn terminal_answer(
     input: &Value,
-    env: &super::helper::HelperEnv,
+    env: &crate::conversation::helper::HelperEnv,
     claude_pid: u32,
 ) -> Option<String> {
     if input.get("agent_id").is_some() {
@@ -111,7 +114,7 @@ fn terminal_answer(
     };
     let id = ConversationId::parse(input.get("session_id")?.as_str()?)?;
     let token = env.token.as_deref()?;
-    let line = super::report::signed_line(
+    let line = crate::conversation::report::signed_line(
         KnownCli::Claude,
         claude_pid,
         env.time_ms,
@@ -130,7 +133,7 @@ pub(crate) fn terminal_answer_for_tests(
     secret: &str,
     claude_pid: u32,
 ) -> Option<String> {
-    let env = super::helper::HelperEnv {
+    let env = crate::conversation::helper::HelperEnv {
         token: Some(secret.to_string()),
         time_ms: 1,
     };
@@ -208,7 +211,7 @@ impl Cli for Claude {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        super::report::launch_variables(NO_UPDATE, secret)
+        crate::conversation::report::launch_variables(NO_UPDATE, secret)
     }
 
     /// A signed line naming Claude's own process, the hook's parent, which writes
@@ -227,7 +230,7 @@ impl Cli for Claude {
 
 impl Conversations for Claude {
     fn first_version(&self) -> Version {
-        Version(vec![2, 1, 348])
+        Version::new(&[2, 1, 348])
     }
 
     /// Its `--plugin-dir` joins on the launch worker, in
@@ -241,7 +244,7 @@ impl Conversations for Claude {
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
+        crate::conversation::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
     }
 
     fn agent_from_before(&self) -> FromBefore {
@@ -263,7 +266,7 @@ impl Conversations for Claude {
     }
 
     fn says_id_taken(&self, id: &ConversationId, last_lines: &[String]) -> bool {
-        super::excerpt_says(last_lines, &format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1))
+        crate::conversation::excerpt_says(last_lines, &format!("{}{id}{}", ID_TAKEN.0, ID_TAKEN.1))
     }
 }
 
@@ -272,9 +275,9 @@ mod launch_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::super::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use super::*;
     use crate::conversation::helper::HelperEnv;
-    use crate::conversation::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use crate::conversation::report::read_signed_line;
     use std::path::PathBuf;
 
@@ -375,9 +378,9 @@ mod tests {
         let mut run = std::process::Command::new("sh");
         run.args(["-c", command])
             .stdin(std::process::Stdio::null())
-            .env_remove(super::super::report::BIN_VARIABLE);
+            .env_remove(crate::conversation::report::BIN_VARIABLE);
         if let Some(dux) = dux {
-            run.env(super::super::report::BIN_VARIABLE, dux);
+            run.env(crate::conversation::report::BIN_VARIABLE, dux);
         }
         let child = run
             .stdout(std::process::Stdio::piped())
@@ -399,7 +402,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
         crate::conversation::test_scripts::wait_until_runnable(
-            &super::super::launcher::launcher_path(home.path()),
+            &crate::conversation::launcher::launcher_path(home.path()),
         );
         let dux = home.path().join("dux");
         crate::conversation::test_scripts::write(&dux, "echo \"$PPID $*\"\n");
@@ -420,7 +423,7 @@ mod tests {
     fn the_plugin_beside_the_launcher_holds_a_synchronous_hook_for_each_followed_event() {
         use std::os::unix::fs::PermissionsExt as _;
         let (home, dux, hooks) = plugin_home();
-        let folder = super::super::launcher::reporters_dir(home.path()).join(PLUGIN_FOLDER);
+        let folder = crate::conversation::launcher::reporters_dir(home.path()).join(PLUGIN_FOLDER);
         let manifest: Value = serde_json::from_slice(
             &std::fs::read(folder.join(PLUGIN_MANIFEST.path)).expect("the manifest"),
         )
@@ -462,7 +465,7 @@ mod tests {
         let (ran, printed) = run_hook(&command, None);
         assert!(ran, "outside dux");
         assert_eq!(printed, "", "outside dux");
-        std::fs::remove_file(super::super::launcher::launcher_path(home.path()))
+        std::fs::remove_file(crate::conversation::launcher::launcher_path(home.path()))
             .expect("remove the launcher");
         let (ran, printed) = run_hook(&command, Some(&dux));
         assert!(ran);
@@ -473,7 +476,7 @@ mod tests {
     fn the_plugin_files_hold_the_same_text_for_every_version() {
         let home = tempfile::tempdir().expect("home");
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
-        let launcher = super::super::launcher::launcher_path(home.path());
+        let launcher = crate::conversation::launcher::launcher_path(home.path());
         let hooks = r#"{
   "hooks": {
     "SessionStart": [
@@ -546,16 +549,16 @@ mod tests {
         let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         assert_eq!(
             Claude.untracking_arg(&args(&["--model", "x", "--resume=abc"])),
-            Some(super::super::UntrackingArg {
+            Some(crate::conversation::UntrackingArg {
                 arg: "--resume=abc".to_string(),
-                effect: super::super::UntrackingEffect::ChoosesConversation
+                effect: crate::conversation::UntrackingEffect::ChoosesConversation
             })
         );
         assert_eq!(
             Claude.untracking_arg(&args(&["-dp"])),
-            Some(super::super::UntrackingArg {
+            Some(crate::conversation::UntrackingArg {
                 arg: "-dp".to_string(),
-                effect: super::super::UntrackingEffect::RunsWithoutScreen
+                effect: crate::conversation::UntrackingEffect::RunsWithoutScreen
             })
         );
         assert_eq!(

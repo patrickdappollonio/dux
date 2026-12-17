@@ -22,8 +22,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::KnownCli;
 use super::report::{REPORT_ROUTE, SOCKET_VARIABLE, SocketEvent, SocketReport, TOKEN_VARIABLE};
+use crate::known_cli::KnownCli;
 
 /// The hidden subcommand that runs the helper.
 pub const SUBCOMMAND: &str = "report-conversation";

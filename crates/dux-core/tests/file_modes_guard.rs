@@ -4,7 +4,8 @@
 //! function or as a command) must be in the allowlist below with its reason.
 //!
 //! Test code is exempt: files under a `tests/` directory, files declared as
-//! `#[cfg(test)] mod name;`, and lines inside a `#[cfg(test)] mod name { .. }`.
+//! `#[cfg(test)] mod name;`, and lines inside a `#[cfg(test)] mod name { .. }` or a
+//! module compiled only for tests and the `test-support` feature.
 //! It reads text: a mode set through another API (`OpenOptionsExt::mode`, a
 //! `libc` call) is beyond it.
 
@@ -105,7 +106,13 @@ fn declared_module(code: &str) -> Option<&str> {
         .then_some(name)
 }
 
-/// The 1-based line numbers of `text` that sit inside a `#[cfg(test)]` module.
+/// The attributes of a module compiled only for tests.
+const TEST_ONLY: &[&str] = &[
+    "#[cfg(test)]",
+    "#[cfg(any(test, feature = \"test-support\"))]",
+];
+
+/// The 1-based line numbers of `text` that sit inside a module compiled only for tests.
 fn test_module_lines(text: &str) -> HashSet<usize> {
     let mut inside = HashSet::new();
     let mut depth: i64 = 0;
@@ -113,7 +120,7 @@ fn test_module_lines(text: &str) -> HashSet<usize> {
     let mut attribute_seen = false;
     for (at, line) in text.lines().enumerate() {
         let code = code_part(line);
-        if code.contains("#[cfg(test)]") {
+        if TEST_ONLY.iter().any(|attribute| code.contains(attribute)) {
             attribute_seen = true;
         }
         if attribute_seen && module_depth.is_none() && opens_module(code) {
@@ -152,6 +159,9 @@ fn a_test_module_is_found_by_its_attribute_and_braces() {
     let text = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {\n    }\n}\nfn c() {}\n";
     let lines = test_module_lines(text);
     assert_eq!(lines, HashSet::from([3, 4, 5, 6]));
+    let support =
+        "#[cfg(any(test, feature = \"test-support\"))]\npub mod scripts {\n}\nfn c() {}\n";
+    assert_eq!(test_module_lines(support), HashSet::from([2, 3]));
 }
 
 #[test]

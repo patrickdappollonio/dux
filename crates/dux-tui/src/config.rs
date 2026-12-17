@@ -2919,7 +2919,7 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
     if let Some(cli) = config.cli_setting() {
         let _ = writeln!(out, "cli = \"{}\"", escape_toml_string(cli));
     } else {
-        let example = known.map_or("claude", dux_core::conversation::KnownCli::as_str);
+        let example = known.map_or("claude", dux_core::known_cli::KnownCli::as_str);
         let _ = writeln!(out, "# cli = \"{example}\"");
     }
     out.push_str(
@@ -2935,7 +2935,7 @@ fn render_provider_conversation_settings(out: &mut String, config: &ProviderComm
         None => out.push_str("# track_conversations = true\n"),
     }
     // A value already written stays, with the comment that explains it, wherever it sits.
-    if known != Some(dux_core::conversation::KnownCli::Codex) && config.approval_hook.is_none() {
+    if known != Some(dux_core::known_cli::KnownCli::Codex) && config.approval_hook.is_none() {
         return;
     }
     out.push_str(

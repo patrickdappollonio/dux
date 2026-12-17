@@ -21,7 +21,9 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{ConversationId, KnownCli, Report, ReportEvent, ReportOrigin};
+use super::{ConversationId, Report, ReportEvent, ReportOrigin};
+
+use crate::known_cli::KnownCli;
 
 /// What a signed line's text starts with.
 pub const SIGNED_LINE_PREFIX: &str = "DUX1 ";
@@ -366,7 +368,7 @@ pub fn report_variables(secret: &str) -> Vec<(String, String)> {
 
 /// A launch's variables for a CLI whose hooks report through the helper: its
 /// update switch `no_update`, then [`report_variables`].
-pub(super) fn launch_variables(no_update: (&str, &str), secret: &str) -> Vec<(String, String)> {
+pub(crate) fn launch_variables(no_update: (&str, &str), secret: &str) -> Vec<(String, String)> {
     let mut variables = vec![(no_update.0.to_string(), no_update.1.to_string())];
     variables.extend(report_variables(secret));
     variables

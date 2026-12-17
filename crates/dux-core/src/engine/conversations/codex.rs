@@ -4,10 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::conversation::codex::{self, Settled, TitleOutcome};
-use crate::conversation::{ConversationId, KnownCli, Report, ReportEvent, ReportOrigin, TabStart};
+use crate::conversation::{ConversationId, Report, ReportEvent, ReportOrigin, TabStart};
 use crate::engine::EventReaction;
 use crate::ids::{TabId, TabIdRef};
+use crate::known_cli::KnownCli;
+use crate::known_cli::codex::{self, Settled, TitleOutcome};
 use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchRequest, WorkerEvent};
 
@@ -714,7 +715,7 @@ mod tests {
                 let (_, payload): (u64, String) = serde_json::from_str(line).expect("a line");
                 payload.strip_prefix("0;").map(str::to_string)
             })
-            .filter(|title| crate::conversation::codex::is_title(title.as_bytes()))
+            .filter(|title| crate::known_cli::codex::is_title(title.as_bytes()))
             .collect();
         let fork = "01a27d29-da84-7be0-8a38-d6423fdd8039";
         // Start, two names, /new, /clear, /resume to a named one, /fork, a

@@ -22,10 +22,12 @@ use serde_json::{Map, Value};
 
 use crate::worker::AgentLaunchRequest;
 
-use super::helper::{HelperAnswer, HelperEnv, HookReport};
 use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
-use super::report::SocketEvent;
-use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version};
+use crate::conversation::helper::{HelperAnswer, HelperEnv, HookReport};
+use crate::conversation::report::SocketEvent;
+use crate::conversation::{
+    ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version,
+};
 
 /// The variable that carries the person's title command, which dux's takes the
 /// place of, to the helper.
@@ -397,7 +399,7 @@ impl Cli for Agy {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        super::report::launch_variables(NO_UPDATE, secret)
+        crate::conversation::report::launch_variables(NO_UPDATE, secret)
     }
 
     /// Merges dux's title into the person's settings, reading agy's settings file
@@ -407,7 +409,7 @@ impl Cli for Agy {
         request: &mut AgentLaunchRequest,
         launch_env: &[(String, String)],
     ) -> LaunchPreparation {
-        let Some(dux) = super::report::report_binary() else {
+        let Some(dux) = crate::conversation::report::report_binary() else {
             if !SAID_NO_PATH.swap(true, Ordering::Relaxed) {
                 crate::logger::warn(
                     "Antigravity starts without dux's title command, so its tabs do not follow a \
@@ -432,7 +434,7 @@ impl Cli for Agy {
         let agy = self.name();
         // The launcher's path stays when an update removes this dux, so agy's title
         // goes on; without the launcher, the title names this dux.
-        let duxs_command = match super::launcher::launcher_for_user() {
+        let duxs_command = match crate::conversation::launcher::launcher_for_user() {
             Some(launcher) => format!(
                 "{} {agy}",
                 crate::shell_quote::single_quote(&launcher.to_string_lossy())
@@ -440,7 +442,7 @@ impl Cli for Agy {
             None => format!(
                 "{} {} {agy}",
                 crate::shell_quote::single_quote(&dux.to_string_lossy()),
-                super::helper::SUBCOMMAND
+                crate::conversation::helper::SUBCOMMAND
             ),
         };
         let Some((settled, trouble)) = settle(
@@ -512,7 +514,7 @@ impl Cli for Agy {
 
 impl Conversations for Agy {
     fn first_version(&self) -> Version {
-        Version(vec![1, 5, 31])
+        Version::new(&[1, 5, 31])
     }
 
     /// None: its `--settings` joins on the launch worker, as it does for every start.
@@ -525,7 +527,7 @@ impl Conversations for Agy {
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        use super::UntrackingEffect;
+        use crate::conversation::UntrackingEffect;
         let found = |arg: &String, effect| UntrackingArg {
             arg: arg.clone(),
             effect,
@@ -585,7 +587,6 @@ impl Conversations for Agy {
 }
 
 #[cfg(test)]
-#[path = "agy_launch_tests.rs"]
 mod launch_tests;
 
 #[cfg(test)]
@@ -866,7 +867,7 @@ mod tests {
     #[test]
     fn the_whole_input_gives_only_the_conversation_and_no_text() {
         let all: Value = serde_json::from_str(INPUTS).expect("the fixture reads");
-        let env = super::super::helper::HelperEnv {
+        let env = crate::conversation::helper::HelperEnv {
             token: Some("t".repeat(32)),
             time_ms: 1,
         };

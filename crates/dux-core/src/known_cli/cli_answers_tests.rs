@@ -8,13 +8,15 @@
 
 use serde_json::json;
 
-use super::helper::HelperEnv;
 use super::*;
+use crate::conversation::helper::HelperEnv;
+use crate::conversation::report;
 
 /// The match over the CLIs as it answered each question, with the values of the
 /// constants it read written in.
 mod reference {
     use super::super::*;
+    use crate::conversation::settle_duxs_args;
 
     pub(super) const fn as_str(cli: KnownCli) -> &'static str {
         match cli {
@@ -47,7 +49,7 @@ mod reference {
             KnownCli::Grok => &[2, 0, 21],
             KnownCli::Agy => &[1, 5, 31],
         };
-        Version(parts.to_vec())
+        Version::new(parts)
     }
 
     pub(super) const fn update_switch_args(cli: KnownCli) -> &'static [&'static str] {
@@ -66,7 +68,7 @@ mod reference {
     ];
 
     pub(super) fn continues_from_before(cli: KnownCli) -> bool {
-        if cli == KnownCli::Copilot && test_hooks::COPILOT_CONTINUES.get() {
+        if cli == KnownCli::Copilot && crate::conversation::test_hooks::COPILOT_CONTINUES.get() {
             return true;
         }
         match cli {
@@ -599,7 +601,7 @@ fn how_conversations_start_and_reopen_is_as_the_match_gave() {
 /// is answered as before.
 #[test]
 fn copilot_continues_from_before_while_the_test_switch_is_on() {
-    test_hooks::COPILOT_CONTINUES.set(true);
+    crate::conversation::test_hooks::COPILOT_CONTINUES.set(true);
     let answers: Vec<_> = KnownCli::ALL
         .into_iter()
         .map(|cli| {
@@ -609,7 +611,7 @@ fn copilot_continues_from_before_while_the_test_switch_is_on() {
             )
         })
         .collect();
-    test_hooks::COPILOT_CONTINUES.set(false);
+    crate::conversation::test_hooks::COPILOT_CONTINUES.set(false);
     for (cli, (answer, reference)) in KnownCli::ALL.into_iter().zip(answers) {
         assert_eq!(answer, reference, "{cli}");
     }

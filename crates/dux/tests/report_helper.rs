@@ -628,7 +628,7 @@ fn copilot_dux() -> (
     let mut engine = dux_web::bootstrap::bootstrap_engine(&paths).expect("bootstrap");
     engine.know_provider_cli_for_tests(
         "copilot",
-        dux_core::conversation::KnownCli::Copilot,
+        dux_core::known_cli::KnownCli::Copilot,
         "1.0.127",
     );
     assert_eq!(

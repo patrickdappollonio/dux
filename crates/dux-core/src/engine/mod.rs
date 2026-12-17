@@ -7242,7 +7242,7 @@ impl Engine {
     fn provider_known_cli(
         &self,
         config: &crate::config::ProviderCommandConfig,
-    ) -> Option<crate::conversation::KnownCli> {
+    ) -> Option<crate::known_cli::KnownCli> {
         provider_commands::provider_cli_key(config)
             .and_then(|key| self.provider_commands.recognition(&key))
             .and_then(crate::conversation::recognise::Recognition::identity)
@@ -8166,7 +8166,7 @@ pub struct CloseTabOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationLeft {
     /// The CLI it is in.
-    pub cli: crate::conversation::KnownCli,
+    pub cli: crate::known_cli::KnownCli,
     /// The command that opens it, as one line of shell.
     pub command: String,
     /// The folder to run it in.

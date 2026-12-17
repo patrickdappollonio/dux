@@ -526,7 +526,7 @@ pub struct LaunchPlan {
     /// The decision.
     pub start: crate::conversation::TabStart,
     /// The CLI whose command line dux builds; `None` for an untracked provider.
-    pub cli: Option<crate::conversation::KnownCli>,
+    pub cli: Option<crate::known_cli::KnownCli>,
     /// This launch, among every launch of this dux.
     pub launch_id: u64,
     /// The launch's report secret; empty for an untracked provider.
@@ -1093,7 +1093,7 @@ pub enum WorkerEvent {
         /// When the title arrived, in milliseconds since the Unix epoch.
         at_ms: u64,
         /// The conversation it shows.
-        outcome: crate::conversation::codex::TitleOutcome,
+        outcome: crate::known_cli::codex::TitleOutcome,
         /// Whether the person approved dux's hook, when this title asked.
         approved: Option<bool>,
     },
@@ -1107,7 +1107,7 @@ pub enum WorkerEvent {
         /// The look's number: a newer look of the same tab has a higher one.
         look: u64,
         /// What dux learned.
-        settled: crate::conversation::codex::Settled,
+        settled: crate::known_cli::codex::Settled,
     },
     /// Pull-request answers for the agents a sync cycle asked about.
     PrStatusReady(Vec<PrStatusResult>),

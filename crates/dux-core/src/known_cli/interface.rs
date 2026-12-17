@@ -4,9 +4,11 @@
 use serde_json::Value;
 
 use super::grok::ListFollow;
-use super::helper::{HelperAnswer, HelperEnv};
 use super::plugin_folder::PluginFolder;
-use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version};
+use crate::conversation::helper::{HelperAnswer, HelperEnv};
+use crate::conversation::{
+    ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version,
+};
 use crate::worker::AgentLaunchRequest;
 
 /// One CLI dux knows: what dux does differently for it than for any other command.
@@ -34,7 +36,7 @@ pub(super) trait Cli: std::fmt::Debug + Sync {
     /// dux's variables for a launch whose secret is `secret`, applied after every
     /// other; by default the ones dux's report helper reads.
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        super::report::report_variables(secret)
+        crate::conversation::report::report_variables(secret)
     }
 
     /// The last work before it starts, on the launch's worker, which may write dux's

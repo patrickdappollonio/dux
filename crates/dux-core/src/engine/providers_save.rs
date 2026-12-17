@@ -21,7 +21,7 @@ use crate::wire::{
 
 use super::Engine;
 use crate::config_queue::{EagerSaveError, PendingConfigSave};
-use crate::conversation::KnownCli;
+use crate::known_cli::KnownCli;
 
 const MAX_NAMED_IN_SUMMARY: usize = 3;
 

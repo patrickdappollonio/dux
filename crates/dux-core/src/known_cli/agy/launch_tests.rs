@@ -6,9 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::conversation::{ConversationId, KnownCli, TabStart};
+use crate::conversation::{ConversationId, TabStart};
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
+use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
@@ -377,7 +378,7 @@ fn in_a_home_of_its_own(which: &str) {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "conversation::agy::launch_tests::launch_agy_in_a_home_of_its_own",
+            "known_cli::agy::launch_tests::launch_agy_in_a_home_of_its_own",
             "--ignored",
             "--nocapture",
             "--test-threads=1",

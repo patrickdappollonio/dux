@@ -1506,9 +1506,8 @@ pub(crate) struct ProviderGuardFlags {
 /// The words `--cli` takes: `auto`, then every CLI dux knows.
 fn cli_choices() -> clap::builder::PossibleValuesParser {
     clap::builder::PossibleValuesParser::new(
-        std::iter::once("auto").chain(
-            dux_core::conversation::KnownCli::ALL.map(dux_core::conversation::KnownCli::as_str),
-        ),
+        std::iter::once("auto")
+            .chain(dux_core::known_cli::KnownCli::ALL.map(dux_core::known_cli::KnownCli::as_str)),
     )
 }
 

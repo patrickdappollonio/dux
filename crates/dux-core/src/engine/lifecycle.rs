@@ -1191,7 +1191,7 @@ impl Engine {
         (exit_success, exit_code): (Option<bool>, Option<u32>),
         (taken, unconfirmed_reopen): (
             super::conversations::TakenReopen,
-            Option<crate::conversation::KnownCli>,
+            Option<crate::known_cli::KnownCli>,
         ),
         verdict_excerpt: Vec<String>,
     ) {
@@ -3628,11 +3628,7 @@ mod recreate_tests {
             .expect("codex is configured");
         codex.cli = Some("codex".to_string());
         codex.approval_hook = Some(false);
-        engine.know_provider_cli_for_tests(
-            "codex",
-            crate::conversation::KnownCli::Codex,
-            "0.177.4",
-        );
+        engine.know_provider_cli_for_tests("codex", crate::known_cli::KnownCli::Codex, "0.177.4");
         engine
             .session_store
             .put_tab_conversation(&crate::storage::TabConversation {
@@ -4614,7 +4610,7 @@ mod recreate_tests {
             } else {
                 engine.know_provider_cli_for_tests(
                     "codex",
-                    crate::conversation::KnownCli::Codex,
+                    crate::known_cli::KnownCli::Codex,
                     "0.177.4",
                 );
                 let _ = engine.dispatch_parked_launches();
@@ -4652,11 +4648,7 @@ mod recreate_tests {
         codex.args = ["-c", "exec cat", "-m", "o4"].map(str::to_string).to_vec();
         codex.cli = Some("codex".to_string());
         codex.approval_hook = Some(false);
-        engine.know_provider_cli_for_tests(
-            "codex",
-            crate::conversation::KnownCli::Codex,
-            "0.177.4",
-        );
+        engine.know_provider_cli_for_tests("codex", crate::known_cli::KnownCli::Codex, "0.177.4");
         let mut project = sample_project("p1", &tmp.path().to_string_lossy());
         project.env.insert(
             "CODEX_HOME".to_string(),

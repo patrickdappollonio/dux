@@ -182,7 +182,7 @@ mod tests {
         engine.provider_commands.learn(
             super::super::provider_commands::provider_cli_key(&config).expect("tracked"),
             crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
-                cli: crate::conversation::KnownCli::Copilot,
+                cli: crate::known_cli::KnownCli::Copilot,
                 version: crate::conversation::Version::parse("1.0.127").expect("version"),
             }),
         );
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn every_tracked_cli_returns_each_tab_with_its_own_conversation() {
-        use crate::conversation::KnownCli;
+        use crate::known_cli::KnownCli;
         let root = tempfile::tempdir().expect("root");
         let folder = tempfile::tempdir().expect("folder");
         three_running_tabs(root.path(), folder.path());
@@ -603,7 +603,7 @@ mod tests {
         let answer = std::collections::HashMap::from([(
             super::super::provider_commands::provider_cli_key(&config).expect("key"),
             crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
-                cli: crate::conversation::KnownCli::Copilot,
+                cli: crate::known_cli::KnownCli::Copilot,
                 version: crate::conversation::Version::parse("1.0.100").expect("version"),
             }),
         )]);
@@ -652,7 +652,7 @@ mod tests {
         let answer = std::collections::HashMap::from([(
             super::super::provider_commands::provider_cli_key(&config).expect("key"),
             crate::conversation::recognise::Recognition::Known(crate::conversation::CliIdentity {
-                cli: crate::conversation::KnownCli::Copilot,
+                cli: crate::known_cli::KnownCli::Copilot,
                 version: crate::conversation::Version::parse("1.0.127").expect("version"),
             }),
         )]);

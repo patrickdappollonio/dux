@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use crate::conversation::recognise::Recognition;
-use crate::conversation::{CliIdentity, KnownCli, TabStart, Version};
+use crate::conversation::{CliIdentity, TabStart, Version};
 use crate::engine::test_support::{sample_standalone_session, spawn_cat, test_engine};
 use crate::engine::{Engine, ReconnectMode, ReconnectPlan, ResumeStart};
+use crate::known_cli::KnownCli;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 
 /// A standalone agent called `id` in `folder` running `provider`, recorded.

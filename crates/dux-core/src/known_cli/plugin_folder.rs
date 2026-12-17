@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
-use super::LaunchPreparation;
-use super::launcher::{LauncherRefused, ReporterFile};
+use crate::conversation::LaunchPreparation;
+use crate::conversation::launcher::{LauncherRefused, ReporterFile};
 use crate::prose::Prose;
 use crate::worker::AgentLaunchRequest;
 
@@ -122,9 +122,9 @@ impl PluginFolder {
     /// The plugin folder for the person whose home is `home`, with the launcher its
     /// hooks run, each written first when missing or different; the error says why not.
     pub(super) fn ensure(&self, home: &Path) -> Result<PathBuf, LauncherRefused> {
-        let launcher = super::launcher::ensure_launcher(home)?;
+        let launcher = crate::conversation::launcher::ensure_launcher(home)?;
         let hooks = (self.hooks)(&launcher);
-        super::launcher::ensure_reporter_folder(
+        crate::conversation::launcher::ensure_reporter_folder(
             home,
             self.folder,
             &[
@@ -140,7 +140,7 @@ impl PluginFolder {
 
     /// [`Self::ensure`] in the launches' home.
     fn for_user(&self) -> Result<PathBuf, Unusable> {
-        let home = super::launcher::launch_home().ok_or(Unusable::NoHome)?;
+        let home = crate::conversation::launcher::launch_home().ok_or(Unusable::NoHome)?;
         self.ensure(&home).map_err(Unusable::Refused)
     }
 
@@ -149,7 +149,7 @@ impl PluginFolder {
     /// of [`Self::options_kept`].
     pub(super) fn may_leave_out(&self, args: &[String]) -> bool {
         !self.left_out.load(Ordering::Relaxed)
-            && super::first_listed_arg(args, self.options_kept, &[]).is_none()
+            && crate::conversation::first_listed_arg(args, self.options_kept, &[]).is_none()
     }
 
     /// Whether this dux leaves the folder out of the CLI's launches.
@@ -159,7 +159,7 @@ impl PluginFolder {
 
     /// Whether a run's last lines say that the CLI refused the folder.
     pub(super) fn refused(&self, excerpt: &[String]) -> bool {
-        super::excerpt_says(excerpt, self.refusal.says)
+        crate::conversation::excerpt_says(excerpt, self.refusal.says)
     }
 
     /// Whether dux keeps the CLI's conversations only with the folder.
@@ -239,7 +239,7 @@ impl PluginFolder {
         request: &mut AgentLaunchRequest,
     ) -> LaunchPreparation {
         let mut notice = None;
-        let mut args = super::settle_duxs_args(request, |_, args| {
+        let mut args = crate::conversation::settle_duxs_args(request, |_, args| {
             let (args, said) = self.settle_args(args);
             notice = said;
             args

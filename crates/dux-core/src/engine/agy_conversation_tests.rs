@@ -6,10 +6,11 @@ use std::path::Path;
 
 use crate::conversation::helper::HelperEnv;
 use crate::conversation::report::SocketReport;
-use crate::conversation::{ConversationId, KnownCli, MissingWording, TabStart};
+use crate::conversation::{ConversationId, MissingWording, TabStart};
 use crate::engine::Engine;
 use crate::engine::test_support::{sample_project, sample_session, test_engine};
 use crate::ids::{TabId, TabIdRef};
+use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;

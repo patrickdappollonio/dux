@@ -6,10 +6,12 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::conversation::{KnownCli, MissingWording, TabStart};
+use crate::conversation::{MissingWording, TabStart};
+
 use crate::engine::Engine;
 use crate::engine::test_support::{sample_project, sample_session, test_engine};
 use crate::ids::{TabId, TabIdRef};
+use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;

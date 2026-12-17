@@ -33,13 +33,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::helper::{HelperAnswer, HelperEnv};
+use super::KnownCli;
 use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
-use super::launcher::ReporterFile;
 use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
-use super::report::SocketEvent;
-use super::{
-    ConversationId, KnownCli, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg,
+use crate::conversation::helper::{HelperAnswer, HelperEnv};
+use crate::conversation::launcher::ReporterFile;
+use crate::conversation::report::SocketEvent;
+use crate::conversation::{
+    ArgNames, ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg,
     Version,
 };
 
@@ -72,7 +73,7 @@ const LIST_FILE: &str = "active_sessions.json";
 const LIST_INTERVAL: Duration = Duration::from_millis(250);
 
 /// The person's arguments that choose the conversation or where it runs.
-const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+const CHOOSES_CONVERSATION: ArgNames = ArgNames {
     long: &[
         "--continue",
         "--resume",
@@ -85,7 +86,7 @@ const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
 };
 
 /// The person's arguments that run Grok without a screen.
-const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+const RUNS_WITHOUT_SCREEN: ArgNames = ArgNames {
     long: &["--single", "--prompt-file", "--prompt-json"],
     short: &['p'],
 };
@@ -174,7 +175,7 @@ const SUBCOMMANDS: &[&str] = &[
 
 /// The hook's report of the conversation its input names, chosen when Grok loaded
 /// it or the person sent a message in it; none for a subagent's prompt.
-fn hook_report(input: &Value) -> Option<super::helper::HookReport> {
+fn hook_report(input: &Value) -> Option<crate::conversation::helper::HookReport> {
     if input.get("subagentType").is_some() {
         return None;
     }
@@ -195,7 +196,7 @@ fn hook_report(input: &Value) -> Option<super::helper::HookReport> {
         .or_else(|| input.get("session_id"))?
         .as_str()?;
     let id = ConversationId::parse(id)?;
-    Some(super::helper::HookReport {
+    Some(crate::conversation::helper::HookReport {
         event,
         id: Some(id.to_string()),
         transcript_path: None,
@@ -576,7 +577,7 @@ impl Cli for Grok {
     }
 
     fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
-        super::report::launch_variables(NO_UPDATE, secret)
+        crate::conversation::report::launch_variables(NO_UPDATE, secret)
     }
 
     /// Follows the list in the home the launch's own variables give Grok; the worker
@@ -591,7 +592,7 @@ impl Cli for Grok {
             move || {
                 let environment =
                     crate::pty::launch_environment(&cwd, &env, &identity, Some(&agent_environment));
-                list_path(&|name: &str| super::environment_text(&environment, name))
+                list_path(&|name: &str| crate::conversation::environment_text(&environment, name))
             },
             request.tab_id.to_string(),
         )))
@@ -612,7 +613,7 @@ impl Cli for Grok {
 
 impl Conversations for Grok {
     fn first_version(&self) -> Version {
-        Version(vec![2, 0, 21])
+        Version::new(&[2, 0, 21])
     }
 
     /// Its `--plugin-dir` joins on the launch worker, in
@@ -626,7 +627,7 @@ impl Conversations for Grok {
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        super::first_untracking_arg_or_subcommand(
+        crate::conversation::first_untracking_arg_or_subcommand(
             args,
             &CHOOSES_CONVERSATION,
             &RUNS_WITHOUT_SCREEN,
@@ -666,9 +667,9 @@ mod launch_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::super::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
     use super::*;
     use crate::conversation::helper::HelperEnv;
-    use crate::conversation::plugin_folder::{HOOK_EVENTS, PLUGIN_HOOKS_PATH};
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/grok_conversations.json");
 
@@ -721,7 +722,7 @@ mod tests {
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
         assert_eq!(
             folder,
-            super::super::launcher::reporters_dir(home.path()).join(PLUGIN_FOLDER)
+            crate::conversation::launcher::reporters_dir(home.path()).join(PLUGIN_FOLDER)
         );
         let manifest: Value = serde_json::from_slice(
             &std::fs::read(folder.join(PLUGIN_MANIFEST.path)).expect("the manifest"),
@@ -731,7 +732,7 @@ mod tests {
         let text = std::fs::read_to_string(folder.join(PLUGIN_HOOKS_PATH)).expect("the hooks");
         assert!(!text.contains(env!("CARGO_PKG_VERSION")));
         let hooks: Value = serde_json::from_str(&text).expect("JSON");
-        let launcher = super::super::launcher::launcher_path(home.path());
+        let launcher = crate::conversation::launcher::launcher_path(home.path());
         assert_eq!(hooks["hooks"].as_object().expect("events").len(), 2);
         for event in HOOK_EVENTS {
             let groups = hooks["hooks"][event].as_array().expect("a list");
@@ -758,7 +759,7 @@ mod tests {
     fn the_plugin_files_hold_the_same_text_for_every_version() {
         let home = tempfile::tempdir().expect("home");
         let folder = PLUGIN.ensure(home.path()).expect("the plugin");
-        let launcher = super::super::launcher::launcher_path(home.path());
+        let launcher = crate::conversation::launcher::launcher_path(home.path());
         let hooks = r#"{
   "hooks": {
     "SessionStart": [
@@ -830,7 +831,7 @@ mod tests {
     #[test]
     fn the_persons_conversation_choosing_or_screenless_arguments_and_subcommands_turn_tracking_off()
     {
-        use super::super::UntrackingEffect::{ChoosesConversation, RunsWithoutScreen};
+        use crate::conversation::UntrackingEffect::{ChoosesConversation, RunsWithoutScreen};
         let effect = |list: &[&str]| {
             Grok.untracking_arg(&words(list))
                 .map(|found| (found.arg, found.effect))

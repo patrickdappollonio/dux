@@ -6,9 +6,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::conversation::{KnownCli, TabStart};
+use crate::conversation::TabStart;
 use crate::engine::test_support::{sample_standalone_session, test_engine};
 use crate::ids::TabId;
+use crate::known_cli::KnownCli;
 use crate::model::{ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::WorkerEvent;
@@ -183,9 +184,9 @@ fn launch_codex_for_every_start_and_hook() {
     let Some(home) = std::env::var_os(CHILD_ENV) else {
         return;
     };
-    super::launcher::test_home::choose(Path::new(&home));
-    let launcher = super::launcher::launcher_path(Path::new(&home));
-    let definition = super::codex::hook_definition(&launcher).expect("the definition");
+    crate::conversation::launcher::test_home::choose(Path::new(&home));
+    let launcher = crate::conversation::launcher::launcher_path(Path::new(&home));
+    let definition = super::hook_definition(&launcher).expect("the definition");
     for start in [Start::New, Start::Reopen, Start::ContinueOnce] {
         for hook in [Hook::On, Hook::Off, Hook::TheirOwn] {
             let dir = tempfile::tempdir().expect("dir");
@@ -216,7 +217,7 @@ fn every_codex_start_gets_duxs_arguments_and_the_hook_as_set() {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "conversation::codex_launch_tests::launch_codex_for_every_start_and_hook",
+            "known_cli::codex::launch_tests::launch_codex_for_every_start_and_hook",
             "--ignored",
             "--nocapture",
             "--test-threads=1",

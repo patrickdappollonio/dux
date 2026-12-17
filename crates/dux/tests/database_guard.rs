@@ -313,18 +313,18 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "checks a variable's name",
     ),
     (
-        "dux_core::conversation::KnownCli::parse",
-        Vetted::Function("crates/dux-core/src/conversation/mod.rs", "parse"),
+        "dux_core::known_cli::KnownCli::parse",
+        Vetted::Function("crates/dux-core/src/known_cli/mod.rs", "parse"),
         "matches a word against the names of the CLIs dux knows",
     ),
     (
-        "dux_core::conversation::KnownCli::ALL",
+        "dux_core::known_cli::KnownCli::ALL",
         Vetted::Data,
         "the list of CLIs dux knows; a constant with no code of its own",
     ),
     (
-        "dux_core::conversation::KnownCli::as_str",
-        Vetted::Function("crates/dux-core/src/conversation/mod.rs", "as_str"),
+        "dux_core::known_cli::KnownCli::as_str",
+        Vetted::Function("crates/dux-core/src/known_cli/mod.rs", "as_str"),
         "returns the name a CLI setting uses, from a match over the known CLIs",
     ),
     (

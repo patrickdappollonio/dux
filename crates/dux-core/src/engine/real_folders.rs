@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::conversation::KnownCli;
 use crate::folder_wait::FolderLead;
 use crate::ids::TabIdRef;
+use crate::known_cli::KnownCli;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::SessionStore;
 use crate::worker::AgentLaunchRequest;

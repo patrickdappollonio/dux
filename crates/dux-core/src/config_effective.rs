@@ -969,11 +969,11 @@ fn capability_provider_and_editor_corrections(found: &mut Corrections, config: &
         let Some(cli) = provider.cli_setting() else {
             continue;
         };
-        if crate::conversation::KnownCli::parse(cli).is_some() {
+        if crate::known_cli::KnownCli::parse(cli).is_some() {
             continue;
         }
         found.note(&["providers", name, "cli"], &json(&cli), json(&""), &|| {
-            let known: Vec<String> = crate::conversation::KnownCli::ALL
+            let known: Vec<String> = crate::known_cli::KnownCli::ALL
                 .iter()
                 .map(|cli| cli.as_str().to_string())
                 .collect();
@@ -1230,14 +1230,13 @@ pub(crate) fn fixed_values(path: &[String]) -> Option<FixedValues> {
             |value| WebDragDropPaste::parse(value).is_some(),
         ),
         ["providers", _, "cli"] => FixedValues {
-            listed: crate::conversation::KnownCli::ALL
+            listed: crate::known_cli::KnownCli::ALL
                 .iter()
                 .map(|cli| cli.as_str())
                 .collect(),
             or_empty: true,
             accepts: |value| {
-                value.trim().is_empty()
-                    || crate::conversation::KnownCli::parse(value.trim()).is_some()
+                value.trim().is_empty() || crate::known_cli::KnownCli::parse(value.trim()).is_some()
             },
         },
         ["editor", "default"] => FixedValues {

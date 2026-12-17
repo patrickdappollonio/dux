@@ -4394,7 +4394,7 @@ mod tests {
             .provider = ProviderKind::new("copilot");
         app.engine.know_provider_cli_for_tests(
             "copilot",
-            dux_core::conversation::KnownCli::Copilot,
+            dux_core::known_cli::KnownCli::Copilot,
             "1.0.127",
         );
         app.engine

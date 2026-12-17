@@ -681,13 +681,13 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let script = ensure_launcher(home.path()).expect("written");
         crate::conversation::test_scripts::wait_until_runnable(&script);
-        assert!(LAUNCHER_TEXT.contains(crate::conversation::agy::TITLE_COMMAND_VARIABLE));
+        assert!(LAUNCHER_TEXT.contains(crate::known_cli::agy::TITLE_COMMAND_VARIABLE));
         let run = |cli: &str| {
             let mut child = std::process::Command::new(&script)
                 .arg(cli)
                 .env("DUX_REPORT_BIN", home.path().join("removed-dux"))
                 .env(
-                    crate::conversation::agy::TITLE_COMMAND_VARIABLE,
+                    crate::known_cli::agy::TITLE_COMMAND_VARIABLE,
                     "printf 'title of '; cat",
                 )
                 .stdin(std::process::Stdio::piped())

@@ -18,7 +18,9 @@ use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeou
 use crate::worker::AgentLaunchRequest;
 
 use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
-use super::{ConversationId, LaunchPreparation, MissingWording, TabStart, UntrackingArg, Version};
+use crate::conversation::{
+    ArgNames, ConversationId, LaunchPreparation, MissingWording, TabStart, UntrackingArg, Version,
+};
 
 /// The option that names the conversation, to make or to open.
 const SESSION_OPTION: &str = "--session";
@@ -37,11 +39,12 @@ const CONFIG_DIR_VARIABLE: &str = "OPENCODE_CONFIG_DIR";
 const PLUGIN_FOLDER: &str = "opencode";
 
 /// The plugin, which runs inside `OpenCode`.
-const PLUGIN: super::launcher::ReporterFile<'static> = super::launcher::ReporterFile {
-    path: "tui.ts",
-    text: include_bytes!("opencode_tui.ts"),
-    mode: crate::file_modes::PRIVATE_FILE_MODE,
-};
+const PLUGIN: crate::conversation::launcher::ReporterFile<'static> =
+    crate::conversation::launcher::ReporterFile {
+        path: "tui.ts",
+        text: include_bytes!("opencode_tui.ts"),
+        mode: crate::file_modes::PRIVATE_FILE_MODE,
+    };
 
 /// How long dux waits for `OpenCode` to say whether a conversation exists.
 const EXISTENCE_LIMIT: Duration = Duration::from_secs(5);
@@ -50,13 +53,13 @@ const EXISTENCE_LIMIT: Duration = Duration::from_secs(5);
 const NOT_FOUND: &str = "SessionNotFoundError";
 
 /// The person's arguments that choose the conversation.
-const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+const CHOOSES_CONVERSATION: ArgNames = ArgNames {
     long: &["--continue", "--session"],
     short: &['c', 's'],
 };
 
 /// The person's arguments that run `OpenCode` without a screen.
-const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+const RUNS_WITHOUT_SCREEN: ArgNames = ArgNames {
     long: &["--prompt"],
     short: &[],
 };
@@ -114,15 +117,16 @@ fn plugin_variable(
                 "dux could not find your home folder, so OpenCode starts without dux's plugin.",
             ))
         })?;
-    let plugin_dir = super::launcher::ensure_reporter_folder(&home, PLUGIN_FOLDER, &[PLUGIN])
-        .map_err(|refused| {
-            not_followed(
-                crate::prose::Prose::new()
-                    .text("OpenCode starts without dux's plugin, because ")
-                    .text(refused.to_string())
-                    .text("."),
-            )
-        })?;
+    let plugin_dir =
+        crate::conversation::launcher::ensure_reporter_folder(&home, PLUGIN_FOLDER, &[PLUGIN])
+            .map_err(|refused| {
+                not_followed(
+                    crate::prose::Prose::new()
+                        .text("OpenCode starts without dux's plugin, because ")
+                        .text(refused.to_string())
+                        .text("."),
+                )
+            })?;
     let launch_home = lookup("HOME")
         .filter(|dir| !dir.is_empty())
         .map_or_else(|| home.clone(), PathBuf::from);
@@ -391,7 +395,7 @@ impl Cli for OpenCode {
         vec![
             (NO_UPDATE.0.to_string(), NO_UPDATE.1.to_string()),
             (
-                super::report::TOKEN_VARIABLE.to_string(),
+                crate::conversation::report::TOKEN_VARIABLE.to_string(),
                 secret.to_string(),
             ),
         ]
@@ -412,7 +416,7 @@ impl Cli for OpenCode {
             &request.identity,
             Some(&request.agent_environment),
         );
-        let lookup = |name: &str| super::environment_text(&environment, name);
+        let lookup = |name: &str| crate::conversation::environment_text(&environment, name);
         if let TabStart::Reopen(id) = &request.plan.start {
             let existence = conversation_exists(
                 &request.provider_config.command,
@@ -433,7 +437,7 @@ impl Cli for OpenCode {
                 };
             }
         }
-        match plugin_variable(super::launcher::launch_home(), &lookup) {
+        match plugin_variable(crate::conversation::launcher::launch_home(), &lookup) {
             Ok(value) => LaunchPreparation {
                 env: vec![(CONFIG_VARIABLE.to_string(), value)],
                 ..LaunchPreparation::with_args(args)
@@ -459,7 +463,7 @@ impl Cli for OpenCode {
 
 impl Conversations for OpenCode {
     fn first_version(&self) -> Version {
-        Version(vec![2, 4, 4])
+        Version::new(&[2, 4, 4])
     }
 
     fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
@@ -471,7 +475,7 @@ impl Conversations for OpenCode {
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        super::first_untracking_arg_or_subcommand(
+        crate::conversation::first_untracking_arg_or_subcommand(
             args,
             &CHOOSES_CONVERSATION,
             &RUNS_WITHOUT_SCREEN,
@@ -511,7 +515,7 @@ impl Conversations for OpenCode {
             .iter()
             .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
             .collect();
-        Some(ConversationId(format!("ses_{time:012x}{random}")))
+        ConversationId::parse(&format!("ses_{time:012x}{random}"))
     }
 
     fn plain_continue(&self) -> &'static [&'static [&'static str]] {

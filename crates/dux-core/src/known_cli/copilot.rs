@@ -13,8 +13,9 @@ use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
 use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
-use super::{
-    ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg, Version,
+use crate::conversation::{
+    ArgNames, ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg,
+    Version,
 };
 
 /// The variable Copilot reads its report secret from, and removes from its own
@@ -25,7 +26,7 @@ const SECRET_VARIABLE: &str = "OSC7577_TOKEN";
 const NO_UPDATE: &str = "--no-auto-update";
 
 /// The person's arguments that choose the conversation.
-const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+const CHOOSES_CONVERSATION: ArgNames = ArgNames {
     long: &[
         "--continue",
         "--resume",
@@ -38,7 +39,7 @@ const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
 };
 
 /// The person's arguments that run Copilot without a screen.
-const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+const RUNS_WITHOUT_SCREEN: ArgNames = ArgNames {
     long: &["--prompt", "--acp"],
     short: &['p'],
 };
@@ -71,7 +72,8 @@ pub(crate) fn read_report(payload: &[u8], secret: &str) -> Result<Report, Report
     let (body, mac) = text
         .rsplit_once(":mac=")
         .ok_or(ReportFault::Malformed("mac"))?;
-    if !super::report::same_text(&signature(body, secret), &mac.to_ascii_lowercase()) {
+    if !crate::conversation::report::same_text(&signature(body, secret), &mac.to_ascii_lowercase())
+    {
         return Err(ReportFault::Signature);
     }
     let mut pid = None;
@@ -168,7 +170,7 @@ impl Cli for Copilot {
 
 impl Conversations for Copilot {
     fn first_version(&self) -> Version {
-        Version(vec![1, 0, 127])
+        Version::new(&[1, 0, 127])
     }
 
     fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
@@ -183,7 +185,7 @@ impl Conversations for Copilot {
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
+        crate::conversation::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
     }
 
     /// Copilot's shipped `resume_args` are empty, so there is no earlier
@@ -282,7 +284,7 @@ mod tests {
     fn the_persons_conversation_choosing_arguments_are_found_in_every_form() {
         let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         let found = |arg: &str, effect| {
-            Some(super::super::UntrackingArg {
+            Some(crate::conversation::UntrackingArg {
                 arg: arg.to_string(),
                 effect,
             })
@@ -291,16 +293,22 @@ mod tests {
             Copilot.untracking_arg(&args(&["--model", "x", "--resume=abc"])),
             found(
                 "--resume=abc",
-                super::super::UntrackingEffect::ChoosesConversation
+                crate::conversation::UntrackingEffect::ChoosesConversation
             )
         );
         assert_eq!(
             Copilot.untracking_arg(&args(&["-yp"])),
-            found("-yp", super::super::UntrackingEffect::RunsWithoutScreen)
+            found(
+                "-yp",
+                crate::conversation::UntrackingEffect::RunsWithoutScreen
+            )
         );
         assert_eq!(
             Copilot.untracking_arg(&args(&["--acp", "-n", "mine"])),
-            found("--acp", super::super::UntrackingEffect::RunsWithoutScreen),
+            found(
+                "--acp",
+                crate::conversation::UntrackingEffect::RunsWithoutScreen
+            ),
             "the first one written"
         );
         assert_eq!(Copilot.untracking_arg(&args(&["--model", "gpt"])), None);

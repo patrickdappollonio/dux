@@ -6,13 +6,14 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::conversation::grok::{ListSnapshot, ListWatch, list_rows};
 use crate::conversation::report::{SocketEvent, SocketReport};
-use crate::conversation::{ConversationId, KnownCli, MissingWording, TabStart};
+use crate::conversation::{ConversationId, MissingWording, TabStart};
 use crate::engine::Engine;
 use crate::engine::conversations::ReportRejection;
 use crate::engine::test_support::{sample_project, sample_session, test_engine};
 use crate::ids::{TabId, TabIdRef};
+use crate::known_cli::KnownCli;
+use crate::known_cli::grok::{ListSnapshot, ListWatch, list_rows};
 use crate::model::{ConversationStart, ProviderKind};
 use crate::pty::PtyClient;
 use crate::tab_verdict::TabRunEnding;

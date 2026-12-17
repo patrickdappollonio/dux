@@ -20655,7 +20655,7 @@ mod tests {
     /// keep says what a launch picks up instead.
     #[test]
     fn dormant_tab_card_says_whether_starting_it_reopens_its_conversation() {
-        use dux_core::conversation::KnownCli;
+        use dux_core::known_cli::KnownCli;
         use dux_core::model::{AgentWorkspace, FolderWorkspace, ProviderKind, SessionStatus};
         let folder = tempfile::tempdir().expect("folder");
         let mut app = test_app(default_bindings());

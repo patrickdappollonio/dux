@@ -25,9 +25,11 @@ use std::process::Command;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::{CliIdentity, KnownCli, UPDATE_SWITCH_VARIABLES, Version};
+use super::{CliIdentity, Version};
+
 use crate::agent_environment::AgentEnvironment;
 use crate::bounded_command::{ChildGroup, CommandOutcome, run_command_with_timeout};
+use crate::known_cli::{KnownCli, UPDATE_SWITCH_VARIABLES};
 
 /// How long a CLI may take to answer `--version`.
 pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(10);

@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
 use crate::config::{AgentEnvironmentConfig, ProviderCommandConfig};
-use crate::conversation::KnownCli;
+use crate::known_cli::KnownCli;
 use crate::prose::Prose;
 
 /// Variables every agent gets: the terminal identity, `DUX_HOME` and the usual

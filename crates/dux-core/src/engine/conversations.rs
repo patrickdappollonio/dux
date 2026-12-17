@@ -10,9 +10,10 @@ use std::collections::HashMap;
 use crate::config::ProviderCommandConfig;
 use crate::conversation::recognise::Recognition;
 use crate::conversation::{
-    BlockReason, Blocked, ConversationId, KnownCli, Report, ReportEvent, ReportOrigin, TabStart,
+    BlockReason, Blocked, ConversationId, Report, ReportEvent, ReportOrigin, TabStart,
 };
 use crate::ids::{TabId, TabIdRef};
+use crate::known_cli::KnownCli;
 use crate::model::{AgentSession, ConversationStart, ProviderKind};
 use crate::storage::TabConversation;
 use crate::worker::{AgentLaunchKind, AgentLaunchRequest, LaunchPlan};
@@ -420,7 +421,7 @@ struct TrackedLaunch {
     confirmed: bool,
     /// The last accepted report of each origin.
     last: HashMap<ReportOrigin, Report>,
-    codex: Option<crate::conversation::codex::TitleFollow>,
+    codex: Option<crate::known_cli::codex::TitleFollow>,
     /// Whether a refusal of dux's own options starts it again without them:
     /// the person's arguments hold none that the same refusal would stop.
     may_leave_out_duxs_options: bool,
@@ -431,7 +432,7 @@ struct TrackedLaunch {
     /// count of changes to records then.
     record: Option<(u64, Option<TabConversation>)>,
     /// The CLI's own list of open conversations, for a CLI that keeps one.
-    list: Option<crate::conversation::grok::ListFollow>,
+    list: Option<crate::known_cli::grok::ListFollow>,
     /// The conversation the CLI opened by itself in place of a reopened one it
     /// did not find, once a report named it after somebody typed.
     opened_by_itself: Option<ConversationId>,
@@ -1716,7 +1717,7 @@ impl Engine {
                 crate::conversation::report::read_signed_line(payload, &launch.secret, launch.cli)
                     .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?
             }
-            KnownCli::Copilot => crate::conversation::copilot::read_report(payload, &launch.secret)
+            KnownCli::Copilot => crate::known_cli::copilot::read_report(payload, &launch.secret)
                 .map_err(|fault| ReportRejection::Unreadable(fault.to_string()))?,
             KnownCli::Codex => return self.follow_codex_title(tab_id, payload),
             KnownCli::Claude | KnownCli::OpenCode | KnownCli::Grok | KnownCli::Agy => {
@@ -2220,13 +2221,13 @@ impl Engine {
     pub(crate) fn follow_list_for_tests(
         &mut self,
         tab_id: &str,
-    ) -> crate::conversation::grok::ListWatch {
-        let watch = crate::conversation::grok::ListWatch::for_tests();
+    ) -> crate::known_cli::grok::ListWatch {
+        let watch = crate::known_cli::grok::ListWatch::for_tests();
         self.conversations
             .launches
             .get_mut(TabIdRef::new(tab_id))
             .expect("the launch is known")
-            .list = Some(crate::conversation::grok::ListFollow::new(watch.clone()));
+            .list = Some(crate::known_cli::grok::ListFollow::new(watch.clone()));
         watch
     }
 
@@ -2335,7 +2336,7 @@ mod tests {
             b64(&format!("--resume={id}")),
             b64("/work")
         );
-        crate::conversation::copilot::signed_report(&body, SECRET).into_bytes()
+        crate::known_cli::copilot::signed_report(&body, SECRET).into_bytes()
     }
 
     /// Every process is in the tab's session 7, except pid 666.
@@ -2408,12 +2409,12 @@ mod tests {
         let mut forged = argv_report(10, 200, "bbbb");
         let last = forged.len() - 1;
         forged[last] = if forged[last] == b'0' { b'1' } else { b'0' };
-        let earlier_secret = crate::conversation::copilot::signed_report(
+        let earlier_secret = crate::known_cli::copilot::signed_report(
             "pid=10:time=300:argv=LS1yZXN1bWU9Y2NjYw==",
             "anEarlierLaunchSecret0123456789ab",
         );
         let wrong_signature = ReportRejection::Unreadable(
-            crate::conversation::copilot::ReportFault::Signature.to_string(),
+            crate::known_cli::copilot::ReportFault::Signature.to_string(),
         );
         let attempts: Vec<(Vec<u8>, ReportRejection)> = vec![
             (forged, wrong_signature.clone()),
@@ -2455,7 +2456,7 @@ mod tests {
             b64("--plugin-dir=/elsewhere"),
             b64("/elsewhere"),
         );
-        let report = crate::conversation::copilot::signed_report(&body, SECRET);
+        let report = crate::known_cli::copilot::signed_report(&body, SECRET);
         engine
             .accept_terminal_report(tab, report.as_bytes(), Some(7), &session_seven)
             .expect("accepted");
@@ -2500,7 +2501,7 @@ mod tests {
             loop {
                 let time = 1000 + u64::from(wrapped) * 100_000 + u64::try_from(cut).expect("small");
                 let id = format!("x{}{cut}", u8::from(wrapped));
-                let clear = crate::conversation::copilot::signed_report(
+                let clear = crate::known_cli::copilot::signed_report(
                     &format!("pid=10:time={time}:clear=1"),
                     SECRET,
                 );
@@ -2663,7 +2664,7 @@ mod tests {
         let (mut engine, _tmp) = copilot_engine(folder.path());
         let tab = TabIdRef::new("s1-slot");
         ready_launch(&mut engine, tab.as_str(), ConversationStart::Resume);
-        let clear = crate::conversation::copilot::signed_report("pid=10:time=100:clear=1", SECRET);
+        let clear = crate::known_cli::copilot::signed_report("pid=10:time=100:clear=1", SECRET);
         engine
             .accept_terminal_report(tab, clear.as_bytes(), Some(7), &session_seven)
             .expect("clear");
@@ -4219,7 +4220,7 @@ mod tests {
             "hook_event_name": "SessionStart",
             "source": "clear",
         });
-        let answer = crate::conversation::claude::terminal_answer_for_tests(&input, SECRET, pid)
+        let answer = crate::known_cli::claude::terminal_answer_for_tests(&input, SECRET, pid)
             .expect("an answer");
         let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
         std::fs::write(

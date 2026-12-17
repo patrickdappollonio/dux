@@ -18,10 +18,12 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
-use super::helper::{HelperAnswer, HelperEnv};
 use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
-use super::{ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version};
 use crate::config::ProviderCommandConfig;
+use crate::conversation::helper::{HelperAnswer, HelperEnv};
+use crate::conversation::{
+    ArgNames, ConversationId, LaunchPreparation, MissingWording, UntrackingArg, Version,
+};
 use crate::worker::AgentLaunchRequest;
 
 /// The `-c` setting that keeps Codex from checking for an update at start.
@@ -54,13 +56,13 @@ const BYPASS_HOOK_TRUST: &str = "--dangerously-bypass-hook-trust";
 const FIRST_LINE_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// The person's arguments that choose the conversation or its folder.
-const CHOOSES_CONVERSATION: super::ArgNames = super::ArgNames {
+const CHOOSES_CONVERSATION: ArgNames = ArgNames {
     long: &["--cd", "--worktree"],
     short: &['C'],
 };
 
 /// The person's arguments that run Codex somewhere other than this tab's screen.
-const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
+const RUNS_WITHOUT_SCREEN: ArgNames = ArgNames {
     long: &["--cloud", "--remote"],
     short: &[],
 };
@@ -134,14 +136,16 @@ fn base_args() -> Vec<String> {
 
 /// The person's first word that is not an option or an option's value: a subcommand
 /// or an opening prompt. Codex takes a subcommand only before a prompt.
-fn first_plain_word(args: &[String]) -> Option<super::UntrackingArg> {
+fn first_plain_word(args: &[String]) -> Option<crate::conversation::UntrackingArg> {
     let mut words = args.iter().peekable();
     while let Some(word) = words.next() {
         if word == "--" {
-            return words.next().map(|prompt| super::UntrackingArg {
-                arg: prompt.clone(),
-                effect: super::UntrackingEffect::OpensWithPrompt,
-            });
+            return words
+                .next()
+                .map(|prompt| crate::conversation::UntrackingArg {
+                    arg: prompt.clone(),
+                    effect: crate::conversation::UntrackingEffect::OpensWithPrompt,
+                });
         }
         if OPTIONS_WITH_VALUES.contains(&word.as_str()) {
             while words.next_if(|value| !value.starts_with('-')).is_some() {}
@@ -154,13 +158,13 @@ fn first_plain_word(args: &[String]) -> Option<super::UntrackingArg> {
             continue;
         }
         let effect = if CHOOSING_SUBCOMMANDS.contains(&word.as_str()) {
-            super::UntrackingEffect::ChoosesConversation
+            crate::conversation::UntrackingEffect::ChoosesConversation
         } else if SUBCOMMANDS.contains(&word.as_str()) {
-            super::UntrackingEffect::RunsWithoutScreen
+            crate::conversation::UntrackingEffect::RunsWithoutScreen
         } else {
-            super::UntrackingEffect::OpensWithPrompt
+            crate::conversation::UntrackingEffect::OpensWithPrompt
         };
-        return Some(super::UntrackingArg {
+        return Some(crate::conversation::UntrackingArg {
             arg: word.clone(),
             effect,
         });
@@ -174,7 +178,7 @@ pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
     if !config.approves_hook() || sets_hooks(&config.args) {
         return Vec::new();
     }
-    super::launcher::launcher_for_user()
+    crate::conversation::launcher::launcher_for_user()
         .and_then(|script| hook_definition(&script))
         .map_or_else(Vec::new, |definition| vec!["-c".to_string(), definition])
 }
@@ -685,7 +689,7 @@ impl Cli for Codex {
         request: &mut AgentLaunchRequest,
         _launch_env: &[(String, String)],
     ) -> LaunchPreparation {
-        LaunchPreparation::with_args(super::settle_duxs_args(request, settle_args))
+        LaunchPreparation::with_args(crate::conversation::settle_duxs_args(request, settle_args))
     }
 
     /// Reports the conversation the hook's input names, except a subagent's. Prints
@@ -705,8 +709,8 @@ impl Cli for Codex {
             return HelperAnswer::default();
         }
         HelperAnswer {
-            report: Some(super::helper::HookReport {
-                event: super::report::SocketEvent::Used,
+            report: Some(crate::conversation::helper::HookReport {
+                event: crate::conversation::report::SocketEvent::Used,
                 id: Some(id.as_str().to_string()),
                 transcript_path: transcript.map(str::to_string),
             }),
@@ -721,7 +725,7 @@ impl Cli for Codex {
 
 impl Conversations for Codex {
     fn first_version(&self) -> Version {
-        Version(vec![0, 177, 4])
+        Version::new(&[0, 177, 4])
     }
 
     fn create_args(&self, _id: Option<&ConversationId>) -> Vec<String> {
@@ -735,7 +739,7 @@ impl Conversations for Codex {
     }
 
     fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
-        super::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
+        crate::conversation::first_untracking_arg(args, &CHOOSES_CONVERSATION, &RUNS_WITHOUT_SCREEN)
             .or_else(|| first_plain_word(args))
     }
 
@@ -764,6 +768,9 @@ impl Conversations for Codex {
         ]
     }
 }
+
+#[cfg(test)]
+mod launch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -924,7 +931,7 @@ mod tests {
 
     #[test]
     fn the_hook_reports_its_conversation_as_used_and_a_subagents_not_at_all() {
-        let env = super::super::helper::HelperEnv {
+        let env = crate::conversation::helper::HelperEnv {
             token: Some("t".into()),
             time_ms: 1,
         };
@@ -937,7 +944,7 @@ mod tests {
         let answer = Codex.read_hook(&input, &env);
         assert_eq!(answer.output, None, "a SessionStart hook prints nothing");
         let report = answer.report.expect("a report");
-        assert_eq!(report.event, super::super::report::SocketEvent::Used);
+        assert_eq!(report.event, crate::conversation::report::SocketEvent::Used);
         assert_eq!(
             report.id.as_deref(),
             Some("01a27ace-4615-7cf0-9230-328aef25941b")
@@ -949,11 +956,11 @@ mod tests {
         });
         assert_eq!(
             Codex.read_hook(&subagent, &env),
-            super::super::helper::HelperAnswer::default()
+            crate::conversation::helper::HelperAnswer::default()
         );
         assert_eq!(
             Codex.read_hook(&serde_json::json!({"session_id": "--evil"}), &env),
-            super::super::helper::HelperAnswer::default()
+            crate::conversation::helper::HelperAnswer::default()
         );
     }
 
@@ -994,7 +1001,7 @@ mod tests {
         if std::env::var_os(HOOK_CHILD_ENV).is_none() {
             return;
         }
-        super::super::launcher::test_home::choose(
+        crate::conversation::launcher::test_home::choose(
             &home::home_dir().expect("the home this process was given"),
         );
         let config = ProviderCommandConfig {
@@ -1013,7 +1020,7 @@ mod tests {
                 let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
                     .args([
                         "--exact",
-                        "conversation::codex::tests::print_the_hook_argument_for_this_user",
+                        "known_cli::codex::tests::print_the_hook_argument_for_this_user",
                         "--ignored",
                         "--nocapture",
                         "--quiet",
@@ -1031,7 +1038,7 @@ mod tests {
                 text.as_bytes()[start..end].to_vec()
             })
             .collect();
-        let script = super::super::launcher::launcher_path(home.path());
+        let script = crate::conversation::launcher::launcher_path(home.path());
         let expected = format!(
             "-c\nhooks.SessionStart=[{{hooks=[{{type=\"command\",command=\"{} codex\"}}]}}]",
             script.display()
@@ -1083,7 +1090,10 @@ mod tests {
             let found = Codex.untracking_arg(&args(&[word])).expect("a subcommand");
             assert_eq!(
                 (found.arg.as_str(), found.effect),
-                (word, super::super::UntrackingEffect::RunsWithoutScreen),
+                (
+                    word,
+                    crate::conversation::UntrackingEffect::RunsWithoutScreen
+                ),
                 "a subcommand, not a prompt"
             );
         }
@@ -1105,7 +1115,7 @@ mod tests {
         assert_eq!(prompt.arg, "fix the build");
         assert_eq!(
             prompt.effect,
-            super::super::UntrackingEffect::OpensWithPrompt
+            crate::conversation::UntrackingEffect::OpensWithPrompt
         );
         assert_eq!(
             found(&["--", "exec"]),
