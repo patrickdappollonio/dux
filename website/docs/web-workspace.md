@@ -343,7 +343,7 @@ card is never in the way.
 > - its files: stage, unstage, discard, commit, push and pull, saving, creating, renaming,
 >   moving or deleting a file in the editor, and dropping a file onto it;
 > - anything that would reach it without naming it: removing or deleting its project,
->   starting another agent that runs in the same folder (which would stop it), pulling or
+>   starting another agent on the same worktree (which would stop it), pulling or
 >   switching the branch of a project whose own checkout is the agent's folder, and a file
 >   saved, created, renamed, moved, deleted, uploaded or dropped inside its folder from
 >   somewhere else (another agent's or a terminal's editor, a terminal whose shell stands
