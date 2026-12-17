@@ -212,13 +212,15 @@ impl App {
         })
     }
 
-    /// Whether an attention glyph is actually painted somewhere. Without this
-    /// the blink phase would advance the gate on rows that carry no dot.
+    /// Whether an attention glyph, of a need or of an unseen failure, is actually
+    /// painted somewhere. Without this the blink phase would advance the gate on
+    /// rows that carry no dot.
     fn attention_cue_visible(&self) -> bool {
         self.engine.config.ui.attention_indicator
             && self.engine.sessions.iter().any(|session| {
+                let status = self.engine.session_status(&session.id);
                 matches!(session.status, crate::model::SessionStatus::Active)
-                    && self.engine.session_needs_attention(&session.id)
+                    && (status.needs_you || status.turn_failed_unseen())
             })
     }
 

@@ -264,9 +264,25 @@ struct AgentRowCues {
     /// What the state word is decided from; its `needs_attention` is not gated
     /// on the agent being active.
     facts: dux_core::row_state::AgentRowFacts,
-    /// Animation is Active-only; the static state word still uses the ungated flag.
-    attention_cue: bool,
+    /// The leading glyph; it animates for an Active agent only, while the static
+    /// state word still uses the ungated facts.
+    mark: AgentRowMark,
     deleting: bool,
+}
+
+/// What an agent row's leading glyph shows, from the same ladder as its state word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentRowMark {
+    /// The blinking dot in the attention color: the agent needs the person.
+    NeedsYou,
+    /// The blinking dot in the error color: a failed turn nobody has looked at.
+    Failed,
+    /// The typing glyph.
+    Typing,
+    /// The working spinner.
+    Working,
+    /// The status's steady dot.
+    Steady,
 }
 
 struct PrReferenceResolutionAnswer {
@@ -6504,9 +6520,10 @@ impl App {
         }
         let attention_on = self.engine.config.ui.attention_indicator;
         let agents = self.engine.sessions.iter().any(|s| {
+            let status = self.engine.session_status(&s.id);
             matches!(s.status, crate::model::SessionStatus::Active)
-                && (self.engine.session_is_streaming(&s.id)
-                    || (attention_on && self.engine.session_needs_attention(&s.id)))
+                && (status.working
+                    || (attention_on && (status.needs_you || status.turn_failed_unseen())))
         });
         // `terminal_is_working`, not `is_agent_streaming`: a terminal running a quiet foreground
         // app is "Running" even with no output streaming.
@@ -7816,10 +7833,7 @@ impl App {
             .engine
             .sessions
             .iter()
-            .map(|s| {
-                self.engine.session_is_streaming(&s.id)
-                    || self.engine.session_needs_attention(&s.id)
-            })
+            .map(|s| dux_core::flat_list::agent_is_hot(self.engine.session_status(&s.id)))
             .collect();
         // Precomputed like the hot bits, so the closures below borrow a plain Vec.
         let matches = self.agent_search_matches();
