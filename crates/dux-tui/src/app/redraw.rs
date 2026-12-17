@@ -74,6 +74,8 @@ pub(crate) struct RedrawGate {
     /// the sum moves whenever any of them does, including from a browser.
     pr_revisions: u64,
     rows: HashMap<String, u8>,
+    /// The moment the screen being drawn belongs to; set only while a render runs.
+    pub(crate) frame_moment: Option<Instant>,
     /// Frames actually drawn. Tests assert cadence against it.
     pub(crate) renders: u64,
     /// Iterations whose passthrough half ran, drawn or not.
@@ -324,11 +326,11 @@ impl App {
         needed
     }
 
-    /// The draw half of one run-loop iteration: one gate decision, and neither a
-    /// skipped nor a failed draw skips the passthrough.
-    pub(crate) fn draw_and_forward(&mut self, now: Instant, draw: impl FnOnce(&mut Self)) {
+    /// The draw half of one run-loop iteration: one gate decision, whose `now`
+    /// the draw is handed, and neither a skipped nor a failed draw skips the passthrough.
+    pub(crate) fn draw_and_forward(&mut self, now: Instant, draw: impl FnOnce(&mut Self, Instant)) {
         if self.frame_needed(now) {
-            draw(self);
+            draw(self, now);
         }
         self.redraw.forwards = self.redraw.forwards.wrapping_add(1);
         self.forward_host_passthrough();
@@ -367,7 +369,9 @@ mod tests {
     /// decides, and `render` is what counts the frame.
     fn tick(app: &mut App, terminal: &mut Terminal<TestBackend>, now: Instant) {
         if app.frame_needed(now) {
-            terminal.draw(|frame| app.render(frame)).expect("draw");
+            terminal
+                .draw(|frame| app.render_at(frame, now))
+                .expect("draw");
         }
     }
 
@@ -489,6 +493,14 @@ mod tests {
             tab_index: 0,
             project_chooser: crate::app::StandaloneProjectChooser::default(),
         };
+    }
+
+    /// Put the project browser on screen once listed: a modal with a ring and no spinner.
+    fn browse_projects_listed(app: &mut App) {
+        browse_projects_loading(app);
+        if let PromptState::BrowseProjects { loading, .. } = &mut app.prompt {
+            *loading = false;
+        }
     }
 
     #[test]
@@ -823,7 +835,7 @@ mod tests {
         let forwards = app.redraw.forwards;
 
         let mut drew = false;
-        app.draw_and_forward(start + Duration::from_millis(33), |app| {
+        app.draw_and_forward(start + Duration::from_millis(33), |app, _now| {
             drew = true;
             terminal.draw(|frame| app.render(frame)).expect("draw");
         });
@@ -835,7 +847,7 @@ mod tests {
         );
 
         app.mark_frame_dirty();
-        app.draw_and_forward(start + Duration::from_millis(66), |app| {
+        app.draw_and_forward(start + Duration::from_millis(66), |app, _now| {
             drew = true;
             terminal.draw(|frame| app.render(frame)).expect("draw");
         });
@@ -863,7 +875,7 @@ mod tests {
         let mut reported = Vec::new();
         for tick in 1..=3 {
             app.mark_frame_dirty();
-            app.draw_and_forward(start + Duration::from_millis(33 * tick), |app| {
+            app.draw_and_forward(start + Duration::from_millis(33 * tick), |app, _now| {
                 reported.push(app.note_draw_failed());
             });
         }
@@ -900,9 +912,17 @@ mod tests {
         while now < start + Duration::from_secs(3) {
             let keyed = app.redraw.dirty;
             if app.frame_needed(now) {
-                terminal.draw(|frame| app.render(frame)).expect("draw");
-                let spinner = app.redraw.phase.and_then(|phase| phase.spinner);
-                let index = spinner.expect("the browser's spinner is on screen");
+                terminal
+                    .draw(|frame| app.render_at(frame, now))
+                    .expect("draw");
+                let index = the_one_spinner_frame_on(&terminal)
+                    .expect("the browser's spinner is on screen");
+                assert_eq!(
+                    app.redraw.phase.and_then(|phase| phase.spinner),
+                    Some(index),
+                    "the frame the gate recorded is the frame on screen at {:?}",
+                    now - start
+                );
                 if shown.last().map(|&(_, last)| last) == Some(index) {
                     assert!(keyed, "frame {index} was drawn twice at {:?}", now - start);
                 } else {
@@ -939,25 +959,72 @@ mod tests {
         );
     }
 
+    /// The frame of each spinner glyph the last draw put on the screen.
+    fn spinner_frames_on(terminal: &Terminal<TestBackend>) -> Vec<usize> {
+        let buf = terminal.backend().buffer();
+        buf.content()
+            .iter()
+            .filter_map(|cell| cell.symbol().chars().next())
+            .filter_map(|c| {
+                crate::theme::SPINNER_FRAMES
+                    .iter()
+                    .position(|&glyph| glyph == c)
+            })
+            .collect()
+    }
+
+    /// The frame every spinner on screen shows, when there is one and they agree.
+    fn the_one_spinner_frame_on(terminal: &Terminal<TestBackend>) -> Option<usize> {
+        let frames = spinner_frames_on(terminal);
+        let first = *frames.first()?;
+        assert!(
+            frames.iter().all(|&frame| frame == first),
+            "two spinners of one screen show two frames: {frames:?}"
+        );
+        Some(first)
+    }
+
+    /// What the last draw put on the screen of the blinks the gate tracks.
+    struct OnScreen {
+        dot: bool,
+        refused: bool,
+    }
+
+    fn on_screen(app: &App, terminal: &Terminal<TestBackend>) -> OnScreen {
+        let cells = terminal.backend().buffer().content();
+        OnScreen {
+            dot: cells.iter().any(|cell| {
+                cell.symbol() == crate::theme::ATTENTION_GLYPH
+                    && cell.fg == app.theme.session_attention
+            }),
+            refused: cells
+                .iter()
+                .any(|cell| cell.fg == app.theme.overlay_border_refused),
+        }
+    }
+
     /// The run loop over `seconds` of a test clock, waiting as `input_wait` says
     /// and drawing when the gate asks. Returns each moment a draw changed the
-    /// phase, with the phase it drew.
+    /// phase, with the phase it drew and what the buffer shows of it.
     fn phases_drawn(
         app: &mut App,
         terminal: &mut Terminal<TestBackend>,
         start: Instant,
         seconds: u64,
         longest: Duration,
-    ) -> Vec<(Duration, Option<AnimationPhase>)> {
+    ) -> Vec<(Duration, Option<AnimationPhase>, OnScreen)> {
         app.start_time = start;
         let mut now = start;
-        let mut drawn: Vec<(Duration, Option<AnimationPhase>)> = Vec::new();
+        let mut drawn: Vec<(Duration, Option<AnimationPhase>, OnScreen)> = Vec::new();
         while now < start + Duration::from_secs(seconds) {
             if app.frame_needed(now) {
-                terminal.draw(|frame| app.render(frame)).expect("draw");
+                terminal
+                    .draw(|frame| app.render_at(frame, now))
+                    .expect("draw");
                 let phase = app.redraw.phase;
-                if drawn.last().map(|&(_, last)| last) != Some(phase) {
-                    drawn.push((now - start, phase));
+                let seen = on_screen(app, terminal);
+                if drawn.last().map(|(_, last, _)| *last) != Some(phase) {
+                    drawn.push((now - start, phase, seen));
                 }
             }
             now += app.input_wait(now, longest);
@@ -995,13 +1062,13 @@ mod tests {
         let drawn = phases_drawn(&mut app, &mut terminal, start, 5, millis(150));
         let changes: Vec<(u64, bool)> = drawn
             .iter()
-            .map(|&(at, phase)| {
-                (
-                    u64::try_from(at.as_millis()).expect("fits"),
-                    phase
-                        .and_then(|phase| phase.attention_on)
-                        .expect("the dot is on screen"),
-                )
+            .map(|(at, phase, seen)| {
+                assert_eq!(
+                    phase.and_then(|phase| phase.attention_on),
+                    Some(seen.dot),
+                    "the dot the gate recorded is the dot on screen at {at:?}"
+                );
+                (u64::try_from(at.as_millis()).expect("fits"), seen.dot)
             })
             .collect();
         let mut expected = vec![(0, true)];
@@ -1023,12 +1090,20 @@ mod tests {
     #[test]
     fn the_loop_wakes_for_every_phase_of_the_refusal_highlight() {
         let (mut app, mut terminal, _) = app_at_rest();
+        browse_projects_listed(&mut app);
         let start = Instant::now();
         arm_the_refusal_cue(&mut app, start);
         let drawn = phases_drawn(&mut app, &mut terminal, start, 3, millis(150));
         let changes: Vec<(Duration, bool)> = drawn
             .iter()
-            .map(|&(at, phase)| (at, phase.is_some_and(|phase| phase.refusal_on)))
+            .map(|(at, phase, seen)| {
+                assert_eq!(
+                    phase.is_some_and(|phase| phase.refusal_on),
+                    seen.refused,
+                    "the highlight the gate recorded is the highlight on screen at {at:?}"
+                );
+                (*at, seen.refused)
+            })
             .collect();
         assert_eq!(
             changes,
@@ -1055,14 +1130,12 @@ mod tests {
         // A change of the dot is drawn at its edge, not at a frame after it.
         let edges: Vec<u64> = drawn
             .windows(2)
-            .filter(|pair| {
-                pair[0].1.and_then(|p| p.attention_on) != pair[1].1.and_then(|p| p.attention_on)
-            })
+            .filter(|pair| pair[0].2.dot != pair[1].2.dot)
             .map(|pair| u64::try_from(pair[1].0.as_millis()).expect("fits"))
             .collect();
         assert_eq!(edges, vec![200, 400, 600, 800, 2_200, 2_400, 2_600, 2_800]);
         // And every spinner frame is drawn at its multiple of the frame period.
-        let late = drawn.iter().any(|&(at, phase)| {
+        let late = drawn.iter().any(|(at, phase, _)| {
             phase.is_some_and(|phase| phase.spinner.is_some())
                 && at.as_millis() % crate::theme::SPINNER_FRAME_MS != 0
                 && !edges.contains(&u64::try_from(at.as_millis()).expect("fits"))
@@ -1080,13 +1153,11 @@ mod tests {
         let drawn = phases_drawn(&mut app, &mut terminal, start, 2, millis(150));
         let edges: Vec<u64> = drawn
             .windows(2)
-            .filter(|pair| {
-                pair[0].1.is_some_and(|p| p.refusal_on) != pair[1].1.is_some_and(|p| p.refusal_on)
-            })
+            .filter(|pair| pair[0].2.refused != pair[1].2.refused)
             .map(|pair| u64::try_from(pair[1].0.as_millis()).expect("fits"))
             .collect();
         assert_eq!(edges, vec![200, 400, 600]);
-        let off_time = drawn.iter().any(|&(at, phase)| {
+        let off_time = drawn.iter().any(|(at, phase, _)| {
             phase.is_some_and(|phase| phase.spinner.is_some())
                 && at.as_millis() % crate::theme::SPINNER_FRAME_MS != 0
                 && !edges.contains(&u64::try_from(at.as_millis()).expect("fits"))
@@ -1110,20 +1181,20 @@ mod tests {
         make_the_row_work(&mut app);
         let frame_ms = u64::try_from(crate::theme::SPINNER_FRAME_MS)
             .expect("a frame period in milliseconds fits in a u64");
-        // Halfway through the third frame, so the draw below cannot cross a
-        // frame boundary, while the status started half a frame later.
-        app.start_time = Instant::now()
-            .checked_sub(Duration::from_millis(frame_ms * 5 / 2))
-            .expect("the monotonic clock reads past the offset a test steps back");
+        // The draw is halfway through the third frame, while the status started
+        // half a frame after the animation reference and so one frame before the draw.
+        let start = Instant::now();
+        app.start_time = start;
+        let drawn_at = start + Duration::from_millis(frame_ms * 5 / 2);
         app.status.set(
-            Instant::now()
-                .checked_sub(Duration::from_millis(frame_ms))
-                .expect("the monotonic clock reads past the offset a test steps back"),
+            start + Duration::from_millis(frame_ms * 3 / 2),
             None,
             dux_core::statusline::StatusTone::Busy,
             "Pulling\u{2026}",
         );
-        terminal.draw(|frame| app.render(frame)).expect("draw");
+        terminal
+            .draw(|frame| app.render_at(frame, drawn_at))
+            .expect("draw");
         let buf = terminal.backend().buffer();
         let spinners_on = |row: u16| -> Vec<char> {
             (0..buf.area.width)

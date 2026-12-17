@@ -2273,9 +2273,19 @@ impl App {
         )
     }
 
+    /// Draws one screen at the current moment, for a render no gate started.
+    #[cfg(test)]
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>) {
+        self.render_at(frame, Instant::now());
+    }
+
+    /// Draws one screen at `now`, the moment the redraw gate decided with: every
+    /// spinner, blink, cue and countdown on it reads that moment.
+    pub(crate) fn render_at(&mut self, frame: &mut Frame<'_>, now: Instant) {
         let _quiet = dux_core::folder_wait::ask_nothing();
+        self.redraw.frame_moment = Some(now);
         self.in_row_pass(|app| app.render_pass(frame));
+        self.redraw.frame_moment = None;
     }
 
     fn render_pass(&mut self, frame: &mut Frame<'_>) {
@@ -2854,7 +2864,7 @@ impl App {
         } = cues;
         let word = agent_state_word(status, facts);
         if facts.working && !deleting && word == AGENT_WORKING_WORD {
-            let elapsed = u128_to_u64_wrapping(self.start_time.elapsed().as_millis());
+            let elapsed = u128_to_u64_wrapping(self.animation_elapsed().as_millis());
             (
                 format!("{word}{}", dux_core::working_cue::ellipsis_slot(elapsed)),
                 crate::theme::working_word_color(
@@ -6262,7 +6272,7 @@ impl App {
     /// The seconds left on a status line message that clears itself (`5s`),
     /// when the line is wide enough to give it room beside the message.
     fn status_countdown(&self, width: u16) -> Option<StatusCountdownLabel> {
-        let countdown = self.status.showing_countdown(Instant::now())?;
+        let countdown = self.status.showing_countdown(self.frame_moment())?;
         // Sized for the message's longest count, so losing a digit never moves the text
         // or changes the footer's row count, which would resize the pane above it.
         let columns = countdown_columns(&format!("{}s", countdown.longest));
@@ -14984,7 +14994,7 @@ impl App {
                 .then(|| remote_viewers_segment(self.terminal_row_browser_count(&row.id)))
                 .flatten(),
             tabs: row.tabs.len(),
-            elapsed_ms: self.start_time.elapsed().as_millis(),
+            elapsed_ms: self.animation_elapsed().as_millis(),
             highlight,
         }
     }

@@ -171,10 +171,11 @@ impl App {
             .is_some_and(refusal_blink_is_running)
     }
 
-    /// Whether the cue is in a highlight phase now. False between flashes and
-    /// after it ends, so a settled modal is byte-identical to one that never blinked.
+    /// Whether the cue is in a highlight phase at [`Self::frame_moment`]. False
+    /// between flashes and after it ends, so a settled modal is byte-identical to
+    /// one that never blinked.
     pub(crate) fn refusal_blink_highlight(&self) -> bool {
-        self.refusal_blink_highlight_at(Instant::now())
+        self.refusal_blink_highlight_at(self.frame_moment())
     }
 
     /// Cancel the open prompt through its Esc key's path, reporting whether
