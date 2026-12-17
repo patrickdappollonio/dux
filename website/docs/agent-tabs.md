@@ -274,9 +274,11 @@ back when dux starts again, and a start of it that is still waiting never runs.
 > [!CAUTION]
 > Closing a tab is one-way. It throws away the tab's slot, its position, and whatever
 > provider you retargeted it to, with no undo. Your **conversation** is not thrown away:
-> dux never stored it (see [how resume works](#how-resume-works)), so it is still in
-> your provider's own per-directory history. Start a fresh tab and use the provider's
-> history command to dig it back up.
+> it stays in your provider's own history. For a tab that kept its own conversation, the
+> message on closing names the command that opens it again
+> ([see below](#when-a-tabs-own-conversation-does-not-open)). For any other tab, start a
+> fresh tab and use the provider's own history, such as Claude's `/resume` list, to dig
+> it back up.
 
 ## What happens on restart
 
@@ -286,8 +288,9 @@ means the newest conversation in the worktree rather than a specific tab's; a ta
 keeps its own conversation reopens that one.
 
 With `auto_reopen_agents` on, dux starts by itself every tab that was running when it
-last exited or crashed, each reopening its own conversation. A tab you stopped, or whose
-program exited cleanly, stays dormant, and so does any tab but the first whose provider does not keep its own conversation. See
+last exited or crashed. A tab that keeps its own conversation reopens that one; a
+provider that does not comes back only in an agent's first tab, and only when it has
+`resume_args`. A tab you stopped, or whose program exited cleanly, stays dormant. See
 [auto-reopening agents on startup](/docs/creating-agents#auto-reopening-agents-on-startup).
 
 ### Normal restart

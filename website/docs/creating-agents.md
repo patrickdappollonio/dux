@@ -1058,8 +1058,9 @@ after browsing by hand.
 > A shortcut uses the project's **folder only**. What you get is an ordinary standalone
 > agent, not one of the project's agents:
 >
-> - The project's environment variables are **not** used. The agent gets your global
->   environment and nothing else.
+> - The project's environment variables are **not** used. The agent gets the global
+>   `[env]` and what [`[agent_environment]`](/docs/configuration#which-variables-an-agent-inherits)
+>   lets through, and nothing else.
 > - The project's startup command does **not** run.
 > - There is no branch and no worktree: the agent works directly in the project's own
 >   folder, on whatever is checked out there.
@@ -1098,7 +1099,8 @@ What a standalone agent does NOT have:
   agent from a pull request, and branch renaming are about a branch dux manages, so those
   actions are absent rather than offered and refused.
 - **No startup command and no project environment.** Both are project-scoped. A
-  standalone agent gets your global environment and nothing layered on top.
+  standalone agent gets the global `[env]` and what `[agent_environment]` lets through,
+  and nothing layered on top.
 
 Everything else is there: the embedded terminal, agent tabs, companion terminals, the
 in-browser editor, file drops, renaming, the resource monitor, auto-reopen, and pull
@@ -1276,17 +1278,18 @@ whose conversations dux tracks ([supported agents](/docs/supported-agents) lists
 reopens its own conversation; any other provider comes back only in an agent's first tab,
 and only when it has `resume_args`. A tab you stopped, or whose program exited cleanly,
 stays stopped, and a tab whose conversation another tab already has shows its card
-instead of starting. The setting lives at two levels:
+instead of starting. The global setting is the main switch: while it is off nothing comes
+back. A project, or a single agent, can then opt out:
 
 ```toml
-# Global default: applies to all projects unless overridden
+# Global switch: off by default, and nothing reopens while it is off
 [ui]
-auto_reopen_agents = false
+auto_reopen_agents = true
 
-# Per-project override stored in config.toml
+# Per-project opt-out stored in config.toml
 [[projects]]
 id   = "a4f3..."
-auto_reopen_agents = true
+auto_reopen_agents = false
 ```
 
 Toggle every level without editing the file. In the terminal UI,

@@ -289,8 +289,9 @@ disk version, or cancel. Cancelling keeps your text exactly as typed.
 >
 > - ignored by git,
 > - open in an editor that starts in a terminal's folder, which has no list of changed files, or
-> - inside a folded folder, which the Changes pane shows as one row: only a file added to
->   it or removed from it changes that row.
+> - inside a folded folder of new files, which the Changes pane shows as one row, when the
+>   agent's new files run into the thousands (a dependency folder, say): then only a file
+>   added to it or removed from it changes that row.
 >
 > Looking away and back resolves each.
 

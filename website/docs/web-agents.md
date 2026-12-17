@@ -274,6 +274,9 @@ heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree**
 - **New agent tab…**, **New terminal tab in the worktree** (or **in the folder**, for a
   standalone agent), and **Detach agent…** (only while something is running).
 - **Agent info…**, **Open editor here** or **in new tab**, and **Copy local path**.
+- **Held-back variables…**, which names, for each running tab, the environment variables
+  dux kept from the agent's CLI, never their values; see
+  [which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
 - **Recreate working copy…**, which only appears when the agent's folder has gone missing.
 - The **auto-reopen** toggle, and **Delete agent…**.
 
@@ -328,8 +331,12 @@ a tab and the per-agent tab cap, is in [Agent tabs](/docs/agent-tabs).
 
 ### Dormant tabs after a restart
 
-When the server restarts, every one of an agent's tabs comes back **dormant**, with no
-process behind it.
+When the server restarts, an agent's tabs come back **dormant**, with no process behind
+them. With `auto_reopen_agents` on, the tabs that were running when dux stopped or crashed
+start again by themselves instead, while a tab you stopped, or whose program exited
+cleanly, stays stopped; see
+[auto-reopening agents on startup](/docs/creating-agents#auto-reopening-agents-on-startup).
+A dormant tab waits like this:
 
 - **An extra tab** shows a card saying it is not running, with a **Start session** button,
   and nothing launches until you ask.

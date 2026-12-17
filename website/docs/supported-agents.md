@@ -12,7 +12,8 @@ each in `config.toml`, and `claude` is the default for new agents until you pick
 > [!TIP]
 > dux works with any agent. If a CLI runs in a terminal, dux can run it: add a
 > `[providers.<name>]` block with its `command` to `config.toml` and it shows up in the
-> place dux lets you pick a provider, like the six below. No adapters, no plugins. See
+> place dux lets you pick a provider, like the six below. You write no adapter and no
+> plugin. See
 > [Custom CLI agents](/docs/custom-agents).
 
 ## What every agent gets
@@ -23,7 +24,9 @@ The same treatment, whichever CLI is behind the agent:
 - The mouse wheel forwarded to it whenever it asks for the mouse, and page keys when it
   takes over the whole screen.
 - Files dropped or pasted onto its pane land in the worktree and the path is typed for it.
-- Several tabs in one worktree, each its own provider session with its own conversation.
+- Several tabs in one worktree, each its own provider session. A tab of the six CLIs
+  below keeps its own conversation; [agent tabs](/docs/agent-tabs#how-resume-works) says
+  how any other command resumes.
 - A clean start: the variables a CLI sets for the programs it runs, such as
   `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, are not passed on, so an agent you start
   from inside another agent's tab does not take that agent's conversation for its own. A
@@ -63,9 +66,10 @@ of the provider's `command` as you wrote it: `claude`, `codex`, `opencode`, `cop
 `grok` or `agy`, plus `cursor-agent` and `agent-host`, the names Grok also installs
 itself under. For a command with one of those names, dux runs it with `--version`, again
 after the file changes, and believes the answer, so a `copilot` that is really something
-else is not mistaken for Copilot. The CLI gets the same variables then as when it runs as
-an agent. A command with any other name is never run to find out: it simply runs as
-configured.
+else is not mistaken for Copilot. The CLI gets the variables `[agent_environment]` lets
+through to its agents then, but not your `[env]`, so a wrapper that needs a variable from
+`[env]` to answer runs as configured. A command with any other name is never run to find
+out: it simply runs as configured.
 
 For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
 provider block, and dux asks the wrapper instead. `track_conversations = false` turns all
@@ -91,7 +95,8 @@ naming the version it needs, the same place a missing command is flagged.
   folder's latest one, and follows you when you switch conversations inside the CLI,
   within the limits each CLI's section below names.
 - **One tab per conversation:** a conversation open in one tab cannot be opened in a
-  second one. That tab's card names the agent whose tab has it and starts nothing.
+  second one. That tab's card names the agent whose tab has it, offers **Go to that tab**,
+  and starts nothing.
 - **When a conversation does not open:** the tab keeps it and starts nothing by itself.
   Its card shows the CLI's own words with **Try again** and **Start a new conversation**;
   [agent tabs](/docs/agent-tabs#when-a-tabs-own-conversation-does-not-open) has the rest.
@@ -362,7 +367,7 @@ gave the provider block, so a provider named `work` whose command is `/opt/bin/c
 shows the Claude mark, while a provider running an unknown program, or one on an older
 server that does not say which program it runs, shows the robot.
 
-![The browser workspace showing the Claude mark on the refactor-cache sidebar row beside agents wearing the fallback robot, the Claude, Codex and OpenCode marks on refactor-cache's tab strip, and the Change provider submenu listing the Codex, Copilot, Grok and OpenCode marks alongside the robot for an unknown provider.](/screens/provider-marks.png)
+![The browser workspace showing the Claude mark on the refactor-cache sidebar row beside agents wearing the fallback robot, the Claude, Codex and OpenCode marks on refactor-cache's tab strip, and the Change provider submenu listing the Antigravity, Codex, Copilot, Grok and OpenCode marks, a check beside the current claude, and the robot for an unknown provider.](/screens/provider-marks.png)
 
 These marks are the trademarks of their owners. dux shows each one only to label the tool
 it belongs to, and dux is not affiliated with or endorsed by those owners. An owner who

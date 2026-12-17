@@ -104,8 +104,8 @@ and [The PR banner](/docs/web-git#the-pr-banner).
 
 No. Each agent in a project gets its own git worktree on its own branch, so two agents
 on the same project run in complete isolation. Standalone agents are different: several
-can share one folder, each tab with its own conversation, and they see and change the
-same files. See [Creating agents](/docs/creating-agents).
+can share one folder, and they see and change the same files. Each tab of a CLI whose
+conversations dux tracks keeps its own conversation there. See [Creating agents](/docs/creating-agents).
 
 ### Can I branch off a running agent?
 

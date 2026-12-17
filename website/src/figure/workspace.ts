@@ -268,7 +268,7 @@ export const spine: Spine = {
 }
 
 export const bootstrap: Bootstrap = {
-  available_providers: ["claude", "codex", "opencode", "copilot", "grok"],
+  available_providers: ["claude", "codex", "opencode", "copilot", "grok", "agy"],
   macros: [],
   welcome_tips: [],
   dux_version: "development",
