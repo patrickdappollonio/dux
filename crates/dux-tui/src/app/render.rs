@@ -14,7 +14,7 @@ use super::components::{
     Button, ButtonKind, ButtonPressedTarget, CardBlockPlan, CardContent, Checkbox, CheckboxState,
     Hint, Modal, PaneCardBlock, button_state_for, button_width_for, labelled_name, modal_hint_line,
     name_chip, plan_pane_card, prose_lines, prose_spans, render_centered_lines,
-    render_scroll_marker, shared_button_width, wrap_indented_lines, wrap_styled_lines,
+    render_scroll_marker, wrap_indented_lines, wrap_styled_lines,
 };
 use super::components::{
     HintTone, fitted_hint_spans, hint_line, hint_line_after, pane_hint_line, pane_hint_line_after,
@@ -9521,7 +9521,7 @@ impl App {
             .areas(inner);
         Paragraph::new(body_lines).render(body_area, frame.buffer_mut());
 
-        let btn_width = shared_button_width(&["Close"]);
+        let btn_width = button_width_for("Close");
         let close_area = Rect {
             x: buttons_area.x + buttons_area.width.saturating_sub(btn_width) / 2,
             y: buttons_area.y + 1,
@@ -9762,7 +9762,7 @@ impl App {
         self.last_error_dialog_lines = dialog.total_rows;
         let buttons_area = dialog.rest;
 
-        let btn_width = shared_button_width(&["OK"]);
+        let btn_width = button_width_for("OK");
         let ok_area = Rect {
             x: buttons_area.x + buttons_area.width.saturating_sub(btn_width) / 2,
             y: buttons_area.y + 1,
@@ -9864,7 +9864,7 @@ impl App {
 
         render_wrapped_body(&body_lines, body_area, frame.buffer_mut());
 
-        let btn_width = shared_button_width(&["Close"]);
+        let btn_width = button_width_for("Close");
         let close_area = Rect {
             x: buttons_area.x + buttons_area.width.saturating_sub(btn_width) / 2,
             y: buttons_area.y + 1,
@@ -12699,7 +12699,7 @@ impl App {
         button_area: Rect,
         resting: ButtonState,
     ) -> Rect {
-        let close_width = 16;
+        let close_width = button_width_for("Close");
         let close_area = Rect {
             x: button_area.x + button_area.width.saturating_sub(close_width) / 2,
             y: button_area.y + 1,
@@ -23660,10 +23660,11 @@ mod tests {
                 .collect();
             let left = inside.iter().take_while(|c| *c == " ").count();
             let right = inside.iter().rev().take_while(|c| *c == " ").count();
-            assert!(
-                right == left || right == left + 1,
-                "the {name} button's label must be centred, with any odd column \
-                 on the right: left {left}, right {right}, inside {}",
+            assert_eq!(
+                left,
+                right,
+                "the {name} button's label must be centred: left {left}, right {right}, \
+                 inside {}",
                 inside.len()
             );
         }

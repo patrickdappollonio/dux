@@ -3478,13 +3478,12 @@ pub(super) mod tests {
         );
     }
 
-    /// The button's label is CENTRED in it, within the one column an odd slack
-    /// leaves over, and that column falls on the right.
+    /// The button's label is CENTRED in it: the same padding left and right.
     ///
     /// Ratatui's own `Alignment::Center` halves each width separately
     /// (`area / 2 - label / 2`), which rounds an odd label's offset up and put
     /// this nine-character label one cell right of centre inside its fourteen
-    /// column button. The shared button widget splits the slack itself now, so
+    /// column button. The card sizes the button so no odd column is left over, and
     /// this measures the rendered cells rather than trusting the widget.
     #[test]
     fn the_cards_button_label_is_centred_in_it() {
@@ -3497,10 +3496,9 @@ pub(super) mod tests {
             inner_w,
             "the label and its padding fill the button's inside"
         );
-        assert!(
-            right == left || right == left + 1,
-            "padding must be even, or one column longer on the right: \
-             left {left}, right {right}, inside {inner_w}"
+        assert_eq!(
+            left, right,
+            "padding must be even: left {left}, right {right}, inside {inner_w}"
         );
     }
 

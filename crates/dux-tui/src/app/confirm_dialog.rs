@@ -13,7 +13,8 @@ use super::components::ButtonState;
 use super::components::next_focus;
 use super::components::{
     BUTTON_HEIGHT, Button, ButtonKind, ButtonPressedTarget, ScrollViewRender, button_row,
-    button_state_for, render_scroll_view, shared_button_width, wrap_indented_lines,
+    button_state_for, button_width_in, render_scroll_view, shared_button_width,
+    wrap_indented_lines,
 };
 use super::kill_running::killed_runtime_message;
 use super::modal::{ModalFamily, ModalKeyStep, modal_key_step, modal_spec};
@@ -299,8 +300,9 @@ impl App {
         }
     }
 
-    /// The button pair at the top of `area`: one shared width, one gap apart and
-    /// centred; returns the Cancel-side and act-side rects.
+    /// The button pair at the top of `area`: one shared width, one column wider for
+    /// a label that cannot be centred in it, one gap apart and centred; returns the
+    /// Cancel-side and act-side rects.
     pub(crate) fn render_confirm_buttons(
         &self,
         frame: &mut Frame<'_>,
@@ -314,8 +316,12 @@ impl App {
         // Clipped to the row and the screen, so a click can never land on a cell
         // nobody can see.
         let bounds = area.intersection(frame.area());
-        let rects =
-            button_row::<2>(area, shared_button_width(&labels)).map(|rect| clip_to(rect, bounds));
+        let shared = shared_button_width(&labels);
+        let rects = button_row::<2>(
+            area,
+            [cancel.label, act.label].map(|label| button_width_in(shared, label)),
+        )
+        .map(|rect| clip_to(rect, bounds));
         for (button, rect) in [cancel, act].into_iter().zip(rects) {
             if rect.is_empty() {
                 continue;
@@ -1869,7 +1875,7 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::super::components::button::BUTTON_GAP;
-    use super::super::components::{BUTTON_HEIGHT, shared_button_width};
+    use super::super::components::{BUTTON_HEIGHT, button_width_in, shared_button_width};
     use super::super::modal::tests::every_prompt;
     use super::super::modal::{ModalFamily, modal_spec};
     use super::super::test_support::*;
@@ -2271,8 +2277,9 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     }
 
-    /// Every Confirm dialog's two buttons obey one rule: the same width, the
-    /// width the shared sizing gives its labels, the one gap between them, and
+    /// Every Confirm dialog's two buttons obey one rule: the width the shared
+    /// sizing gives each label (one column more for a label that cannot be
+    /// centred in the shared width), the one gap between them, and
     /// centred as a pair. Checked on an 80x24 terminal and a roomy one.
     #[test]
     fn every_confirm_dialogs_buttons_share_one_width_and_gap_rule() {
@@ -2299,19 +2306,21 @@ mod tests {
                         .map(|(_, reserved)| reserved.to_string()),
                 );
                 let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                let want_width = shared_button_width(&label_refs);
+                let shared = shared_button_width(&label_refs);
+                let want_left = button_width_in(shared, &labels[0]);
+                let want_right = button_width_in(shared, &labels[1]);
                 let gap = right.x.saturating_sub(left.right());
                 let left_slack = left.x - (modal.x + 1);
                 let right_slack = (modal.right() - 1) - right.right();
-                if left.width != want_width
-                    || right.width != want_width
+                if left.width != want_left
+                    || right.width != want_right
                     || gap != BUTTON_GAP
                     || left.y != right.y
                     || right_slack.abs_diff(left_slack) > 1
                 {
                     failures.push(format!(
                         "{name} at {size:?}: buttons {left:?} and {right:?} labelled {labels:?} \
-                         want width {want_width} and gap {BUTTON_GAP}, centred in {modal:?}"
+                         want widths {want_left} and {want_right} and gap {BUTTON_GAP}, centred in {modal:?}"
                     ));
                 }
             }
@@ -2434,6 +2443,54 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    }
+
+    /// Every button of every dialog, drawn whole and with its label uncut, has
+    /// as many columns of padding left of the label as right of it.
+    #[test]
+    fn every_dialogs_buttons_have_the_same_padding_left_and_right_of_the_label() {
+        use super::super::components::button::DRAWN;
+
+        let mut app = test_app(default_bindings());
+        let mut dialogs = other_dialogs(&app);
+        dialogs.extend(confirm_dialogs(&app));
+        let mut failures = Vec::new();
+        let mut measured = 0;
+        for (name, prompt) in dialogs {
+            for size in [SMALL, MEDIUM, ROOMY] {
+                DRAWN.with_borrow_mut(Vec::clear);
+                let buf = render_at(&mut app, prompt.clone(), size);
+                let Some(modal) = app.overlay_layout.frame.get() else {
+                    continue;
+                };
+                for button in DRAWN.with_borrow(Clone::clone) {
+                    let whole = button.height == BUTTON_HEIGHT
+                        && button != modal
+                        && button.intersection(modal) == button
+                        && buf[(button.x, button.y)].symbol() == "\u{256d}"
+                        && buf[(button.right() - 1, button.bottom() - 1)].symbol() == "\u{256f}";
+                    if !whole {
+                        continue;
+                    }
+                    let inside: Vec<&str> = (button.x + 1..button.right() - 1)
+                        .map(|x| buf[(x, button.y + 1)].symbol())
+                        .collect();
+                    if inside.iter().rev().find(|c| **c != " ") == Some(&"\u{2026}") {
+                        continue;
+                    }
+                    let left = inside.iter().take_while(|c| **c == " ").count();
+                    let right = inside.iter().rev().take_while(|c| **c == " ").count();
+                    measured += 1;
+                    if left != right {
+                        failures.push(format!(
+                            "{name} at {size:?}: button {button:?} pads {left} left and {right} right: {inside:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(measured > 0, "no button was measured");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     /// Every button in every dialog has a blank row above it and one below it,
