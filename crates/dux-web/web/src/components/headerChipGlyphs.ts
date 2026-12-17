@@ -16,9 +16,8 @@ export const CHIP_GLYPHS: Record<Exclude<HeaderChipKind, "agent">, LucideIcon> =
   directory: Folder,
 }
 
-// `mark` is the logo of the CLI the assistant chip names; the agent chip is
-// always the robot, and an assistant with no logo keeps the processor icon so
-// the two chips never show the same robot.
+// `mark` is the logo of the CLI the assistant chip names; without one that chip
+// shows the processor icon, since the robot stands for the agent.
 export function HeaderChipGlyph({
   kind,
   mark,

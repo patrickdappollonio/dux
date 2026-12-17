@@ -47,8 +47,6 @@ import { cn } from "@/lib/utils"
 // Desktop center-pane header: subject chips on the left, pane controls that
 // fold into the pane menu when tight, and a right-edge spacer aligned to Changes.
 
-// Non-primary chips carry a much larger shrink factor so the primary chip yields
-// last; clipping the container also hides a lone glyph once its text collapses.
 function ChipTooltip({ chip }: { chip: HeaderChip }) {
   const { title, value, hint } = headerChipTooltip(chip)
   return (
@@ -60,6 +58,8 @@ function ChipTooltip({ chip }: { chip: HeaderChip }) {
   )
 }
 
+// Non-primary chips carry a much larger shrink factor so the primary chip yields
+// last; clipping the container also hides a lone glyph once its text collapses.
 function Chip({ chip, mark }: { chip: HeaderChip; mark?: ProviderMark | null }) {
   return (
     <SimpleTooltip content={<ChipTooltip chip={chip} />}>
