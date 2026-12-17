@@ -66,9 +66,10 @@ of the provider's `command` as you wrote it: `claude`, `codex`, `opencode`, `cop
 `grok` or `agy`, plus `cursor-agent` and `agent-host`, the names Grok also installs
 itself under. For a command with one of those names, dux runs it with `--version`, again
 after the file changes, and believes the answer, so a `copilot` that is really something
-else is not mistaken for Copilot. The CLI gets the same variables then as when it runs as
-an agent. A command with any other name is never run to find out: it simply runs as
-configured.
+else is not mistaken for Copilot. The CLI gets the variables `[agent_environment]` lets
+through to its agents then, but not your `[env]`, so a wrapper that needs a variable from
+`[env]` to answer runs as configured. A command with any other name is never run to find
+out: it simply runs as configured.
 
 For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
 provider block, and dux asks the wrapper instead. `track_conversations = false` turns all
@@ -94,7 +95,8 @@ naming the version it needs, the same place a missing command is flagged.
   folder's latest one, and follows you when you switch conversations inside the CLI,
   within the limits each CLI's section below names.
 - **One tab per conversation:** a conversation open in one tab cannot be opened in a
-  second one. That tab's card names the agent whose tab has it and starts nothing.
+  second one. That tab's card names the agent whose tab has it, offers **Go to that tab**,
+  and starts nothing.
 - **When a conversation does not open:** the tab keeps it and starts nothing by itself.
   Its card shows the CLI's own words with **Try again** and **Start a new conversation**;
   [agent tabs](/docs/agent-tabs#when-a-tabs-own-conversation-does-not-open) has the rest.
