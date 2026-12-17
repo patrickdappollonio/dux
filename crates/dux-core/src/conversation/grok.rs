@@ -33,15 +33,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use super::helper::{HelperAnswer, HelperEnv};
+use super::interface::{Cli, Conversations, FromBefore, MissingReopen};
 use super::launcher::ReporterFile;
-use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder};
+use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
 use super::report::SocketEvent;
-use super::{ConversationId, KnownCli, MissingWording, Report, ReportEvent, ReportOrigin};
-
-/// Whether an agent that ran it before continues its earlier conversation once.
-pub(super) const CONTINUES_FROM_BEFORE: bool = true;
-
-pub(super) const PICKS_ID: bool = true;
+use super::{
+    ConversationId, KnownCli, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg,
+    Version,
+};
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
@@ -55,14 +55,6 @@ pub(super) const SENTENCES: &[(&str, MissingWording)] = &[
         MissingWording::OpenElsewhere,
     ),
 ];
-
-/// A reopen counts as opened only once a report names the conversation dux
-/// asked for: Grok opens a picker and a new conversation for a missing one.
-pub(super) const FIRST_REPORT_CONFIRMS_REOPEN: bool = true;
-
-/// A reopen that finds nothing leaves Grok open with a picker over a new
-/// conversation of its own, which the list names about 3.5 s after the launch.
-pub(super) const MISSING_REOPEN_OPENS_ANOTHER: bool = true;
 
 /// What Grok says when it does not know [`PLUGIN_DIR_OPTION`].
 const PLUGIN_DIR_REFUSED: &str = "error: unexpected argument '--plugin-dir'";
@@ -194,7 +186,7 @@ const SUBCOMMANDS: &[&str] = &[
 ];
 
 /// dux's arguments for a new conversation; its `--plugin-dir` joins on the
-/// launch worker, in [`settle_args`].
+/// launch worker, in [`PluginFolder::prepare_launch`].
 pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
     id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
 }
@@ -273,14 +265,17 @@ fn plugin_hooks(launcher: &Path) -> String {
 }
 
 /// Grok's plugin folder, which a Grok that does not know `--plugin-dir` refuses.
-static PLUGIN: PluginFolder = PluginFolder::new(
+pub(super) static PLUGIN: PluginFolder = PluginFolder::new(
     PLUGIN_FOLDER,
     PLUGIN_MANIFEST,
     plugin_hooks,
     &[PLUGIN_DIR_OPTION],
     "Grok",
-    plugin_dir_unknown,
-    followed_by_the_list,
+    Refusal {
+        says: PLUGIN_DIR_REFUSED,
+        why: plugin_dir_unknown,
+    },
+    WithoutIt::StillFollowed(followed_by_the_list),
 );
 
 /// Why Grok refuses the plugin folder.
@@ -298,35 +293,6 @@ fn followed_by_the_list() -> crate::prose::Prose {
          conversations, which misses only a return to a conversation the same Grok still has \
          open: the tab then keeps the conversation it left.",
     )
-}
-
-/// Whether a launch with `args` may start again without the plugin folder after Grok
-/// refuses it; not when `args` hold the person's own `--plugin-dir`.
-pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
-    PLUGIN.may_leave_out(args)
-}
-
-/// Whether the run's last lines say that Grok does not know `--plugin-dir`.
-pub(super) fn plugin_refused(excerpt: &[String]) -> bool {
-    super::excerpt_says(excerpt, PLUGIN_DIR_REFUSED)
-}
-
-/// Leave dux's plugin folder out of Grok's launches while this dux runs; the
-/// first time, what the person is told.
-pub(super) fn leave_out_plugin() -> Option<crate::prose::Prose> {
-    PLUGIN.leave_out()
-}
-
-/// Whether this dux leaves its plugin folder out of Grok's launches.
-pub(super) fn plugin_left_out() -> bool {
-    PLUGIN.left_out()
-}
-
-/// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
-/// be used or is left out, with what the person is told the first time it cannot
-/// be used; it may write the folder, so it runs on the launch worker.
-pub(super) fn settle_args(args: Vec<String>) -> super::plugin_folder::Settled {
-    PLUGIN.settle_args(args)
 }
 
 /// One row of Grok's list: a conversation and the process that has it open.
@@ -662,6 +628,80 @@ pub(crate) fn follow_list(request: &crate::worker::AgentLaunchRequest) -> ListFo
     ))
 }
 
+/// Grok Build.
+#[derive(Debug)]
+pub(super) struct Grok;
+
+impl Cli for Grok {
+    fn name(&self) -> &'static str {
+        "grok"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Grok"
+    }
+
+    fn plugin_folder(&self) -> Option<&'static PluginFolder> {
+        Some(&PLUGIN)
+    }
+
+    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+        launch_variables(secret)
+    }
+
+    fn follow_list(&self, request: &crate::worker::AgentLaunchRequest) -> Option<ListFollow> {
+        Some(follow_list(request))
+    }
+
+    fn read_hook(&self, input: &Value, env: &HelperEnv) -> HelperAnswer {
+        helper_answer(input, env)
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+}
+
+impl Conversations for Grok {
+    fn first_version(&self) -> Version {
+        Version(vec![2, 0, 21])
+    }
+
+    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+        create_args(id)
+    }
+
+    fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+        reopen_args(id)
+    }
+
+    fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+        untracking_arg(args)
+    }
+
+    fn agent_from_before(&self) -> FromBefore {
+        FromBefore::Continues
+    }
+
+    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+        resume_command_args(id)
+    }
+
+    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+        PLAIN_CONTINUE
+    }
+
+    /// Grok opens a picker over a new conversation of its own, which the list
+    /// names about 3.5 s after the launch.
+    fn missing_reopen(&self) -> MissingReopen {
+        MissingReopen::OpensAnother
+    }
+
+    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+        SENTENCES
+    }
+}
+
 #[cfg(test)]
 mod launch_tests;
 
@@ -808,26 +848,24 @@ mod tests {
     #[test]
     fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
         let args = words(&["--model", "grok-4"]);
-        assert_eq!(settle_args(args.clone()), (args, None));
+        assert_eq!(PLUGIN.settle_args(args.clone()), (args, None));
     }
 
     #[test]
     fn only_groks_refusal_of_the_plugin_folder_counts_and_only_without_the_persons_own() {
-        assert!(plugin_refused(&words(&[
+        assert!(PLUGIN.refused(&words(&[
             "error: unexpected argument '--plugin-dir' found",
             "",
             "Usage: grok [OPTIONS] [PROMPT]"
         ])));
-        assert!(plugin_refused(&words(&[
+        assert!(PLUGIN.refused(&words(&[
             "error: unexpected argument '--plu",
             "gin-dir' found"
         ])));
-        assert!(!plugin_refused(&words(&[
-            "error: unexpected argument '--zzz' found"
-        ])));
-        assert!(may_leave_out_plugin(&words(&["--model", "grok-4"])));
-        assert!(!may_leave_out_plugin(&words(&["--plugin-dir=~/mine"])));
-        assert!(!may_leave_out_plugin(&words(&["--plugin-dir", "~/mine"])));
+        assert!(!PLUGIN.refused(&words(&["error: unexpected argument '--zzz' found"])));
+        assert!(PLUGIN.may_leave_out(&words(&["--model", "grok-4"])));
+        assert!(!PLUGIN.may_leave_out(&words(&["--plugin-dir=~/mine"])));
+        assert!(!PLUGIN.may_leave_out(&words(&["--plugin-dir", "~/mine"])));
     }
 
     #[test]

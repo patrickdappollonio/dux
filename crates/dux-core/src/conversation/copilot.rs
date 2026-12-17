@@ -12,13 +12,11 @@
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
-use super::{ConversationId, MissingWording, Report, ReportEvent, ReportOrigin};
-
-/// Whether an agent that ran it before continues once: Copilot's shipped `resume_args`
-/// are empty, so there is no earlier conversation to continue.
-pub(super) const CONTINUES_FROM_BEFORE: bool = false;
-
-pub(super) const PICKS_ID: bool = true;
+use super::helper::{HelperAnswer, HelperEnv};
+use super::interface::{Cli, Conversations, FromBefore, UpdateSwitch};
+use super::{
+    ConversationId, MissingWording, Report, ReportEvent, ReportOrigin, UntrackingArg, Version,
+};
 
 /// `resume_args` that are the plain "continue". The shipped value is empty.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["--continue"]];
@@ -184,6 +182,74 @@ fn signature(body: &str, secret: &str) -> String {
     hasher.update(b":");
     hasher.update(secret.as_bytes());
     crate::text::hex_lower(&hasher.finalize())
+}
+
+/// GitHub Copilot CLI.
+#[derive(Debug)]
+pub(super) struct Copilot;
+
+impl Cli for Copilot {
+    fn name(&self) -> &'static str {
+        "copilot"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Copilot"
+    }
+
+    fn update_switch(&self) -> UpdateSwitch {
+        UpdateSwitch { args: &[NO_UPDATE] }
+    }
+
+    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+        launch_variables(secret)
+    }
+
+    fn read_hook(&self, input: &serde_json::Value, env: &HelperEnv) -> HelperAnswer {
+        helper_answer(input, env)
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
+}
+
+impl Conversations for Copilot {
+    fn first_version(&self) -> Version {
+        Version(vec![1, 0, 127])
+    }
+
+    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+        create_args(id)
+    }
+
+    fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+        reopen_args(id)
+    }
+
+    fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+        untracking_arg(args)
+    }
+
+    /// Copilot's shipped `resume_args` are empty, so there is no earlier
+    /// conversation to continue.
+    fn agent_from_before(&self) -> FromBefore {
+        FromBefore::StartsNew {
+            earlier_list: Some("/resume"),
+        }
+    }
+
+    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+        resume_command_args(id)
+    }
+
+    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+        PLAIN_CONTINUE
+    }
+
+    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+        SENTENCES
+    }
 }
 
 /// A report signed with `secret`, as Copilot writes it, for tests elsewhere.

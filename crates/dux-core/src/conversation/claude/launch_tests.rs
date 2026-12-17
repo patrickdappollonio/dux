@@ -988,7 +988,7 @@ fn check_their_sideload_refused(dir: &Path) {
         verdict.excerpt
     );
     assert!(
-        super::may_leave_out_plugin(&[]),
+        super::PLUGIN.may_leave_out(&[]),
         "dux still passes its folder"
     );
 }

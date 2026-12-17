@@ -32,14 +32,11 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::helper::{HelperAnswer, HelperEnv};
+use super::interface::{Cli, Conversations, FromBefore};
 use super::launcher::ReporterFile;
-use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder};
-use super::{ConversationId, KnownCli, MissingWording, ReportEvent};
-
-/// Whether an agent that ran it before continues its earlier conversation once.
-pub(super) const CONTINUES_FROM_BEFORE: bool = true;
-
-pub(super) const PICKS_ID: bool = true;
+use super::plugin_folder::{PLUGIN_DIR_OPTION, PluginFolder, Refusal, WithoutIt};
+use super::{ConversationId, KnownCli, MissingWording, ReportEvent, UntrackingArg, Version};
 
 /// `resume_args` that are the plain "continue", besides the shipped `--continue`.
 pub(super) const PLAIN_CONTINUE: &[&[&str]] = &[&["-c"]];
@@ -107,7 +104,7 @@ const RUNS_WITHOUT_SCREEN: super::ArgNames = super::ArgNames {
 };
 
 /// dux's arguments for a new conversation; its `--plugin-dir` joins on the
-/// launch worker, in [`settle_args`].
+/// launch worker, in [`PluginFolder::prepare_launch`].
 pub(super) fn create_args(id: Option<&ConversationId>) -> Vec<String> {
     id.map_or_default(|id| vec!["--session-id".to_string(), id.to_string()])
 }
@@ -218,14 +215,17 @@ fn shell_quoted(text: &str) -> String {
 
 /// Claude's plugin folder, which managed settings with `disableSideloadFlags` can
 /// make it refuse.
-static PLUGIN: PluginFolder = PluginFolder::new(
+pub(super) static PLUGIN: PluginFolder = PluginFolder::new(
     PLUGIN_FOLDER,
     PLUGIN_MANIFEST,
     plugin_hooks,
     SIDELOAD_OPTIONS,
     "Claude",
-    sideload_refusal,
-    untracked_without_plugin,
+    Refusal {
+        says: SIDELOAD_REFUSED,
+        why: sideload_refusal,
+    },
+    WithoutIt::Untracked(untracked_without_plugin),
 );
 
 /// Why Claude refuses the plugin folder.
@@ -249,34 +249,76 @@ fn untracked_without_plugin() -> crate::prose::Prose {
         .text(".")
 }
 
-/// Whether a launch with `args` may start again without the plugin folder after
-/// Claude refuses it; not when `args` hold an option the managed settings refuse.
-pub(super) fn may_leave_out_plugin(args: &[String]) -> bool {
-    PLUGIN.may_leave_out(args)
+/// Claude Code.
+#[derive(Debug)]
+pub(super) struct Claude;
+
+impl Cli for Claude {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Claude"
+    }
+
+    fn plugin_folder(&self) -> Option<&'static PluginFolder> {
+        Some(&PLUGIN)
+    }
+
+    fn launch_variables(&self, secret: &str) -> Vec<(String, String)> {
+        launch_variables(secret)
+    }
+
+    fn read_hook(&self, input: &Value, env: &HelperEnv) -> HelperAnswer {
+        helper_answer(input, env)
+    }
+
+    fn conversations(&self) -> Option<&dyn Conversations> {
+        Some(self)
+    }
 }
 
-/// Whether the run's last lines say that managed settings refused an option such
-/// as `--plugin-dir`.
-pub(super) fn sideload_refused(excerpt: &[String]) -> bool {
-    super::excerpt_says(excerpt, SIDELOAD_REFUSED)
-}
+impl Conversations for Claude {
+    fn first_version(&self) -> Version {
+        Version(vec![2, 1, 348])
+    }
 
-/// Leave dux's plugin folder out of Claude's launches while this dux runs; the
-/// first time, what the person is told.
-pub(super) fn leave_out_plugin() -> Option<crate::prose::Prose> {
-    PLUGIN.leave_out()
-}
+    fn create_args(&self, id: Option<&ConversationId>) -> Vec<String> {
+        create_args(id)
+    }
 
-/// Whether this dux leaves its plugin folder out of Claude's launches.
-pub(super) fn plugin_left_out() -> bool {
-    PLUGIN.left_out()
-}
+    fn reopen_args(&self, id: &ConversationId) -> Vec<String> {
+        reopen_args(id)
+    }
 
-/// dux's `args` with its `--plugin-dir` last, or unchanged when the folder cannot
-/// be used or is left out, with what the person is told the first time it cannot
-/// be used; it may write the folder, so it runs on the launch worker.
-pub(super) fn settle_args(args: Vec<String>) -> super::plugin_folder::Settled {
-    PLUGIN.settle_args(args)
+    fn untracking_arg(&self, args: &[String]) -> Option<UntrackingArg> {
+        untracking_arg(args)
+    }
+
+    fn agent_from_before(&self) -> FromBefore {
+        FromBefore::Continues
+    }
+
+    fn resume_command_args(&self, id: &ConversationId) -> Vec<String> {
+        resume_command_args(id)
+    }
+
+    fn continue_args(&self) -> Vec<String> {
+        continue_args()
+    }
+
+    fn plain_continue(&self) -> &'static [&'static [&'static str]] {
+        PLAIN_CONTINUE
+    }
+
+    fn missing_sentences(&self) -> &'static [(&'static str, MissingWording)] {
+        SENTENCES
+    }
+
+    fn says_id_taken(&self, id: &ConversationId, last_lines: &[String]) -> bool {
+        chosen_id_taken(id, last_lines)
+    }
 }
 
 #[cfg(test)]
@@ -528,28 +570,28 @@ mod tests {
     #[test]
     fn a_launch_in_a_test_process_that_chose_no_home_writes_nothing() {
         let args = words(&["--model", "opus"]);
-        assert_eq!(settle_args(args.clone()), (args, None));
+        assert_eq!(PLUGIN.settle_args(args.clone()), (args, None));
     }
 
     #[test]
     fn only_the_managed_settings_refusal_of_a_sideload_option_counts_and_only_without_the_persons_own()
      {
-        assert!(sideload_refused(&words(&[
+        assert!(PLUGIN.refused(&words(&[
             "Error: --plugin-dir is disabled by your organization's managed",
             "settings (disableSideloadFlags)"
         ])));
-        assert!(!sideload_refused(&words(&[
+        assert!(!PLUGIN.refused(&words(&[
             "Command-sourced plugins are disabled by your organization's managed settings \
              (disableCommandPluginSources / allowManagedHooksOnly)."
         ])));
-        assert!(may_leave_out_plugin(&words(&["--model", "opus"])));
+        assert!(PLUGIN.may_leave_out(&words(&["--model", "opus"])));
         for theirs in [
             &["--agents", "{}"][..],
             &["--plugin-dir=~/mine"],
             &["--plugin-url", "https://example.com/p.zip"],
             &["--mcp-config", "mcp.json"],
         ] {
-            assert!(!may_leave_out_plugin(&words(theirs)), "{theirs:?}");
+            assert!(!PLUGIN.may_leave_out(&words(theirs)), "{theirs:?}");
         }
     }
 
