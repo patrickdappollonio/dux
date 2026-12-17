@@ -43,6 +43,13 @@ const BASE_ARGS: &[&str] = &[
     r#"tui.terminal_title=["thread-id","thread-title"]"#,
 ];
 
+/// The setting that makes Codex notify whether or not it thinks its terminal
+/// has focus, so a question it asks while it works on reaches dux.
+const NOTIFICATION_CONDITION: &str = "tui.notification_condition";
+
+/// [`NOTIFICATION_CONDITION`] as dux passes it.
+const NOTIFY_ALWAYS: &str = r#"tui.notification_condition="always""#;
+
 /// How many characters of the id the title shows before `...`.
 const TITLE_ID_CHARS: usize = 29;
 
@@ -187,12 +194,30 @@ pub(super) fn hook_args(config: &ProviderCommandConfig) -> Vec<String> {
         .map_or_else(Vec::new, |definition| vec!["-c".to_string(), definition])
 }
 
-/// dux's `args` with the hook's first, so a `resume` among them still follows it;
-/// it may write the launcher, so it runs on the launch worker.
+/// dux's `args` after the hook and the notification setting, so a `resume` among
+/// them still follows both; it may write the launcher, so it runs on the launch worker.
 pub(super) fn settle_args(config: &ProviderCommandConfig, args: Vec<String>) -> Vec<String> {
     let mut settled = hook_args(config);
+    settled.extend(notification_args(&config.args));
     settled.extend(args);
     settled
+}
+
+/// The arguments that make Codex notify always, unless the person's `args` set
+/// [`NOTIFICATION_CONDITION`] themselves.
+fn notification_args(args: &[String]) -> Vec<String> {
+    let theirs = config_values(args).any(|(key, value)| {
+        toml::from_str::<toml::Table>(&format!("{key} = {value}")).is_ok_and(|set| {
+            set.get("tui")
+                .and_then(|tui| tui.get("notification_condition"))
+                .is_some()
+        }) || key == NOTIFICATION_CONDITION
+    });
+    if theirs {
+        Vec::new()
+    } else {
+        vec!["-c".to_string(), NOTIFY_ALWAYS.to_string()]
+    }
 }
 
 /// Whether dux's own arguments `args` pass the hook.
@@ -1130,6 +1155,29 @@ mod tests {
         );
         assert_eq!(String::from_utf8_lossy(&printed[0]), expected);
         assert_eq!(printed[0], printed[1]);
+    }
+
+    #[test]
+    fn dux_makes_codex_notify_always_unless_the_person_sets_the_condition() {
+        let ours = args(&["-c", r#"tui.notification_condition="always""#]);
+        for theirs in [
+            &["-c", r#"tui.notification_condition="never""#][..],
+            &["--config=tui.notification_condition=unfocused"],
+            &["-c", r#"tui={notification_condition="never"}"#],
+        ] {
+            assert_eq!(
+                notification_args(&args(theirs)),
+                Vec::<String>::new(),
+                "{theirs:?}"
+            );
+        }
+        for not_it in [
+            &["-c", "tui.notifications=false"][..],
+            &["-m", "tui.notification_condition"],
+            &[],
+        ] {
+            assert_eq!(notification_args(&args(not_it)), ours, "{not_it:?}");
+        }
     }
 
     #[test]

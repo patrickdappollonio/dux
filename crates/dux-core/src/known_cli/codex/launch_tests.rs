@@ -48,6 +48,18 @@ enum Hook {
     TheirOwn,
 }
 
+/// Who sets Codex's notification condition.
+#[derive(Clone, Copy, Debug)]
+enum Notices {
+    /// dux, because the person does not.
+    Ours,
+    /// The person, with a `-c` of their own.
+    Theirs,
+}
+
+/// The person's own notification condition.
+const THEIR_NOTICES: &str = r#"tui.notification_condition="never""#;
+
 /// What one launch gave the stand-in.
 struct Received {
     args: Vec<String>,
@@ -56,7 +68,12 @@ struct Received {
 
 /// Launch agent `s1`'s first tab on the stand-in in `dir`, and answer the
 /// plan's start, its variables and what the stand-in received.
-fn launch(dir: &Path, start: Start, hook: Hook) -> (TabStart, Vec<String>, Received) {
+fn launch(
+    dir: &Path,
+    start: Start,
+    hook: Hook,
+    notices: Notices,
+) -> (TabStart, Vec<String>, Received) {
     let agent = dir.join("agent");
     std::fs::create_dir_all(&agent).expect("agent folder");
 
@@ -69,6 +86,9 @@ fn launch(dir: &Path, start: Start, hook: Hook) -> (TabStart, Vec<String>, Recei
         Hook::On => config.approval_hook = Some(true),
         Hook::Off => config.approval_hook = Some(false),
         Hook::TheirOwn => config.args.extend(["-c".into(), "hooks.Stop=[]".into()]),
+    }
+    if let Notices::Theirs = notices {
+        config.args.extend(["-c".into(), THEIR_NOTICES.into()]);
     }
     engine
         .config
@@ -155,13 +175,25 @@ fn launch(dir: &Path, start: Start, hook: Hook) -> (TabStart, Vec<String>, Recei
     )
 }
 
-/// The arguments the stand-in should have got.
-fn expected(start: &TabStart, hook: Hook, hook_definition: &str) -> Vec<String> {
+/// The arguments the stand-in should have got: the person's, then dux's.
+fn expected(start: &TabStart, hook: Hook, notices: Notices, hook_definition: &str) -> Vec<String> {
     let mut args = vec!["-m".to_string(), "o4".to_string()];
-    match hook {
-        Hook::On => args.extend(["-c".to_string(), hook_definition.to_string()]),
-        Hook::Off => {}
-        Hook::TheirOwn => args.extend(["-c".to_string(), "hooks.Stop=[]".to_string()]),
+    if let Hook::TheirOwn = hook {
+        args.extend(["-c".to_string(), "hooks.Stop=[]".to_string()]);
+    }
+    match notices {
+        Notices::Theirs => args.extend(["-c".to_string(), THEIR_NOTICES.to_string()]),
+        Notices::Ours => {}
+    }
+    if let Hook::On = hook {
+        args.extend(["-c".to_string(), hook_definition.to_string()]);
+    }
+    match notices {
+        Notices::Ours => args.extend([
+            "-c".to_string(),
+            r#"tui.notification_condition="always""#.to_string(),
+        ]),
+        Notices::Theirs => {}
     }
     args.extend(DUX_ARGS.iter().map(|arg| (*arg).to_string()));
     match start {
@@ -186,27 +218,31 @@ fn launch_codex_for_every_start_and_hook() {
     crate::conversation::launcher::test_home::choose(Path::new(&home));
     let launcher = crate::conversation::launcher::launcher_path(Path::new(&home));
     let definition = super::hook_definition(&launcher).expect("the definition");
-    for start in [Start::New, Start::Reopen, Start::ContinueOnce] {
-        for hook in [Hook::On, Hook::Off, Hook::TheirOwn] {
-            let dir = tempfile::tempdir().expect("dir");
-            let (plan_start, env, received) = launch(dir.path(), start, hook);
-            match (start, &plan_start) {
-                (Start::New, TabStart::New(None))
-                | (Start::Reopen, TabStart::Reopen(_))
-                | (Start::ContinueOnce, TabStart::ContinueOnce) => {}
-                other => panic!("{other:?}"),
-            }
-            assert_eq!(
-                received.args,
-                expected(&plan_start, hook, &definition),
-                "{start:?} with the hook {hook:?}"
-            );
-            assert_eq!(received.env, env, "{start:?} with the hook {hook:?}");
-            assert!(
-                env.iter().any(|line| line.starts_with("DUX_REPORT_TOKEN=")),
-                "{env:?}"
-            );
+    let starts = [Start::New, Start::Reopen, Start::ContinueOnce];
+    let hooks = [Hook::On, Hook::Off, Hook::TheirOwn];
+    for (start, hook, notices) in starts
+        .into_iter()
+        .flat_map(|start| hooks.map(|hook| (start, hook)))
+        .flat_map(|(start, hook)| [Notices::Ours, Notices::Theirs].map(|n| (start, hook, n)))
+    {
+        let dir = tempfile::tempdir().expect("dir");
+        let (plan_start, env, received) = launch(dir.path(), start, hook, notices);
+        match (start, &plan_start) {
+            (Start::New, TabStart::New(None))
+            | (Start::Reopen, TabStart::Reopen(_))
+            | (Start::ContinueOnce, TabStart::ContinueOnce) => {}
+            other => panic!("{other:?}"),
         }
+        assert_eq!(
+            received.args,
+            expected(&plan_start, hook, notices, &definition),
+            "{start:?} with the hook {hook:?} and {notices:?} notices"
+        );
+        assert_eq!(received.env, env, "{start:?} with the hook {hook:?}");
+        assert!(
+            env.iter().any(|line| line.starts_with("DUX_REPORT_TOKEN=")),
+            "{env:?}"
+        );
     }
 }
 
