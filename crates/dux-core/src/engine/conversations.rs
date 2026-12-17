@@ -1338,9 +1338,12 @@ impl Engine {
             .map(|launch| launch.cli)
     }
 
-    /// The conversation the record of the tracked launch in `tab_id` names.
-    pub(super) fn launch_conversation(&mut self, tab_id: &TabIdRef) -> Option<String> {
-        self.launch_record(tab_id)?.conversation_id
+    /// The conversation a report of the tracked launch in `tab_id` said it shows;
+    /// `None` before any report did.
+    pub(super) fn reported_conversation(&self, tab_id: &TabIdRef) -> Option<String> {
+        let launch = self.conversations.launches.get(tab_id)?;
+        let showing = launch.showing.as_ref().filter(|_| launch.confirmed)?;
+        Some(showing.as_str().to_string())
     }
 
     /// Forget the tracked launch of `tab_id`, with its secret.
