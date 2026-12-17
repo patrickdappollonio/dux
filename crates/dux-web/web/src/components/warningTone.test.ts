@@ -37,7 +37,6 @@ const STATE_TOKENS: { token: string; uses: Record<string, string> }[] = [
   {
     token: "dux-detached",
     uses: {
-      "lib/agentRow.ts": "text-dux-detached",
       "lib/flatList.ts": "text-dux-detached",
     },
   },
@@ -54,12 +53,6 @@ const STATE_TOKENS: { token: string; uses: Record<string, string> }[] = [
     uses: {
       "lib/flatList.ts": "text-dux-working",
       "lib/flatTerminals.ts": "text-dux-working",
-    },
-  },
-  {
-    token: "dux-active",
-    uses: {
-      "lib/agentRow.ts": "text-dux-active",
     },
   },
   {
