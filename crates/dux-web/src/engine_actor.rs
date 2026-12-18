@@ -17,6 +17,7 @@ use dux_core::engine::tab_status::TabStatus;
 use dux_core::engine::{
     Command, Engine, EventReaction, InFlightKey, ProjectPersistenceView, PrunedPtyKind,
 };
+use dux_core::hints::TeachingHint;
 use dux_core::ids::{TabId, TabIdRef};
 use dux_core::model::{TerminalOwner, TerminalRoute};
 use dux_core::operations::{OperationKind, OperationView};
@@ -523,6 +524,11 @@ pub(crate) enum EngineRequest {
     /// Record the running version as seen, which makes a dismissal shared: the TUI
     /// reads the same row.
     MarkVersionSeen(String, oneshot::Sender<Result<(), String>>),
+    /// Whether a teaching hint may show now under `ui.hint_toast_limit`; a yes
+    /// is counted as a showing.
+    ClaimHint(TeachingHint, oneshot::Sender<Result<bool, String>>),
+    /// Forget every teaching hint's count.
+    ResetHints(oneshot::Sender<Result<(), String>>),
     /// SIGTERM every running PTY so CLIs can save state, then stop the engine thread
     /// and reply once the wind-down completes.
     Shutdown(oneshot::Sender<()>),
@@ -2589,6 +2595,30 @@ impl EngineHandle {
             .map_err(|_| NotDone::NoAnswer)?
             .map_err(NotDone::Said)
     }
+
+    /// Whether `hint` may show now; a yes is counted as a showing.
+    pub(crate) async fn claim_hint(&self, hint: TeachingHint) -> Result<bool, NotDone> {
+        let (tx, rx) = oneshot::channel();
+        self.req_tx
+            .send(EngineRequest::ClaimHint(hint, tx))
+            .await
+            .map_err(|_| NotDone::NotSent)?;
+        rx.await
+            .map_err(|_| NotDone::NoAnswer)?
+            .map_err(NotDone::Said)
+    }
+
+    /// Forget every teaching hint's count.
+    pub(crate) async fn reset_hints(&self) -> Result<(), NotDone> {
+        let (tx, rx) = oneshot::channel();
+        self.req_tx
+            .send(EngineRequest::ResetHints(tx))
+            .await
+            .map_err(|_| NotDone::NotSent)?;
+        rx.await
+            .map_err(|_| NotDone::NoAnswer)?
+            .map_err(NotDone::Said)
+    }
 }
 
 /// Everything the first-load gate needs, read off the engine thread in one
@@ -2821,6 +2851,8 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::NextChangesRev(..)
         | EngineRequest::ConversationReport(..)
         | EngineRequest::MarkVersionSeen(..)
+        | EngineRequest::ClaimHint(..)
+        | EngineRequest::ResetHints(..)
         | EngineRequest::ReadRawConfig(..)
         | EngineRequest::WriteRawConfig(..)
         | EngineRequest::FirstLoadInputs(..)
@@ -4766,6 +4798,8 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::ProjectStartupLogContext(..)
         | EngineRequest::FirstLoadInputs(..)
         | EngineRequest::MarkVersionSeen(..)
+        | EngineRequest::ClaimHint(..)
+        | EngineRequest::ResetHints(..)
         | EngineRequest::Shutdown(..) => None,
     }
 }
@@ -5569,6 +5603,15 @@ fn handle_request(
         EngineRequest::FirstLoadInputs(reply) => answer(reply, first_load_inputs(engine)),
         EngineRequest::MarkVersionSeen(version, reply) => {
             answer(reply, mark_version_seen(engine, &version));
+        }
+        EngineRequest::ClaimHint(hint, reply) => {
+            let limit = engine.config.ui.hint_toast_limit;
+            let claimed = dux_core::hints::claim_showing(&engine.session_store, hint, limit);
+            answer(reply, claimed.map_err(|err| format!("{err:#}")));
+        }
+        EngineRequest::ResetHints(reply) => {
+            let reset = dux_core::hints::reset_showings(&engine.session_store);
+            answer(reply, reset.map_err(|err| format!("{err:#}")));
         }
     }
 }
@@ -12202,6 +12245,12 @@ mod tests {
     /// The third part of [`request_kind_answers`].
     fn request_kind_answers_third() -> Vec<(&'static str, EngineRequest, bool)> {
         vec![
+            (
+                "ClaimHint",
+                EngineRequest::ClaimHint(TeachingHint::LinkForward, dead_reply()),
+                false,
+            ),
+            ("ResetHints", EngineRequest::ResetHints(dead_reply()), false),
             (
                 "DuxCreatedStandaloneFolders",
                 EngineRequest::DuxCreatedStandaloneFolders(dead_reply()),

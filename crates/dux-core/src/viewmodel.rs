@@ -107,6 +107,9 @@ pub struct BootstrapView {
     /// Mirrors `config.ui.attention_grace_seconds`: how long the attention
     /// indicators stay up after the browser tab returns to the foreground.
     pub attention_grace_seconds: u64,
+    /// Mirrors `config.ui.hint_toast_limit`: how many times in all each hint
+    /// toast shows; `0` never.
+    pub hint_toast_limit: u32,
     /// Mirrors `config.capabilities.web_notifications`: bridge notification
     /// sequences to a browser Notification; older servers omit it, treated as true.
     pub web_notifications: bool,
@@ -1858,6 +1861,7 @@ impl Engine {
             ),
             auto_reopen_agents: self.config.ui.auto_reopen_agents,
             attention_grace_seconds: self.config.ui.attention_grace_seconds,
+            hint_toast_limit: self.config.ui.hint_toast_limit,
             web_notifications: self.config.capabilities.web_notifications,
             hyperlinks: self.config.capabilities.hyperlinks,
             // The `passthrough` master switch is resolved in, so the browser reads
@@ -4194,6 +4198,7 @@ mod tests {
             "upload_pasted_text_chars",
             "auto_reopen_agents",
             "attention_grace_seconds",
+            "hint_toast_limit",
             "web_notifications",
             "hyperlinks",
             "clipboard_passthrough",

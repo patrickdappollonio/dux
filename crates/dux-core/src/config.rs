@@ -1736,6 +1736,9 @@ pub struct UiConfig {
     /// terminal that reports focus (under tmux, set `focus-events on`); without
     /// focus reports the indicator clears right away.
     pub attention_grace_seconds: u64,
+    /// How many times in all the web shows each toast that only teaches a
+    /// gesture; `0` never shows them. Counted in SQLite, see [`crate::hints`].
+    pub hint_toast_limit: u32,
     /// Whether agents still running when dux last exited are reopened at startup.
     pub auto_reopen_agents: bool,
     /// Show the right-hand Changes pane (the changed-files list) by default.
@@ -2281,6 +2284,7 @@ impl Default for UiConfig {
             upload_write_gitignore: true,
             upload_pasted_text_chars: DEFAULT_UPLOAD_PASTED_TEXT_CHARS,
             attention_grace_seconds: 3,
+            hint_toast_limit: crate::hints::DEFAULT_HINT_TOAST_LIMIT,
             auto_reopen_agents: false,
             show_changes_pane: true,
             always_show_tab_strip: false,

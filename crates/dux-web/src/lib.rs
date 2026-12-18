@@ -42,6 +42,7 @@ pub mod file_drop_routes;
 pub mod file_routes;
 pub mod first_load_routes;
 pub mod git_routes;
+pub mod hint_routes;
 pub mod host_guard;
 pub mod operation_routes;
 pub(crate) mod ownership_publish;

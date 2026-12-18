@@ -1658,6 +1658,38 @@ impl SessionStore {
             .map_err(Into::into)
     }
 
+    /// Add one to the count kept under `key` when it is below `limit`, and say
+    /// whether it was; a missing key counts as 0.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn bump_app_counter_below(&self, key: &str, limit: u32) -> Result<bool> {
+        if limit == 0 {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            "insert into app_state(key, value) values(?1, '1') \
+             on conflict(key) do update set value = cast(value as integer) + 1 \
+             where cast(value as integer) < ?2",
+            params![key, limit],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Remove every app-wide value whose key starts with `prefix`, returning how many.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
+    pub(crate) fn remove_app_states_with_prefix(&self, prefix: &str) -> Result<usize> {
+        let removed = self.conn.execute(
+            "delete from app_state where substr(key, 1, length(?1)) = ?1",
+            params![prefix],
+        )?;
+        Ok(removed)
+    }
+
     /// Remove one app-wide value; a missing key is no error.
     pub(crate) fn remove_app_state(&self, key: &str) -> Result<()> {
         self.conn

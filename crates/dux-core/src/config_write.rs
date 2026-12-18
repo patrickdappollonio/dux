@@ -2103,6 +2103,7 @@ fn patch_ui_web_and_attention(doc: &mut DocumentMut, config: &Config) {
         "attention_grace_seconds",
         config.ui.attention_grace_seconds,
     );
+    patch_table_u32(doc, "ui", "hint_toast_limit", config.ui.hint_toast_limit);
     patch_table_value(
         doc,
         "ui",

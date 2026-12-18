@@ -961,6 +961,22 @@ fn config_schema() -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::Usize(u64_to_usize(c.ui.attention_grace_seconds)),
         },
         ConfigEntry::Field {
+            key: "hint_toast_limit",
+            comment: Some(CommentSource::Static(
+                "# Web UI only: how many times in all each hint toast is shown, then never\n\
+                 # again. A hint toast only teaches a gesture, such as holding a key while\n\
+                 # you drag to select text when a program in the terminal uses the mouse,\n\
+                 # or holding a key while you click a link to send the click to the program.\n\
+                 # Each hint still shows at most once per page load, and the hint about\n\
+                 # dragging the theater pill shows only once. dux keeps the count in its\n\
+                 # database, so it holds across reloads, browsers and devices. Set to 0 to\n\
+                 # never show hint toasts. The web UI's Preferences dialog can set this and\n\
+                 # has a button that shows every hint again from the start.\n\
+                 # Toasts that report a result or an error are not hints and always show.",
+            )),
+            value_fn: |c| FieldValue::U32(c.ui.hint_toast_limit),
+        },
+        ConfigEntry::Field {
             key: "auto_reopen_agents",
             comment: Some(CommentSource::Static(
                 "# Reopen every agent tab that was still running when dux last exited or\n# crashed. A tab whose provider dux tracks reopens its own conversation; any\n# other provider reopens only in an agent's first tab, and only with\n# resume_args. A tab you stopped, or whose program exited cleanly, stays\n# stopped. Disabled by default. Toggle project-level and agent-level opt-outs\n# from the TUI command palette, or the web UI's project and agent menus.",
@@ -3817,6 +3833,7 @@ mod tests {
         assert!(rendered.contains("extended_keys = \"auto\""));
         assert!(rendered.contains("mobile_accessory_bar = true"));
         assert!(rendered.contains("attention_grace_seconds = 3"));
+        assert!(rendered.contains("hint_toast_limit = 12"));
         assert!(rendered.contains("auto_reopen_agents = false"));
         assert!(rendered.contains("always_show_tab_strip = false"));
         assert!(rendered.contains("attention_indicator = true"));

@@ -369,6 +369,12 @@ const ROUTE_BODIES: &[RouteBody] = &[
     ),
     ("POST", "/api/v1/file-drop", BodySpec::Raw("hello")),
     ("POST", "/api/v1/first-load/dismiss", BodySpec::Empty),
+    (
+        "POST",
+        "/api/v1/hints/claim",
+        BodySpec::json(r#"{"hint":"link_forward"}"#),
+    ),
+    ("POST", "/api/v1/hints/reset", BodySpec::Empty),
     ("POST", "/api/v1/github/recheck", BodySpec::Empty),
     (
         "PUT",

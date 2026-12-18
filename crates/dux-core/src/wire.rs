@@ -794,6 +794,8 @@ pub struct SettingsPatch {
     /// `ui.attention_grace_seconds`: how long attention indicators stay after dux regains your
     /// attention; 0 clears them at once.
     pub attention_grace_seconds: Option<u64>,
+    /// `ui.hint_toast_limit`: how many times in all the web shows each hint toast; 0 never.
+    pub hint_toast_limit: Option<u32>,
     /// `ui.attention_indicator`: whether an agent asking for attention is marked on either surface.
     pub attention_indicator: Option<bool>,
     /// `ui.attention_on_bell`: whether a plain terminal bell counts as an attention request.
@@ -2111,10 +2113,96 @@ impl SettingsUiBehaviorPatch {
     }
 }
 
+/// A [`SettingsPatch`] split by the part of the config each field lands in.
+struct SettingsDomains {
+    behavior: SettingsUiBehaviorPatch,
+    display: SettingsUiDisplayPatch,
+    defaults: SettingsDefaultsPatch,
+    capabilities: SettingsCapabilitiesPatch,
+}
+
+impl SettingsPatch {
+    fn into_domains(self) -> SettingsDomains {
+        // The exhaustive destructure keeps a newly-added settings field from
+        // compiling until it is assigned to one of the domain patches below.
+        let SettingsPatch {
+            quiet: _,
+            copy_on_select,
+            compose_bar,
+            mobile_accessory_bar,
+            upload_write_gitignore,
+            upload_pasted_text_chars,
+            auto_reopen_agents,
+            show_changes_pane,
+            web_notifications,
+            always_show_tab_strip,
+            hide_finished_pull_requests,
+            tab_reaches_agent,
+            extended_keys,
+            nerd_font_icons,
+            status_clear_seconds,
+            attention_grace_seconds,
+            hint_toast_limit,
+            attention_indicator,
+            attention_on_bell,
+            pr_banner_position,
+            hyperlinks,
+            enable_randomized_pet_name_by_default,
+            default_provider,
+            disable_automated_welcome_screen,
+            disable_release_notes,
+            terminal_font_family,
+            terminal_font_size,
+        } = self;
+
+        let behavior = SettingsUiBehaviorPatch {
+            copy_on_select,
+            compose_bar,
+            mobile_accessory_bar,
+            upload_write_gitignore,
+            upload_pasted_text_chars,
+            auto_reopen_agents,
+            show_changes_pane,
+            always_show_tab_strip,
+            hide_finished_pull_requests,
+            tab_reaches_agent,
+            extended_keys,
+        };
+        let display = SettingsUiDisplayPatch {
+            status_clear_seconds,
+            attention_grace_seconds,
+            hint_toast_limit,
+            attention_indicator,
+            attention_on_bell,
+            pr_banner_position,
+            disable_automated_welcome_screen,
+            disable_release_notes,
+            terminal_font_family,
+            terminal_font_size,
+            nerd_font_icons,
+        };
+        let defaults = SettingsDefaultsPatch {
+            enable_randomized_pet_name_by_default,
+            default_provider,
+        };
+        let capabilities = SettingsCapabilitiesPatch {
+            web_notifications,
+            hyperlinks,
+        };
+        SettingsDomains {
+            behavior,
+            display,
+            defaults,
+            capabilities,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct SettingsUiDisplayPatch {
     status_clear_seconds: Option<u16>,
     attention_grace_seconds: Option<u64>,
+    hint_toast_limit: Option<u32>,
     attention_indicator: Option<bool>,
     attention_on_bell: Option<bool>,
     pr_banner_position: Option<String>,
@@ -2134,6 +2222,9 @@ impl SettingsUiDisplayPatch {
         if let Some(value) = self.attention_grace_seconds {
             config.ui.attention_grace_seconds =
                 clamp_nonzero(value, crate::config::MAX_ATTENTION_GRACE_SECONDS);
+        }
+        if let Some(value) = self.hint_toast_limit {
+            config.ui.hint_toast_limit = clamp_nonzero(value, crate::hints::MAX_HINT_TOAST_LIMIT);
         }
         if let Some(value) = self.attention_indicator {
             config.ui.attention_indicator = value;
@@ -3224,70 +3315,13 @@ impl Engine {
         }
 
         let patch = validate_settings_patch(patch, &self.config)?;
-        // The exhaustive destructure keeps a newly-added settings field from
-        // compiling until it is assigned to one of the domain patches below.
-        let SettingsPatch {
-            quiet: _,
-            copy_on_select,
-            compose_bar,
-            mobile_accessory_bar,
-            upload_write_gitignore,
-            upload_pasted_text_chars,
-            auto_reopen_agents,
-            show_changes_pane,
-            web_notifications,
-            always_show_tab_strip,
-            hide_finished_pull_requests,
-            tab_reaches_agent,
-            extended_keys,
-            nerd_font_icons,
-            status_clear_seconds,
-            attention_grace_seconds,
-            attention_indicator,
-            attention_on_bell,
-            pr_banner_position,
-            hyperlinks,
-            enable_randomized_pet_name_by_default,
-            default_provider,
-            disable_automated_welcome_screen,
-            disable_release_notes,
-            terminal_font_family,
-            terminal_font_size,
-        } = patch;
-
-        let behavior = SettingsUiBehaviorPatch {
-            copy_on_select,
-            compose_bar,
-            mobile_accessory_bar,
-            upload_write_gitignore,
-            upload_pasted_text_chars,
-            auto_reopen_agents,
-            show_changes_pane,
-            always_show_tab_strip,
-            hide_finished_pull_requests,
-            tab_reaches_agent,
-            extended_keys,
-        };
-        let display = SettingsUiDisplayPatch {
-            status_clear_seconds,
-            attention_grace_seconds,
-            attention_indicator,
-            attention_on_bell,
-            pr_banner_position,
-            disable_automated_welcome_screen,
-            disable_release_notes,
-            terminal_font_family,
-            terminal_font_size,
-            nerd_font_icons,
-        };
-        let defaults = SettingsDefaultsPatch {
-            enable_randomized_pet_name_by_default,
-            default_provider,
-        };
-        let capabilities = SettingsCapabilitiesPatch {
-            web_notifications,
-            hyperlinks,
-        };
+        let SettingsDomains {
+            behavior,
+            display,
+            defaults,
+            capabilities,
+        } = patch.into_domains();
+        let show_changes_pane = behavior.show_changes_pane;
         let apply = |config: &mut crate::config::Config| {
             behavior.clone().apply_to(config);
             display.clone().apply_to(config);
@@ -19025,6 +19059,13 @@ mod tests {
                 expect: "9",
             },
             SettingsFieldRow {
+                key: "hint_toast_limit",
+                seed: |c| c.ui.hint_toast_limit = 12,
+                sent: serde_json::json!(5_000),
+                read: |c| c.ui.hint_toast_limit.to_string(),
+                expect: "1000",
+            },
+            SettingsFieldRow {
                 key: "attention_indicator",
                 seed: |c| c.ui.attention_indicator = false,
                 sent: serde_json::json!(true),
@@ -19141,7 +19182,7 @@ mod tests {
         let rows = settings_field_rows();
         assert_eq!(
             rows.len(),
-            25,
+            26,
             "add a row when you add a field to SettingsPatch"
         );
         for row in rows {
@@ -19198,6 +19239,7 @@ mod tests {
             nerd_font_icons: Some(!before.ui.nerd_font_icons),
             status_clear_seconds: Some(before.ui.status_clear_seconds + 1),
             attention_grace_seconds: Some(before.ui.attention_grace_seconds + 1),
+            hint_toast_limit: Some(before.ui.hint_toast_limit + 1),
             attention_indicator: Some(!before.ui.attention_indicator),
             attention_on_bell: Some(!before.ui.attention_on_bell),
             pr_banner_position: Some(if before.ui.pr_banner_position == "top" {
@@ -19244,6 +19286,7 @@ mod tests {
             disk.ui.attention_grace_seconds,
             after.ui.attention_grace_seconds
         );
+        assert_eq!(disk.ui.hint_toast_limit, after.ui.hint_toast_limit);
         assert_eq!(disk.ui.attention_indicator, after.ui.attention_indicator);
         assert_eq!(disk.ui.attention_on_bell, after.ui.attention_on_bell);
         assert_eq!(disk.ui.pr_banner_position, after.ui.pr_banner_position);
@@ -19314,6 +19357,7 @@ mod tests {
             after.ui.attention_grace_seconds,
             before.ui.attention_grace_seconds + 1
         );
+        assert_eq!(after.ui.hint_toast_limit, before.ui.hint_toast_limit + 1);
         assert_eq!(after.ui.attention_indicator, !before.ui.attention_indicator);
         assert_eq!(after.ui.attention_on_bell, !before.ui.attention_on_bell);
         assert_ne!(after.ui.pr_banner_position, before.ui.pr_banner_position);

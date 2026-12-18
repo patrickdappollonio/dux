@@ -864,6 +864,7 @@ fn registered_routes(state: &AppState, extra_gated: Router<AppState>) -> Router<
         .merge(crate::browse_routes::routes())
         .merge(crate::config_routes::routes())
         .merge(crate::first_load_routes::routes())
+        .merge(crate::hint_routes::routes())
         .merge(crate::auth::routes::routes())
         .merge(extra_gated)
         .route("/healthz", get(|| async { "ok" }))
@@ -4675,6 +4676,13 @@ mod tests {
                 CHANGE,
             ),
             ("POST", "/api/v1/first-load/dismiss", "", CHANGE),
+            (
+                "POST",
+                "/api/v1/hints/claim",
+                r#"{"hint":"link_forward"}"#,
+                CHANGE,
+            ),
+            ("POST", "/api/v1/hints/reset", "", CHANGE),
             // Sessions.
             ("GET", "/api/v1/sessions/s1", "", QUESTION),
             ("GET", "/api/v1/sessions/s1/branch-unpushed", "", QUESTION),

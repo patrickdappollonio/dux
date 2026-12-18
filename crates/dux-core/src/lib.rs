@@ -63,6 +63,7 @@ pub mod folder_wait;
 pub mod gh;
 pub mod git;
 pub mod gitignore_seed;
+pub mod hints;
 pub mod home_path;
 pub mod ids;
 pub mod io_retry;
