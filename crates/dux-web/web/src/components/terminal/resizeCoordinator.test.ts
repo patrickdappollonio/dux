@@ -13,6 +13,9 @@ import { createResizeCoordinator } from "./resizeCoordinator"
 class TermFake {
   rows = 24
   cols = 80
+  buffer: { active: { type: "normal" | "alternate" } } = {
+    active: { type: "normal" },
+  }
   resizeListeners: (() => void)[] = []
   writes: (() => void)[] = []
   onResize(cb: () => void) {
@@ -504,7 +507,8 @@ describe("the resize coordinator's gesture hold", () => {
     // The reason the rule is FIRST-wins rather than last: the first-open
     // jiggle's closure is not interchangeable with a plain resize, and a later
     // one overwriting it would silently skip that open's redraw nudge.
-    const { coord, sent } = setup()
+    const { term, coord, sent } = setup()
+    term.buffer.active.type = "alternate"
     coord.start(document.createElement("div"))
     settleFirstFrame(coord, sent)
     coord.setHolding(true)
@@ -635,8 +639,9 @@ describe("the resize coordinator's debounce hold", () => {
 })
 
 describe("the resize coordinator's first-frame plan", () => {
-  it("jiggles the width down one column and back on the very first open", () => {
-    const { coord, sent } = setup()
+  it("jiggles the width down one column and back on the very first open over the alternate screen", () => {
+    const { term, coord, sent } = setup()
+    term.buffer.active.type = "alternate"
     coord.start(document.createElement("div"))
     coord.noteOpen(true)
     coord.firstFrameLanded()
@@ -679,7 +684,8 @@ describe("the resize coordinator's first-frame plan", () => {
   })
 
   it("takes the gesture hold for the jiggle's own 60ms continuation", () => {
-    const { coord, sent } = setup()
+    const { term, coord, sent } = setup()
+    term.buffer.active.type = "alternate"
     coord.start(document.createElement("div"))
     coord.noteOpen(true)
     coord.firstFrameLanded()

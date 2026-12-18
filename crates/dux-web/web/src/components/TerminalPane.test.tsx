@@ -3229,7 +3229,7 @@ describe("TerminalPane reports every local re-grid to the PTY", () => {
     expect(pty.sendResize).toHaveBeenCalledWith(30, 100)
   })
 
-  it("still jiggles on the very first open (the deliberate first-frame bypass)", () => {
+  it("still jiggles on the very first open over the alternate screen (the deliberate first-frame bypass)", () => {
     // The first open is this test's to drive.
     FakePtySocket.autoHandshake = false
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
@@ -3238,6 +3238,8 @@ describe("TerminalPane reports every local re-grid to the PTY", () => {
       pty.onOpen()
       pty.onConnected("conn-self", null)
     })
+    // The replay leaves a full-window program's alternate screen up.
+    term().buffer.active.type = "alternate"
     act(() => pty.bytesCb?.(new Uint8Array([1])))
     expect(pty.sendResize).toHaveBeenNthCalledWith(1, 24, 79)
     act(() => {
@@ -3260,6 +3262,8 @@ describe("TerminalPane reports every local re-grid to the PTY", () => {
       pty.onOpen()
       pty.onConnected("conn-self", null)
     })
+    // The replay leaves a full-window program's alternate screen up.
+    term().buffer.active.type = "alternate"
     FitStub.nextDims = { rows: 30, cols: 100 }
     act(() => pty.bytesCb?.(new Uint8Array([1])))
     expect(term().rows).toBe(30)
@@ -3292,6 +3296,8 @@ describe("TerminalPane reports every local re-grid to the PTY", () => {
       pty.onOpen()
       pty.onConnected("conn-self", null)
     })
+    // The replay leaves a full-window program's alternate screen up.
+    term().buffer.active.type = "alternate"
     act(() => pty.bytesCb?.(new Uint8Array([1])))
     expect(pty.sendResize).toHaveBeenNthCalledWith(1, 24, 79)
     act(() => {

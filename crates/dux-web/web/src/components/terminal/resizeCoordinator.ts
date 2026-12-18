@@ -42,7 +42,7 @@ export type ResizeCoordinator = {
   // not xterm's container, which viewer overflow pins to a fixed pixel size.
   start: (observed: Element) => void
   // Resets open-scoped holds and arms the no-first-frame fallback; firstOpen
-  // selects the jiggle plan instead of a single plain resize.
+  // selects the jiggle plan when the replay leaves the alternate screen up.
   noteOpen: (firstOpen: boolean) => void
   // True while the next PTY chunk should carry the firstFrameLanded write callback.
   needsFirstFrameResize: () => boolean
@@ -218,17 +218,21 @@ export function createResizeCoordinator(
     if (initialResizeDone) return
     initialResizeDone = true
     fitAndSend(() => {
-      if (firstFrameResizePlan(firstFrameIsFirstOpen) === "jiggle") {
-        // First open only. A same-size resize is a kernel no-op, so when the
-        // PTY already matches this viewport the agent never repaints and the
-        // initial snapshot stays on screen with the cursor and input box
-        // misplaced. Nudging the width down one column and back makes two real
-        // winsize changes, so the kernel raises SIGWINCH and the agent redraws
-        // at the correct size.
+      const onAlternateScreen = term.buffer.active.type === "alternate"
+      if (
+        firstFrameResizePlan(firstFrameIsFirstOpen, onAlternateScreen) ===
+        "jiggle"
+      ) {
+        // First open over the alternate screen only. A same-size resize is a
+        // kernel no-op, so when the PTY already matches this viewport the agent
+        // never repaints and the initial snapshot stays on screen with the
+        // cursor and input box misplaced. Nudging the width down one column and
+        // back makes two real winsize changes, so the kernel raises SIGWINCH
+        // and the agent redraws at the correct size.
         //
         // One jiggle per open: a slow handshake can re-owe the first-frame
-        // resize after the fallback has run the plan once (see
-        // `noteRemoteGrid`), and that second pass is a plain resize.
+        // resize after the fallback has run (see `noteRemoteGrid`), and a pass
+        // after the jiggle is a plain resize.
         firstFrameIsFirstOpen = false
         sendOwned(term.rows, Math.max(1, term.cols - 1))
         jiggleTimer = setTimeout(() => {
@@ -236,7 +240,8 @@ export function createResizeCoordinator(
           fitAndSend(() => sendOwned(term.rows, term.cols))
         }, JIGGLE_STEP_MS)
       } else {
-        // Plain resize on reconnect: avoids double-repainting mobile reconnects while still asserting ownership.
+        // Plain resize on a reconnect or over the main screen: asserts ownership,
+        // and signals the child only when the size really changed.
         sendOwned(term.rows, term.cols)
       }
     })
