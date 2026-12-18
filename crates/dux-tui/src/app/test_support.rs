@@ -600,6 +600,9 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         left_list: LeftRowsState {
             built: false,
             cursor_parked: false,
+            top: 0,
+            last_top: 0,
+            wheel_left_cursor_at: None,
         },
         notes: OneShotNotes {
             force_redraw: false,

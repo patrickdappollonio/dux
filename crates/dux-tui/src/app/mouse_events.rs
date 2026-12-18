@@ -148,8 +148,8 @@ impl App {
 
     fn route_mouse_wheel(&mut self, mouse: MouseEvent, direction: ScrollDirection) {
         match self.mouse_target(mouse.column, mouse.row) {
-            Some(MouseTarget::LeftRow(_)) => {
-                self.handle_left_mouse_wheel(direction, mouse.column, mouse.row);
+            Some(MouseTarget::LeftRow(_) | MouseTarget::LeftPane) => {
+                self.scroll_left_list(direction);
             }
             Some(MouseTarget::Center)
                 if self.scroll_part_under(mouse.column, mouse.row, direction) => {}

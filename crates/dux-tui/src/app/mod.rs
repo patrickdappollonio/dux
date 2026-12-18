@@ -524,6 +524,14 @@ pub(crate) struct LeftRowsState {
     /// The cursor is on no row, held as an index one past the end; this
     /// surface's next move puts it on a row.
     pub(crate) cursor_parked: bool,
+    /// The first item the last frame drew; the next frame starts from it.
+    pub(crate) top: usize,
+    /// The greatest `top` that still fills the list, as the last frame measured it.
+    pub(crate) last_top: usize,
+    /// The cursor the wheel last moved the rows under. While the cursor is
+    /// still there, a frame keeps the rows where the wheel left them, even
+    /// with the cursor out of view; once it moves, the frame shows it again.
+    pub(crate) wheel_left_cursor_at: Option<usize>,
 }
 
 /// One-shot facts this surface records for itself and spends later.
@@ -5597,6 +5605,9 @@ impl App {
             left_list: LeftRowsState {
                 built: false,
                 cursor_parked: false,
+                top: 0,
+                last_top: 0,
+                wheel_left_cursor_at: None,
             },
             notes: OneShotNotes {
                 force_redraw: false,

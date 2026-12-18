@@ -322,27 +322,16 @@ impl App {
         }
     }
 
-    pub(super) fn handle_left_mouse_wheel(
-        &mut self,
-        direction: ScrollDirection,
-        column: u16,
-        row: u16,
-    ) {
-        let target_index = match self.mouse_target(column, row) {
-            Some(MouseTarget::LeftRow(index)) => index,
-            _ => self.selected_left,
+    /// Move the list's rows one item per wheel step, stopping at either end;
+    /// the cursor, the focus and the agent pane stay as they are.
+    pub(super) fn scroll_left_list(&mut self, direction: ScrollDirection) {
+        let top = self.left_list.top;
+        self.left_list.top = match direction {
+            ScrollDirection::Up => top.saturating_sub(1),
+            ScrollDirection::Down => top.saturating_add(1).min(self.left_list.last_top),
         };
-        self.set_left_selection(target_index);
-
-        if direction == ScrollDirection::Down {
-            if let Some(next) = self.next_selectable_left_item_after(self.selected_left) {
-                self.selected_left = next;
-                self.reload_changed_files();
-            }
-        } else if let Some(prev) = self.previous_selectable_left_item_before(self.selected_left) {
-            self.selected_left = prev;
-            self.reload_changed_files();
-        }
+        self.left_list.wheel_left_cursor_at = Some(self.selected_left);
+        self.mark_frame_dirty();
     }
 
     pub(super) fn handle_left_pointer_target(&mut self, target: MouseTarget) -> bool {
@@ -867,17 +856,140 @@ mod tests {
         assert_eq!(app.selected_left, 1);
     }
 
-    #[test]
-    fn mouse_wheel_left_pane_advances_selection_under_cursor() {
+    /// Twenty agents in a list too short to show them all, drawn once, with
+    /// the first agent selected and the agent pane focused.
+    fn long_list_app() -> (App, ratatui::Terminal<TestBackend>) {
         let mut app = test_app(default_bindings());
-        install_mouse_layout(&mut app);
-        app.focus = FocusPane::Center;
+        let now = Utc::now();
+        let project_id = app.engine.projects[0].id.clone();
+        app.engine.sessions.clear();
+        for n in 0..20 {
+            let id = format!("agent-{n:02}");
+            app.engine
+                .sessions
+                .push(filter_test_session(&id, &id, &project_id, now));
+        }
+        app.rebuild_left_items();
         app.selected_left = 0;
+        app.focus = FocusPane::Center;
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+        (app, terminal)
+    }
 
-        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 2, 1));
+    /// The items the last frame drew, first and last.
+    fn drawn_items(app: &App) -> (usize, usize) {
+        let map = &app.mouse_layout.left_row_to_item;
+        (
+            *map.first().expect("a drawn row"),
+            *map.last().expect("a drawn row"),
+        )
+    }
 
-        assert_eq!(app.focus, FocusPane::Left);
+    fn wheel_over_the_list(
+        app: &mut App,
+        terminal: &mut ratatui::Terminal<TestBackend>,
+        kind: MouseEventKind,
+        steps: usize,
+    ) {
+        let list = app.mouse_layout.left_list;
+        for _ in 0..steps {
+            app.handle_mouse(mouse(kind, list.x + 2, list.y + 1));
+            draw_frame(app, terminal);
+        }
+    }
+
+    #[test]
+    fn each_wheel_step_over_the_list_moves_its_rows_by_one_and_selects_nothing() {
+        let (mut app, mut terminal) = long_list_app();
+        let selected = app.selected_session().map(|s| s.id.clone());
+        assert_eq!(
+            drawn_items(&app).0,
+            0,
+            "test setup: the list starts at its top"
+        );
+
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollDown, 4);
+
+        assert_eq!(drawn_items(&app).0, 4, "four steps move the rows by four");
+        assert_eq!(app.selected_left, 0, "the wheel selects no agent");
+        assert_eq!(app.selected_session().map(|s| s.id.clone()), selected);
+        assert_eq!(app.focus, FocusPane::Center, "the wheel moves no focus");
+
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollUp, 3);
+        assert_eq!(
+            drawn_items(&app).0,
+            1,
+            "three steps back move them back by three"
+        );
+    }
+
+    #[test]
+    fn the_wheel_stops_the_list_at_both_ends() {
+        let (mut app, mut terminal) = long_list_app();
+
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollDown, 60);
+        let (first, last) = drawn_items(&app);
+        assert_eq!(last, 19, "the last agent is drawn");
+        let at_bottom = first;
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollDown, 1);
+        assert_eq!(
+            drawn_items(&app).0,
+            at_bottom,
+            "past the last agent the list does not move"
+        );
+
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollUp, 60);
+        assert_eq!(drawn_items(&app).0, 0, "the list stops at its first agent");
+    }
+
+    /// The selected agent stays selected out of view; moving the cursor
+    /// brings it back into the list from where the wheel left it.
+    #[test]
+    fn moving_the_cursor_after_a_wheel_brings_the_selected_agent_into_view() {
+        let (mut app, mut terminal) = long_list_app();
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollDown, 8);
+        assert!(
+            !app.mouse_layout.left_row_to_item.contains(&0),
+            "test setup: the selected agent scrolled out of view"
+        );
+
+        app.focus = FocusPane::Left;
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
+        draw_frame(&mut app, &mut terminal);
+
         assert_eq!(app.selected_left, 1);
+        assert!(
+            app.mouse_layout.left_row_to_item.contains(&1),
+            "the moved cursor is drawn"
+        );
+    }
+
+    /// A click on a row the wheel brought into view selects it where it is.
+    #[test]
+    fn a_click_after_a_wheel_selects_the_row_under_the_pointer_without_moving_the_list() {
+        let (mut app, mut terminal) = long_list_app();
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollDown, 8);
+        let before = drawn_items(&app);
+        let list = app.mouse_layout.left_list;
+        let row = list.y + 4;
+        let item = app.mouse_layout.left_row_to_item[usize::from(row - list.y)];
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x + 2,
+            row,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            list.x + 2,
+            row,
+        ));
+        draw_frame(&mut app, &mut terminal);
+
+        assert_eq!(app.selected_left, item);
+        assert_eq!(drawn_items(&app), before, "the list stays where it was");
     }
 
     #[test]

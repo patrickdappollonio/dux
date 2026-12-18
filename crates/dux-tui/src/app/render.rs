@@ -906,6 +906,22 @@ pub(crate) fn left_row_to_item(offset: usize, heights: &[u16], area_height: u16)
     map
 }
 
+/// The greatest first item that still fills `area_height` rows of items
+/// `heights` tall, so the last item sits at the bottom and no further.
+pub(crate) fn left_last_top(heights: &[u16], area_height: u16) -> usize {
+    let mut room = usize::from(area_height);
+    let mut top = heights.len();
+    while let Some(&height) = top.checked_sub(1).and_then(|i| heights.get(i)) {
+        let height = usize::from(height.max(1));
+        if height > room {
+            break;
+        }
+        room -= height;
+        top -= 1;
+    }
+    top.min(heights.len().saturating_sub(1))
+}
+
 /// Cut a row's search line to `max_w` display columns around the match, marking each
 /// hidden side with `…`; measured in grapheme clusters, and a char range is returned.
 fn cut_search_match_line(
@@ -3122,6 +3138,24 @@ impl App {
         }
     }
 
+    /// The state a frame of the agents list starts from: the rows where the last
+    /// frame left them, with the cursor kept in view unless the wheel moved the
+    /// rows since the cursor last moved.
+    fn agents_list_state(&mut self, heights: &[u16], area_height: u16) -> ListState {
+        let last_top = left_last_top(heights, area_height);
+        self.left_list.last_top = last_top;
+        let top = self.left_list.top.min(last_top);
+        let cursor = self.left_cursor_on_a_row();
+        if self.left_list.wheel_left_cursor_at != Some(self.selected_left) {
+            self.left_list.wheel_left_cursor_at = None;
+            return ListState::default().with_offset(top).with_selected(cursor);
+        }
+        // Handed over only where it is already drawn, the cursor moves no rows.
+        let drawn =
+            cursor.filter(|item| left_row_to_item(top, heights, area_height).contains(item));
+        ListState::default().with_offset(top).with_selected(drawn)
+    }
+
     fn render_collapsed_left(&mut self, frame: &mut Frame<'_>, area: Rect, focused: FocusState) {
         self.mouse_layout.left_list = self.themed_block("", focused).inner(area);
         let collapsed_left_items = self.left_items();
@@ -3189,7 +3223,9 @@ impl App {
                 ))),
             })
             .collect::<Vec<_>>();
-        let mut state = ListState::default().with_selected(self.left_cursor_on_a_row());
+        // Icon-rail rows are one line each.
+        let heights = vec![1u16; collapsed_left_items.len()];
+        let mut state = self.agents_list_state(&heights, self.mouse_layout.left_list.height);
         StatefulWidget::render(
             List::new(items)
                 .block(self.themed_block("", focused))
@@ -3198,9 +3234,9 @@ impl App {
             frame.buffer_mut(),
             &mut state,
         );
-        // Icon-rail rows are one line each, so the map is a plain walk from the scroll
-        // offset, kept uniform with the expanded path so hit-testing has one code path.
-        let heights = vec![1u16; collapsed_left_items.len()];
+        // The map is a plain walk from the scroll offset, kept uniform with the
+        // expanded path so hit-testing has one code path.
+        self.left_list.top = state.offset();
         self.mouse_layout.left_row_to_item =
             left_row_to_item(state.offset(), &heights, self.mouse_layout.left_list.height);
     }
@@ -3412,7 +3448,7 @@ impl App {
             )
             .render(search_area, frame.buffer_mut());
         }
-        let mut state = ListState::default().with_selected(self.left_cursor_on_a_row());
+        let mut state = self.agents_list_state(&item_heights, geometry.content.height);
         // No widget highlight: the selection is painted by hand below so it keeps each
         // row's text colors and leaves the Inactive separator row untouched.
         StatefulWidget::render(
@@ -3421,6 +3457,7 @@ impl App {
             frame.buffer_mut(),
             &mut state,
         );
+        self.left_list.top = state.offset();
         // Agent rows are several lines tall, so rebuild the row-to-item map from the
         // post-render scroll offset and each item's rendered height.
         self.mouse_layout.left_row_to_item =
