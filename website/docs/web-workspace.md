@@ -423,7 +423,7 @@ The web terminal copies and pastes the way a real terminal does, no menu require
 There is deliberately no right-click context menu, because it would fight the paste gesture.
 
 > [!TIP]
-> When the app inside the terminal grabs the mouse, a plain drag goes to that app instead of selecting text. Hold **Shift** (Linux and Windows) or **Option** (macOS) while dragging to force a local selection. dux pops a one-time hint the first time this bites you.
+> When the app inside the terminal grabs the mouse, a plain drag goes to that app instead of selecting text. Hold **Shift** (Linux and Windows) or **Option** (macOS) while dragging to force a local selection. dux pops a hint when this bites you, for the first few times; see [Hints](#hints).
 
 ### Programs that write your clipboard
 
@@ -568,6 +568,10 @@ A message that clears itself shows how long it has left as a thin bar along its 
 - **Holding a finger or the mouse button down** on a message also stops the clock for as long as you hold it.
 - **The countdown waits** while the tab is in the background, too.
 - **Reduced motion:** if your system asks for it, the bar steps down once a second instead of gliding.
+
+### Hints
+
+A few messages only teach a gesture: holding a key to select text while the program in the terminal uses the mouse, holding a key to send a link click to that program, and dragging the theater pill by its grip. Each hint shows at most once per page load, and at most `ui.hint_toast_limit` times in all (twelve by default; the pill's hint once), counted across every browser and device. Change the number, or set it to `0` for no hints, in **Preferences…** under **Attention and messages**, where **Show hints again** starts the counts over.
 
 ### Spinners and messages that stay
 

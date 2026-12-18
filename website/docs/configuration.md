@@ -668,6 +668,25 @@ spinner: the work keeps going, and its result still shows up when it lands.
 The web shows the same messages as toasts with their own close button; see
 [Messages](/docs/web-workspace#messages).
 
+## How often the web shows hints (`[ui]`)
+
+```toml
+[ui]
+hint_toast_limit = 12
+```
+
+Some web toasts only teach you a gesture, such as holding a key while you drag to select
+text in a terminal whose program uses the mouse. Each of those hints shows at most once per
+page load and at most `hint_toast_limit` times in all, and then never again. dux keeps the
+count itself, so reloading, opening another browser or picking up your phone does not start
+it over. The hint about dragging the theater pill's grip shows only once.
+
+- **`0`** never shows a hint.
+- **Show hints again**, under **Attention and messages** in the web's **Preferences…**,
+  starts every count over.
+
+Messages that report what happened, or an error, are not hints: they always show.
+
 ## How much dux asks GitHub about earlier branches (`[ui]`)
 
 ```toml
@@ -957,9 +976,9 @@ down its side:
 - **Typing and touch**: copy-on-select, the touch compose bar and terminal keys, whether
   dropped and pasted files stay hidden from git or long pastes become a file, and clickable
   hyperlinks.
-- **Attention and messages**: desktop notifications, status-message auto-clear, and the
-  attention indicator, its grace period and the terminal bell, which counts for a CLI that
-  reports no status.
+- **Attention and messages**: desktop notifications, status-message auto-clear, how often
+  hint toasts show (with **Show hints again**), and the attention indicator, its grace
+  period and the terminal bell, which counts for a CLI that reports no status.
 - **New agents and startup**: reopening agents on startup, GitHub integration, whether new
   agents start with a random pet name, the welcome and what's-new screens, and the default
   provider.
