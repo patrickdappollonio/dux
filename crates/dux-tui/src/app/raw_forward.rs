@@ -810,9 +810,10 @@ impl App {
         };
         // SGR coordinates are screen-absolute; the program places the wheel on
         // its own grid. A wheel off the grid is dux's, as in the windowed pane.
-        let translated = self.mouse_layout.focused_term.and_then(|term_area| {
-            crate::raw_input::translate_sgr_mouse(raw, term_area.x, term_area.y)
-        });
+        let translated = self
+            .mouse_layout
+            .focused_term
+            .and_then(|term_area| crate::raw_input::translate_sgr_mouse_on_grid(raw, term_area));
         if should_forward_wheel(forward_scroll, mouse_mode)
             && let Some(translated) = translated
         {

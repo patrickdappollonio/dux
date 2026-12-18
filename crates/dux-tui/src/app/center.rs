@@ -495,7 +495,7 @@ impl App {
                 format!("\x1b[<{cb};{};{}M", mouse.column + 1, mouse.row + 1).into_bytes();
             let forwarded = if let Some(term_area) = self.mouse_layout.focused_term
                 && let Some(translated) =
-                    crate::raw_input::translate_sgr_mouse(&screen_seq, term_area.x, term_area.y)
+                    crate::raw_input::translate_sgr_mouse_on_grid(&screen_seq, term_area)
             {
                 self.write_into_focused_pty(&translated)
             } else {

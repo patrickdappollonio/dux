@@ -3211,4 +3211,29 @@ mod scrolling {
             }
         }
     }
+
+    /// The footer under the program's grid is dux's: a wheel there would
+    /// reach the program at a row its grid does not have.
+    #[test]
+    fn a_wheel_over_the_footer_never_reaches_the_program() {
+        for pane in [Pane::Windowed, Pane::Maximized] {
+            let mut rig = Rig::new(Setup {
+                program: Program::DrawsFullWindow,
+                pane,
+                ..WINDOWED
+            });
+            let grid = rig
+                .app
+                .mouse_layout
+                .focused_term
+                .expect("the program's grid is drawn");
+            rig.type_bytes(&wheel_at(
+                WHEEL_UP,
+                grid.x + grid.width / 2,
+                grid.y + grid.height,
+            ));
+            rig.settle();
+            assert_eq!(rig.outcome().received, "", "{pane:?}");
+        }
+    }
 }

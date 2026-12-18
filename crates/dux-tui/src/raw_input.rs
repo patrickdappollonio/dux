@@ -287,6 +287,25 @@ pub(crate) fn parse_sgr_mouse(seq: &[u8]) -> Option<MouseEvent> {
 /// Rewrite an SGR mouse sequence with coordinates translated by the 0-based
 /// `origin_col` and `origin_row`, or `None` when the click falls on or before it.
 pub(crate) fn translate_sgr_mouse(seq: &[u8], origin_col: u16, origin_row: u16) -> Option<Vec<u8>> {
+    translate_sgr_mouse_within(seq, origin_col, origin_row, u16::MAX, u16::MAX)
+}
+
+/// Rewrite an SGR mouse sequence into the coordinates of `grid`, or `None`
+/// when it falls outside `grid`, such as on the footer under it.
+pub(crate) fn translate_sgr_mouse_on_grid(
+    seq: &[u8],
+    grid: ratatui::layout::Rect,
+) -> Option<Vec<u8>> {
+    translate_sgr_mouse_within(seq, grid.x, grid.y, grid.width, grid.height)
+}
+
+fn translate_sgr_mouse_within(
+    seq: &[u8],
+    origin_col: u16,
+    origin_row: u16,
+    width: u16,
+    height: u16,
+) -> Option<Vec<u8>> {
     if !is_sgr_mouse(seq) {
         return None;
     }
@@ -301,7 +320,7 @@ pub(crate) fn translate_sgr_mouse(seq: &[u8], origin_col: u16, origin_row: u16) 
     // lands on the border or header and is rejected.
     let tx = cx.checked_sub(origin_col)?;
     let ty = cy.checked_sub(origin_row)?;
-    if tx == 0 || ty == 0 {
+    if tx == 0 || ty == 0 || tx > width || ty > height {
         return None;
     }
 
@@ -1462,6 +1481,18 @@ mod tests {
         let seq = b"\x1b[<36;30;20M";
         let translated = translate_sgr_mouse(seq, 5, 3).unwrap();
         assert_eq!(translated, b"\x1b[<36;25;17M");
+    }
+
+    #[test]
+    fn translate_sgr_mouse_on_grid_refuses_a_cell_past_either_far_edge() {
+        let grid = ratatui::layout::Rect::new(5, 3, 10, 4);
+        // 1-based (15, 7) is the grid's last cell: 0-based (14, 6).
+        assert_eq!(
+            translate_sgr_mouse_on_grid(b"\x1b[<64;15;7M", grid).as_deref(),
+            Some(&b"\x1b[<64;10;4M"[..])
+        );
+        assert!(translate_sgr_mouse_on_grid(b"\x1b[<64;16;7M", grid).is_none());
+        assert!(translate_sgr_mouse_on_grid(b"\x1b[<64;15;8M", grid).is_none());
     }
 
     #[test]
