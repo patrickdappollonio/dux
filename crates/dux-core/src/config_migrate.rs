@@ -439,7 +439,7 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
         // the stock block dux persisted parses back to `Some(0)`.
         resume_wait_timeout_ms: Some(0),
         install_hint: Some("brew install gemini-cli".to_string()),
-        forward_scroll: None,
+        forward_scroll: crate::config::ScrollForwarding::Auto,
         // gemini was retired before `web_dragdrop_paste` existed, so its stock
         // block never carried the key.
         web_dragdrop_paste: None,

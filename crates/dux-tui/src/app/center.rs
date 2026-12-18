@@ -16,28 +16,33 @@ use crate::keybindings::{Action, BindingScope};
 use crate::model::SessionSurface;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use dux_core::config::ScrollForwarding;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 use dux_core::pty::ScrollDirection;
 use std::time::Instant;
 
-/// Forward a wheel event to the child instead of scrolling dux: `None` follows
-/// mouse reporting, `Some` overrides. Page keys have their own rule below.
-pub(super) fn should_forward_wheel(forward_scroll: Option<bool>, mouse: MouseReporting) -> bool {
+/// Forward a wheel event to the child instead of scrolling dux: always under
+/// `forward_scroll`, else when the child asked for the mouse. Page keys have
+/// their own rule below.
+pub(super) fn should_forward_wheel(
+    forward_scroll: ScrollForwarding,
+    mouse: MouseReporting,
+) -> bool {
     match forward_scroll {
-        Some(v) => v,
-        None => mouse == MouseReporting::On,
+        ScrollForwarding::Always => true,
+        ScrollForwarding::Auto => mouse == MouseReporting::On,
     }
 }
 
 /// Forward a page key to the child: in the alt screen there is no host
 /// scrollback to page, so page keys need no mouse mode.
 pub(super) fn should_forward_page(
-    forward_scroll: Option<bool>,
+    forward_scroll: ScrollForwarding,
     screen: dux_core::pty::ScreenBuffer,
 ) -> bool {
     match forward_scroll {
-        Some(v) => v,
-        None => screen == dux_core::pty::ScreenBuffer::Alternate,
+        ScrollForwarding::Always => true,
+        ScrollForwarding::Auto => screen == dux_core::pty::ScreenBuffer::Alternate,
     }
 }
 
@@ -306,8 +311,8 @@ impl App {
                 .is_none_or(|p| p.scrollback_offset() == 0)
     }
 
-    /// Page-key forwarding for the minimized typeable pane: according to
-    /// `forward_scroll`, or the live alt-screen state when it is auto.
+    /// Page-key forwarding for the minimized typeable pane: always under
+    /// `forward_scroll`, else by the live alt-screen state.
     fn should_forward_center_page(&self) -> bool {
         let fs = self.selected_surface_forward_scroll();
         let alt = if self
@@ -466,8 +471,8 @@ impl App {
             return;
         }
 
-        // Forward the wheel to the child when its `forward_scroll` policy or live
-        // alt-screen and mouse state says so; otherwise scroll dux's own scrollback.
+        // Forward the wheel to the child under `forward_scroll` or when it asked
+        // for the mouse; otherwise scroll dux's own scrollback.
         let fs = self.selected_surface_forward_scroll();
         let mouse_mode = if self
             .selected_terminal_surface_client()
@@ -758,20 +763,19 @@ mod tests {
     #[test]
     fn should_forward_wheel_matrix() {
         use super::should_forward_wheel;
-        // None = auto: mouse reporting alone decides. An app that asks for
-        // the mouse owns the wheel whether or not it took the alt screen.
-        assert!(should_forward_wheel(None, super::MouseReporting::On));
-        assert!(!should_forward_wheel(None, super::MouseReporting::Off));
-        // Some(true) = always forward, regardless of live signals.
-        assert!(should_forward_wheel(Some(true), super::MouseReporting::Off));
-        assert!(should_forward_wheel(Some(true), super::MouseReporting::On));
-        // Some(false) = never forward, even when the app asks for the mouse.
-        assert!(!should_forward_wheel(
-            Some(false),
+        // Auto: mouse reporting alone decides. An app that asks for the
+        // mouse owns the wheel whether or not it took the alt screen.
+        assert!(should_forward_wheel(
+            ScrollForwarding::Auto,
             super::MouseReporting::On
         ));
         assert!(!should_forward_wheel(
-            Some(false),
+            ScrollForwarding::Auto,
+            super::MouseReporting::Off
+        ));
+        // Always: forward regardless of live signals.
+        assert!(should_forward_wheel(
+            ScrollForwarding::Always,
             super::MouseReporting::Off
         ));
     }
@@ -779,31 +783,18 @@ mod tests {
     #[test]
     fn should_forward_page_matrix() {
         use super::should_forward_page;
-        // None = auto: page keys forward in the alt screen (no mouse needed).
+        // Auto: page keys forward in the alt screen (no mouse needed).
         assert!(should_forward_page(
-            None,
+            ScrollForwarding::Auto,
             dux_core::pty::ScreenBuffer::Alternate
         ));
         assert!(!should_forward_page(
-            None,
+            ScrollForwarding::Auto,
             dux_core::pty::ScreenBuffer::Primary
         ));
-        // Some(true) = always forward.
+        // Always: always forward.
         assert!(should_forward_page(
-            Some(true),
-            dux_core::pty::ScreenBuffer::Primary
-        ));
-        assert!(should_forward_page(
-            Some(true),
-            dux_core::pty::ScreenBuffer::Alternate
-        ));
-        // Some(false) = never forward, even in the alt screen.
-        assert!(!should_forward_page(
-            Some(false),
-            dux_core::pty::ScreenBuffer::Alternate
-        ));
-        assert!(!should_forward_page(
-            Some(false),
+            ScrollForwarding::Always,
             dux_core::pty::ScreenBuffer::Primary
         ));
     }
@@ -947,7 +938,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         install_mouse_layout(&mut app);
         fill_and_select_l30(&mut app);
-        set_forward_scroll(&mut app, ForwardScroll::Always);
+        forward_scroll_always(&mut app);
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
 
         app.handle_center_mouse_wheel(MouseEvent {
@@ -2048,7 +2039,7 @@ mod tests {
     fn pgup_minimized_forwards_to_a_page_owning_child() {
         let mut app = app_with_minimized_typeable_agent();
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
-        set_forward_scroll(&mut app, ForwardScroll::Always);
+        forward_scroll_always(&mut app);
 
         tap_center(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
 
@@ -2070,7 +2061,6 @@ mod tests {
     fn pgup_minimized_scrolls_locally_for_a_normal_buffer_child() {
         let mut app = app_with_minimized_typeable_agent();
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
-        set_forward_scroll(&mut app, ForwardScroll::Never);
         let mut fill = String::new();
         for n in 0..40 {
             let _ = writeln!(fill, "L{n:02}");

@@ -1465,7 +1465,7 @@ dux providers add [OPTIONS] --command <PROGRAM> <NAME>
 | `--resume-wait-timeout` | `<MS>` | How long, in milliseconds, a resumed launch may show nothing before dux stops it and starts a fresh conversation; 0 waits as long as it takes. |
 | `--install-hint` | `<TEXT>` | The hint dux shows when the program is not found, such as how to install it. |
 | `--no-install-hint` |  | Show no install hint. Not with `--install-hint`. |
-| `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`, `never`. |
+| `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`. |
 | `--file-drop-paste` | `<FORMAT>` | How the web UI writes the path of a file dropped or pasted into the program's prompt. One of `bare`, `single_quoted`, `double_quoted`, `backslash_escaped`. |
 | `--cli` | `<CLI>` | The CLI the program runs, for a wrapper whose name is not the CLI's: dux asks it for its version and builds the command line itself. auto lets the program's file name decide. One of `auto`, `claude`, `codex`, `opencode`, `copilot`, `grok`, `agy`. |
 | `--track-conversations` | `<YES_OR_NO>` | Whether each tab of a CLI dux knows keeps its own conversation; with no, the CLI runs like any other command. One of `yes`, `no`. |
@@ -1496,7 +1496,7 @@ dux providers edit [OPTIONS] <--command <PROGRAM>|--restore-shipped|--arg <ARG>|
 | `--resume-wait-timeout` | `<MS>` | How long, in milliseconds, a resumed launch may show nothing before dux stops it and starts a fresh conversation; 0 waits as long as it takes. |
 | `--install-hint` | `<TEXT>` | The hint dux shows when the program is not found, such as how to install it. |
 | `--no-install-hint` |  | Show no install hint. Not with `--install-hint`. |
-| `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`, `never`. |
+| `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`. |
 | `--file-drop-paste` | `<FORMAT>` | How the web UI writes the path of a file dropped or pasted into the program's prompt. One of `bare`, `single_quoted`, `double_quoted`, `backslash_escaped`. |
 | `--cli` | `<CLI>` | The CLI the program runs, for a wrapper whose name is not the CLI's: dux asks it for its version and builds the command line itself. auto lets the program's file name decide. One of `auto`, `claude`, `codex`, `opencode`, `copilot`, `grok`, `agy`. |
 | `--track-conversations` | `<YES_OR_NO>` | Whether each tab of a CLI dux knows keeps its own conversation; with no, the CLI runs like any other command. One of `yes`, `no`. |

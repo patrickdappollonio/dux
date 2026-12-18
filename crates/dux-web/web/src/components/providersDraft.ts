@@ -20,7 +20,7 @@ import { chip, prose, type Prose } from "@/lib/prose"
 
 export type ProviderFilter = "all" | "built-in" | "yours"
 
-export type ScrollMode = "auto" | "forward" | "scrollback"
+export type ScrollMode = "auto" | "forward"
 
 export type ShippedField =
   | "command"
@@ -56,7 +56,7 @@ export interface DraftProvider {
   resumeArgsText: string
   resumeWaitTimeoutText: string
   installHint: string
-  forwardScroll: boolean | null
+  forwardScroll: boolean
   webDragDropPaste: WebDragDropPaste
   /** The CLI a wrapper runs, or null to let the command's name decide. */
   cli: string | null
@@ -133,12 +133,6 @@ export const SCROLL_MODE_OPTIONS: readonly {
     label: "Send to the program",
     description:
       "Always send scrolling to the program, even when it has not asked for the mouse.",
-  },
-  {
-    value: "scrollback",
-    label: "Scroll in dux",
-    description:
-      "Always scroll the history dux keeps instead of sending scrolling to the program.",
   },
 ]
 
@@ -231,19 +225,15 @@ export function isValidProviderName(name: string): boolean {
   return VALID_PROVIDER_NAME.test(name)
 }
 
-export function scrollModeOf(forwardScroll: boolean | null): ScrollMode {
-  if (forwardScroll === true) return "forward"
-  if (forwardScroll === false) return "scrollback"
-  return "auto"
+export function scrollModeOf(forwardScroll: boolean): ScrollMode {
+  return forwardScroll ? "forward" : "auto"
 }
 
-export function forwardScrollOf(mode: ScrollMode): boolean | null {
-  if (mode === "forward") return true
-  if (mode === "scrollback") return false
-  return null
+export function forwardScrollOf(mode: ScrollMode): boolean {
+  return mode === "forward"
 }
 
-export function scrollModeLabel(forwardScroll: boolean | null): string {
+export function scrollModeLabel(forwardScroll: boolean): string {
   const mode = scrollModeOf(forwardScroll)
   return SCROLL_MODE_OPTIONS.find((option) => option.value === mode)?.label ?? "Automatic"
 }
@@ -350,7 +340,7 @@ export function addProvider(
     resumeArgsText: "",
     resumeWaitTimeoutText: "0",
     installHint: "",
-    forwardScroll: null,
+    forwardScroll: false,
     webDragDropPaste: "bare",
     cli: null,
     savedUnknownCli: null,
@@ -780,7 +770,7 @@ export function isBlankNewProvider(item: DraftProvider): boolean {
     item.resumeArgsText === "" &&
     item.resumeWaitTimeoutText === "0" &&
     item.installHint === "" &&
-    item.forwardScroll === null &&
+    !item.forwardScroll &&
     item.webDragDropPaste === "bare" &&
     item.cli === null &&
     item.trackConversations &&

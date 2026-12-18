@@ -9337,12 +9337,14 @@ impl App {
             .count()
     }
 
-    /// The `forward_scroll` policy for the selected terminal surface. Agents resolve it from their
-    /// provider config; companion terminals have none, so they always auto-detect (`None`).
-    pub(crate) fn selected_surface_forward_scroll(&self) -> Option<bool> {
+    /// The `forward_scroll` setting for the selected terminal surface. Agents resolve it from their
+    /// provider config; companion terminals have none, so dux always decides for them.
+    pub(crate) fn selected_surface_forward_scroll(&self) -> dux_core::config::ScrollForwarding {
         match self.focused_surface() {
             SessionSurface::Agent => {
-                let session = self.selected_session()?;
+                let Some(session) = self.selected_session() else {
+                    return dux_core::config::ScrollForwarding::Auto;
+                };
                 let tab = self.focused_tab_id(&session.id);
                 let provider = self
                     .engine
@@ -9351,7 +9353,7 @@ impl App {
                     .tab_provider_config(TabIdRef::new(&tab), &provider)
                     .forward_scroll
             }
-            SessionSurface::Terminal => None,
+            SessionSurface::Terminal => dux_core::config::ScrollForwarding::Auto,
         }
     }
 

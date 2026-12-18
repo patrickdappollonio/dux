@@ -2179,7 +2179,7 @@ mod tests {
     #[test]
     fn a_provider_that_tracks_nothing_is_still_so_after_a_save_of_every_provider() {
         let (mut engine, _tmp) = test_engine();
-        let mut off = cat_provider(&[], None, None);
+        let mut off = cat_provider(&[], None, crate::config::ScrollForwarding::Auto);
         off.track_conversations = Some(false);
         off.track_status = Some(false);
         engine
@@ -2187,11 +2187,10 @@ mod tests {
             .providers
             .commands
             .insert("quiet".to_string(), off);
-        engine
-            .config
-            .providers
-            .commands
-            .insert("chatty".to_string(), cat_provider(&[], None, None));
+        engine.config.providers.commands.insert(
+            "chatty".to_string(),
+            cat_provider(&[], None, crate::config::ScrollForwarding::Auto),
+        );
 
         let entries: Vec<WireProviderEntry> = engine
             .config
@@ -2275,7 +2274,7 @@ mod tests {
     fn cat_provider(
         resume_args: &[&str],
         timeout_ms: Option<u64>,
-        forward_scroll: Option<bool>,
+        forward_scroll: crate::config::ScrollForwarding,
     ) -> ProviderCommandConfig {
         ProviderCommandConfig {
             command: "sh".to_string(),
@@ -2334,17 +2333,17 @@ mod tests {
     #[test]
     fn editing_a_provider_leaves_a_running_tab_on_the_settings_it_started_with() {
         let (mut engine, _tmp) = launched_agent(|config| {
-            config
-                .providers
-                .commands
-                .insert("mytool".to_string(), cat_provider(&[], None, Some(true)));
+            config.providers.commands.insert(
+                "mytool".to_string(),
+                cat_provider(&[], None, crate::config::ScrollForwarding::Always),
+            );
         });
         let slot = engine.sessions[0].slot_tab_id().to_owned();
 
         let mut edit = wire_entries_from_config(&engine.config);
         for entry in &mut edit {
             if entry.name == "mytool" {
-                entry.settings.forward_scroll = Some(false);
+                entry.settings.forward_scroll = crate::config::ScrollForwarding::Auto;
             }
         }
         engine
@@ -2354,7 +2353,7 @@ mod tests {
             engine
                 .tab_provider_config(&slot, &ProviderKind::new("mytool"))
                 .forward_scroll,
-            Some(true),
+            crate::config::ScrollForwarding::Always,
             "the running tab keeps the scroll policy it started with"
         );
     }
@@ -2364,12 +2363,12 @@ mod tests {
         let (mut engine, _tmp) = launched_agent(|config| {
             config.providers.commands.insert(
                 "mytool".to_string(),
-                cat_provider(&["--continue"], None, None),
+                cat_provider(&["--continue"], None, crate::config::ScrollForwarding::Auto),
             );
-            config
-                .providers
-                .commands
-                .insert("other".to_string(), cat_provider(&[], None, None));
+            config.providers.commands.insert(
+                "other".to_string(),
+                cat_provider(&[], None, crate::config::ScrollForwarding::Auto),
+            );
         });
         let mut replace = wire_entries_from_config(&engine.config);
         replace.retain(|entry| entry.name != "mytool");
@@ -2402,7 +2401,7 @@ mod tests {
                 .resume_wait_timeout_ms = Some(3000);
             config.providers.commands.insert(
                 "mytool".to_string(),
-                cat_provider(&["--continue"], None, None),
+                cat_provider(&["--continue"], None, crate::config::ScrollForwarding::Auto),
             );
         });
         let slot = engine.sessions[0].slot_tab_id().to_owned();
@@ -2428,12 +2427,16 @@ mod tests {
         let (mut engine, _tmp) = launched_agent(|config| {
             config.providers.commands.insert(
                 "mytool".to_string(),
-                cat_provider(&["--continue"], Some(1), None),
+                cat_provider(
+                    &["--continue"],
+                    Some(1),
+                    crate::config::ScrollForwarding::Auto,
+                ),
             );
-            config
-                .providers
-                .commands
-                .insert("other".to_string(), cat_provider(&[], None, None));
+            config.providers.commands.insert(
+                "other".to_string(),
+                cat_provider(&[], None, crate::config::ScrollForwarding::Auto),
+            );
         });
         let tab = crate::model::AgentTab {
             id: "tab-1".to_string(),
@@ -2503,11 +2506,10 @@ mod tests {
 
     fn engine_with_mytool() -> (Engine, crate::test_scratch::ScratchDir) {
         let (mut engine, tmp) = test_engine();
-        engine
-            .config
-            .providers
-            .commands
-            .insert("mytool".to_string(), cat_provider(&[], None, None));
+        engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            cat_provider(&[], None, crate::config::ScrollForwarding::Auto),
+        );
         (engine, tmp)
     }
 
@@ -2656,7 +2658,7 @@ mod tests {
             resume_args: Vec::new(),
             resume_wait_timeout_ms: 0,
             install_hint: None,
-            forward_scroll: None,
+            forward_scroll: crate::config::ScrollForwarding::Auto,
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: true,

@@ -70,6 +70,9 @@ pub(super) enum Program {
     Plain,
     /// Asks for SGR mouse reports and focus reports.
     ReadsMouse,
+    /// Draws the full window on the alternate screen and asks for SGR mouse
+    /// reports, as Claude Code does.
+    DrawsFullWindow,
     /// Turns bracketed paste on, as shells and the coding CLIs do.
     ReadsPastes,
     /// Prints nothing, so its pane stays in the phase where a program is
@@ -346,6 +349,7 @@ fn program_script(received: &Path, program: Program) -> String {
     let enable = match program {
         Program::Plain => "",
         Program::ReadsMouse => "\\033[?1000h\\033[?1006h\\033[?1004h",
+        Program::DrawsFullWindow => "\\033[?1049h\\033[?1000h\\033[?1006h",
         Program::ReadsPastes => "\\033[?2004h",
         Program::Silent => {
             return format!("stty raw -echo; exec cat > '{}'", received.display());
@@ -3106,6 +3110,105 @@ mod startup_question {
             rig.type_bytes(after);
             rig.settle();
             assert_eq!(rig.outcome(), want, "{with_reply:?} then {after:?}");
+        }
+    }
+}
+
+/// The wheel and the page keys over a program that draws the full window and
+/// asks for the mouse; most cases run under the provider block an earlier dux
+/// wrote into config.toml, which says `forward_scroll = false`.
+mod scrolling {
+    use super::*;
+
+    const WHEEL_UP: u16 = 64;
+    const WHEEL_DOWN: u16 = 65;
+    const PAGE_UP: &[u8] = b"\x1b[5~";
+    const PAGE_DOWN: &[u8] = b"\x1b[6~";
+
+    fn rig_with_released_block(pane: Pane) -> Rig {
+        let mut rig = Rig::new(Setup {
+            program: Program::DrawsFullWindow,
+            pane,
+            ..WINDOWED
+        });
+        let provider = rig.app.engine.sessions[0].provider.as_str().to_string();
+        let block = toml::from_str(&format!(
+            "command = \"{provider}\"\nforward_scroll = false\n"
+        ))
+        .expect("the released provider block parses");
+        rig.app
+            .engine
+            .config
+            .providers
+            .commands
+            .insert(provider, block);
+        rig
+    }
+
+    fn wheel_at(button: u16, column: u16, row: u16) -> Vec<u8> {
+        format!("\x1b[<{button};{};{}M", column + 1, row + 1).into_bytes()
+    }
+
+    /// A wheel turned over the middle of the program's grid, and the report
+    /// the program gets for it, at its own grid position.
+    fn wheel_over_the_grid(rig: &Rig, button: u16) -> (Vec<u8>, String) {
+        let grid = rig
+            .app
+            .mouse_layout
+            .focused_term
+            .expect("the program's grid is drawn");
+        let (column, row) = (grid.width / 2, grid.height / 2);
+        let typed = wheel_at(button, grid.x + column, grid.y + row);
+        (typed, format!("\x1b[<{button};{};{}M", column + 1, row + 1))
+    }
+
+    fn wheel(pane: Pane, focus: FocusPane, button: u16) -> (Outcome, String) {
+        let mut rig = rig_with_released_block(pane);
+        rig.app.focus = focus;
+        rig.draw();
+        let (typed, report) = wheel_over_the_grid(&rig, button);
+        rig.type_bytes(&typed);
+        rig.settle();
+        (rig.outcome(), report)
+    }
+
+    fn page(pane: Pane, key: &[u8]) -> Outcome {
+        let mut rig = rig_with_released_block(pane);
+        rig.type_bytes(key);
+        rig.settle();
+        rig.outcome()
+    }
+
+    #[test]
+    fn the_wheel_reaches_the_program_in_the_windowed_pane_typing_into_it_or_not() {
+        for focus in [FocusPane::Center, FocusPane::Left] {
+            for button in [WHEEL_UP, WHEEL_DOWN] {
+                let (outcome, report) = wheel(Pane::Windowed, focus, button);
+                assert_eq!(outcome.received, report, "{focus:?}, button {button}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_reaches_the_maximized_program() {
+        for button in [WHEEL_UP, WHEEL_DOWN] {
+            let (outcome, report) = wheel(Pane::Maximized, FocusPane::Center, button);
+            assert_eq!(outcome.received, report, "button {button}");
+        }
+    }
+
+    #[test]
+    fn the_page_keys_reach_the_program_windowed_and_maximized() {
+        for pane in [Pane::Windowed, Pane::Maximized] {
+            for key in [PAGE_UP, PAGE_DOWN] {
+                let outcome = page(pane, key);
+                assert_eq!(
+                    outcome.received.as_bytes(),
+                    key,
+                    "{pane:?}, {}",
+                    String::from_utf8_lossy(key)
+                );
+            }
         }
     }
 }

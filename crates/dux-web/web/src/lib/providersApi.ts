@@ -20,7 +20,8 @@ export interface ProviderSettings {
   resume_args: string[]
   resume_wait_timeout_ms: number
   install_hint: string | null
-  forward_scroll: boolean | null
+  /** True always sends scrolling to the program; false lets dux decide from what it does. */
+  forward_scroll: boolean
   web_dragdrop_paste: WebDragDropPaste
   /** The CLI a wrapper runs; null lets the command's file name decide. A value the file
    * holds that dux does not know arrives as written, so it is a string, not a `KnownCli`. */

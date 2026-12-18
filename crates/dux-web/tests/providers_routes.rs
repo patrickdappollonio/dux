@@ -511,7 +511,7 @@ args = ["-c", "exec cat"]
     assert_eq!(mytool["settings"]["resume_args"], json!([]));
     assert_eq!(mytool["settings"]["resume_wait_timeout_ms"], 0);
     assert!(mytool["settings"]["install_hint"].is_null());
-    assert!(mytool["settings"]["forward_scroll"].is_null());
+    assert_eq!(mytool["settings"]["forward_scroll"], false);
     assert_eq!(mytool["settings"]["web_dragdrop_paste"], "bare");
     assert_eq!(mytool["usage"]["is_default"], false);
     assert_eq!(

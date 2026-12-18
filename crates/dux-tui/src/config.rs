@@ -2853,23 +2853,19 @@ fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommand
         let _ = writeln!(out, "install_hint = \"{}\"", escape_toml_string(hint));
     }
     out.push_str(
-        "# Controls whether the mouse wheel and PgUp/PgDn scroll dux's own host\n\
-         # scrollback or get forwarded to the provider. Applies in the windowed\n\
-         # agent pane and in fullscreen alike. Tri-state:\n\
-         #   (unset) = auto: forward the wheel to the child when it asked for\n\
-         #             the mouse (a mouse-aware app like an agent's renderer), and\n\
-         #             the page keys when it owns the alt screen; otherwise scroll\n\
-         #             dux host scrollback.\n\
-         #   true    = always forward scroll + page keys to the child.\n\
-         #   false   = never forward; always use dux host scrollback.\n\
-         # Leave this key absent for auto. Uncomment to pin a value.\n",
+        "# Where the mouse wheel and the page scroll keys go over this provider,\n\
+         # in the windowed agent pane and in fullscreen alike.\n\
+         #   false = dux decides from what the program does: the wheel goes to the\n\
+         #           program when it asked for the mouse, and the page keys when it\n\
+         #           draws the full window; otherwise they scroll the history dux\n\
+         #           keeps for it.\n\
+         #   true  = always send the wheel and the page keys to the program.\n",
     );
-    match config.forward_scroll {
-        Some(value) => {
-            let _ = writeln!(out, "forward_scroll = {value}");
-        }
-        None => out.push_str("# forward_scroll = true\n"),
-    }
+    let _ = writeln!(
+        out,
+        "forward_scroll = {}",
+        bool::from(config.forward_scroll)
+    );
     out.push_str(
         "# What a dragged, dropped or pasted file's path looks like when the web UI\n\
          # writes it into this provider's prompt.\n\
@@ -4577,7 +4573,7 @@ agent_scrollback_lines = 10000
             resume_args: Some(vec!["--resume".to_string(), "--last".to_string()]),
             resume_wait_timeout_ms: Some(2_000),
             install_hint: None,
-            forward_scroll: None,
+            forward_scroll: dux_core::config::ScrollForwarding::Auto,
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
@@ -4599,7 +4595,7 @@ agent_scrollback_lines = 10000
             resume_args: None,
             resume_wait_timeout_ms: None,
             install_hint: None,
-            forward_scroll: None,
+            forward_scroll: dux_core::config::ScrollForwarding::Auto,
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
@@ -4624,7 +4620,7 @@ agent_scrollback_lines = 10000
                     resume_args: None,
                     resume_wait_timeout_ms: None,
                     install_hint: None,
-                    forward_scroll: None,
+                    forward_scroll: dux_core::config::ScrollForwarding::Auto,
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
@@ -4656,7 +4652,7 @@ agent_scrollback_lines = 10000
                     resume_args: Some(Vec::new()),
                     resume_wait_timeout_ms: None,
                     install_hint: None,
-                    forward_scroll: None,
+                    forward_scroll: dux_core::config::ScrollForwarding::Auto,
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
@@ -4689,7 +4685,7 @@ agent_scrollback_lines = 10000
             resume_args: None,
             resume_wait_timeout_ms: None,
             install_hint: Some("mine".to_string()),
-            forward_scroll: None,
+            forward_scroll: dux_core::config::ScrollForwarding::Auto,
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,
@@ -4975,7 +4971,7 @@ oneshot_output = "stdout"
                     resume_args: Some(vec!["--continue".to_string()]),
                     resume_wait_timeout_ms: None,
                     install_hint: None,
-                    forward_scroll: None,
+                    forward_scroll: dux_core::config::ScrollForwarding::Auto,
                     web_dragdrop_paste: None,
                     cli: None,
                     track_conversations: None,
@@ -6004,7 +6000,7 @@ args = [\"-l\"]
             resume_args: Some(vec!["--resume".to_string()]),
             resume_wait_timeout_ms: None,
             install_hint: Some("brew install gemini-cli".to_string()),
-            forward_scroll: None,
+            forward_scroll: dux_core::config::ScrollForwarding::Auto,
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: None,

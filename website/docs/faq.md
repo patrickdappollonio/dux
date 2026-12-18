@@ -77,9 +77,10 @@ included. dux detects which kind you have:
 - **The agent took over the whole screen:** `PgUp`/`PgDn` are forwarded to it.
 - **Neither:** dux keeps its own scrollback.
 
-Windowed or fullscreen makes no difference. An explicit `forward_scroll = true`/`false` in
-a `[providers.<name>]` block overrides that detection; delete the line to return to
-auto-detect. See [Custom CLI Agents](/docs/custom-agents).
+Windowed or fullscreen makes no difference. `forward_scroll = true` in a
+`[providers.<name>]` block sends the wheel and the page keys to the agent always;
+`forward_scroll = false`, or no line at all, keeps the detection. See
+[Custom CLI Agents](/docs/custom-agents).
 
 The mobile web client behaves the same by touch: over a full-screen agent, a one-finger
 drag and the on-screen `PgUp`/`PgDn` buttons forward to the agent. The web always

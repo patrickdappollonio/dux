@@ -1568,7 +1568,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         install_mouse_layout(&mut app);
         fill_and_select_l30(&mut app);
-        set_forward_scroll(&mut app, ForwardScroll::Always);
+        forward_scroll_always(&mut app);
         app.input_target = InputTarget::Agent;
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
 

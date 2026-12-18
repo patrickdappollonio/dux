@@ -1247,15 +1247,6 @@ pub(crate) fn add_terminal(app: &mut App, id: &str, owner: dux_core::model::Term
     app.rebuild_left_items();
 }
 
-/// A test's explicit `forward_scroll` setting for the agent's provider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ForwardScroll {
-    /// Always forward scroll input to the child.
-    Always,
-    /// Never forward it.
-    Never,
-}
-
 pub(crate) fn bindings_with_overrides(overrides: &[(Action, &[&str])]) -> RuntimeBindings {
     RuntimeBindings::new(|action| {
         if let Some((_, keys)) = overrides.iter().find(|(candidate, _)| *candidate == action) {
@@ -2144,10 +2135,9 @@ pub(crate) fn app_with_saturated_scrollback() -> App {
     app
 }
 
-/// Point the selected agent's provider at a fixed `forward_scroll`, so a
-/// wheel test picks its branch instead of depending on whether the child
-/// happens to have raised the alt screen.
-pub(crate) fn set_forward_scroll(app: &mut App, setting: ForwardScroll) {
+/// Set `forward_scroll = true` on the selected agent's provider, so the wheel
+/// and the page keys reach the child whatever it asked for.
+pub(crate) fn forward_scroll_always(app: &mut App) {
     let provider = app.engine.sessions[0].provider.as_str().to_string();
     let entry = app
         .engine
@@ -2159,7 +2149,7 @@ pub(crate) fn set_forward_scroll(app: &mut App, setting: ForwardScroll) {
             command: provider,
             ..Default::default()
         });
-    entry.forward_scroll = Some(setting == ForwardScroll::Always);
+    entry.forward_scroll = dux_core::config::ScrollForwarding::Always;
 }
 
 /// Draw the whole widget tree so every mouse-geometry registry
@@ -2713,10 +2703,6 @@ pub(crate) fn app_with_history_at_the_live_edge() -> App {
     app.fullscreen_overlay = FullscreenOverlay::Agent;
     app.set_focused_pty_size((5, 40));
     install_mouse_layout(&mut app);
-    // Pin the local branch of every scroll path: with `forward_scroll`
-    // unset these tests would depend on whether the child happened to raise
-    // the alt screen, and a forwarded scroll never enters scroll mode.
-    set_forward_scroll(&mut app, ForwardScroll::Never);
 
     // Wait on the fact the test depends on (real history), not on a sleep.
     for _ in 0..200 {

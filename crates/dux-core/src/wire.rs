@@ -1138,9 +1138,9 @@ pub struct WireProviderSettings {
     /// Install hint shown when the command is missing from PATH.
     #[serde(default)]
     pub install_hint: Option<String>,
-    /// Scroll-forwarding override: `None` auto, `Some(true)` always, `Some(false)` never.
+    /// Scroll forwarding: `true` always, `false` decides from what the program does.
     #[serde(default)]
-    pub forward_scroll: Option<bool>,
+    pub forward_scroll: crate::config::ScrollForwarding,
     /// Web file-drop path format (`bare`, `single_quoted`, `double_quoted`, `backslash_escaped`).
     #[serde(default)]
     pub web_dragdrop_paste: Option<String>,
@@ -1166,7 +1166,7 @@ impl Default for WireProviderSettings {
             resume_args: Vec::new(),
             resume_wait_timeout_ms: 0,
             install_hint: None,
-            forward_scroll: None,
+            forward_scroll: crate::config::ScrollForwarding::Auto,
             web_dragdrop_paste: None,
             cli: None,
             track_conversations: true,

@@ -30,8 +30,8 @@ pub struct Settings {
     pub resume_wait_timeout_ms: Option<u64>,
     /// The install hint, or `Some(None)` to remove it.
     pub install_hint: Option<Option<String>>,
-    /// Whether scrolling is forwarded: `Some(None)` is auto.
-    pub forward_scroll: Option<Option<bool>>,
+    /// Where scrolling goes.
+    pub forward_scroll: Option<crate::config::ScrollForwarding>,
     /// How the web UI pastes a dropped file's path.
     pub file_drop_paste: Option<String>,
     /// The known CLI a wrapper runs, or `Some(None)` to let the command's name decide.
@@ -266,7 +266,7 @@ fn plan_add(
         resume_args: Vec::new(),
         resume_wait_timeout_ms: 0,
         install_hint: None,
-        forward_scroll: None,
+        forward_scroll: crate::config::ScrollForwarding::Auto,
         web_dragdrop_paste: None,
         cli: None,
         track_conversations: true,
@@ -515,12 +515,12 @@ mod tests {
     use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
 
     const SETTINGS: &str = r#"{"command":"x","args":[],"resume_args":[],
-        "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":null,
+        "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":false,
         "web_dragdrop_paste":"bare"}"#;
 
     /// Settings of a provider that tracks neither conversations nor status.
     const UNTRACKED: &str = r#"{"command":"x","args":[],"resume_args":[],
-        "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":null,
+        "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":false,
         "web_dragdrop_paste":"bare","track_conversations":false,"track_status":false}"#;
 
     /// The set a running dux lists: the providers dux ships, and `mine`, the default

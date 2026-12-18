@@ -740,7 +740,7 @@ fn an_operation_is_shown_and_exits_with_the_code_of_its_outcome() {
 /// an agent uses.
 static PROVIDERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let settings = r#"{"command":"x","args":[],"resume_args":[],"resume_wait_timeout_ms":0,
-        "install_hint":null,"forward_scroll":null,"web_dragdrop_paste":"bare"}"#;
+        "install_hint":null,"forward_scroll":false,"web_dragdrop_paste":"bare"}"#;
     let unused = r#"{"is_default":false,"projects":[],"agents":[],"tabs":[]}"#;
     let mut entries: Vec<String> = ["claude", "codex", "opencode", "copilot", "grok", "agy"]
         .iter()

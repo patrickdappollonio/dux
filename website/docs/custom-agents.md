@@ -72,13 +72,14 @@ resume_args = ["--continue"]
 resume_wait_timeout_ms = 0
 # Hint shown to the user when the command isn't found on PATH.
 install_hint = "curl -fsSL https://claude.ai/install.sh | bash"
-# Where the mouse wheel and PgUp/PgDn go, in the windowed agent pane and in
-# fullscreen alike. Leave this key absent for auto: dux forwards the wheel to
-# the child when it asked for the mouse (a mouse-aware app like an agent's
-# renderer) and the page keys when it owns the alt screen, and otherwise
-# scrolls its own host scrollback. Set true to always forward, or false to never
-# forward (always use dux scrollback).
-# forward_scroll = true
+# Where the mouse wheel and the page scroll keys go over this provider,
+# in the windowed agent pane and in fullscreen alike.
+#   false = dux decides from what the program does: the wheel goes to the
+#           program when it asked for the mouse, and the page keys when it
+#           draws the full window; otherwise they scroll the history dux
+#           keeps for it.
+#   true  = always send the wheel and the page keys to the program.
+forward_scroll = false
 # What a dragged, dropped or pasted file's path looks like when the web UI
 # writes it into this provider's prompt. Web only, which is what the "web_"
 # prefix says: in the terminal UI, dropping a file on the window is your
@@ -188,8 +189,8 @@ install_hint = "see https://example.com/install"
 Save the config and apply it (run **Reload config** from the browser's cog menu or
 `reload-config` in the terminal UI's palette, or restart dux), and `myagent` is a provider
 you can use as a default or switch an agent or tab to. `forward_scroll` and
-`web_dragdrop_paste` are left absent here, which means auto-detect scrolling and a bare
-path.
+`web_dragdrop_paste` are left absent here, which means dux decides where scrolling goes
+and pastes a bare path.
 
 ## Choosing a provider per project
 

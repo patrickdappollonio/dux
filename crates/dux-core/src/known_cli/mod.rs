@@ -117,7 +117,7 @@ impl KnownCli {
             resume_args: shipped.resume_args.map(strings),
             resume_wait_timeout_ms: shipped.resume_wait_timeout_ms,
             install_hint: shipped.install_hint.map(str::to_string),
-            forward_scroll: None,
+            forward_scroll: crate::config::ScrollForwarding::Auto,
             web_dragdrop_paste: Some(shipped.web_dragdrop_paste.as_str().to_string()),
             cli: None,
             track_conversations: Some(true),

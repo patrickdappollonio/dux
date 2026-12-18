@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(mytool.resume_wait_timeout_ms, None);
         assert_eq!(mytool.web_dragdrop_paste, None);
         assert_eq!(mytool.install_hint, None);
-        assert_eq!(mytool.forward_scroll, None);
+        assert_eq!(mytool.forward_scroll, crate::config::ScrollForwarding::Auto);
         assert_eq!(mytool.cli, None);
         assert_eq!(mytool.track_conversations, None);
         assert_eq!(mytool.track_status, None);

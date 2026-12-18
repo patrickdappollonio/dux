@@ -246,8 +246,8 @@ pub struct ProviderSettingsView {
     pub resume_wait_timeout_ms: u64,
     /// Install hint shown when the command is missing from PATH.
     pub install_hint: Option<String>,
-    /// Scroll-forwarding override: `None` auto, `Some(true)` always, `Some(false)` never.
-    pub forward_scroll: Option<bool>,
+    /// Scroll forwarding: `true` always, `false` decides from what the program does.
+    pub forward_scroll: crate::config::ScrollForwarding,
     /// Web file-drop path format: `bare`, `single_quoted`, `double_quoted`, or `backslash_escaped`.
     pub web_dragdrop_paste: String,
     /// The known CLI a wrapper runs; `None` lets the command's name decide.
@@ -4071,7 +4071,7 @@ mod tests {
                 resume_args: None,
                 resume_wait_timeout_ms: None,
                 install_hint: None,
-                forward_scroll: None,
+                forward_scroll: crate::config::ScrollForwarding::Auto,
                 web_dragdrop_paste: None,
                 cli: None,
                 track_conversations: None,
@@ -4087,7 +4087,7 @@ mod tests {
                 resume_args: None,
                 resume_wait_timeout_ms: None,
                 install_hint: None,
-                forward_scroll: None,
+                forward_scroll: crate::config::ScrollForwarding::Auto,
                 web_dragdrop_paste: None,
                 cli: None,
                 track_conversations: None,

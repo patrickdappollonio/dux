@@ -2936,7 +2936,7 @@ pub(super) mod tests {
                 command: "codex".to_string(),
                 ..Default::default()
             };
-            provider.forward_scroll = Some(true);
+            provider.forward_scroll = dux_core::config::ScrollForwarding::Always;
             app.engine
                 .config
                 .providers

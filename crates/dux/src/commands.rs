@@ -1546,7 +1546,7 @@ pub(crate) struct ProviderSettingsArgs {
     pub no_install_hint: bool,
     /// Whether scrolling in the agent pane goes to the program; auto sends it
     /// there when the program asks for the mouse or owns the whole screen.
-    #[arg(long, value_name = "WHEN", value_parser = ["auto", "always", "never"])]
+    #[arg(long, value_name = "WHEN", value_parser = ["auto", "always"])]
     pub forward_scroll: Option<String>,
     /// How the web UI writes the path of a file dropped or pasted into the
     /// program's prompt.
@@ -1598,10 +1598,12 @@ impl ProviderSettingsArgs {
             } else {
                 self.install_hint.clone().map(Some)
             },
-            forward_scroll: self.forward_scroll.as_deref().map(|when| match when {
-                "always" => Some(true),
-                "never" => Some(false),
-                _ => None,
+            forward_scroll: self.forward_scroll.as_deref().map(|when| {
+                if when == "always" {
+                    dux_core::config::ScrollForwarding::Always
+                } else {
+                    dux_core::config::ScrollForwarding::Auto
+                }
             }),
             file_drop_paste: self.file_drop_paste.clone(),
             cli: self
@@ -2578,7 +2580,7 @@ these exit codes:
                 resume_args: Some(Vec::new()),
                 resume_wait_timeout_ms: Some(0),
                 install_hint: Some(None),
-                forward_scroll: Some(None),
+                forward_scroll: Some(dux_core::config::ScrollForwarding::Auto),
                 file_drop_paste: Some("double_quoted".into()),
                 cli: Some(None),
                 track_conversations: Some(false),
@@ -2591,8 +2593,8 @@ these exit codes:
             Some(Some("claude".to_string()))
         );
         assert_eq!(
-            provider_settings(&["edit", "mine", "--forward-scroll", "never"]).forward_scroll,
-            Some(Some(false))
+            provider_settings(&["edit", "mine", "--forward-scroll", "always"]).forward_scroll,
+            Some(dux_core::config::ScrollForwarding::Always)
         );
 
         for refused in [
@@ -2609,7 +2611,7 @@ these exit codes:
                 "--no-args",
             ],
             &["providers", "edit", "mine", "--file-drop-paste", "quoted"],
-            &["providers", "edit", "mine", "--forward-scroll", "sometimes"],
+            &["providers", "edit", "mine", "--forward-scroll", "never"],
             &["providers", "rename", "mine"],
             &["providers", "set-default"],
         ] {

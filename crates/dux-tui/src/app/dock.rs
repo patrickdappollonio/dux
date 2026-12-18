@@ -1132,6 +1132,7 @@ mod tests {
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
+    use dux_core::config::ScrollForwarding;
     use dux_core::ids::{TabId, TabIdRef};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2428,12 +2429,18 @@ mod tests {
             .commands
             .entry(provider)
             .or_default()
-            .forward_scroll = Some(true);
+            .forward_scroll = ScrollForwarding::Always;
         app.session_surface = SessionSurface::Terminal;
-        assert_eq!(app.selected_surface_forward_scroll(), None);
+        assert_eq!(
+            app.selected_surface_forward_scroll(),
+            ScrollForwarding::Auto
+        );
         app.input_target = InputTarget::Agent;
         app.fullscreen_overlay = FullscreenOverlay::Agent;
-        assert_eq!(app.selected_surface_forward_scroll(), Some(true));
+        assert_eq!(
+            app.selected_surface_forward_scroll(),
+            ScrollForwarding::Always
+        );
     }
 
     #[test]
@@ -2446,12 +2453,12 @@ mod tests {
             .commands
             .get_mut("claude")
             .expect("claude")
-            .forward_scroll = None;
+            .forward_scroll = ScrollForwarding::Auto;
         app.engine.config.providers.commands.insert(
             "mytool".to_string(),
             dux_core::config::ProviderCommandConfig {
                 command: "sh".to_string(),
-                forward_scroll: Some(true),
+                forward_scroll: ScrollForwarding::Always,
                 ..Default::default()
             },
         );
@@ -2462,7 +2469,10 @@ mod tests {
             .ok();
         app.input_target = InputTarget::Agent;
         app.fullscreen_overlay = FullscreenOverlay::Agent;
-        assert_eq!(app.selected_surface_forward_scroll(), Some(true));
+        assert_eq!(
+            app.selected_surface_forward_scroll(),
+            ScrollForwarding::Always
+        );
 
         let entries: Vec<dux_core::wire::WireProviderEntry> = app
             .engine
@@ -2503,7 +2513,7 @@ mod tests {
 
         assert_eq!(
             app.selected_surface_forward_scroll(),
-            Some(true),
+            ScrollForwarding::Always,
             "still-running pinned mytool tab must keep its own forward_scroll instead of falling back to claude"
         );
     }

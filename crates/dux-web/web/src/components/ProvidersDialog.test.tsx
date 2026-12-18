@@ -84,7 +84,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           resume_args: ["--continue"],
           resume_wait_timeout_ms: 0,
           install_hint: "npm install -g @anthropic-ai/claude-code",
-          forward_scroll: null,
+          forward_scroll: false,
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
@@ -97,7 +97,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           resume_args: ["--continue"],
           resume_wait_timeout_ms: 0,
           install_hint: "npm install -g @anthropic-ai/claude-code",
-          forward_scroll: null,
+          forward_scroll: false,
           web_dragdrop_paste: "single_quoted",
           cli: null,
           track_conversations: true,
@@ -128,7 +128,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           resume_args: ["resume", "--last"],
           resume_wait_timeout_ms: 5000,
           install_hint: "npm install -g @openai/codex",
-          forward_scroll: null,
+          forward_scroll: false,
           web_dragdrop_paste: "double_quoted",
           cli: null,
           track_conversations: true,
@@ -170,7 +170,7 @@ function makeSnapshot(overrides: Partial<ProvidersSnapshot> = {}): ProvidersSnap
           resume_args: [],
           resume_wait_timeout_ms: 0,
           install_hint: null,
-          forward_scroll: null,
+          forward_scroll: false,
           web_dragdrop_paste: "bare",
           cli: null,
           track_conversations: true,
@@ -484,8 +484,6 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     expect(dialog.textContent).toContain("when the program asks for the mouse")
     await click(within(scrollingGroup).getByRole("radio", { name: "Send to the program" }))
     expect(dialog.textContent).toContain("Always send scrolling to the program")
-    await click(within(scrollingGroup).getByRole("radio", { name: "Scroll in dux" }))
-    expect(dialog.textContent).toContain("Always scroll the history dux keeps")
 
     // Dropped file paths live example uses fileDrop.pastePayload on the sample path and updates live.
     expect(pasteTrigger.textContent).toContain("In single quotes")

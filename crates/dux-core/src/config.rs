@@ -1267,6 +1267,35 @@ pub(crate) fn server_console_settings_changed(prev: &ServerConfig, next: &Server
     prev.color != next.color || prev.qr_codes != next.qr_codes
 }
 
+/// Where the wheel and the page keys over a provider's PTY go. Written as a
+/// bool, in config.toml and on the wire: `true` is [`Self::Always`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum ScrollForwarding {
+    /// dux decides from what the program does: the wheel goes to it when it
+    /// asked for mouse reporting and the page keys when it owns the alternate
+    /// screen; otherwise they scroll dux's own host scrollback.
+    #[default]
+    Auto,
+    /// The wheel and the page keys always go to the program.
+    Always,
+}
+
+impl From<bool> for ScrollForwarding {
+    fn from(always: bool) -> Self {
+        if always { Self::Always } else { Self::Auto }
+    }
+}
+
+impl From<ScrollForwarding> for bool {
+    fn from(forwarding: ScrollForwarding) -> Self {
+        match forwarding {
+            ScrollForwarding::Auto => false,
+            ScrollForwarding::Always => true,
+        }
+    }
+}
+
 /// One `[providers.<name>]` table: the CLI dux runs in a PTY for that provider, and how it launches
 /// and resumes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1284,15 +1313,8 @@ pub struct ProviderCommandConfig {
     pub resume_wait_timeout_ms: Option<u64>,
     /// What to tell the user to run when the command is not found on PATH.
     pub install_hint: Option<String>,
-    /// Scroll-forwarding policy for the wheel and PgUp/PgDn over this
-    /// provider's embedded PTY. Tri-state:
-    ///
-    /// - `None` (key absent) is auto: forward the wheel to the child when it
-    ///   asked for mouse reporting and the page keys when it owns the alternate
-    ///   screen; otherwise scroll dux's own host scrollback.
-    /// - `Some(true)`: always forward scroll and page keys to the child.
-    /// - `Some(false)`: never forward; always use dux host scrollback.
-    pub forward_scroll: Option<bool>,
+    /// Where the wheel and PgUp/PgDn over this provider's embedded PTY go.
+    pub forward_scroll: ScrollForwarding,
     /// How the web UI writes a dropped file's path into this provider's prompt:
     /// the raw config string, parsed at use through [`WebDragDropPaste`] so a typo
     /// degrades instead of failing the config load. `None` (key absent) resolves

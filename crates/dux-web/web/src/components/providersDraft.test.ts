@@ -43,7 +43,7 @@ const CLAUDE_SHIPPED: ProviderSettings = {
   resume_args: ["--continue"],
   resume_wait_timeout_ms: 0,
   install_hint: "curl -fsSL https://claude.ai/install.sh | bash",
-  forward_scroll: null,
+  forward_scroll: false,
   web_dragdrop_paste: "bare",
   cli: null,
   track_conversations: true,
@@ -57,7 +57,7 @@ const CODEX_SHIPPED: ProviderSettings = {
   resume_args: ["resume", "--last"],
   resume_wait_timeout_ms: 0,
   install_hint: "brew install --cask codex",
-  forward_scroll: null,
+  forward_scroll: false,
   web_dragdrop_paste: "single_quoted",
   cli: null,
   track_conversations: true,
@@ -92,7 +92,7 @@ function makeSnapshot(overrides?: Partial<ProvidersSnapshot>): ProvidersSnapshot
         resume_args: ["--restore-chat-history"],
         resume_wait_timeout_ms: 0,
         install_hint: "pip install aider-chat",
-        forward_scroll: null,
+        forward_scroll: false,
         web_dragdrop_paste: "bare",
         cli: null,
         track_conversations: true,
@@ -221,7 +221,7 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     expect(added.name).toBe("")
     expect(added.command).toBe("")
     expect(added.resumeWaitTimeoutText).toBe("0")
-    expect(added.forwardScroll).toBeNull()
+    expect(added.forwardScroll).toBe(false)
     expect(added.webDragDropPaste).toBe("bare")
     expect(providerRowSubtitle(added)).toBe("")
     expect(isModifiedFromBaseline(added, edit.baseline)).toBe(true)
@@ -554,13 +554,11 @@ describe("providersDraft filters, search, scroll mapping, and paste example", ()
     expect(matchesProviderSearch(edit.items[2], "nonexistent")).toBe(false)
   })
 
-  it("maps scroll modes to forward_scroll null, true, false", () => {
-    expect(scrollModeOf(null)).toBe("auto")
+  it("maps scroll modes to forward_scroll false and true", () => {
+    expect(scrollModeOf(false)).toBe("auto")
     expect(scrollModeOf(true)).toBe("forward")
-    expect(scrollModeOf(false)).toBe("scrollback")
-    expect(forwardScrollOf("auto")).toBeNull()
+    expect(forwardScrollOf("auto")).toBe(false)
     expect(forwardScrollOf("forward")).toBe(true)
-    expect(forwardScrollOf("scrollback")).toBe(false)
   })
 
   it("formats live dropped-file examples via fileDrop.pastePayload", () => {
