@@ -6,9 +6,6 @@ import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "./dragActivation"
 /** One `localStorage` key for the whole device. */
 export const THEATER_PILL_POSITION_KEY = "dux:theater-pill-position"
 
-/** The latch behind the once-per-device "hold the grip" hint. */
-export const THEATER_PILL_HINT_KEY = "dux:theater-pill-hint"
-
 /** Default edge inset in px (matches Tailwind spacing `3.5` / 0.875rem). */
 export const THEATER_PILL_MARGIN = 14
 
@@ -191,26 +188,5 @@ export function writePillPosition(pos: PillPosition): void {
     )
   } catch {
     // Ignore storage failures; the pill still moves for the life of the page.
-  }
-}
-
-/** Reports whether the one-time drag hint is pending; returns `false` when
- * storage is unreadable so it does not re-fire on every theater entry. */
-export function readPillHintPending(): boolean {
-  try {
-    const store = storage()
-    if (!store) return false
-    return store.getItem(THEATER_PILL_HINT_KEY) === null
-  } catch {
-    return false
-  }
-}
-
-/** Records that the drag hint has been shown on this device. Best-effort. */
-export function markPillHintShown(): void {
-  try {
-    storage()?.setItem(THEATER_PILL_HINT_KEY, "shown")
-  } catch {
-    // Unreadable storage already suppresses the hint in `readPillHintPending`.
   }
 }

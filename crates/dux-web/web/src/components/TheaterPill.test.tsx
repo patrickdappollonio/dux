@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView, SessionView } from "@/lib/types"
@@ -31,6 +31,8 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
+const claimHintMock = vi.fn<(hint: string) => Promise<boolean>>()
+vi.mock("@/lib/hintsApi", () => ({ hintsApi: { claim: (hint: string) => claimHintMock(hint) } }))
 const notifyInfoMock = vi.fn()
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
@@ -88,11 +90,11 @@ function installBootStubs() {
 installBootStubs()
 const { TheaterPill } = await import("./TheaterPill")
 const { appMenuModel } = await import("@/lib/appMenu")
+const { forgetHintsAskedThisPage } = await import("@/lib/teachingHints")
 const {
   PILL_GRIPLESS_CLASS,
   THEATER_PILL_GRIP_SLOT_PX,
   THEATER_PILL_GRIP_W_PX,
-  THEATER_PILL_HINT_KEY,
   THEATER_PILL_NUDGE_PX,
   THEATER_PILL_POSITION_KEY,
   THEATER_PILL_ROW_GAP_PX,
@@ -220,6 +222,8 @@ beforeEach(() => {
   toggleTheaterMock.mockReset()
   selectTabMock.mockReset()
   notifyInfoMock.mockReset()
+  claimHintMock.mockReset().mockResolvedValue(true)
+  forgetHintsAskedThisPage()
   surfaceBox = { left: 0, top: 0, width: 800, height: 600 }
   pillBox = PILL_BOX
   flapBox = { left: 0, top: 0, width: 200, height: 48 }
@@ -876,9 +880,10 @@ describe("moving the theater pill", () => {
     expect(stored()).toBeNull()
   })
 
-  it("teaches the grip once per device and never again", () => {
+  it("teaches the grip once per page load while dux says it may", async () => {
     render(<TheaterPill target={terminalTarget} session={undefined} />)
-    expect(notifyInfoMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(notifyInfoMock).toHaveBeenCalledTimes(1))
+    expect(claimHintMock).toHaveBeenCalledWith("theater_pill_grip")
     expect(String(notifyInfoMock.mock.calls[0][0])).toMatch(/grip/i)
     // Not sticky: nothing is lost if it goes unread, and a pinned toast over a
     // mode whose whole purpose is screen space would be its own joke. Asserted
@@ -887,13 +892,16 @@ describe("moving the theater pill", () => {
     expect(notifyInfoMock.mock.calls[0]).toHaveLength(1)
     cleanup()
     render(<TheaterPill target={terminalTarget} session={undefined} />)
+    await act(async () => {})
+    expect(claimHintMock).toHaveBeenCalledTimes(1)
     expect(notifyInfoMock).toHaveBeenCalledTimes(1)
-    expect(localStorage.getItem(THEATER_PILL_HINT_KEY)).toBe("shown")
   })
 
-  it("says nothing on a device that has already been told", () => {
-    localStorage.setItem(THEATER_PILL_HINT_KEY, "shown")
+  it("says nothing once dux says the grip was taught", async () => {
+    claimHintMock.mockResolvedValue(false)
     render(<TheaterPill target={terminalTarget} session={undefined} />)
+    await act(async () => {})
+    expect(claimHintMock).toHaveBeenCalledTimes(1)
     expect(notifyInfoMock).not.toHaveBeenCalled()
   })
 

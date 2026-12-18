@@ -21,6 +21,7 @@ const sampleBootstrap: Bootstrap = {
   upload_write_gitignore: false,
   auto_reopen_agents: true,
   attention_grace_seconds: 11,
+  hint_toast_limit: 4,
   web_notifications: false,
   hyperlinks: false,
   clipboard_passthrough: "focused",
@@ -87,6 +88,7 @@ describe("settingsDescriptors", () => {
         "capabilities.web_notifications",
         "ui.status_clear_seconds",
         "ui.attention_grace_seconds",
+        "ui.hint_toast_limit",
         "ui.attention_indicator",
         "ui.attention_on_bell",
         "ui.always_show_tab_strip",
@@ -153,6 +155,7 @@ describe("settingsDescriptors", () => {
     expect(byKey["capabilities.web_notifications"]).toBe(false)
     expect(byKey["ui.status_clear_seconds"]).toBe(42)
     expect(byKey["ui.attention_grace_seconds"]).toBe(11)
+    expect(byKey["ui.hint_toast_limit"]).toBe(4)
     expect(byKey["ui.attention_indicator"]).toBe(false)
     expect(byKey["ui.attention_on_bell"]).toBe(false)
     expect(byKey["ui.always_show_tab_strip"]).toBe(true)
@@ -297,6 +300,7 @@ describe("settingsDescriptors", () => {
       "ui.disable_release_notes",
       "ui.extended_keys",
       "ui.hide_finished_pull_requests",
+      "ui.hint_toast_limit",
       "ui.mobile_accessory_bar",
       "ui.nerd_font_icons",
       "ui.pr_banner_position",
@@ -461,7 +465,11 @@ describe("settingsDescriptors", () => {
 
   it("number controls declare a zeroMeaning where the config documents one", () => {
     const byKey = Object.fromEntries(allSettingDescriptors().map((d) => [d.key, d]))
-    for (const key of ["ui.status_clear_seconds", "ui.attention_grace_seconds"]) {
+    for (const key of [
+      "ui.status_clear_seconds",
+      "ui.attention_grace_seconds",
+      "ui.hint_toast_limit",
+    ]) {
       const d = byKey[key]
       expect(d.control.kind, key).toBe("number")
       if (d.control.kind === "number") {

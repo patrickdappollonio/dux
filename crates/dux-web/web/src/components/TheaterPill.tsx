@@ -38,14 +38,12 @@ import {
   transparentShadow,
   type FlightPhase,
 } from "@/lib/theaterFlight"
-import { notifyInfo } from "@/lib/notify"
 import type { SelectedTarget } from "@/lib/store"
+import { raiseTeachingHint } from "@/lib/teachingHints"
 import {
   classifyPillGesture,
   clampPillPosition,
-  markPillHintShown,
   nudgePillPosition,
-  readPillHintPending,
   readPillPosition,
   resolvePillPosition,
   THEATER_PILL_GRIP_SLOT_PX,
@@ -767,13 +765,9 @@ function TheaterAppMenu({ paneId }: { paneId: string }) {
   )
 }
 
-// One-time non-sticky toast (persisted in localStorage) teaching the drag grip.
 function usePillHint(): void {
   useEffect(() => {
-    if (!readPillHintPending()) return
-    // Marked before the raise, so a double-invoked effect cannot toast twice.
-    markPillHintShown()
-    notifyInfo("Drag the pill's grip to move it anywhere in the terminal.")
+    raiseTeachingHint("theater_pill_grip", "Drag the pill's grip to move it anywhere in the terminal.")
   }, [])
 }
 

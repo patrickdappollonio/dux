@@ -48,6 +48,8 @@ vi.mock("@/lib/notify", () => ({
   notifyWarning: vi.fn(),
 }))
 
+vi.mock("@/lib/hintsApi", () => ({ hintsApi: { reset: vi.fn(), claim: vi.fn() } }))
+
 // The real tooltip only mounts its popup on hover and needs a ResizeObserver
 // that jsdom lacks; render its trigger children directly so the swatch
 // buttons exist.
@@ -96,6 +98,9 @@ const notify = await import("@/lib/notify")
 const notifyInfo = vi.mocked(notify.notifyInfo)
 const notifySuccess = vi.mocked(notify.notifySuccess)
 const notifyWarning = vi.mocked(notify.notifyWarning)
+const notifyError = vi.mocked(notify.notifyError)
+const { hintsApi } = await import("@/lib/hintsApi")
+const resetHints = vi.mocked(hintsApi.reset)
 
 const fullBootstrap: Bootstrap = {
   available_providers: [],
@@ -182,6 +187,8 @@ beforeEach(() => {
   notifyInfo.mockClear()
   notifySuccess.mockClear()
   notifyWarning.mockClear()
+  notifyError.mockClear()
+  resetHints.mockReset().mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -190,6 +197,32 @@ afterEach(() => {
 })
 
 describe("CustomizeWebappDialog", () => {
+  it("shows every hint again from the start and says so", async () => {
+    seed({ hint_toast_limit: 5 })
+    render(<CustomizeWebappDialog />)
+    topic("Attention and messages")
+    fireEvent.click(screen.getByRole("button", { name: "Show hints again" }))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    expect(resetHints).toHaveBeenCalledTimes(1)
+    expect(notifySuccess).toHaveBeenCalledWith(
+      "Every hint toast will show again, up to 5 times each.",
+    )
+  })
+
+  it("says the hints stay off when their limit is 0, and says why a reset failed", async () => {
+    seed({ hint_toast_limit: 0 })
+    render(<CustomizeWebappDialog />)
+    topic("Attention and messages")
+    fireEvent.click(screen.getByRole("button", { name: "Show hints again" }))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    expect(String(notifySuccess.mock.calls[0][0])).toMatch(/0/)
+
+    resetHints.mockRejectedValue(new Error("dux did not answer"))
+    fireEvent.click(screen.getByRole("button", { name: "Show hints again" }))
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    expect(String(notifyError.mock.calls[0][0])).toMatch(/dux did not answer/)
+  })
+
   it("is titled as its menu entry is", () => {
     seed()
     render(<CustomizeWebappDialog />)
@@ -205,7 +238,7 @@ describe("CustomizeWebappDialog", () => {
       "Changed from default2, 2 settings",
       "Appearance, some changed from default8, 8 settings",
       "Typing and touch6, 6 settings",
-      "Attention and messages5, 5 settings",
+      "Attention and messages6, 6 settings",
       "New agents and startup, some changed from default6, 6 settings",
       "Sign-in and network2, 2 settings",
       "Terminal app3, 3 settings",

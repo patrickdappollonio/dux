@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
-  THEATER_PILL_HINT_KEY,
   THEATER_PILL_MARGIN,
   THEATER_PILL_NUDGE_PX,
   THEATER_PILL_POSITION_KEY,
@@ -11,8 +10,6 @@ import {
   nudgePillPosition,
   parsePillPosition,
   readPillPosition,
-  readPillHintPending,
-  markPillHintShown,
   resolvePillPosition,
   writePillPosition,
 } from "./theaterPill"
@@ -251,32 +248,5 @@ describe("the remembered position", () => {
     })
     expect(readPillPosition()).toBeNull()
     expect(() => writePillPosition({ x: 1, y: 2 })).not.toThrow()
-  })
-})
-
-describe("the one-time drag hint", () => {
-  it("is pending on a device that has never seen it, then never again", () => {
-    const store = memoryStorage()
-    vi.stubGlobal("localStorage", store)
-    expect(readPillHintPending()).toBe(true)
-    markPillHintShown()
-    expect(store.mem.get(THEATER_PILL_HINT_KEY)).toBe("shown")
-    expect(readPillHintPending()).toBe(false)
-  })
-
-  it("stays quiet when storage cannot answer, rather than nagging every mount", () => {
-    vi.stubGlobal("localStorage", {
-      getItem: () => {
-        throw new Error("blocked")
-      },
-      setItem: () => {
-        throw new Error("blocked")
-      },
-      removeItem: () => {
-        throw new Error("blocked")
-      },
-    })
-    expect(readPillHintPending()).toBe(false)
-    expect(() => markPillHintShown()).not.toThrow()
   })
 })

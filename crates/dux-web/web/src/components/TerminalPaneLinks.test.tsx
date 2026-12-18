@@ -88,6 +88,8 @@ vi.mock("@xterm/xterm", async (importOriginal) => {
   }
   return { ...actual, Terminal: RecordingTerminal }
 })
+// dux would let every hint show; the page's own once-per-load latch is what these tests watch.
+vi.mock("@/lib/hintsApi", () => ({ hintsApi: { claim: async () => true } }))
 const notifyInfoMock = vi.fn()
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()

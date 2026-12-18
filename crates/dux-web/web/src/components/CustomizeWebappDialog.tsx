@@ -65,6 +65,7 @@ import {
 } from "@/lib/favicon"
 import { FOCUS_RING } from "@/lib/focusRing"
 import {
+  DEFAULT_HINT_TOAST_LIMIT,
   SETTING_TOPICS,
   allSettingDescriptors,
   topicSettings,
@@ -92,6 +93,8 @@ import {
 import { firstPasswordUnavailable, storedNotInForceSentence } from "@/lib/authErrors"
 import { inlineCodeProse, renderInlineCode } from "@/lib/inlineMarkdown"
 import { matchCharRanges } from "@/lib/searchMatch"
+import { hintsApi } from "@/lib/hintsApi"
+import { forgetHintsAskedThisPage } from "@/lib/teachingHints"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { chip, wireProse } from "@/lib/prose"
@@ -470,6 +473,51 @@ function NotificationPermissionRow({
   )
 }
 
+// An action, not a SettingDescriptor, because it writes no config.
+const HINTS_RESET_TEXT = {
+  title: "Hint toasts so far",
+  body: "dux counts how often each hint toast was shown. Start the counts over to see every hint again.",
+  action: "Show hints again",
+}
+
+function hintsResetConfirmation(limit: number): string {
+  return limit === 0
+    ? "The hint counts start over, but hint toasts stay off while Hint toasts is set to 0."
+    : `Every hint toast will show again, up to ${limit} ${limit === 1 ? "time" : "times"} each.`
+}
+
+function HintsResetRow({ limit, words }: { limit: number; words: string[] }) {
+  const lit = (text: string) => (
+    <MatchHighlight text={text} ranges={matchCharRanges(text, words)} />
+  )
+
+  const reset = async () => {
+    try {
+      await hintsApi.reset()
+    } catch (e) {
+      notifyError(
+        `Could not start the hint counts over: ${e instanceof Error ? e.message : String(e)} Try again.`,
+      )
+      return
+    }
+    forgetHintsAskedThisPage()
+    notifySuccess(hintsResetConfirmation(limit))
+  }
+
+  return (
+    <div className="flex flex-col gap-2 border-b py-3 md:flex-row md:items-start md:justify-between md:gap-6">
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium">{lit(HINTS_RESET_TEXT.title)}</span>
+        <p className="text-xs text-muted-foreground">{lit(HINTS_RESET_TEXT.body)}</p>
+      </div>
+      <div className="shrink-0 md:pt-0.5">
+        <ActionButton purpose="standard" size="sm" onClick={() => void reset()}>
+          {HINTS_RESET_TEXT.action}
+        </ActionButton>
+      </div>
+    </div>
+  )
+}
 
 function SettingRow({
   d,
@@ -1276,6 +1324,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     if (d.key === "capabilities.web_notifications" && permissionRowShown(d)) {
       return Object.values(NOTIFICATION_PERMISSION_TEXT)
     }
+    if (d.key === "ui.hint_toast_limit") return Object.values(HINTS_RESET_TEXT)
     return []
   }
 
@@ -1329,6 +1378,12 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         )}
         {d.key === "capabilities.web_notifications" && permissionRowShown(d) ? (
           <NotificationPermissionRow setPermission={setNotificationPermission} words={words} />
+        ) : null}
+        {d.key === "ui.hint_toast_limit" ? (
+          <HintsResetRow
+            limit={bootstrap?.hint_toast_limit ?? DEFAULT_HINT_TOAST_LIMIT}
+            words={words}
+          />
         ) : null}
       </Fragment>
     ))

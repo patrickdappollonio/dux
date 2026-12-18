@@ -98,6 +98,9 @@ export const SURFACE_LABEL: Record<SettingSurface, string> = {
 // they bound the number inputs for UX only and the server re-clamps.
 const MAX_STATUS_CLEAR_SECONDS = 3_600
 const MAX_ATTENTION_GRACE_SECONDS = 300
+const MAX_HINT_TOAST_LIMIT = 1_000
+/** `DEFAULT_HINT_TOAST_LIMIT` in `crates/dux-core/src/hints.rs`. */
+export const DEFAULT_HINT_TOAST_LIMIT = 12
 // The floor is deliberately not the input's `min`: 0 switches the behaviour
 // off, and the server raises anything between 1 and the floor.
 const MAX_UPLOAD_PASTED_TEXT_CHARS = 100_000
@@ -309,6 +312,24 @@ export const SETTINGS: SettingDescriptor[] = [
     default: 3,
     writeTarget: "settings",
     read: (b) => b.attention_grace_seconds ?? 3,
+  },
+  {
+    key: "ui.hint_toast_limit",
+    label: "Hint toasts",
+    description:
+      "How many times in all each hint toast is shown, then never again. A hint toast only teaches a gesture, such as holding a key while you drag to select text in a terminal whose program uses the mouse. Each shows at most once per page load, and dux counts them for every browser and device together. Messages that report a result or an error always show.",
+    surface: "web",
+    topic: "attention",
+    control: {
+      kind: "number",
+      min: 0,
+      max: MAX_HINT_TOAST_LIMIT,
+      zeroMeaning: "Never show hint toasts",
+      unit: "times",
+    },
+    default: DEFAULT_HINT_TOAST_LIMIT,
+    writeTarget: "settings",
+    read: (b) => b.hint_toast_limit ?? DEFAULT_HINT_TOAST_LIMIT,
   },
   {
     key: "ui.attention_indicator",

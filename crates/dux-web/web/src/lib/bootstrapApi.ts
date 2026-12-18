@@ -49,6 +49,8 @@ export interface Bootstrap {
   auto_reopen_agents?: boolean
   /** Seconds attention cues persist after tab focus; 0 clears immediately, absent is 3. */
   attention_grace_seconds?: number
+  /** How many times in all each hint toast shows; 0 never, absent is 12. */
+  hint_toast_limit?: number
   /** Defaults to true (still gated on browser permission and background tab). */
   web_notifications?: boolean
   /** OSC 8 http/https hyperlinks in web terminals; defaults to true. */
