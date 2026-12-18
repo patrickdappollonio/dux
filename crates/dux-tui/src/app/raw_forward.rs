@@ -808,10 +808,17 @@ impl App {
         } else {
             MouseReporting::Off
         };
-        if should_forward_wheel(forward_scroll, mouse_mode) {
+        // SGR coordinates are screen-absolute; the program places the wheel on
+        // its own grid. A wheel off the grid is dux's, as in the windowed pane.
+        let translated = self.mouse_layout.focused_term.and_then(|term_area| {
+            crate::raw_input::translate_sgr_mouse(raw, term_area.x, term_area.y)
+        });
+        if should_forward_wheel(forward_scroll, mouse_mode)
+            && let Some(translated) = translated
+        {
             self.terminal_selection = None;
-            if self.write_into_focused_pty(raw) {
-                dispatch.forwarded.note(raw);
+            if self.write_into_focused_pty(&translated) {
+                dispatch.forwarded.note(&translated);
             }
         } else if self.handle_mouse(mouse_event) {
             return RawInputFlow::Return(true);
@@ -1215,6 +1222,25 @@ mod tests {
         assert!(app.pending_link_click.is_none());
         app.process_raw_input_bytes(b"\x1b[<0;31;6m");
         nothing_opened(&rx);
+    }
+
+    /// A program that scrolls whatever is under the pointer must be told where
+    /// the pointer is on its own grid, not on dux's screen. The grid starts at
+    /// screen column 21 and row 1, so screen point (31, 6) is (10, 5) to it.
+    #[test]
+    fn a_wheel_in_fullscreen_reaches_the_program_at_its_own_grid_position() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1049h\\033[?1000h\\033[?1006h");
+        app.input_target = InputTarget::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        app.process_raw_input_bytes(b"\x1b[<64;31;6M");
+
+        let rendered = wait_for_forwarded_echo(&app, "[<64;");
+        assert!(
+            rendered.contains("[<64;10;5M"),
+            "the wheel must arrive at the grid's own column and row; got {rendered:?}"
+        );
     }
 
     /// The hatch works in fullscreen too, and the raw bytes carry the Ctrl bit
