@@ -106,17 +106,20 @@ export const SHORTEN_FROM = 50_000;
 
 const exact = new Intl.NumberFormat("en-US");
 
+/** `tenths` of a unit, its decimal left out when it is a zero: 500 reads "50", 523 reads "52.3". */
+const withDecimal = (tenths: number) => (tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1));
+
 /**
  * The one style of every download and install count on the site: exact with a thousands
- * separator below `SHORTEN_FROM`, else in thousands or millions with one decimal. `spoken`
- * is always the exact number.
+ * separator below `SHORTEN_FROM`, else in thousands or millions with one decimal, which a
+ * round number leaves out ("50k", not "50.0k"). `spoken` is always the exact number.
  */
 export function formatCount(n: number): Count {
   const spoken = exact.format(n);
   if (n < SHORTEN_FROM) return { shown: spoken, spoken };
   const thousandTenths = Math.round(n / 100);
-  if (thousandTenths < 10_000) return { shown: `${(thousandTenths / 10).toFixed(1)}k`, spoken };
-  return { shown: `${(Math.round(n / 100_000) / 10).toFixed(1)}M`, spoken };
+  if (thousandTenths < 10_000) return { shown: `${withDecimal(thousandTenths)}k`, spoken };
+  return { shown: `${withDecimal(Math.round(n / 100_000))}M`, spoken };
 }
 
 /**
