@@ -3862,6 +3862,17 @@ fn local_start_for_copy_notice(
         .into()
 }
 
+/// The create dialog's copy box, with how many files in the project checkout are
+/// uncommitted when that count is known and above zero.
+pub fn copy_uncommitted_label(uncommitted_files: Option<u32>) -> Prose {
+    let label = Prose::new().text("Copy uncommitted changes from the project checkout");
+    match uncommitted_files {
+        None | Some(0) => label,
+        Some(1) => label.text(" (1 file)"),
+        Some(files) => label.text(format!(" ({files} files)")),
+    }
+}
+
 /// The create dialog's warning, shown while its copy box is ticked: a create that pulls
 /// first, in a project whose `leading_branch` and origin's copy have each moved on and whose
 /// checkout has uncommitted changes, starts the agent from the local branch, behind origin.

@@ -2469,6 +2469,46 @@
       "segments": [
         "The conversation stays in the CLI's own history, and a new tab starts fresh, so use the CLI's own history command to get back to it."
       ]
+    },
+    {
+      "what": "the copy box of a checkout with three uncommitted files",
+      "sentence": "copy_uncommitted_label",
+      "args": {
+        "files": 3
+      },
+      "segments": [
+        "Copy uncommitted changes from the project checkout (3 files)"
+      ]
+    },
+    {
+      "what": "the copy box of a checkout with one uncommitted file",
+      "sentence": "copy_uncommitted_label",
+      "args": {
+        "files": 1
+      },
+      "segments": [
+        "Copy uncommitted changes from the project checkout (1 file)"
+      ]
+    },
+    {
+      "what": "the copy box of a clean checkout",
+      "sentence": "copy_uncommitted_label",
+      "args": {
+        "files": 0
+      },
+      "segments": [
+        "Copy uncommitted changes from the project checkout"
+      ]
+    },
+    {
+      "what": "the copy box before its count lands",
+      "sentence": "copy_uncommitted_label",
+      "args": {
+        "files": null
+      },
+      "segments": [
+        "Copy uncommitted changes from the project checkout"
+      ]
     }
   ]
 }

@@ -210,6 +210,7 @@ impl App {
         self.drain_project_worktree_files();
         self.drain_rename_pushed_probe();
         self.drain_pr_clone_folder_check();
+        self.drain_uncommitted_files();
         self.drain_ui_jobs();
         self.drain_branch_listing();
         self.drain_pending_diff();

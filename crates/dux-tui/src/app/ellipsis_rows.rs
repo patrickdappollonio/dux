@@ -399,6 +399,7 @@ fn the_new_agent_dialog_cuts_a_wide_worktree_path_and_keeps_the_full_stop() {
         randomize_name: false,
         randomized_name: None,
         copy_changes: false,
+        uncommitted_files: None,
         copy_start_warning: None,
         review_copy: None,
         focus: NameNewAgentFocus::Input,

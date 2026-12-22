@@ -94,6 +94,14 @@ describe("CreateAgentDialog", () => {
     expect(getSnapshot().createAgentDraft).toBe("my-agent")
   })
 
+  it("names how many files the checkout has uncommitted on the copy box", async () => {
+    seed({ kind: "new", projectId: "p1" }, { createAgentUncommittedFiles: 3 } as Partial<DuxState>)
+    render(<CreateAgentDialog />)
+    expect(
+      screen.getByText("Copy uncommitted changes from the project checkout (3 files)"),
+    ).toBeTruthy()
+  })
+
   it("warns in a pill of a start from the local branch only while the copy box is ticked", async () => {
     const warning = [
       "The agent will start from the local ",

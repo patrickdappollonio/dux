@@ -1493,9 +1493,64 @@ impl App {
                 .defaults
                 .copy_uncommitted_changes_by_default,
             copy_start_warning: None,
+            uncommitted_files: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         };
+        self.spawn_uncommitted_files_count();
+    }
+
+    /// Count the project checkout's uncommitted files off the UI thread for the
+    /// New Agent prompt's copy box, which only a fresh project agent has.
+    fn spawn_uncommitted_files_count(&mut self) {
+        let PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject { project, .. },
+            ..
+        } = &self.prompt
+        else {
+            self.uncommitted_files_rx = None;
+            return;
+        };
+        let checkout = project.path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.uncommitted_files_rx = Some(rx);
+        std::thread::spawn(move || {
+            let files = dux_core::git::uncommitted_file_count(std::path::Path::new(&checkout))
+                .map_err(|err| {
+                    dux_core::logger::debug(&format!(
+                        "could not count the uncommitted files in {checkout}: {err:#}"
+                    ));
+                })
+                .ok();
+            let _ = tx.send((checkout, files));
+        });
+    }
+
+    /// Fold a landed count into the New Agent prompt for the checkout it counted;
+    /// a prompt opened since for another project drops it.
+    pub(crate) fn drain_uncommitted_files(&mut self) {
+        let Some(rx) = self.uncommitted_files_rx.as_ref() else {
+            return;
+        };
+        let (checkout, files) = match rx.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.uncommitted_files_rx = None;
+                return;
+            }
+        };
+        self.uncommitted_files_rx = None;
+        if let PromptState::NameNewAgent {
+            request: CreateAgentRequest::NewProject { project, .. },
+            uncommitted_files,
+            ..
+        } = &mut self.prompt
+            && project.path == checkout
+        {
+            *uncommitted_files = files;
+            self.mark_frame_dirty();
+        }
     }
 
     /// Reopen the name prompt on a pull-request create refused for want of
@@ -7280,6 +7335,7 @@ mod tests {
             project_worktree_files: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
+            uncommitted_files_rx: None,
             ui_jobs: crate::app::ui_jobs::UiJobs::default(),
             path_completion: crate::app::PathCompletion::default(),
             browser_add: crate::app::BrowserAdd::default(),
@@ -15590,6 +15646,7 @@ mod tests {
             randomize_name: true,
             randomized_name: Some("pet-name".to_string()),
             copy_changes: true,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: Some(crate::app::ReviewCopyQuestion {
                 warned: "diverged:pr-head-review".to_string(),
@@ -15817,6 +15874,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -15867,6 +15925,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -15919,6 +15978,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -17223,6 +17283,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -17372,6 +17433,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -17968,6 +18030,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -18027,6 +18090,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
@@ -18377,6 +18441,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: true,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,

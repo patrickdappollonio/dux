@@ -642,6 +642,11 @@ mod tests {
         match sentence {
             "tab_blocked" => build_tab_blocked(args),
             "tab_ending" => build_tab_ending(args),
+            "copy_uncommitted_label" => crate::agent_job::copy_uncommitted_label(
+                args["files"]
+                    .as_u64()
+                    .map(|files| u32::try_from(files).expect("a count")),
+            ),
             "close_tab_conversation" => crate::conversation::close_tab_conversation_prose(
                 if args["tracked"].as_bool().expect("tracked") {
                     crate::conversation::ConversationTracking::Tracked

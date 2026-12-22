@@ -629,6 +629,9 @@ pub(crate) struct App {
     pub(crate) rename_pushed_rx: Option<mpsc::Receiver<(String, bool)>>,
     /// The pull-request clone form's pending folder check, one-shot.
     pub(crate) pr_clone_check_rx: Option<mpsc::Receiver<PrCloneFolderAnswer>>,
+    /// The New Agent prompt's count of the project checkout's uncommitted files,
+    /// tagged with the checkout counted, one-shot.
+    pub(crate) uncommitted_files_rx: Option<mpsc::Receiver<(String, Option<u32>)>>,
     /// Blocking work a key asked for, running on workers.
     pub(crate) ui_jobs: ui_jobs::UiJobs,
     /// The folder browser's path-completion lookup still out.
@@ -3635,6 +3638,9 @@ pub(crate) enum PromptState {
         /// Shown under the copy box while it is ticked: the agent would start from the
         /// local branch, behind origin, so the changes can be copied.
         copy_start_warning: Option<dux_core::prose::Prose>,
+        /// How many files the project checkout has uncommitted, which the copy box
+        /// names; `None` until a worker has counted them, or when it could not.
+        uncommitted_files: Option<u32>,
         /// Set when a pull-request create was refused for want of agreement to
         /// a review copy; see [`ReviewCopyQuestion`].
         review_copy: Option<ReviewCopyQuestion>,
@@ -5443,6 +5449,7 @@ impl App {
             project_worktree_files: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
+            uncommitted_files_rx: None,
             ui_jobs: ui_jobs::UiJobs::default(),
             path_completion: PathCompletion::default(),
             browser_add: BrowserAdd::default(),

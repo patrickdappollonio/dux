@@ -186,7 +186,7 @@ export const projectsApi = {
     }>("GET", `${projectUrl(id)}/branches`, undefined, { read: true }),
   // What the create dialog warns of before a new agent, read from the checkout and the last fetch.
   newAgentOutlook: (id: string) =>
-    request<{ copy_changes_warning: Prose | null }>(
+    request<{ copy_changes_warning: Prose | null; uncommitted_files?: number | null }>(
       "GET",
       `${projectUrl(id)}/new-agent-outlook`,
       undefined,

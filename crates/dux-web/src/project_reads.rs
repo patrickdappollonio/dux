@@ -73,6 +73,28 @@ struct NewAgentOutlook {
     /// copied; `null` when that is not so. See
     /// [`dux_core::agent_job::copy_start_warning`].
     copy_changes_warning: Option<Prose>,
+    /// How many files in the project's checkout are uncommitted, which the copy box
+    /// names; `null` when it could not be counted.
+    uncommitted_files: Option<u32>,
+}
+
+/// What the create dialog says of the checkout at `path`. `pulled_leading` is the
+/// leading branch a create pulls before starting from, which the copy warning is
+/// about; `None` when creates do not pull, so there is no warning. Blocking: it runs git.
+fn read_new_agent_outlook(path: &Path, pulled_leading: Option<&str>) -> NewAgentOutlook {
+    let uncommitted_files = dux_core::git::uncommitted_file_count(path)
+        .map_err(|error| {
+            dux_core::logger::debug(&format!(
+                "could not count the uncommitted files in {}: {error:#}",
+                path.display()
+            ));
+        })
+        .ok();
+    NewAgentOutlook {
+        copy_changes_warning: pulled_leading
+            .and_then(|leading| dux_core::agent_job::copy_start_warning(path, leading)),
+        uncommitted_files,
+    }
 }
 
 /// `GET /api/v1/projects/{id}/new-agent-outlook`: read from the project's checkout
@@ -98,31 +120,30 @@ async fn new_agent_outlook(
     if project.path_missing {
         return Json(NewAgentOutlook {
             copy_changes_warning: None,
+            uncommitted_files: None,
         })
         .into_response();
     }
     let path = PathBuf::from(&project.path);
     let current = (!project.current_branch.is_empty()).then_some(project.current_branch);
     let leading = project.leading_branch;
-    let warning = tokio::task::spawn_blocking(move || {
+    let outlook = tokio::task::spawn_blocking(move || {
         let leading = leading.unwrap_or_else(|| {
             dux_core::project_browser::leading_branch_for_project(&path, current.as_deref())
         });
-        pull_before_create
-            .then(|| dux_core::agent_job::copy_start_warning(&path, &leading))
-            .flatten()
+        read_new_agent_outlook(&path, pull_before_create.then_some(leading.as_str()))
     })
     .await
     .unwrap_or_else(|error| {
         dux_core::logger::error(&format!(
             "the new-agent outlook for project {id} stopped: {error}"
         ));
-        None
+        NewAgentOutlook {
+            copy_changes_warning: None,
+            uncommitted_files: None,
+        }
     });
-    Json(NewAgentOutlook {
-        copy_changes_warning: warning,
-    })
-    .into_response()
+    Json(outlook).into_response()
 }
 
 // ── Branches ───────────────────────────────────────────────────────────────────
@@ -1145,6 +1166,27 @@ mod tests {
         std::fs::write(dir.join("README.md"), "hi").unwrap();
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "init"]);
+    }
+
+    /// The create dialog's copy box counts the checkout's uncommitted files, and
+    /// says nothing of a count for a clean one.
+    #[test]
+    fn the_new_agent_outlook_counts_the_checkout_s_uncommitted_files() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo(repo.path());
+        let clean = read_new_agent_outlook(repo.path(), None);
+        assert_eq!(
+            serde_json::to_value(&clean).unwrap()["uncommitted_files"],
+            0
+        );
+
+        std::fs::write(repo.path().join("README.md"), "changed").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "new").unwrap();
+        let dirty = read_new_agent_outlook(repo.path(), None);
+        assert_eq!(
+            serde_json::to_value(&dirty).unwrap(),
+            serde_json::json!({"copy_changes_warning": null, "uncommitted_files": 2})
+        );
     }
 
     #[tokio::test]

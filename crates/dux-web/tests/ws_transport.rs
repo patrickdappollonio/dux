@@ -2098,8 +2098,8 @@ async fn the_new_agent_outlook_has_no_warning_when_creates_do_not_pull() {
         .await
         .expect("outlook body");
     assert_eq!(
-        outlook,
-        serde_json::json!({"copy_changes_warning": null}),
+        outlook["copy_changes_warning"],
+        serde_json::Value::Null,
         "{outlook}"
     );
 }
@@ -2127,8 +2127,8 @@ async fn the_new_agent_outlook_has_no_warning_without_uncommitted_changes() {
         .await
         .expect("outlook body");
     assert_eq!(
-        outlook,
-        serde_json::json!({"copy_changes_warning": null}),
+        outlook["copy_changes_warning"],
+        serde_json::Value::Null,
         "{outlook}"
     );
 }

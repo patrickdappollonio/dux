@@ -285,8 +285,9 @@ really started.
 
 Creating an agent can copy the project checkout's uncommitted and untracked changes into
 the new worktree, so in-progress work travels with the agent. Both surfaces have a
-per-agent checkbox in the naming prompt. It starts unticked; to have it start ticked, set
-the default in config:
+per-agent checkbox in the naming prompt, which says how many files the checkout has
+uncommitted, such as **(3 files)**, once dux has counted them; it says no number for a clean
+checkout. It starts unticked; to have it start ticked, set the default in config:
 
 ```toml
 [defaults]

@@ -83,6 +83,8 @@ let bootstrapExtra: Record<string, unknown> = {}
 
 // The warning the new-agent outlook read answers for the create dialog's copy box.
 let outlookWarning: Prose | null = null
+// How many files the outlook read says the project checkout has uncommitted.
+let outlookUncommittedFiles: number | null = null
 
 function isBootRead(u: string): boolean {
   return (
@@ -119,7 +121,10 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     }
     if (u.includes("/new-agent-outlook")) {
       outlookCalls.push(u)
-      return new Response(JSON.stringify({ copy_changes_warning: outlookWarning }), {
+      return new Response(JSON.stringify({
+          copy_changes_warning: outlookWarning,
+          uncommitted_files: outlookUncommittedFiles,
+        }), {
         status: 200,
         headers: { "content-type": "application/json" },
       })
@@ -248,6 +253,7 @@ beforeEach(() => {
   operationCalls.length = 0
   outlookCalls.length = 0
   outlookWarning = null
+  outlookUncommittedFiles = null
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -701,6 +707,16 @@ describe("store write actions route to REST", () => {
     expect(outlookCalls).toEqual(["/api/v1/projects/p1/new-agent-outlook"])
     mod.closeCreateAgent()
     expect(mod.getSnapshot().createAgentCopyWarning).toBeNull()
+  })
+
+  it("openCreateAgent keeps the checkout's uncommitted file count for the copy box", async () => {
+    outlookUncommittedFiles = 3
+    const mod = await loadStore()
+    mod.openCreateAgent("p1")
+    expect(mod.getSnapshot().createAgentUncommittedFiles).toBeNull()
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentUncommittedFiles).toBe(3))
+    mod.closeCreateAgent()
+    expect(mod.getSnapshot().createAgentUncommittedFiles).toBeNull()
   })
 
   it("openCreateAgent seeds the copy checkbox from the bootstrap default", async () => {

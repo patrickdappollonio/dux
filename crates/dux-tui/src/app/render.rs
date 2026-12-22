@@ -457,10 +457,6 @@ fn clone_form_areas(inner: Rect, checkbox_height: u16) -> [Rect; 10] {
 /// The pet name box's label, in every dialog that names a new agent.
 const PET_NAME_LABEL: &str = "Use randomized pet name";
 
-/// The name-new-agent dialog's box that copies the checkout's uncommitted
-/// changes into the new worktree.
-const NAME_NEW_AGENT_COPY_LABEL: &str = "Copy uncommitted changes from the project checkout";
-
 /// The name-new-agent dialog's review-copy box.
 const NAME_NEW_AGENT_REVIEW_LABEL: &str = "Create a review copy";
 
@@ -13917,7 +13913,7 @@ impl App {
         let copy_checkbox_height = if show_copy_checkbox {
             let hint = self.copy_changes_hint_lines(inner_width);
             let hint_rows = u16::try_from(hint.len()).unwrap_or(u16::MAX);
-            Checkbox::new(NAME_NEW_AGENT_COPY_LABEL)
+            Checkbox::new(&self.copy_changes_label())
                 .height_at(inner_width)
                 .saturating_add(hint_rows)
         } else {
@@ -14018,6 +14014,18 @@ impl App {
     /// The copy-changes box's hint, wrapped to `width` and indented under its
     /// label, then, while the box is ticked, the warning that the agent would
     /// start from the local branch, in the warning color.
+    /// The New Agent prompt's copy box label, with the checkout's uncommitted
+    /// file count once a worker has it.
+    fn copy_changes_label(&self) -> String {
+        let files = match &self.prompt {
+            PromptState::NameNewAgent {
+                uncommitted_files, ..
+            } => *uncommitted_files,
+            _ => None,
+        };
+        dux_core::agent_job::copy_uncommitted_label(files).plain()
+    }
+
     fn copy_changes_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
         let mut lines = self.hanging_prose_lines(
             &Prose::new().text("Requires the checkout to be on the same commit"),
@@ -14089,7 +14097,7 @@ impl App {
             Some(self.render_wrapped_checkbox_hint(
                 frame,
                 copy_checkbox_area,
-                NAME_NEW_AGENT_COPY_LABEL,
+                &self.copy_changes_label(),
                 CheckMark::from(*copy_changes),
                 CheckboxState::of(*focus, NameNewAgentFocus::CopyChangesCheckbox),
                 self.copy_changes_hint_lines(copy_checkbox_area.width),
@@ -30385,6 +30393,7 @@ mod tests {
                 randomize_name,
                 randomized_name,
                 copy_changes,
+                uncommitted_files: None,
                 copy_start_warning: None,
                 review_copy: None,
                 focus,
@@ -30807,10 +30816,92 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus: NameNewAgentFocus::Input,
         }
+    }
+
+    /// The copy box names how many files the project checkout has uncommitted once
+    /// a worker has counted them; the prompt opens before that count.
+    #[test]
+    fn the_copy_box_names_how_many_files_the_project_checkout_has_uncommitted() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let repo = tempfile::tempdir().expect("tempdir");
+        let git = |args: &[&str]| {
+            let ok = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .expect("git runs")
+                .status
+                .success();
+            assert!(ok, "git {args:?} failed");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("README.md"), "hi").expect("write");
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=T",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        std::fs::write(repo.path().join("README.md"), "changed").expect("write");
+        std::fs::write(repo.path().join("new.txt"), "new").expect("write");
+
+        let mut app = test_app(default_bindings());
+        let mut project = app.engine.projects[0].clone();
+        project.path = repo.path().to_string_lossy().into_owned();
+        app.open_name_new_agent_prompt(CreateAgentRequest::NewProject {
+            project,
+            custom_name: None,
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !matches!(
+            app.prompt,
+            PromptState::NameNewAgent {
+                uncommitted_files: Some(_),
+                ..
+            }
+        ) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the count never landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.drain_events();
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+        let screen = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // The label wraps at the dialog's width, after the count's number.
+        assert!(
+            screen.contains("Copy uncommitted changes from the project checkout (2"),
+            "{screen}"
+        );
     }
 
     #[test]
@@ -30849,6 +30940,7 @@ mod tests {
             randomize_name,
             randomized_name,
             copy_changes,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: Some(ReviewCopyQuestion {
                 warned: "diverged:pr-head-review".to_string(),
@@ -31239,6 +31331,7 @@ mod tests {
             randomize_name: false,
             randomized_name: None,
             copy_changes: false,
+            uncommitted_files: None,
             copy_start_warning: None,
             review_copy: None,
             focus,

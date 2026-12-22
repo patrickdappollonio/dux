@@ -171,6 +171,14 @@ export function addExistingOfferProse(
   return prose`${chip(folder)} is already a checkout of ${chip(repository)}. dux will add it as a project and create the agent from pull request ${chip(`#${number}`)}.`
 }
 
+// The create dialog's copy box, with the checkout's uncommitted file count once known;
+// mirrors `dux_core::agent_job::copy_uncommitted_label` (pinned by `prose_cross_language.json`).
+export function copyUncommittedLabelProse(uncommittedFiles: number | null): Prose {
+  const label = "Copy uncommitted changes from the project checkout"
+  if (uncommittedFiles === null || uncommittedFiles === 0) return [label]
+  return [`${label} (${uncommittedFiles} ${uncommittedFiles === 1 ? "file" : "files"})`]
+}
+
 // The close-tab confirmation's conversation sentence; mirrors
 // `dux_core::conversation::close_tab_conversation_prose` (pinned by `prose_cross_language.json`).
 export function closeTabConversationProse(tracked: boolean): Prose {

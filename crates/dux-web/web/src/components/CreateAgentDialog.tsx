@@ -11,7 +11,7 @@ import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { StatusPill } from "@/components/StatusPill"
 import { FormGroup, type FieldWiring } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
-import { type Prose, renderProse } from "@/lib/prose"
+import { copyUncommittedLabelProse, type Prose, renderProse } from "@/lib/prose"
 import type { KeyboardEvent } from "react"
 import {
   createAgentDialogView,
@@ -42,6 +42,7 @@ export function CreateAgentDialog() {
   const createAgentRandomize = useHeldWhileClosed(open, live.createAgentRandomize)
   const createAgentCopyChanges = useHeldWhileClosed(open, live.createAgentCopyChanges)
   const createAgentCopyWarning = useHeldWhileClosed(open, live.createAgentCopyWarning)
+  const createAgentUncommittedFiles = useHeldWhileClosed(open, live.createAgentUncommittedFiles)
   const createAgentNamePending = useHeldWhileClosed(open, live.createAgentNamePending)
   const createAgentPrInput = useHeldWhileClosed(open, live.createAgentPrInput)
   const createAgentPrResolving = useHeldWhileClosed(open, live.createAgentPrResolving)
@@ -112,6 +113,7 @@ export function CreateAgentDialog() {
           showCopyChanges={dialog.showCopyChanges}
           randomize={createAgentRandomize}
           copyChanges={createAgentCopyChanges}
+          uncommittedFiles={createAgentUncommittedFiles ?? null}
           // An attach starts at the branch it names, never from origin.
           copyWarning={live.existingBranchTarget ? null : createAgentCopyWarning}
           held={held}
@@ -250,6 +252,8 @@ interface AgentOptionsProps {
   showCopyChanges: boolean
   randomize: boolean
   copyChanges: boolean
+  // How many files the project checkout has uncommitted; null until read.
+  uncommittedFiles: number | null
   // Said while the copy box is ticked; see `createAgentCopyWarning` in the store.
   copyWarning: Prose | null
   held: boolean
@@ -259,6 +263,7 @@ function AgentOptions({
   showCopyChanges,
   randomize,
   copyChanges,
+  uncommittedFiles,
   copyWarning,
   held,
 }: AgentOptionsProps) {
@@ -276,7 +281,7 @@ function AgentOptions({
           onCheckedChange={toggleCreateAgentCopyChanges}
           disabled={held}
         >
-          Copy uncommitted changes from the project checkout
+          {renderProse(copyUncommittedLabelProse(uncommittedFiles))}
         </CheckboxRow>
       )}
       {showCopyChanges && copyChanges && copyWarning !== null && (
