@@ -31,6 +31,13 @@ vi.mock("@/lib/termlink", async (importOriginal) => {
   }
 })
 
+// The teaching toast's own claim on a showing is `lib/teachingHints.ts`'s;
+// here the question is only when the machine asks for it.
+const hintRaised = vi.fn()
+vi.mock("./pageSessionHints", () => ({
+  raiseLinkForwardHint: (isMac: boolean) => hintRaised(isMac),
+}))
+
 class TermFake {
   element = document.createElement("div")
   modes = { mouseTrackingMode: "any" as string }
@@ -104,6 +111,7 @@ let opened: string[] = []
 beforeEach(() => {
   primedPoints = []
   opened = []
+  hintRaised.mockClear()
   linkAt = () => null
   hoverSink = null
   vi.stubGlobal("open", (url: string) => {
@@ -257,6 +265,29 @@ describe("the in-flight record", () => {
     press(container, { clientX: 10, clientY: 10 })
     release(container, { clientX: 400, clientY: 10 })
     expect(opened).toEqual(["https://example.test/a"])
+  })
+})
+
+describe("the toast that teaches the hatch", () => {
+  beforeEach(() => {
+    linkAt = () => "https://example.test/a"
+  })
+
+  it("shows when the release opens the link, not when the button goes down", () => {
+    const { container } = setup()
+    press(container)
+    expect(hintRaised).not.toHaveBeenCalled()
+    release(container)
+    expect(hintRaised).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not show for a press dragged off the link, which opens nothing", () => {
+    const { container } = setup()
+    press(container, { clientX: 10, clientY: 10 })
+    linkAt = () => null
+    release(container, { clientX: 400, clientY: 10 })
+    expect(opened).toEqual([])
+    expect(hintRaised).not.toHaveBeenCalled()
   })
 })
 

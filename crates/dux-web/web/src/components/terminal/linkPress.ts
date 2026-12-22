@@ -122,7 +122,6 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
     armOutsideRelease()
     // Swallowing mousedown skips xterm's focus(), so focus the terminal here.
     term().focus()
-    if (decision.open) raiseLinkForwardHint(isMac)
   }
   const onLinkReleaseCapture = (e: MouseEvent) => {
     if (isDuxReplay(e)) return
@@ -152,7 +151,7 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
     ) {
       return
     }
-    openLink(
+    const opened = openLink(
       {
         button: e.button,
         detail: e.detail,
@@ -163,6 +162,7 @@ export function createLinkPress(deps: LinkPressDeps): LinkPress {
       },
       press.uri,
     )
+    if (opened) raiseLinkForwardHint(isMac)
   }
   return {
     linkHandler: {
