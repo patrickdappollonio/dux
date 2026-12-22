@@ -792,7 +792,8 @@ pub(crate) fn agent_row_owner_tag(
         dux_core::model::AgentWorkspace::Managed(_) if (working_copy == WorkingCopy::Missing) => {
             AgentRowOwnerTag::WorkingCopyMissing
         }
-        dux_core::model::AgentWorkspace::Managed(_) => AgentRowOwnerTag::Project(
+        dux_core::model::AgentWorkspace::Managed(_)
+        | dux_core::model::AgentWorkspace::External(_) => AgentRowOwnerTag::Project(
             project_tag_kind(project),
             project.map_or_default(|p| p.name.clone()),
         ),

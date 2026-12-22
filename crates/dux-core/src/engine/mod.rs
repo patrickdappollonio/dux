@@ -55,6 +55,8 @@ mod discard_deleted_tracked_file_tests;
 #[cfg(test)]
 mod dormant_worktree_removal_tests;
 #[cfg(test)]
+mod external_worktree_delete_tests;
+#[cfg(test)]
 mod folder_removal_tests;
 #[cfg(test)]
 mod grok_conversation_tests;
@@ -3923,7 +3925,8 @@ fn report_missing_directory(
 }
 
 /// Why a reconnect cannot start: the agent's directory is gone. A managed working
-/// copy can be recreated; a standalone agent's folder is the user's, so dux cannot.
+/// copy can be recreated; a standalone agent's folder and a worktree the person
+/// made are theirs, so dux cannot.
 pub(crate) fn reconnect_directory_missing_message(session: &AgentSession) -> StatusText {
     match &session.workspace {
         crate::model::AgentWorkspace::Managed(managed) => crate::status_text![
@@ -3944,6 +3947,16 @@ pub(crate) fn reconnect_directory_missing_message(session: &AgentSession) -> Sta
                 &folder.folder_path
             ))),
             ") no longer exists. Restore the folder, or delete this agent and create a new one pointing at the folder you want."
+        ],
+        crate::model::AgentWorkspace::External(external) => crate::status_text![
+            "The worktree agent ",
+            q(session.display_label()),
+            " runs in (",
+            n(crate::home_path::shorten_home(Path::new(
+                &external.worktree_path
+            ))),
+            ") no longer exists. You made that worktree, so dux does not recreate it: bring \
+             it back with git, or delete this agent."
         ],
     }
 }
@@ -4284,7 +4297,9 @@ impl Engine {
         };
         let default = match &session.workspace {
             crate::model::AgentWorkspace::Managed(_) => crate::git::FolderRepoStatus::WorkingRepo,
-            crate::model::AgentWorkspace::Folder(_) => crate::git::FolderRepoStatus::Unprobed,
+            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
+                crate::git::FolderRepoStatus::Unprobed
+            }
         };
         self.folder_repo_statuses
             .get(session_id)
@@ -6160,7 +6175,9 @@ impl Engine {
                     ),
                 })
             }
-            crate::model::AgentWorkspace::Folder(_) => None,
+            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
+                None
+            }
         };
         Some(PrSyncEntry {
             session_id: session.id.clone(),
@@ -6709,6 +6726,22 @@ impl Engine {
                     }
                 }
             }
+            crate::model::AgentWorkspace::External(external) => {
+                let directory = PathBuf::from(&external.worktree_path);
+                let quiet_prose = crate::working_copy::quiet_reason_prose(
+                    status,
+                    &directory,
+                    crate::model::AgentWorkspaceKind::External,
+                )
+                .unwrap_or_else(|| {
+                    crate::working_copy::external_worktree_changes_prose(&directory)
+                });
+                SessionGitAccess::NoRepository {
+                    quiet_reason: quiet_prose.plain(),
+                    quiet_prose: Some(quiet_prose),
+                    directory,
+                }
+            }
         })
     }
 
@@ -6765,7 +6798,9 @@ impl Engine {
                 .projects
                 .iter()
                 .find(|project| project.id == managed.project_id),
-            crate::model::AgentWorkspace::Folder(_) => None,
+            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
+                None
+            }
         };
         match project {
             Some(project) => EnvOverlay::Project {
@@ -6789,10 +6824,11 @@ impl Engine {
     }
 
     /// Where an agent lives, as a phrase a status line can drop into a sentence:
-    /// `project "web"` for a managed agent, `folder "~/notes"` for a standalone one.
+    /// `project "web"` for an agent in a worktree, `folder "~/notes"` for a standalone one.
     pub(crate) fn session_location_phrase(&self, session: &AgentSession) -> StatusText {
         match &session.workspace {
-            crate::model::AgentWorkspace::Managed(_) => {
+            crate::model::AgentWorkspace::Managed(_)
+            | crate::model::AgentWorkspace::External(_) => {
                 crate::status_text!["project ", q(self.project_name_for_session(session))]
             }
             crate::model::AgentWorkspace::Folder(folder) => crate::status_text![
@@ -13708,7 +13744,8 @@ mod tests {
                     branch_name,
                     ..
                 } => (no_branch_checked_out, branch_name),
-                crate::viewmodel::AgentWorkspaceView::Folder { .. } => panic!("managed"),
+                crate::viewmodel::AgentWorkspaceView::Folder { .. }
+                | crate::viewmodel::AgentWorkspaceView::External { .. } => panic!("managed"),
             }
         };
         assert_eq!(view_says(&engine), (false, "feat".to_string()));

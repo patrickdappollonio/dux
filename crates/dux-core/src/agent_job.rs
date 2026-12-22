@@ -4498,7 +4498,9 @@ mod tests {
                 managed.worktree_path = worktree.to_string_lossy().into_owned();
                 managed.clone()
             }
-            crate::model::AgentWorkspace::Folder(_) => panic!("a managed agent"),
+            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
+                panic!("a managed agent")
+            }
         };
         let (tx, rx) = mpsc::channel();
         let db_path = repo.join("sessions.sqlite3");

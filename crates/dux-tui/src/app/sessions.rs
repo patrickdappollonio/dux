@@ -2903,6 +2903,15 @@ impl App {
                     worktree_shared,
                 }
             }
+            // Offers no box: the person's worktree and its branch stay.
+            dux_core::model::AgentWorkspace::External(external) => {
+                crate::app::DeleteAgentTarget::Folder {
+                    folder_label: dux_core::home_path::shorten_home(std::path::Path::new(
+                        &external.worktree_path,
+                    )),
+                    created: None,
+                }
+            }
             dux_core::model::AgentWorkspace::Folder(folder) => {
                 crate::app::DeleteAgentTarget::Folder {
                     folder_label: dux_core::home_path::shorten_home(std::path::Path::new(

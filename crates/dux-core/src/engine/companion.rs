@@ -490,14 +490,15 @@ impl Engine {
 
     /// Whether the hidden upload directory is seeded with a self-gitignoring
     /// `.gitignore`: a managed worktree follows the preference, a standalone
-    /// folder only when git can see it, and an unclassified folder gets nothing.
+    /// folder or a person's own worktree only when git can see it, and an
+    /// unclassified folder gets nothing.
     fn upload_seed_allowed(&self, session: &crate::model::AgentSession) -> bool {
         if !self.config.ui.upload_write_gitignore {
             return false;
         }
         match &session.workspace {
             crate::model::AgentWorkspace::Managed(_) => true,
-            crate::model::AgentWorkspace::Folder(_) => {
+            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
                 self.folder_repo_status(&session.id).git_can_see_path()
             }
         }

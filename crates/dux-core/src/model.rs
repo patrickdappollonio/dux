@@ -647,6 +647,8 @@ pub enum AgentWorkspaceKind {
     Managed,
     /// A folder the user already had, which dux only visits.
     Folder,
+    /// A git worktree of a project that the person made, which dux only visits.
+    External,
 }
 
 impl AgentWorkspaceKind {
@@ -655,6 +657,7 @@ impl AgentWorkspaceKind {
         match self {
             Self::Managed => "managed",
             Self::Folder => "folder",
+            Self::External => "external",
         }
     }
 
@@ -668,6 +671,7 @@ impl AgentWorkspaceKind {
     pub fn from_str(value: &str) -> Self {
         match value {
             "folder" => Self::Folder,
+            "external" => Self::External,
             _ => Self::Managed,
         }
     }
@@ -694,6 +698,43 @@ pub struct ManagedWorkspace {
     pub branch_provenance: BranchProvenance,
     /// The working copy's path.
     pub worktree_path: String,
+}
+
+/// Everything an agent in a project's git worktree that the person made carries:
+/// the project and the branch, and no branch provenance, because dux deletes
+/// neither the worktree nor its branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalWorkspace {
+    /// The project the worktree belongs to.
+    pub project_id: String,
+    /// The project's source checkout path, when known.
+    pub project_path: Option<String>,
+    /// The branch the project's agents start from, recorded at attach.
+    pub source_branch: String,
+    /// The branch the worktree is on now.
+    pub branch_name: String,
+    /// The branch the worktree was on when the agent was created. Set once.
+    pub initial_branch: String,
+    /// The worktree's path.
+    pub worktree_path: String,
+}
+
+/// The git identity a managed or an external worktree shares, for the features
+/// both have; borrowed from [`AgentWorkspace::project_worktree`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectWorktree<'a> {
+    /// The project the worktree belongs to.
+    pub project_id: &'a str,
+    /// The project's source checkout path, when known.
+    pub project_path: Option<&'a str>,
+    /// The branch the agent's branch was created from.
+    pub source_branch: &'a str,
+    /// The branch the worktree is on now.
+    pub branch_name: &'a str,
+    /// The branch the agent was created on.
+    pub initial_branch: &'a str,
+    /// The worktree's path.
+    pub worktree_path: &'a str,
 }
 
 /// Everything a standalone agent carries: its folder and who made it. No
@@ -804,6 +845,11 @@ impl FolderMark {
 pub enum FolderRemovalRight<'a> {
     /// The agent runs in a managed worktree, which the worktree removal owns.
     NotAFolder,
+    /// The agent runs in a worktree the person made, so dux never removes it.
+    ExternalWorktree {
+        /// The worktree.
+        path: &'a str,
+    },
     /// The user chose the folder, so dux never removes it.
     ChosenByUser {
         /// The folder.
@@ -820,7 +866,8 @@ pub enum FolderRemovalRight<'a> {
 }
 
 /// Where an agent lives, and therefore what dux may do there: a working copy dux
-/// created and owns, or a folder the user already had. The shapes are exclusive by
+/// created and owns, a project's worktree the person made, or a folder the user
+/// already had. The shapes are exclusive by
 /// construction, so no screen can read a faked empty branch for a folder. Every
 /// question is a named method whose body is an exhaustive match, so a new variant
 /// forces each answer to be revisited rather than silently answering "no".
@@ -832,6 +879,9 @@ pub enum AgentWorkspace {
     /// A standalone agent's folder: one the user already had, or one dux
     /// created for it (see [`FolderOrigin`]).
     Folder(FolderWorkspace),
+    /// A git worktree of the project that the person made, outside dux's
+    /// managed area. dux never creates, moves or removes it, nor its branch.
+    External(ExternalWorkspace),
 }
 
 impl AgentWorkspace {
@@ -840,6 +890,7 @@ impl AgentWorkspace {
         match self {
             Self::Managed(_) => AgentWorkspaceKind::Managed,
             Self::Folder(_) => AgentWorkspaceKind::Folder,
+            Self::External(_) => AgentWorkspaceKind::External,
         }
     }
 
@@ -849,22 +900,49 @@ impl AgentWorkspace {
         match self {
             Self::Managed(managed) => managed.worktree_path.as_str(),
             Self::Folder(folder) => folder.folder_path.as_str(),
+            Self::External(external) => external.worktree_path.as_str(),
         }
     }
 
     /// The directory as a git working copy dux owns, or `None` for the user's
-    /// folder. Ask this, not [`Self::directory`], when feeding a git command.
+    /// folder or worktree. Ask this, not [`Self::directory`], when feeding a
+    /// git command.
     pub fn managed_worktree(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.worktree_path.as_str()),
+            Self::Folder(_) | Self::External(_) => None,
+        }
+    }
+
+    /// The git identity of a managed or an external worktree, or `None` for a
+    /// standalone folder.
+    pub fn project_worktree(&self) -> Option<ProjectWorktree<'_>> {
+        match self {
+            Self::Managed(managed) => Some(ProjectWorktree {
+                project_id: managed.project_id.as_str(),
+                project_path: managed.project_path.as_deref(),
+                source_branch: managed.source_branch.as_str(),
+                branch_name: managed.branch_name.as_str(),
+                initial_branch: managed.initial_branch.as_str(),
+                worktree_path: managed.worktree_path.as_str(),
+            }),
+            Self::External(external) => Some(ProjectWorktree {
+                project_id: external.project_id.as_str(),
+                project_path: external.project_path.as_deref(),
+                source_branch: external.source_branch.as_str(),
+                branch_name: external.branch_name.as_str(),
+                initial_branch: external.initial_branch.as_str(),
+                worktree_path: external.worktree_path.as_str(),
+            }),
             Self::Folder(_) => None,
         }
     }
 
-    /// The user's folder, or `None` for a managed working copy.
+    /// The standalone agent's folder, or `None` for a managed or an external
+    /// worktree.
     pub fn folder_path(&self) -> Option<&str> {
         match self {
-            Self::Managed(_) => None,
+            Self::Managed(_) | Self::External(_) => None,
             Self::Folder(folder) => Some(folder.folder_path.as_str()),
         }
     }
@@ -873,6 +951,7 @@ impl AgentWorkspace {
     pub fn project_id(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.project_id.as_str()),
+            Self::External(external) => Some(external.project_id.as_str()),
             // Structurally project-less: a faked empty project id would let a
             // project removal mass-delete every standalone agent.
             Self::Folder(_) => None,
@@ -883,6 +962,7 @@ impl AgentWorkspace {
     pub fn project_path(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => managed.project_path.as_deref(),
+            Self::External(external) => external.project_path.as_deref(),
             Self::Folder(_) => None,
         }
     }
@@ -891,6 +971,7 @@ impl AgentWorkspace {
     pub fn branch_name(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.branch_name.as_str()),
+            Self::External(external) => Some(external.branch_name.as_str()),
             Self::Folder(_) => None,
         }
     }
@@ -899,6 +980,7 @@ impl AgentWorkspace {
     pub fn source_branch(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.source_branch.as_str()),
+            Self::External(external) => Some(external.source_branch.as_str()),
             Self::Folder(_) => None,
         }
     }
@@ -907,17 +989,20 @@ impl AgentWorkspace {
     pub fn initial_branch(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.initial_branch.as_str()),
+            Self::External(external) => Some(external.initial_branch.as_str()),
             Self::Folder(_) => None,
         }
     }
 
-    /// Where the agent's branch came from, or `None` for a standalone folder, which has no branch.
+    /// Where the agent's branch came from, or `None` for a standalone folder,
+    /// which has no branch, and for an external worktree, whose branch is the
+    /// person's whatever its history.
     pub fn branch_provenance(&self) -> Option<BranchProvenance> {
         match self {
             Self::Managed(managed) => Some(managed.branch_provenance),
             // There is no provenance to consult, which is stronger than
             // "provenance says no": the question cannot be asked.
-            Self::Folder(_) => None,
+            Self::Folder(_) | Self::External(_) => None,
         }
     }
 
@@ -928,15 +1013,24 @@ impl AgentWorkspace {
     pub fn supports_branch_git(&self) -> bool {
         match self {
             Self::Managed(_) => true,
-            Self::Folder(_) => false,
+            Self::Folder(_) | Self::External(_) => false,
+        }
+    }
+
+    /// Whether renaming the agent may rename its branch too: only a managed
+    /// working copy's; an external worktree's branch is the person's.
+    pub fn supports_branch_rename(&self) -> bool {
+        match self {
+            Self::Managed(_) => true,
+            Self::Folder(_) | Self::External(_) => false,
         }
     }
 
     /// Whether other agents may work in this directory too: a standalone folder
-    /// takes several agents, and a managed working copy goes with its one agent.
+    /// takes several agents, and a worktree goes with its one agent.
     pub fn takes_other_agents(&self) -> bool {
         match self {
-            Self::Managed(_) => false,
+            Self::Managed(_) | Self::External(_) => false,
             Self::Folder(_) => true,
         }
     }
@@ -946,14 +1040,26 @@ impl AgentWorkspace {
     pub(crate) fn deletion_may_remove_directory(&self) -> bool {
         match self {
             Self::Managed(_) => true,
-            Self::Folder(_) => false,
+            Self::Folder(_) | Self::External(_) => false,
         }
     }
 
-    /// What deleting this agent may do with its standalone folder.
+    /// Whether removing this agent's directory may end the processes it
+    /// started there: only a managed working copy's, the one directory dux removes.
+    pub fn removal_ends_its_processes(&self) -> bool {
+        match self {
+            Self::Managed(_) => true,
+            Self::Folder(_) | Self::External(_) => false,
+        }
+    }
+
+    /// What deleting this agent may do with its folder.
     pub fn folder_removal_right(&self) -> FolderRemovalRight<'_> {
         match self {
             Self::Managed(_) => FolderRemovalRight::NotAFolder,
+            Self::External(external) => FolderRemovalRight::ExternalWorktree {
+                path: external.worktree_path.as_str(),
+            },
             Self::Folder(folder) => match folder.origin {
                 FolderOrigin::Chosen => FolderRemovalRight::ChosenByUser {
                     path: folder.folder_path.as_str(),
@@ -971,17 +1077,32 @@ impl AgentWorkspace {
     pub fn folder_created_by_dux(&self) -> bool {
         match self.folder_removal_right() {
             FolderRemovalRight::CreatedByDux { .. } => true,
-            FolderRemovalRight::NotAFolder | FolderRemovalRight::ChosenByUser { .. } => false,
+            FolderRemovalRight::NotAFolder
+            | FolderRemovalRight::ExternalWorktree { .. }
+            | FolderRemovalRight::ChosenByUser { .. } => false,
         }
     }
 
     /// Whether deleting this agent may delete a branch: the provenance's answer
-    /// for a managed working copy, and false for a folder, which has no branch.
+    /// for a managed working copy, false for a folder, which has no branch, and
+    /// false for an external worktree, whose branch is the person's.
     pub fn dux_may_delete_branch(&self) -> bool {
         match self {
             Self::Managed(managed) => managed.branch_provenance.dux_may_delete_branch(),
-            Self::Folder(_) => false,
+            Self::Folder(_) | Self::External(_) => false,
         }
+    }
+
+    /// Record the branch the worktree is on now, answering whether there was a
+    /// branch to record: false for a standalone folder, which is left as it was.
+    pub fn set_branch_name(&mut self, branch_name: &str) -> bool {
+        let current = match self {
+            Self::Managed(managed) => &mut managed.branch_name,
+            Self::External(external) => &mut external.branch_name,
+            Self::Folder(_) => return false,
+        };
+        branch_name.clone_into(current);
+        true
     }
 
     /// The managed payload, for the few sites that legitimately need several
@@ -989,7 +1110,7 @@ impl AgentWorkspace {
     pub fn as_managed(&self) -> Option<&ManagedWorkspace> {
         match self {
             Self::Managed(managed) => Some(managed),
-            Self::Folder(_) => None,
+            Self::Folder(_) | Self::External(_) => None,
         }
     }
 
@@ -998,7 +1119,7 @@ impl AgentWorkspace {
     pub fn as_managed_mut(&mut self) -> Option<&mut ManagedWorkspace> {
         match self {
             Self::Managed(managed) => Some(managed),
-            Self::Folder(_) => None,
+            Self::Folder(_) | Self::External(_) => None,
         }
     }
 }
@@ -1115,6 +1236,7 @@ impl AgentSession {
         }
         match &self.workspace {
             AgentWorkspace::Managed(managed) => managed.branch_name.clone(),
+            AgentWorkspace::External(external) => external.branch_name.clone(),
             AgentWorkspace::Folder(folder) => crate::git::standalone_agent_name_from_folder(
                 std::path::Path::new(&folder.folder_path),
             ),
@@ -2332,5 +2454,125 @@ mod tests {
             AgentWorkspaceKind::from_str("something-a-newer-dux-writes"),
             AgentWorkspaceKind::Managed
         );
+    }
+
+    fn external() -> AgentWorkspace {
+        AgentWorkspace::External(ExternalWorkspace {
+            project_id: "p1".to_string(),
+            project_path: Some("/repo".to_string()),
+            source_branch: "main".to_string(),
+            branch_name: "mine".to_string(),
+            initial_branch: "mine-at-attach".to_string(),
+            worktree_path: "/home/someone/repo-mine".to_string(),
+        })
+    }
+
+    #[test]
+    fn the_external_kind_round_trips_through_its_stored_text() {
+        assert_eq!(AgentWorkspaceKind::External.as_str(), "external");
+        assert_eq!(
+            AgentWorkspaceKind::from_str("external"),
+            AgentWorkspaceKind::External
+        );
+    }
+
+    /// Every named question over the three kinds. The person's own worktree
+    /// answers its git identity like a managed one, and every question that
+    /// could let dux remove, move or own something answers as a folder the
+    /// user chose does.
+    #[test]
+    fn every_workspace_question_answers_for_each_of_the_three_kinds() {
+        let (managed, folder, external) = (managed(), folder(), external());
+
+        assert_eq!(managed.kind(), AgentWorkspaceKind::Managed);
+        assert_eq!(folder.kind(), AgentWorkspaceKind::Folder);
+        assert_eq!(external.kind(), AgentWorkspaceKind::External);
+
+        assert_eq!(external.directory(), "/home/someone/repo-mine");
+        assert_eq!(managed.managed_worktree(), Some("/tmp/s1"));
+        assert_eq!(folder.managed_worktree(), None);
+        assert_eq!(external.managed_worktree(), None);
+        assert_eq!(external.folder_path(), None);
+
+        assert_eq!(external.project_id(), Some("p1"));
+        assert_eq!(external.project_path(), Some("/repo"));
+        assert_eq!(external.branch_name(), Some("mine"));
+        assert_eq!(external.source_branch(), Some("main"));
+        assert_eq!(external.initial_branch(), Some("mine-at-attach"));
+        assert_eq!(external.branch_provenance(), None);
+
+        assert!(!external.supports_branch_git());
+        assert!(!external.takes_other_agents());
+
+        assert!(managed.deletion_may_remove_directory());
+        assert!(!folder.deletion_may_remove_directory());
+        assert!(!external.deletion_may_remove_directory());
+
+        assert_eq!(
+            external.folder_removal_right(),
+            FolderRemovalRight::ExternalWorktree {
+                path: "/home/someone/repo-mine"
+            }
+        );
+        assert!(!external.folder_created_by_dux());
+        assert!(!external.dux_may_delete_branch());
+
+        assert!(external.as_managed().is_none());
+        assert!(external.clone().as_managed_mut().is_none());
+
+        assert!(managed.supports_branch_rename());
+        assert!(!folder.supports_branch_rename());
+        assert!(!external.supports_branch_rename());
+
+        assert!(managed.removal_ends_its_processes());
+        assert!(!folder.removal_ends_its_processes());
+        assert!(!external.removal_ends_its_processes());
+    }
+
+    /// The view the features both project kinds share: it carries the
+    /// external worktree's own path, and a standalone folder has none.
+    #[test]
+    fn the_project_worktree_view_exists_for_both_project_kinds_only() {
+        assert_eq!(
+            external().project_worktree(),
+            Some(ProjectWorktree {
+                project_id: "p1",
+                project_path: Some("/repo"),
+                source_branch: "main",
+                branch_name: "mine",
+                initial_branch: "mine-at-attach",
+                worktree_path: "/home/someone/repo-mine",
+            })
+        );
+        assert_eq!(
+            managed().project_worktree().map(|view| view.worktree_path),
+            Some("/tmp/s1")
+        );
+        assert_eq!(folder().project_worktree(), None);
+    }
+
+    #[test]
+    fn a_branch_name_is_written_only_where_there_is_a_branch() {
+        let mut external = external();
+        assert!(external.set_branch_name("moved-on"));
+        assert_eq!(external.branch_name(), Some("moved-on"));
+        assert_eq!(external.initial_branch(), Some("mine-at-attach"));
+        let mut managed = managed();
+        assert!(managed.set_branch_name("moved-on"));
+        assert_eq!(managed.branch_name(), Some("moved-on"));
+        let mut folder = folder();
+        assert!(!folder.set_branch_name("moved-on"));
+        assert_eq!(folder.branch_name(), None);
+    }
+
+    /// dux did not mint the person's branch, so no age is claimed for it, and
+    /// an untitled agent is named after the branch it is on.
+    #[test]
+    fn an_external_agent_is_named_after_its_branch_and_never_minted_it() {
+        let mut session = folder_session(None, "/unused");
+        session.workspace = external();
+        assert_eq!(session.display_label(), "mine");
+        assert_eq!(session.branch_minted_at(None), None);
+        assert_eq!(session.branch_minted_at(Some("mine")), None);
     }
 }

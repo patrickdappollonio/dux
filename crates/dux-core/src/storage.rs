@@ -3128,33 +3128,34 @@ impl SessionStore {
     }
 
     /// Removes a project and every record belonging to it in one transaction,
-    /// returning the deleted session ids. Every statement also scopes on
-    /// `workspace_kind = 'managed'`, because a standalone row stores an empty project id.
+    /// returning the deleted session ids. Every statement also scopes on the two
+    /// kinds that belong to a project, because a standalone row stores an empty
+    /// project id.
     pub(crate) fn remove_project_records(&self, project_id: &str) -> Result<Vec<String>> {
         let tx = immediate_tx(&self.conn)?;
         let ids: Vec<String> = {
-            let mut stmt = tx.prepare("select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed'")?;
+            let mut stmt = tx.prepare("select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external')")?;
             let rows = stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<String>>>()?
         };
         tx.execute(
             "delete from session_prs where session_id in \
-             (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+             (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
             params![project_id],
         )?;
         tx.execute(
             "delete from session_pr_overrides where session_id in \
-             (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+             (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
             params![project_id],
         )?;
         tx.execute(
             "delete from session_pr_suppressions where session_id in \
-             (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+             (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
             params![project_id],
         )?;
         tx.execute(
             "delete from session_minted_branch_renames where session_id in \
-             (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+             (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
             params![project_id],
         )?;
         for table in [
@@ -3167,7 +3168,7 @@ impl SessionStore {
                 &format!(
                     "delete from {table} where session_id in \
                      (select id from agent_sessions \
-                      where project_id = ?1 and workspace_kind = 'managed')"
+                      where project_id = ?1 and workspace_kind in ('managed', 'external'))"
                 ),
                 params![project_id],
             )?;
@@ -3176,27 +3177,27 @@ impl SessionStore {
         // their ids while the rows still exist.
         tx.execute(
             "delete from changes_rev where session_id in \
-             (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+             (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
             params![project_id],
         )?;
         // The tabs' conversations go before the tabs, whose ids the subquery reads.
         tx.execute(
             "delete from tab_conversations where tab_id in \
              (select t.id from agent_tabs t join agent_sessions s on s.id = t.session_id \
-              where s.project_id = ?1 and s.workspace_kind = 'managed') \
+              where s.project_id = ?1 and s.workspace_kind in ('managed', 'external')) \
              or tab_id in (select slot_tab_id from agent_sessions \
-              where project_id = ?1 and workspace_kind = 'managed' and slot_tab_id is not null)",
+              where project_id = ?1 and workspace_kind in ('managed', 'external') and slot_tab_id is not null)",
             params![project_id],
         )?;
         // Drop the sessions' tab rows before the sessions: the subquery resolves their
         // ids while the parent rows still exist.
         tx.execute(
             "delete from agent_tabs where session_id in \
-             (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
+             (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
             params![project_id],
         )?;
         tx.execute(
-            "delete from agent_sessions where project_id = ?1 and workspace_kind = 'managed'",
+            "delete from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external')",
             params![project_id],
         )?;
         // A left-over folder is listed by its project's worktree manager, which
@@ -3578,17 +3579,19 @@ impl SessionStore {
     /// [`Self::create_session`] can run it inside its transaction.
     fn upsert_session_in(conn: &Connection, session: &AgentSession) -> Result<()> {
         // Flatten the workspace into the row's columns here, so no SQL below reaches into
-        // the enum; a folder row writes empty text into the git columns.
-        let managed = session.workspace.as_managed();
+        // the enum; a folder row writes empty text into the git columns. An external
+        // worktree's path goes in `folder_path` and its `worktree_path` stays empty, so a
+        // build that reads the kind as managed skips the row instead of owning the folder.
+        let worktree = session.workspace.project_worktree();
         let workspace_kind = session.workspace.kind().as_str();
-        let folder_path = session.workspace.folder_path();
-        let project_id = managed.map_or_default(|m| m.project_id.as_str());
-        let project_path = managed.and_then(|m| m.project_path.as_deref());
-        let source_branch = managed.map_or_default(|m| m.source_branch.as_str());
-        let branch_name = managed.map_or_default(|m| m.branch_name.as_str());
-        let initial_branch = managed.map_or_default(|m| m.initial_branch.as_str());
-        let worktree_path = managed.map_or_default(|m| m.worktree_path.as_str());
-        let branch_provenance = managed.map_or("unknown", |m| m.branch_provenance.as_str());
+        let folder_path = stored_folder_path(&session.workspace);
+        let project_id = worktree.map_or_default(|w| w.project_id);
+        let project_path = worktree.and_then(|w| w.project_path);
+        let source_branch = worktree.map_or_default(|w| w.source_branch);
+        let branch_name = worktree.map_or_default(|w| w.branch_name);
+        let initial_branch = worktree.map_or_default(|w| w.initial_branch);
+        let worktree_path = session.workspace.managed_worktree().unwrap_or_default();
+        let branch_provenance = stored_branch_provenance(&session.workspace);
         let FolderColumns {
             origin: folder_origin,
             device: folder_device,
@@ -3827,6 +3830,12 @@ impl SessionStore {
                         folder_path,
                         origin,
                     })
+                }
+                crate::model::AgentWorkspaceKind::External => {
+                    let Some(external) = external_workspace_from_row(row)? else {
+                        return Ok(None);
+                    };
+                    external
                 }
             };
             Ok(Some(AgentSession {
@@ -4470,7 +4479,8 @@ struct FolderColumns {
 impl FolderColumns {
     fn of(workspace: &crate::model::AgentWorkspace) -> Self {
         let (origin, identity) = match workspace {
-            crate::model::AgentWorkspace::Managed(_) => ("chosen", None),
+            crate::model::AgentWorkspace::Managed(_)
+            | crate::model::AgentWorkspace::External(_) => ("chosen", None),
             crate::model::AgentWorkspace::Folder(folder) => match folder.origin {
                 crate::model::FolderOrigin::Chosen => ("chosen", None),
                 crate::model::FolderOrigin::CreatedByDux(identity) => ("created", Some(identity)),
@@ -4519,6 +4529,56 @@ fn insert_pending_folder_removal(
 
 /// A folder row's origin: only `created` with both numbers present is dux's; an
 /// unreadable mark or anything else reads as the user's folder, which dux keeps.
+/// The `folder_path` column of an agent's row: the standalone folder, or the
+/// path of a worktree the person made, whose `worktree_path` stays empty.
+fn stored_folder_path(workspace: &crate::model::AgentWorkspace) -> Option<&str> {
+    match workspace {
+        crate::model::AgentWorkspace::Managed(_) => None,
+        crate::model::AgentWorkspace::Folder(folder) => Some(folder.folder_path.as_str()),
+        crate::model::AgentWorkspace::External(external) => Some(external.worktree_path.as_str()),
+    }
+}
+
+/// The `branch_provenance` column of an agent's row.
+fn stored_branch_provenance(workspace: &crate::model::AgentWorkspace) -> &'static str {
+    match workspace {
+        crate::model::AgentWorkspace::Managed(managed) => managed.branch_provenance.as_str(),
+        crate::model::AgentWorkspace::Folder(_) => "unknown",
+        // Never read for this kind; the value under which no build deletes a branch.
+        crate::model::AgentWorkspace::External(_) => {
+            crate::model::BranchProvenance::Adopted.as_str()
+        }
+    }
+}
+
+/// The workspace of a row of the external kind, or `None`, logged, when the row
+/// names no worktree: its path, kept in `folder_path`, is its whole identity.
+fn external_workspace_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Option<crate::model::AgentWorkspace>> {
+    let worktree_path = row
+        .get::<_, Option<String>>(18)?
+        .filter(|path| !path.trim().is_empty());
+    let Some(worktree_path) = worktree_path else {
+        let id: String = row.get(0)?;
+        crate::logger::error(&format!(
+            "skipping session {id}: it is recorded as running in a worktree you made but \
+             the row names no worktree, so there is no directory to run it in"
+        ));
+        return Ok(None);
+    };
+    Ok(Some(crate::model::AgentWorkspace::External(
+        crate::model::ExternalWorkspace {
+            project_id: row.get::<_, String>(1).unwrap_or_default(),
+            project_path: row.get(7)?,
+            source_branch: row.get(3)?,
+            branch_name: row.get(4)?,
+            initial_branch: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+            worktree_path,
+        },
+    )))
+}
+
 fn folder_origin_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::model::FolderOrigin> {
     let origin: Option<String> = row.get(20)?;
     let device: Option<i64> = row.get(21)?;
@@ -5208,6 +5268,135 @@ mod tests {
             )
             .unwrap();
         assert!(store.load_sessions().unwrap().iter().all(|s| s.id != "m1"));
+    }
+
+    fn external_session(id: &str, project_id: &str, worktree: &str) -> AgentSession {
+        let mut session = standalone_session(id, worktree);
+        session.workspace = AgentWorkspace::External(crate::model::ExternalWorkspace {
+            project_id: project_id.to_string(),
+            project_path: Some("/repo".to_string()),
+            source_branch: "main".to_string(),
+            branch_name: "mine".to_string(),
+            initial_branch: "mine".to_string(),
+            worktree_path: worktree.to_string(),
+        });
+        session
+    }
+
+    /// The raw columns of one agent's row, as a build that reads them without
+    /// this binary's accessors sees them.
+    fn raw_workspace_columns(store: &SessionStore, id: &str) -> [String; 6] {
+        store
+            .conn
+            .query_row(
+                "select workspace_kind, project_id, worktree_path, coalesce(folder_path, ''),                  folder_origin, branch_provenance from agent_sessions where id = ?1",
+                params![id],
+                |row| {
+                    Ok([
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ])
+                },
+            )
+            .unwrap()
+    }
+
+    /// An agent in the person's own worktree comes back from the database as
+    /// the same workspace, through the insert and the update, and its row keeps
+    /// the worktree's path out of the column a managed removal reads.
+    #[test]
+    fn an_external_worktree_row_round_trips_and_names_no_managed_worktree() {
+        let (dir, store) = temp_store();
+        let mut session = external_session("x1", "p1", "/home/someone/repo-mine");
+        store.upsert_session(&session).unwrap();
+        session.workspace.set_branch_name("moved-on");
+        store.upsert_session(&session).unwrap();
+        drop(store);
+
+        let reopened = SessionStore::open(&dir.path().join("sessions.sqlite3")).unwrap();
+        let loaded = reopened.load_sessions().unwrap();
+        let loaded = loaded.iter().find(|s| s.id == "x1").expect("row");
+        assert_eq!(loaded.workspace, session.workspace);
+        assert_eq!(
+            raw_workspace_columns(&reopened, "x1"),
+            [
+                "external",
+                "p1",
+                "",
+                "/home/someone/repo-mine",
+                "chosen",
+                "adopted"
+            ]
+            .map(str::to_string)
+        );
+    }
+
+    /// The path is the whole identity of the directory the agent runs in, so a
+    /// row without one is not loaded.
+    #[test]
+    fn an_external_worktree_row_with_no_folder_is_refused_rather_than_loaded_empty() {
+        let (_dir, store) = temp_store();
+        store
+            .upsert_session(&external_session("x1", "p1", "/home/someone/repo-mine"))
+            .unwrap();
+        for empty in ["null", "''", "'   '"] {
+            store.run_sql_for_tests(&format!(
+                "update agent_sessions set folder_path = {empty} where id = 'x1'"
+            ));
+            assert!(
+                store.load_sessions().unwrap().iter().all(|s| s.id != "x1"),
+                "folder_path = {empty} must not load as an agent"
+            );
+        }
+    }
+
+    /// A build that does not know the external kind reads it through the
+    /// unknown-kind door, as a managed row. Such a row names no worktree, so
+    /// that build skips it instead of taking the person's worktree for one it
+    /// may remove.
+    #[test]
+    fn an_external_worktree_row_read_as_an_unknown_kind_is_skipped() {
+        let (_dir, store) = temp_store();
+        store
+            .upsert_session(&external_session("x1", "p1", "/home/someone/repo-mine"))
+            .unwrap();
+        store.run_sql_for_tests(
+            "update agent_sessions set workspace_kind = 'something-newer' where id = 'x1'",
+        );
+        assert!(store.load_sessions().unwrap().iter().all(|s| s.id != "x1"));
+    }
+
+    /// Removing the project removes an external agent's records with it,
+    /// in every table that names a session; the worktree is not the store's.
+    #[test]
+    fn removing_a_project_removes_its_external_agents_records() {
+        let (_dir, store) = temp_store();
+        store
+            .upsert_project(&sample_project_row("p1", "/tmp/p1"))
+            .unwrap();
+        store
+            .upsert_session(&external_session("x1", "p1", "/home/someone/repo-mine"))
+            .unwrap();
+        seed_every_session_table(&store, "x1");
+
+        let removed = store.remove_project_records("p1").unwrap();
+
+        assert_eq!(removed, vec!["x1".to_string()]);
+        // A pending removal outlives its agent's record by design, and is only
+        // ever written for a directory dux created.
+        for table in tables_with_a_session_id(&store)
+            .into_iter()
+            .filter(|table| {
+                table != "pending_folder_removals" && table != "pending_worktree_removals"
+            })
+        {
+            assert_eq!(rows_for(&store, &table, "x1"), 0, "{table}");
+        }
+        assert!(store.load_sessions().unwrap().is_empty());
     }
 
     /// A new standalone agent lands at the TOP of the list.

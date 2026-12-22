@@ -123,11 +123,13 @@ impl Engine {
             .map(|session| crate::base_branch::AgentDirectory {
                 directory: session.directory().to_string(),
                 label: session.display_label(),
-                // Deleting a standalone agent never removes its folder, so the
-                // refusal must not offer that as a way to free the branch.
+                // Deleting a standalone agent, or an agent in the person's own
+                // worktree, never removes its directory, so the refusal must not
+                // offer that as a way to free the branch.
                 standalone: match &session.workspace {
                     crate::model::AgentWorkspace::Managed(_) => false,
-                    crate::model::AgentWorkspace::Folder(_) => true,
+                    crate::model::AgentWorkspace::Folder(_)
+                    | crate::model::AgentWorkspace::External(_) => true,
                 },
             })
             .collect();
