@@ -2625,6 +2625,16 @@ fn set_optional_bool(tbl: &mut Table, key: &str, value: Option<bool>) {
     }
 }
 
+/// Write `forward_scroll` only where the block does not already mean
+/// `forwarding`; a block without the key means auto.
+fn set_forward_scroll(tbl: &mut Table, forwarding: crate::config::ScrollForwarding) {
+    let wanted = bool::from(forwarding);
+    let written = tbl.get("forward_scroll").map_or(Some(false), Item::as_bool);
+    if written != Some(wanted) {
+        tbl["forward_scroll"] = toml_edit::value(wanted);
+    }
+}
+
 fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
     let providers_table = ensure_table(doc, "providers");
 
@@ -2682,7 +2692,7 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
             }
         }
 
-        tbl["forward_scroll"] = toml_edit::value(bool::from(config.forward_scroll));
+        set_forward_scroll(tbl, config.forward_scroll);
 
         // The drag-and-drop paste form for the WEB UI. Every provider dux ships
         // carries one; an absent key means `bare`, so omit it rather than invent a
@@ -4178,41 +4188,77 @@ surface = \"both\"
     }
 
     #[test]
-    fn patch_writes_forward_scroll_both_ways() {
+    fn a_provider_block_reads_forward_scroll_as_always_only_when_it_says_true() {
+        use crate::config::{ProviderCommandConfig, ScrollForwarding};
+        for (block, expected) in [
+            ("command = \"x\"\n", ScrollForwarding::Auto),
+            (
+                "command = \"x\"\nforward_scroll = false\n",
+                ScrollForwarding::Auto,
+            ),
+            (
+                "command = \"x\"\nforward_scroll = true\n",
+                ScrollForwarding::Always,
+            ),
+        ] {
+            let read: ProviderCommandConfig = toml::from_str(block).expect("the block parses");
+            assert_eq!(read.forward_scroll, expected, "{block}");
+        }
+    }
+
+    /// A saved provider block says `forward_scroll` only where the person
+    /// wrote it, or where it has to say always.
+    #[test]
+    fn patch_writes_forward_scroll_only_where_the_block_has_it_or_it_is_always() {
+        use crate::config::ScrollForwarding;
         let dir = tempfile::TempDir::new().expect("tempdir");
         let config_path = dir.path().join("config.toml");
         fs::write(
             &config_path,
-            "[providers.codex]\ncommand = \"codex\"\nforward_scroll = true\n",
+            "[providers.was_always]\ncommand = \"x\"\nforward_scroll = true\nargs = []\n\n\
+             [providers.says_auto]\ncommand = \"x\"\nforward_scroll = false\nargs = []\n\n\
+             [providers.silent]\ncommand = \"x\"\nargs = []\n\n\
+             [providers.becomes_always]\ncommand = \"x\"\nargs = []\n",
         )
         .expect("write initial");
-
         let mut config = Config::default();
-        config
-            .providers
-            .commands
-            .get_mut("opencode")
-            .expect("opencode provider exists")
-            .forward_scroll = crate::config::ScrollForwarding::Always;
-        config
-            .providers
-            .commands
-            .get_mut("codex")
-            .expect("codex provider exists")
-            .forward_scroll = crate::config::ScrollForwarding::Auto;
+        for (name, forwarding) in [
+            ("was_always", ScrollForwarding::Auto),
+            ("says_auto", ScrollForwarding::Auto),
+            ("silent", ScrollForwarding::Auto),
+            ("becomes_always", ScrollForwarding::Always),
+        ] {
+            config.providers.commands.insert(
+                name.to_string(),
+                crate::config::ProviderCommandConfig {
+                    command: "x".to_string(),
+                    forward_scroll: forwarding,
+                    ..Default::default()
+                },
+            );
+        }
 
-        patch_config_file(&config_path, &config).expect("patch");
+        patch_config_file_with(&config_path, &config, Durability::NoFsync).expect("patch");
         let saved = fs::read_to_string(&config_path).expect("read back");
-        let parsed: Config = toml::from_str(&saved).expect("reparse");
-        let forward = |name: &str| parsed.providers.commands[name].forward_scroll;
-        assert_eq!(
-            forward("opencode"),
-            crate::config::ScrollForwarding::Always,
+        let block = |name: &str| {
+            saved
+                .split(&format!("[providers.{name}]\n"))
+                .nth(1)
+                .and_then(|rest| rest.split("\n[").next())
+                .unwrap_or_else(|| panic!("no block {name} in:\n{saved}"))
+                .to_string()
+        };
+        assert!(
+            block("was_always").starts_with("command = \"x\"\nforward_scroll = false\nargs = []\n"),
             "{saved}"
         );
-        assert_eq!(
-            forward("codex"),
-            crate::config::ScrollForwarding::Auto,
+        assert!(
+            block("says_auto").starts_with("command = \"x\"\nforward_scroll = false\nargs = []\n"),
+            "{saved}"
+        );
+        assert!(!block("silent").contains("forward_scroll"), "{saved}");
+        assert!(
+            block("becomes_always").contains("forward_scroll = true\n"),
             "{saved}"
         );
     }
