@@ -480,6 +480,12 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
       "Shown when dux cannot find the command, so you know how to install it.",
     )
 
+    // Scrolling offers dux deciding or always the program, and no third choice.
+    expect(
+      within(scrollingGroup)
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-label") ?? radio.textContent),
+    ).toEqual(["Automatic", "Send to the program"])
     // Scrolling choices update the explanation line underneath.
     expect(dialog.textContent).toContain("when the program asks for the mouse")
     await click(within(scrollingGroup).getByRole("radio", { name: "Send to the program" }))
