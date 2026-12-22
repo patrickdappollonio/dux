@@ -65,8 +65,8 @@ can walk away and reconnect later.
 
 Both front ends lay the workspace out the same way:
 
-- The **left pane** lists your agents in a single flat list, most-active first, with a
-  search filter and a project chooser. Your project and standalone terminals are rows of
+- The **left pane** lists your agents in a single flat list, most-active first unless you
+  pick another order, with a search filter and a project chooser. Your project and standalone terminals are rows of
   the same list, sorted with the agents.
 - The **center pane** shows the focused agent's live terminal, and it is a real typing
   surface on both front ends: focus it and your keystrokes go to the agent, while dux's
@@ -77,8 +77,10 @@ Both front ends lay the workspace out the same way:
     and the pane shows the agent alone, the agent and its terminals split, or the
     terminals alone. In the split the part you are not typing in is drawn grey and faded.
     In the terminal UI a layout key cycles the three and the focus keys visit the dock as
-    a pane of its own; in the browser the dock strip carries the layout buttons.
-  - In the browser a diff opens in the file-editor overlay instead.
+    a pane of its own; in the browser on a computer the dock strip carries the layout
+    buttons, and on a phone you switch between the agent and its terminals, one at a time.
+  - In the browser a diff opens in the file editor instead: an overlay on a computer, a
+    page of its own on a phone, where Back returns you to the changed files.
 - The **right pane** shows the files an agent has changed, with diffs.
 
 This is the terminal UI, with a prompt being typed straight into the center pane while the
@@ -129,6 +131,9 @@ would normally name the project.
 > which is what lets an agent whose CLI keeps its history per directory resume the same
 > conversation. The browser has the same action in the agent's menu. The code changes that
 > were in the old directory are gone: this puts the directory back, not its contents.
+> It works only for a working copy dux made. For a worktree you made yourself, bring it
+> back with git or delete the agent; for a standalone agent, restore its folder or delete
+> the agent.
 
 ### Recreating it while the agent is running
 
