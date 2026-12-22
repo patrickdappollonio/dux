@@ -796,10 +796,31 @@ The picker has two groups:
   yet gets a new session attached without touching the branch or files. An adopted
   worktree's branch came with it, so the delete dialog offers that branch unticked, with
   a line saying it came with the worktree.
-- **External worktrees** (terminal UI only), which exist in the repository but live
-  outside dux's managed directory, such as one you created with `git worktree add`. dux
-  forks these: a new managed worktree branched from the external worktree's current
-  `HEAD`, with dirty and untracked files copied across. Gitignored files do not travel.
+- **Your own worktrees** (in the terminal UI and from the command line), which you created
+  with `git worktree add` outside dux's `worktrees/` directory, or inside an agent's
+  worktree. dux starts the agent right in your worktree, on the branch it has checked out:
+  no new worktree, no new branch, nothing copied. The agent edits your files where they
+  are.
+
+dux never creates, moves or removes your own worktree, and never deletes its branch:
+deleting the agent leaves both exactly where they are. The agent always starts a new
+conversation, never one you had in that folder outside dux. It gets none of the project's
+environment variables, and it has no Changes pane, push, pull, fork or pull request
+detection; you can still attach a pull request to it by hand.
+
+> [!WARNING]
+> The agent works in your files as they are. Anything else working in that worktree at the
+> same time, such as an editor, another tool or an agent you run outside dux, can clash
+> with it. dux says so in a note when the agent starts.
+
+The project's [startup command](/docs/startup-commands) does not run in your own
+worktree. If the worktree needs it, open a terminal in the worktree and run the command
+yourself.
+
+Sometimes dux cannot tell whether it made a worktree: one inside its `worktrees/`
+directory that it has no record of, or one reached through a link into or out of that
+directory. dux says so and starts no agent there. If the worktree is yours, move it out of
+dux's directory with `git worktree move`, then try again.
 
 The main checkout is never selectable; dux keeps that for you. Worktrees that already
 have an agent are shown but disabled, with a tooltip explaining why (in the browser they
