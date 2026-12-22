@@ -2078,6 +2078,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   const prunedDormant = state.startedDormantTabs.filter((id) => !answeredTabIds.has(id))
   noteTerminalRows(spine.terminals)
   for (const terminal of spine.terminals) createdTerminalsNotYetListed.delete(terminal.id)
+  noteDepartedTabs(previousSessions, spine.sessions)
   for (const session of spine.sessions) {
     for (const tab of session.tabs) {
       addedAgentTabsNotYetListed.delete(tab.id)
@@ -5318,12 +5319,42 @@ function noteTabLaunchFailed(key: string): void {
   dismissNotification(tabGoneToastId(tabId))
 }
 
+// Names of tabs the workspace stopped listing while their agent stayed, kept so a
+// socket that gives up afterwards can say which tab went. Oldest dropped past the cap.
+const DEPARTED_TABS_KEPT = 50
+const departedTabNames = new Map<string, string>()
+
+function noteDepartedTabs(before: SessionView[], after: SessionView[]): void {
+  for (const previous of before) {
+    const now = after.find((s) => s.id === previous.id)
+    if (now === undefined) continue
+    for (const tab of previous.tabs) {
+      if (now.tabs.some((t) => t.id === tab.id)) continue
+      const label = tabProseLabel(previous.tabs, tab.id)
+      if (label !== undefined) departedTabNames.set(tab.id, label)
+    }
+  }
+  for (const oldest of departedTabNames.keys()) {
+    if (departedTabNames.size <= DEPARTED_TABS_KEPT) break
+    departedTabNames.delete(oldest)
+  }
+}
+
+function tabClosedElsewhereNotice(sessionId: string, tabId: string): Prose {
+  const label = departedTabNames.get(tabId)
+  departedTabNames.delete(tabId)
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  const tab = label === undefined ? prose`A tab` : prose`The ${chip(label)} tab`
+  const agent = session === undefined ? prose`its agent` : prose`the agent ${chip(sessionLabel(session))}`
+  return prose`${tab} of ${agent} was closed from another browser, the terminal UI or the command line. Carry on in one of the agent's other tabs, or open a new one.`
+}
+
 /** Clears the dormant-start latch and notifies when a retrying PTY socket hits 404 (tab closed),
  *  unless the tab went because its launch failed, which dux reports on its own. */
-export function handleTabGone(_sessionId: string, tabId: string): void {
+export function handleTabGone(sessionId: string, tabId: string): void {
   dropTabStarted(tabId)
   if (failedTabLaunches.has(tabId)) return
-  notifyError("This tab was closed elsewhere.", { id: tabGoneToastId(tabId) })
+  notifyError(tabClosedElsewhereNotice(sessionId, tabId), { id: tabGoneToastId(tabId) })
 }
 
 export function openDiscard(target: DiscardTarget): void {

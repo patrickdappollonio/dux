@@ -147,4 +147,13 @@ describe("a tab's socket finding its tab gone", () => {
     expect(toast.dismiss).toHaveBeenCalledWith(raised.id)
   })
 
+  it("names the tab and its agent when another device closed it", async () => {
+    const mod = await loadStoreWithBothTabs()
+    dropSecondTab(mod)
+    mod.handleTabGone("s1", "b2")
+    const [toast] = await goneToasts()
+    expect(toast).toContain("<code")
+    expect(toast).toMatch(/Codex<\/code>/)
+    expect(toast).toMatch(/feat-x<\/code>/)
+  })
 })
