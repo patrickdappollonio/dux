@@ -8,6 +8,14 @@
 /** A row of cells as alternating style indices and text: `[style, text, style, text, ...]`. */
 export type Runs = Array<number | string>;
 
+/** A rectangle of the recording's screen: columns `c0..c1-1` and rows `r0..r1-1`. */
+export interface Cut {
+  c0: number;
+  c1: number;
+  r0: number;
+  r1: number;
+}
+
 /** A cell position, `[column, row]`, counted from 0. */
 export type Cursor = [number, number];
 

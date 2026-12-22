@@ -8,6 +8,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { momentsProblems, pageProblems } from "../src/lib/figure-checks.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, "..", "dist");
 const figurePage = join(distDir, "figure", "web-ui", "index.html");
@@ -97,4 +99,24 @@ if (home.includes("/dux-screenshot.svg")) {
   fail("the homepage shows the terminal UI's still as well as the recording; the demo shows it once.");
 }
 
-console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen.");
+// The hero's two pages: empty roots, the app's stylesheet and no script, filled in by the
+// hero with the moments the home page names, which must be present and not collapsed.
+const heroPages = [
+  ["the hero's web UI page", "web-ui-moments", "data-moments-src", ["login-redirect", "cache-warmup", "demo-api", "demo-web"]],
+  ["the hero's phone page", "phone-moments", "data-phone-moments-src", ["retry-budget", "demo-api"]],
+];
+for (const [label, name, attribute, needles] of heroPages) {
+  const page = join(distDir, "figure", name, "index.html");
+  if (!existsSync(page)) fail(`dist/figure/${name}/index.html is missing, so ${label} would be an empty frame.`);
+  const problems = pageProblems(readFileSync(page, "utf8"), label);
+  const src = new RegExp(`\\b${attribute}="([^"]+)"`).exec(home)?.[1];
+  const emitted = src && join(distDir, src);
+  if (!emitted || !existsSync(emitted)) {
+    problems.push(`the home page names no moments for ${label} that the build emitted (${attribute}=${JSON.stringify(src)}).`);
+  } else {
+    problems.push(...momentsProblems(JSON.parse(readFileSync(emitted, "utf8")), `${label}'s moments`, needles));
+  }
+  if (problems.length > 0) fail(problems.join(" "));
+}
+
+console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen; the hero's two pages are present, script-free and not collapsed.");

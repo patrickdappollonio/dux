@@ -4,6 +4,7 @@
  * first into it, since moments differ in a few rows of a page that is otherwise the same.
  * `scripts/render-figure.mjs` writes them at build time; the hero applies them in a browser.
  */
+import type { Cut } from "./tour";
 
 /** Replace `base.slice(start, end)` with `text`; a patch's edits are in order and do not overlap. */
 export type Edit = [start: number, end: number, text: string];
@@ -11,6 +12,10 @@ export type Edit = [start: number, end: number, text: string];
 export interface WebMoments {
   base: string;
   moments: Array<{ at: number; edits: Edit[] }>;
+  /** The part of the recording's screen the page's terminal shows. */
+  cut: Cut;
+  /** From when the recording shows a diff where the page's terminal keeps what it had. */
+  diffAt: number;
 }
 
 /** Markup split into tags and the text between them, which an edit never cuts through. */

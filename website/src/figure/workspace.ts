@@ -8,6 +8,18 @@ import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { Spine } from "@/lib/workspaceApi"
 import type { ChangedFileView, ProjectView, SessionView } from "@/lib/types"
 
+import tourData from "../data/tour.json"
+import {
+  cutProblem,
+  diffOpensAt,
+  momentTimes,
+  OUTPUT_CUT,
+  PHONE_OUTPUT_CUT,
+  type AgentState,
+  type Expectation,
+} from "../lib/recordingMoments"
+import type { Tour } from "../lib/tour"
+
 // Fixed timestamps: a build-time render must be byte-identical from one build to the
 // next, so nothing here may read the clock; the components only show them as relative ages.
 const CREATED = "2025-03-11T09:12:00Z"
@@ -105,7 +117,7 @@ const LOGIN_FILES = [
 
 /** A moment of the recording, as far as the web UI shows it. */
 export interface Moment {
-  /** Milliseconds into the recording when this moment starts to hold. */
+  /** Milliseconds into the recording when this moment starts to hold; found in the recording, never written here. */
   at: number
   /** The agent the person has selected. */
   focused: "retry-budget" | "login-redirect"
@@ -115,32 +127,78 @@ export interface Moment {
   files: ChangedFileView[]
 }
 
+type MomentScript = Omit<Moment, "at">
+
 /**
  * Every moment the recording changes something the web UI shows, in order: retry-budget
  * finishes its edits, login-redirect comes to need the person, the selection moves to it,
- * the answer is typed, it works, its files appear, and it goes idle.
+ * the answer is typed, it works, its files appear, and it goes idle. A moment is what the
+ * recording's screen shows then (`expectationOf`), and its time is where the recording first shows it.
  */
-export const MOMENTS: Moment[] = [
-  { at: 0, focused: "retry-budget", login: { working: true }, files: [] },
-  { at: 4055, focused: "retry-budget", login: { working: true }, files: RETRY_FILES },
-  { at: 6822, focused: "retry-budget", login: { needs_attention: true }, files: RETRY_FILES },
-  { at: 9875, focused: "login-redirect", login: { needs_attention: true }, files: [] },
-  { at: 13405, focused: "login-redirect", login: { typing: true }, files: [] },
-  { at: 14650, focused: "login-redirect", login: { working: true }, files: [] },
-  { at: 16095, focused: "login-redirect", login: { working: true }, files: LOGIN_FILES },
-  { at: 17219, focused: "login-redirect", login: {}, files: LOGIN_FILES },
+const SCRIPT: MomentScript[] = [
+  { focused: "retry-budget", login: { working: true }, files: [] },
+  { focused: "retry-budget", login: { working: true }, files: RETRY_FILES },
+  { focused: "retry-budget", login: { needs_attention: true }, files: RETRY_FILES },
+  { focused: "login-redirect", login: { needs_attention: true }, files: [] },
+  { focused: "login-redirect", login: { typing: true }, files: [] },
+  { focused: "login-redirect", login: { working: true }, files: [] },
+  { focused: "login-redirect", login: { working: true }, files: LOGIN_FILES },
+  { focused: "login-redirect", login: {}, files: LOGIN_FILES },
 ]
+
+const stateOf = (session: SessionView): AgentState =>
+  session.needs_attention ? "Needs you" : session.typing ? "Typing" : session.working ? "Working" : "Idle"
+
+/** What the recording's screen shows when the web UI shows `moment`: the same agents, states, selection and files. */
+export function expectationOf(moment: MomentScript): Expectation {
+  const spine = spineAt(moment)
+  return {
+    focused: moment.focused,
+    roster: spine.sessions.map((session) => ({
+      agent: session.id,
+      project: spine.projects.find((p) => "project_id" in session.workspace && p.id === session.workspace.project_id)!.name,
+      state: stateOf(session),
+    })),
+    // A folder row's line counts are not printed: the recording shows its file count instead.
+    files: moment.files.map((f) =>
+      f.file_count !== undefined
+        ? { status: f.status, path: f.path, additions: 0, deletions: 0, files: f.file_count }
+        : { status: f.status, path: f.path, additions: f.additions, deletions: f.deletions },
+    ),
+  }
+}
+
+const recording = tourData as unknown as Tour
+const times = momentTimes(recording, SCRIPT.map(expectationOf))
+
+/** The moments with the times the recording shows them at. */
+export const MOMENTS: Moment[] = SCRIPT.map((moment, i) => ({ ...moment, at: times[i] }))
+
+/**
+ * When the recording turns its centre pane into a diff, which the web UI would show
+ * elsewhere: its terminals keep the output from before it.
+ */
+export const DIFF_AT = diffOpensAt(recording, MOMENTS[MOMENTS.length - 1].at)
 
 /**
  * The moment the demo's web UI still shows, login-redirect's work done, and the time of
- * the recording whose output its terminal shows: before the recording opens a diff
- * in that pane, which the web UI would show elsewhere.
+ * the recording whose output its terminal shows: the last before the diff.
  */
 export const STILL_MOMENT = MOMENTS[MOMENTS.length - 1]
-export const STILL_AT = 19000
+export const STILL_AT = DIFF_AT - 1
+
+// The panes the output is cut from must be where the cuts say, or the windows would show
+// a stripe of the pane's border or lose a column of text.
+for (const [name, cut, whole] of [
+  ["the web UI's output", OUTPUT_CUT, true],
+  ["the phone's output", PHONE_OUTPUT_CUT, false],
+] as const) {
+  const problem = cutProblem(recording, cut, whole, STILL_AT)
+  if (problem) throw new Error(`${name} is cut from the wrong place in the recording: ${problem}`)
+}
 
 /** The workspace at `moment`, as the server would send it. */
-export function spineAt(moment: Moment): Spine {
+export function spineAt(moment: MomentScript): Spine {
   return {
     projects: [project(API, "demo-api"), project(WEB, "demo-web")],
     sessions: [

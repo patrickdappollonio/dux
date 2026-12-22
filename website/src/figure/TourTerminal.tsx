@@ -1,6 +1,7 @@
 import type * as React from "react"
 
 import tourData from "../data/tour.json"
+import { OUTPUT_CUT } from "../lib/recordingMoments"
 import { frameAt, frameTimes, gridCss, rowHtml, screenAt, type Tour } from "../lib/tour"
 
 // The agent's terminal in the web UI figures: the terminal UI recording's own centre pane,
@@ -9,9 +10,6 @@ import { frameAt, frameTimes, gridCss, rowHtml, screenAt, type Tour } from "../l
 // recording's, drawn as the site draws the recording; the faces are the app's own.
 
 const tour = tourData as unknown as Tour
-
-/** The centre pane's text: inside its border, from its first row to the line above its key hints. */
-export const TERMINAL_CUT = { c0: 30, c1: 110, r0: 2, r1: 31 }
 
 const APP_FACES = '"Dux Mono Symbols", "Dux Mono", "Dux Mono Fill", ui-monospace, monospace'
 const SCOPE = ".figure-term"
@@ -24,7 +22,7 @@ export function TourTerminal({ at }: { at: number }) {
   const index = frameAt(frameTimes(tour), at)
   const screen = screenAt(tour, index)
   const cursor = tour.frames[index][2]
-  const { c0, c1, r0, r1 } = TERMINAL_CUT
+  const { c0, c1, r0, r1 } = OUTPUT_CUT
   const rows = screen.slice(r0, r1).map((runs, i) =>
     rowHtml(runs, cursor && cursor[1] === r0 + i ? cursor[0] : null),
   )

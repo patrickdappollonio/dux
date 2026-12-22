@@ -6,25 +6,11 @@
  * the page; under reduced motion every window rests in its place and nothing moves.
  */
 import { createTourPlayer } from "./tourPlayer";
-import { gridCss, rowHtml, type Cursor, type Runs, type Tour } from "./tour";
+import { gridCss, rowHtml, type Cursor, type Cut, type Runs, type Tour } from "./tour";
 import { applyEdits, momentAt, type WebMoments } from "./webMoments";
 import { buildFlapShape } from "@/lib/flapShape";
 import { FLAP_FILL_VAR } from "@/lib/theaterFlight";
 import { paneFrame, PANE_ORDER, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
-
-/** A rectangle of the recording's screen: columns c0..c1-1 and rows r0..r1-1. */
-interface Cut {
-  c0: number;
-  c1: number;
-  r0: number;
-  r1: number;
-}
-
-/** The agent's output, inside the recording's centre pane, as the web UI shows it. */
-const OUTPUT: Cut = { c0: 30, c1: 110, r0: 2, r1: 31 };
-
-/** The part of the agent's output a phone's width holds. */
-const PHONE_OUTPUT: Cut = { c0: 30, c1: 77, r0: 2, r1: 31 };
 
 /**
  * The windows that show the recording, with the width of a cell in whole pixels, so a
@@ -35,12 +21,6 @@ const GRIDS: Partial<Record<PaneKey, { cut: Cut; cell: number }>> = {
   roster: { cut: { c0: 0, c1: 29, r0: 1, r1: 15 }, cell: 6 },
   changes: { cut: { c0: 111, c1: 144, r0: 1, r1: 8 }, cell: 6 },
 };
-
-/**
- * When the recording turns its centre pane into a diff. The web UI on a computer and on a
- * phone opens a diff elsewhere, so its terminals keep the agent's output from before it.
- */
-const DIFF_AT = 19620;
 
 const SCOPE = ".hero-grid";
 // The web UI draws its terminal in the app's own faces, which its stylesheet declares.
@@ -104,12 +84,12 @@ interface MomentFrame {
 
 /**
  * A window whose page shows the web UI at each moment of the recording (`webMoments.ts`),
- * with `cut` of the recording drawn into its `data-hero-term` until the recording opens a diff.
+ * with the cut of the recording the moments name drawn into its `data-hero-term` until the
+ * recording opens a diff, which the moments name too.
  */
 function momentFrame(
   frame: HTMLIFrameElement,
   src: string,
-  cut: Cut,
   termCss: string,
   shown?: (doc: Document) => void,
 ): MomentFrame {
@@ -152,7 +132,7 @@ function momentFrame(
       style.textContent = `${gridCss(tour, SCOPE, APP_FACES)}${SCOPE}{font-size:13px;${termCss}}`;
       doc.head.appendChild(style);
       term = doc.createElement("div");
-      view = gridView(term, cut, null, DIFF_AT);
+      view = gridView(term, moments.cut, null, moments.diffAt);
     },
     draw(rows, screen, cursor, at) {
       show(at);
@@ -252,8 +232,8 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   // The web UI on a computer and on a phone are figure pages filled with the workspace at
   // each moment of the recording; they hold no script, so this page writes into them.
   const frames = [
-    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-web]")!, stage.dataset.momentsSrc!, OUTPUT, "margin:12px 16px"),
-    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-phone]")!, stage.dataset.phoneMomentsSrc!, PHONE_OUTPUT, "margin:8px", outlineFlap),
+    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-web]")!, stage.dataset.momentsSrc!, "margin:12px 16px"),
+    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-phone]")!, stage.dataset.phoneMomentsSrc!, "margin:8px", outlineFlap),
   ];
   let lastScreen: { screen: Runs[]; cursor: Cursor | null; at: number } | null = null;
 

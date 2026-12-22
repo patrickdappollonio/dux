@@ -9,6 +9,7 @@ import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
+import { MIN_FIGURE_BYTES, momentsProblems } from "../src/lib/figure-checks.mjs";
 import { figureAlias, webUiReactBridge } from "../src/lib/web-ui-alias.mjs";
 
 const APP = fileURLToPath(new URL("../../crates/dux-web/web/", import.meta.url));
@@ -57,7 +58,8 @@ try {
   const react = await server.ssrLoadModule("react");
   const { renderToStaticMarkup } = await server.ssrLoadModule("react-dom/server");
   const { seedFigureWorkspace } = await server.ssrLoadModule("/src/figure/seed.ts");
-  const { MOMENTS, STILL_AT } = await server.ssrLoadModule("/src/figure/workspace.ts");
+  const { MOMENTS, STILL_AT, DIFF_AT } = await server.ssrLoadModule("/src/figure/workspace.ts");
+  const { OUTPUT_CUT, PHONE_OUTPUT_CUT } = await server.ssrLoadModule("/src/lib/recordingMoments.ts");
   const { WebUIFigure } = await server.ssrLoadModule("/src/figure/WebUIFigure.tsx");
   const { TourTerminal, terminalCss } = await server.ssrLoadModule("/src/figure/TourTerminal.tsx");
   const { PhoneFigure } = await server.ssrLoadModule("/src/figure/PhoneFigure.tsx");
@@ -77,27 +79,34 @@ try {
     seedFigureWorkspace(moment);
     return renderToStaticMarkup(h(WebUIFigure, { terminal: slot }));
   });
-  const asMoments = (pages) => ({
+  const asMoments = (pages, cut) => ({
     base: pages[0],
     moments: MOMENTS.map((moment, i) => ({ at: moment.at, edits: editsFrom(pages[0], pages[i]) })),
+    cut,
+    diffAt: DIFF_AT,
   });
-  const moments = asMoments(rendered);
+  const moments = asMoments(rendered, OUTPUT_CUT);
   // The phone in the hero: the app's phone screen for the agent selected at each moment.
   const phone = asMoments(
     MOMENTS.map((moment) => {
       seedFigureWorkspace(moment);
       return renderToStaticMarkup(h(PhoneFigure));
     }),
+    PHONE_OUTPUT_CUT,
   );
 
   // A render far smaller than a real one means the tree collapsed or the seed
   // did not land. Refuse to overwrite a good artifact with that.
-  const MIN_BYTES = 20_000;
-  if (html.length < MIN_BYTES) {
-    console.error(
-      `render-figure: rendered only ${html.length} bytes, under the ${MIN_BYTES} floor. ` +
-        "The components rendered but the workspace probably did not reach them.",
-    );
+  // The hero's pages are held to the same floor, at every moment.
+  const collapsed = [
+    ...(html.length < MIN_FIGURE_BYTES
+      ? [`rendered only ${html.length} bytes, under the ${MIN_FIGURE_BYTES} floor. The components rendered but the workspace probably did not reach them.`]
+      : []),
+    ...momentsProblems(moments, "the web UI's moments"),
+    ...momentsProblems(phone, "the phone's moments"),
+  ];
+  if (collapsed.length > 0) {
+    for (const problem of collapsed) console.error(`render-figure: ${problem}`);
     process.exit(1);
   }
 
