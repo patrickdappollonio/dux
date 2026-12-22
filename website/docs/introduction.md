@@ -5,11 +5,12 @@ group: Getting started
 order: 1
 ---
 
-`dux` runs multiple AI coding agents in parallel, usually one git worktree each, and
-straight in a folder you already have when you want that instead. It spawns the real
-CLI for each agent (Claude Code, Codex, Copilot, Grok, OpenCode, Antigravity, or anything else you can run
-in a terminal) inside an embedded pseudo-terminal. No protocol layer, no adapters, no
-JSON-RPC. Just the tools you already use, side by side, each in its own branch.
+`dux` runs several AI coding agents in parallel, usually each in its own git worktree,
+or in a folder you already have when you ask for that. It starts the real CLI for each
+agent (Claude Code, Codex, Copilot, Grok, OpenCode, Antigravity, or anything else you can
+run in a terminal) inside an embedded pseudo-terminal, and talks to it only through that
+terminal: there is no protocol layer, adapter or JSON-RPC in between. You get the tools
+you already use, side by side, each in its own branch.
 
 ## Two front ends, one workspace
 
@@ -36,10 +37,10 @@ To know whether something is available where you are, ask the surface. The termi
 help overlay and command palette list what it can do; the browser's cog menu and row
 menus list what it can do.
 
-The web UI is [server mode](/docs/server-mode), started with `dux server`, flipped on
-from a running terminal UI, or served quietly in the background of one. It is always
-one dux, so moving between the front ends never starts a second copy of anything, and
-your agents keep running either way.
+The web UI is [server mode](/docs/server-mode). You start it with `dux server`, turn it
+on from a running terminal UI, or let a terminal UI serve it in the background. Either
+way there is one dux, so moving between the front ends never starts a second copy of
+anything, and your agents keep running.
 
 ## The mental model
 
@@ -56,7 +57,7 @@ dux has three nouns:
 - **Providers** are the CLIs that power agents. Claude, Codex, OpenCode, Copilot, Grok, and
   Antigravity ship configured out of the box, and you can wire up any other command yourself.
 
-The flow is: add a project, spin up an agent. It starts on the project's default provider;
+You add a project, then spin up an agent. It starts on the project's default provider;
 dux creates the worktree, launches the CLI in a real terminal, and tracks the session so you
 can walk away and reconnect later.
 
@@ -104,8 +105,7 @@ agent streams its work and the sidebar marks the agent as typing.
 > - **See what dux receives.** The `input-debugging` palette command shows exactly what
 >   dux gets for each keypress: the key it reads and the bytes your terminal sent for it.
 >   Two chords that show the same key and the same bytes are two dux cannot tell apart,
->   and a key dux cannot read at all says so. It is what you want open while crafting a
->   binding.
+>   and a key dux cannot read at all says so. Keep it open while you work out a binding.
 
 In the terminal UI, focus-next and focus-previous keys move between panes, and every
 pane has its own local key combinations; the in-app help overlay is the authoritative
@@ -235,5 +235,5 @@ A `config.toml` that is a symlink (into a dotfiles repository, say) **stays a sy
   expands environment variables.
 - [First run & what's new](/docs/first-run-and-whats-new): the welcome screen, the
   what's-new screen, and how to turn either automatic screen off.
-- [Managing Themes](/docs/themes): switch the look, or build your own.
+- [Managing themes](/docs/themes): switch the look, or build your own.
 - [Custom CLI Agents](/docs/custom-agents): teach dux to drive any CLI you like.
