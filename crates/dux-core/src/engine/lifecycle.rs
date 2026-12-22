@@ -2274,21 +2274,28 @@ impl Engine {
         Ok((inputs, repo_path))
     }
 
-    /// Why there is nothing to recreate for this agent: a gone worktree the
-    /// person made is theirs to bring back, and anything else is not a working
-    /// copy dux manages whose directory is gone.
+    /// Why there is nothing to recreate for this agent: a worktree the person
+    /// made that is gone or out of reach is theirs to bring back, and anything
+    /// else is not a working copy dux manages whose directory is gone.
     fn no_recreate_refusal(&self, session_id: &str) -> anyhow::Error {
-        let persons_gone = self
+        let refusal = self
             .session_by_id(session_id)
-            .filter(|session| session.workspace.persons_worktree().is_some())
-            .filter(|_| {
-                self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
+            .filter(|_| self.worktree_out_of_reach(session_id))
+            .and_then(|session| {
+                let worktree = session.workspace.persons_worktree()?;
+                Some(match self.folder_repo_status(session_id) {
+                    crate::git::FolderRepoStatus::Missing => {
+                        crate::engine::reconnect_directory_missing_message(session)
+                    }
+                    status => crate::working_copy::external_worktree_state_prose(
+                        std::path::Path::new(worktree),
+                        status,
+                    )?
+                    .into(),
+                })
             });
-        match persons_gone {
-            Some(session) => crate::answer::Refused::status(
-                crate::engine::reconnect_directory_missing_message(session),
-            )
-            .into(),
+        match refusal {
+            Some(refusal) => crate::answer::Refused::status(refusal).into(),
             None => anyhow::anyhow!(
                 "There is no working copy to recreate for this agent: dux only recreates a \
                  working copy it manages, and only when its directory is gone."
@@ -3049,6 +3056,30 @@ mod recreate_tests {
              You made that worktree, so dux does not recreate it: bring it back with git, or \
              delete this agent."
         );
+    }
+
+    /// A worktree the person made that is out of reach without being gone,
+    /// here because git reads its folder as part of another repository, is
+    /// refused in its own words: dux does not recreate it either.
+    #[test]
+    fn a_persons_worktree_out_of_reach_is_refused_in_its_own_words() {
+        let (mut engine, _tmp) = engine_with_a_gone_persons_worktree();
+        engine.folder_repo_statuses.insert(
+            "x1".to_string(),
+            crate::git::FolderRepoStatus::InsideRepoRootedElsewhere,
+        );
+
+        let Err(refusal) =
+            engine.begin_recreate_working_copy("x1", crate::engine::TabsAfterRecreate::Leave)
+        else {
+            panic!("a worktree the person made is never recreated")
+        };
+        let message = format!("{refusal:#}");
+        assert!(
+            message.contains("is no longer a worktree of this agent's project"),
+            "{message}"
+        );
+        assert!(!message.contains("dux only recreates"), "{message}");
     }
 
     /// The project record is where the branch would be checked out from, so its
