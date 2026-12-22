@@ -32,7 +32,7 @@ once the agent has a second tab or a second terminal, or while the setting is on
 
 ## Every tab is equal
 
-No tab is the main one. Every tab is a provider session in the agent's shared worktree,
+No tab is the main one, and none is a helper to another. Every tab is a provider session in the agent's shared worktree,
 and they all behave the same. This is the strip in the browser:
 
 ![Three provider tabs on one agent, the first one active and wearing a small pin, with a plus button for adding another.](/screens/agent-tabs-strip.png)

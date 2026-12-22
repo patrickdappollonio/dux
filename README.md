@@ -203,7 +203,7 @@ command = "$SHELL"
 args = ["-l", "-c"]
 ```
 
-You can edit the command from the palette with `configure-startup-command`, or keep it in `config.toml` with the rest of your project intent. dux passes the whole multiline block as one script string to your configured shell, and shells already know that newlines separate commands. Put `npm install`, symlink setup, cache priming, or whatever tiny ritual your repo demands in there.
+You can edit the command from the palette with `configure-startup-command`, or keep it in `config.toml` with the rest of your project intent. The editor takes several lines, and dux passes the whole block as one script string to your configured shell, and shells already know that newlines separate commands. Put `npm install`, symlink setup, cache priming, or whatever tiny ritual your repo demands in there.
 
 Global env goes in the top-level `[env]` table and applies to every project:
 
