@@ -32,8 +32,8 @@ once the agent has a second tab or a second terminal, or while the setting is on
 
 ## Every tab is equal
 
-There is no "main" tab and no "support" tab. Every tab is a provider session in the
-agent's shared worktree, and they all behave the same. This is the strip in the browser:
+No tab is the main one. Every tab is a provider session in the agent's shared worktree,
+and they all behave the same. This is the strip in the browser:
 
 ![Three provider tabs on one agent, the first one active and wearing a small pin, with a plus button for adding another.](/screens/agent-tabs-strip.png)
 
@@ -61,7 +61,7 @@ it, or when the first tab closes and its place passes on.
   `dux agents tabs set <agent> <tab> --provider <name>` from a shell.
 
 > [!NOTE]
-> A per-agent cap keeps the strip sane: 20 tabs by default. Change it with
+> An agent holds at most 20 tabs by default. Change it with
 > `agent_tabs_max` under `[ui]` (`0` means the default, and values above 100 are held to
 > 100). Adding a tab past the cap is refused.
 
@@ -114,8 +114,8 @@ Walk it through:
 4. The CLI reopens the latest conversation in that folder, which is the one you were just
    in.
 
-It *looks* like dux resumed that exact tab. It did not: a different tab of the same
-provider, launched first, would have taken the very same conversation.
+It *looks* as if dux resumed that exact tab, but a different tab of the same provider,
+launched first, would have taken the very same conversation.
 
 > [!TIP]
 > dux cannot target an **older** conversation for you. Start a fresh tab and use the
@@ -226,12 +226,12 @@ long it waits.
 
 Closing an agent's first tab promotes the **leftmost remaining tab** to first, and the
 confirmation names it before you commit. The promoted tab is untouched otherwise: same conversation,
-same process if it was running. It simply becomes the tab the agent opens on, and the agent's
+same process if it was running. It becomes the tab the agent opens on, and the agent's
 own link now opens it; a link saved to the tab itself still opens it too.
 
 > [!IMPORTANT]
 > An agent always has a first tab, so its **only** tab cannot be closed. dux says so
-> rather than closing it, in the same words on both surfaces: on the web the *Close tab*
+> and leaves it open, in the same words on both surfaces: on the web the *Close tab*
 > entry is greyed out with the reason beneath it, and in the terminal UI the close key
 > answers with that note instead of a confirmation.
 >
@@ -315,8 +315,7 @@ provider that does not comes back only in an agent's first tab, and only when it
 
 ### When the last run ended badly
 
-There is one exception, and it is the useful one. If a tab's **last run ended badly**, that
-tab waits for you too, first tab included. It says it isn't running and only *Start
+If a tab's **last run ended badly**, that tab waits for you too, first tab included. It says it isn't running and only *Start
 session* launches it. A run ended badly when:
 
 - **it failed to launch,**
@@ -330,7 +329,7 @@ an agent and quitting it straight away, even with a macro that types `/exit` for
 you ending the run rather than the run failing, and the tab goes on starting when you
 select it.
 
-Without this gate, a tab that cannot come up would try again every single time you
+Without this gate, a tab that cannot come up would try again every time you
 selected the agent, and there would be no way to look at the agent without restarting the
 thing that keeps failing. Once a run succeeds, or you stop the tab yourself, or you restart
 dux, the tab is back to starting on selection.
@@ -339,7 +338,7 @@ dux, the tab is back to starting on selection.
 
 It is the same on the terminal UI and the web UI, and it is one of two things:
 
-- **A tab that is simply not running** shows the dux idle screen, logo and rotating tip and
+- **A tab that is not running** shows the dux idle screen, logo and rotating tip and
   all, with a *Start session* button under it.
 - **A tab whose last run ended badly** shows a card instead: how the run ended and how
   long ago (a failed launch and the error it gave, an exit status, or a run that was over
@@ -391,8 +390,8 @@ What happens to the tab depends on what the run left on screen:
 - **Something readable** (even a single line like *No conversation found to continue*):
   dux keeps the tab exactly as it ended, repeats those words, and waits for you to start a
   fresh session yourself. It makes no difference whether the CLI treated that as an error:
-  plenty of them print their refusal and exit perfectly happily, and you get the message
-  either way.
+  many CLIs print their refusal and exit with success, and you get the message either
+  way.
 - **Nothing readable at all,** a blank screen or only the control codes a CLI writes on
   its way in and out: there is nothing to quote, so dux treats it as nothing to resume,
   starts a fresh session on its own, and tells you it did.
