@@ -184,8 +184,8 @@ The default provider.
 - **The window title:** inside dux, Codex's window title shows the conversation's id and
   name, in place of a title you set yourself; that is how the tab follows a switch.
 - **The hook:** dux also passes Codex a hook that tells dux which conversation you are
-  in. Codex asks you once to approve it, and does not ask again after a dux update. If you
-  decline, dux stops passing it, says so once, and writes `approval_hook = false` to the
+  in. Codex asks you once to approve it, listing it as "dux: keeps this tab's
+  conversation", and does not ask again after a dux update. If you decline, dux stops passing it, says so once, and writes `approval_hook = false` to the
   provider's block; the tab still follows through the title. When Codex could not ask
   you (its hooks feature is off, or the `args` hold `--dangerously-bypass-hook-trust`), or
   dux cannot find or read the file where Codex keeps your answer, dux does not take that
