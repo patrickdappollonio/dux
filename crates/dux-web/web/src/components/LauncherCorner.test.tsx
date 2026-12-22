@@ -111,13 +111,13 @@ describe("LauncherCorner", () => {
 
   it.each([
     ["New agent from PR…", "Start an agent on a GitHub pull request's branch, in its own copy of the project.", "openCreateAgentFromPr(null)"],
-    ["New agent from existing worktree…", "Start an agent in a copy of a project you already have on disk, on the branch it's already on.", "openNewAgentPicker(from_worktree)"],
+    ["New agent from existing worktree…", "Start an agent in a working copy an earlier agent left behind. Its branch and files stay as they are.", "openNewAgentPicker(from_worktree)"],
     ["New standalone agent…", "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.", "openStandaloneAgentPicker"],
     ["New terminal for an agent…", "Open a command line in an agent's copy of the code, to run its tests or look around beside it.", "openAgentTerminalPicker"],
     ["New standalone terminal", "A shell in your home folder, with no agent. Opens right away.", "createStandaloneTerminal"],
     ["Add project…", "Add a git repository that is already on this computer. Nothing is copied.", "openAddProject"],
     ["Clone a repository…", "Download a repository and add it as a project.", "openCloneProject"],
-    ["Initialize a repository…", "Turn a folder into a brand-new git repository and add it as a project.", "openAddProjectForInit"],
+    ["Initialize a repository…", "Make a folder a new git repository and add it as a project. dux may add a starter .gitignore; nothing else in it changes.", "openAddProjectForInit"],
   ])("lists %s with its sentence and runs the shared action", async (title, sentence, action) => {
     render(<LauncherCorner />)
     await openMenu()

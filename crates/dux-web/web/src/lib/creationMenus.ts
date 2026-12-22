@@ -193,7 +193,7 @@ const LAUNCHER_COPY: Record<string, { title: string; description: string }> = {
   "new-agent-from-worktree": {
     title: "New agent from existing worktree",
     description:
-      "Start an agent in a copy of a project you already have on disk, on the branch it's already on.",
+      "Start an agent in a working copy an earlier agent left behind. Its branch and files stay as they are.",
   },
   "new-standalone-agent": {
     title: "New standalone agent",
@@ -216,7 +216,7 @@ const LAUNCHER_COPY: Record<string, { title: string; description: string }> = {
   "init-repository": {
     title: "Initialize a repository",
     description:
-      "Turn a folder into a brand-new git repository and add it as a project.",
+      "Make a folder a new git repository and add it as a project. dux may add a starter .gitignore; nothing else in it changes.",
   },
 }
 
