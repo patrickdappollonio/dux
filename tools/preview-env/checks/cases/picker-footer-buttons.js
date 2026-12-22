@@ -20,8 +20,9 @@ async function doorsOf(page) {
         const id = el.getAttribute(attr)
         return id ? document.getElementById(id) : null
       }
-      const title = byId("aria-labelledby")
       const line = byId("aria-describedby")
+      // The title is the button's own words: the innermost element, other than the line, whose text is the accessible name.
+      const title = [...el.querySelectorAll("*")].find((e) => e !== line && !e.children.length && e.textContent.trim() === name)
       const t = title && title.getBoundingClientRect()
       const l = line && line.getBoundingClientRect()
       return {
