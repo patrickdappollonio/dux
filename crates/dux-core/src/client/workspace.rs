@@ -131,17 +131,12 @@ impl Workspace {
     fn folder_made_by(&self) -> Option<crate::engine::FolderMadeBy> {
         match self {
             Self::Managed { .. } | Self::External { .. } => None,
-            Self::Folder { created_by_dux, .. } => Some(folder_made_by(*created_by_dux)),
+            Self::Folder { created_by_dux, .. } => Some(if *created_by_dux {
+                crate::engine::FolderMadeBy::Dux
+            } else {
+                crate::engine::FolderMadeBy::User
+            }),
         }
-    }
-}
-
-/// Who made a standalone folder, from the wire's `created_by_dux`.
-fn folder_made_by(created_by_dux: bool) -> crate::engine::FolderMadeBy {
-    if created_by_dux {
-        crate::engine::FolderMadeBy::Dux
-    } else {
-        crate::engine::FolderMadeBy::User
     }
 }
 
@@ -3341,8 +3336,11 @@ pub fn agents_recreate(
                 ),
             ));
         }
-        Workspace::Folder { created_by_dux, .. } => {
-            let made_by = folder_made_by(*created_by_dux);
+        Workspace::Folder { .. } => {
+            let made_by = listed
+                .workspace
+                .folder_made_by()
+                .unwrap_or(crate::engine::FolderMadeBy::User);
             return Err(CliError::new(
                 Exit::Usage,
                 crate::engine::standalone_agent_refusal_in_folder(
@@ -3450,8 +3448,11 @@ pub fn agents_startup_rerun(
             worktree_path,
             ..
         } => (project_id, worktree_path),
-        Workspace::Folder { created_by_dux, .. } => {
-            let made_by = folder_made_by(*created_by_dux);
+        Workspace::Folder { .. } => {
+            let made_by = agent
+                .workspace
+                .folder_made_by()
+                .unwrap_or(crate::engine::FolderMadeBy::User);
             return Err(CliError::new(
                 Exit::Usage,
                 crate::engine::standalone_agent_refusal_in_folder(
