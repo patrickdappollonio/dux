@@ -3965,20 +3965,21 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// An agent row of `kind`'s shape at `path` on `branch` of project `p1`.
+    /// An agent row of `kind` (managed, or in a worktree the person made) at
+    /// `path` on `branch` of project `p1`.
     fn agent_row(
         id: &str,
         repo: &std::path::Path,
         path: &std::path::Path,
         branch: &str,
-        persons: bool,
+        kind: dux_core::model::AgentWorkspaceKind,
     ) -> AgentSession {
         let now = Utc::now();
         let (project_path, path) = (
             Some(repo.to_string_lossy().into_owned()),
             path.to_string_lossy().into_owned(),
         );
-        let workspace = if persons {
+        let workspace = if kind == dux_core::model::AgentWorkspaceKind::External {
             dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
                 project_id: "p1".to_string(),
                 project_path,
@@ -4064,11 +4065,23 @@ mod tests {
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         // The managed row first, the hostile order for the nested worktree.
         store
-            .upsert_session(&agent_row("m1", &repo, &managed, "feat", false))
+            .upsert_session(&agent_row(
+                "m1",
+                &repo,
+                &managed,
+                "feat",
+                dux_core::model::AgentWorkspaceKind::Managed,
+            ))
             .expect("upsert managed");
         for (id, path, branch) in &persons {
             store
-                .upsert_session(&agent_row(id, &repo, path, branch, true))
+                .upsert_session(&agent_row(
+                    id,
+                    &repo,
+                    path,
+                    branch,
+                    dux_core::model::AgentWorkspaceKind::External,
+                ))
                 .expect("upsert the person's agent");
         }
         drop(store);

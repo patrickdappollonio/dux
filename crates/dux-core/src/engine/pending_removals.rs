@@ -868,6 +868,57 @@ fn silent_kept_message(worktree: &str, silent: crate::prose::Prose) -> StatusTex
 pub(crate) const RECONNECT: &str =
     "; check that the drive or network share it is on is connected, then try again";
 
+/// The final for an agent delete's removal kept because standalone agent
+/// `label` runs in `directory`, at or inside `worktree`.
+fn standalone_kept_message(worktree: &str, label: &str, directory: &str) -> StatusText {
+    let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
+    let mut text = crate::status_text![
+        "Kept the worktree at ",
+        n(worktree.to_string()),
+        ": standalone agent ",
+        q(label.to_string()),
+        " runs in "
+    ];
+    if dir == worktree {
+        text.push("it");
+    } else {
+        text.push_name(dir);
+        text.push(", inside it");
+    }
+    text.push(
+        ", and dux never removes a standalone agent's folder or stops it to make way. Delete \
+         that agent, or move its folder out of the worktree, then remove the worktree from the \
+         worktree manager.",
+    );
+    text
+}
+
+/// The final for an agent delete's removal kept because agent `label` runs in
+/// `directory`, a worktree the person made, at or inside `worktree`.
+fn persons_worktree_kept_message(worktree: &str, label: &str, directory: &str) -> StatusText {
+    let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
+    let mut text = crate::status_text![
+        "Kept the worktree at ",
+        n(worktree.to_string()),
+        ": agent ",
+        q(label.to_string()),
+        " runs in "
+    ];
+    if dir == worktree {
+        text.push("it, a worktree you made");
+    } else {
+        text.push("a worktree you made at ");
+        text.push_name(dir);
+        text.push(", inside it");
+    }
+    text.push(
+        ", and dux never removes a worktree you made or stops its agent to make way. Delete \
+         that agent, or move that worktree out with git, then remove this worktree from the \
+         worktree manager.",
+    );
+    text
+}
+
 /// Whether processes still stopping in a folder are in the way of removing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoppingProcesses {
@@ -1121,56 +1172,13 @@ impl Occupant {
                 directory,
                 kind: crate::model::AgentWorkspaceKind::External,
                 ..
-            } => {
-                let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
-                let mut text = crate::status_text![
-                    "Kept the worktree at ",
-                    n(worktree.to_string()),
-                    ": agent ",
-                    q(label.clone()),
-                    " runs in "
-                ];
-                if dir == worktree {
-                    text.push("it, a worktree you made");
-                } else {
-                    text.push("a worktree you made at ");
-                    text.push_name(dir);
-                    text.push(", inside it");
-                }
-                text.push(
-                    ", and dux never removes a worktree you made or stops its agent to make \
-                     way. Delete that agent, or move that worktree out with git, then remove \
-                     this worktree from the worktree manager.",
-                );
-                text
-            }
+            } => persons_worktree_kept_message(worktree, label, directory),
             Occupant::Agent {
                 label,
                 directory,
                 kind: crate::model::AgentWorkspaceKind::Folder,
                 ..
-            } => {
-                let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
-                let mut text = crate::status_text![
-                    "Kept the worktree at ",
-                    n(worktree.to_string()),
-                    ": standalone agent ",
-                    q(label.clone()),
-                    " runs in "
-                ];
-                if dir == worktree {
-                    text.push("it");
-                } else {
-                    text.push_name(dir);
-                    text.push(", inside it");
-                }
-                text.push(
-                    ", and dux never removes a standalone agent's folder or stops it to make way. \
-                     Delete that agent, or move its folder out of the worktree, then remove the \
-                     worktree from the worktree manager.",
-                );
-                text
-            }
+            } => standalone_kept_message(worktree, label, directory),
             Occupant::Agent {
                 label,
                 directory,

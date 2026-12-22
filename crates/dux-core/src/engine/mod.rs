@@ -1622,6 +1622,29 @@ fn change_base_refusal_final(
     }
 }
 
+/// The refusal when `branch` is checked out in `holder`, a worktree the person
+/// made where agent `agent` runs: deleting the agent would not free it.
+fn persons_worktree_held_final(
+    project_name: &str,
+    branch: &str,
+    holder: &std::path::Path,
+    agent: &str,
+) -> Final {
+    Final::error(status_text![
+        "Can't change the base branch of project ",
+        q(project_name),
+        " to ",
+        q(branch),
+        ": the worktree ",
+        n(crate::home_path::shorten_home(holder)),
+        ", which you made and agent ",
+        q(agent),
+        " runs in, has it checked out, and git checks a branch out in one place at a time. \
+         Pick another branch, or switch that worktree to another branch first: deleting the \
+         agent leaves the worktree where it is."
+    ])
+}
+
 /// The refusal when `branch` is checked out somewhere else, with the one way
 /// out that works for whoever holds it.
 fn branch_held_final(
@@ -1710,19 +1733,9 @@ fn branch_held_final(
          Pick another branch, or switch that folder to another branch first: \
          deleting a standalone agent leaves its folder where it is."
         ]),
-        BranchHolder::PersonsWorktreeAgent(agent) => Final::error(status_text![
-            "Can't change the base branch of project ",
-            q(project_name),
-            " to ",
-            q(branch),
-            ": the worktree ",
-            n(crate::home_path::shorten_home(holder)),
-            ", which you made and agent ",
-            q(agent),
-            " runs in, has it checked out, and git checks a branch out in one place at a \
-         time. Pick another branch, or switch that worktree to another branch first: \
-         deleting the agent leaves the worktree where it is."
-        ]),
+        BranchHolder::PersonsWorktreeAgent(agent) => {
+            persons_worktree_held_final(project_name, branch, holder, agent)
+        }
         BranchHolder::OtherWorktree => Final::error(status_text![
             "Can't change the base branch of project ",
             q(project_name),

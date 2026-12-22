@@ -153,10 +153,10 @@ pub(crate) fn removed_agents_detail(removed: usize) -> String {
 }
 
 /// What a project deletion says of the worktrees the person made, which it
-/// kept: `the worktree you made at <path> stays as it is`, capitalized when
-/// it starts a sentence.
-fn persons_worktrees_kept(kept: &[String], starts_sentence: bool) -> StatusText {
-    let lead = if starts_sentence { "The " } else { "the " };
+/// kept: `<article> worktree you made at <path> stays as it is`, where
+/// `article` is `The ` at the start of a sentence and `the ` inside one.
+fn persons_worktrees_kept(kept: &[String], article: &str) -> StatusText {
+    let lead = article;
     match kept {
         [] => StatusText::new(),
         [one] => crate::status_text![
@@ -176,6 +176,40 @@ fn persons_worktrees_kept(kept: &[String], starts_sentence: bool) -> StatusText 
             crate::status_text![text, " and ", n(last.clone()), " stay as they are"]
         }
     }
+}
+
+/// What a project deletion that removed every worktree it was to remove says:
+/// how many went when the person's own stayed, and which of theirs stayed.
+fn project_deleted_message(outcome: &ProjectDeletionOutcome, detail: &str) -> StatusText {
+    if outcome.kept_own.is_empty() {
+        return crate::status_text![
+            "Deleted project ",
+            q(outcome.project_name.clone()),
+            format!("{detail}. Worktrees were removed.")
+        ];
+    }
+    let opening = crate::status_text![
+        "Deleted project ",
+        q(outcome.project_name.clone()),
+        format!("{detail}. ")
+    ];
+    if outcome.removed == 0 {
+        return crate::status_text![
+            opening,
+            persons_worktrees_kept(&outcome.kept_own, "The "),
+            "."
+        ];
+    }
+    crate::status_text![
+        opening,
+        format!(
+            "{} {} removed, and ",
+            crate::model::count_words(outcome.removed, "worktree", "worktrees"),
+            if outcome.removed == 1 { "was" } else { "were" }
+        ),
+        persons_worktrees_kept(&outcome.kept_own, "the "),
+        "."
+    ]
 }
 
 /// The final a project deletion ends on.
@@ -201,35 +235,7 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
         ]);
     }
     if outcome.failures.is_empty() {
-        if outcome.kept_own.is_empty() {
-            return Final::info(crate::status_text![
-                "Deleted project ",
-                q(outcome.project_name.clone()),
-                format!("{detail}. Worktrees were removed.")
-            ]);
-        }
-        let opening = crate::status_text![
-            "Deleted project ",
-            q(outcome.project_name.clone()),
-            format!("{detail}. ")
-        ];
-        if outcome.removed == 0 {
-            return Final::info(crate::status_text![
-                opening,
-                persons_worktrees_kept(&outcome.kept_own, true),
-                "."
-            ]);
-        }
-        return Final::info(crate::status_text![
-            opening,
-            format!(
-                "{} {} removed, and ",
-                crate::model::count_words(outcome.removed, "worktree", "worktrees"),
-                if outcome.removed == 1 { "was" } else { "were" }
-            ),
-            persons_worktrees_kept(&outcome.kept_own, false),
-            "."
-        ]);
+        return Final::info(project_deleted_message(outcome, &detail));
     }
     let mut text = crate::status_text![
         "Deleted project ",
@@ -279,7 +285,7 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
         text = crate::status_text![
             text,
             " ",
-            persons_worktrees_kept(&outcome.kept_own, true),
+            persons_worktrees_kept(&outcome.kept_own, "The "),
             "."
         ];
     }
@@ -790,25 +796,23 @@ impl Engine {
             // The project's look covered this agent's worktree too, so a delete
             // of it that is still looking ends the agent here instead of
             // outliving the project with a look nothing answers.
-            let outcome = match self.settle_agent_look_for_project(session_id) {
-                Some((cleared, outcome)) => {
-                    settled.push(cleared);
-                    // The agent's own delete never starts here, so no surface
-                    // takes the client following it over; it follows the
-                    // project's deletion, which ends the agent with it.
-                    if let Some(key) = &project_op_key {
-                        self.operations.hand_off(
-                            &crate::engine::mount_check::delete_after_look_key(session_id),
-                            key,
-                        );
-                    }
-                    outcome
+            let outcome = if let Some((cleared, outcome)) =
+                self.settle_agent_look_for_project(session_id)
+            {
+                settled.push(cleared);
+                // The agent's own delete never starts here, so no surface
+                // takes the client following it over; it follows the
+                // project's deletion, which ends the agent with it.
+                if let Some(key) = &project_op_key {
+                    self.operations.hand_off(
+                        &crate::engine::mount_check::delete_after_look_key(session_id),
+                        key,
+                    );
                 }
-                None => {
-                    let on_delete =
-                        self.cascade_worktree_on_delete(project_id, session_id, &persons);
-                    self.begin_delete_session(session_id, on_delete, None)
-                }
+                outcome
+            } else {
+                let on_delete = self.cascade_worktree_on_delete(project_id, session_id, &persons);
+                self.begin_delete_session(session_id, on_delete, None)
             };
             match outcome {
                 BeginDeleteSessionOutcome::AsyncStarted { .. } => {
@@ -1135,11 +1139,15 @@ impl Engine {
                 self.begin_close_provider(tab_id, label.clone(), Some(owner));
             }
         }
-        let persons_own = match session.workspace.folder_removal_right() {
-            crate::model::FolderRemovalRight::ExternalWorktree { .. } => true,
+        let kept_because = match session.workspace.folder_removal_right() {
+            crate::model::FolderRemovalRight::ExternalWorktree { .. } => {
+                " is one you made, so it was left as it is."
+            }
             crate::model::FolderRemovalRight::NotAFolder
             | crate::model::FolderRemovalRight::ChosenByUser { .. }
-            | crate::model::FolderRemovalRight::CreatedByDux { .. } => false,
+            | crate::model::FolderRemovalRight::CreatedByDux { .. } => {
+                " existed before this agent, so it was left in place."
+            }
         };
         if taken_back.is_some() {
             crate::status_text![
@@ -1151,15 +1159,6 @@ impl Engine {
                 branch_note,
                 "."
             ]
-        } else if persons_own {
-            crate::status_text![
-                "Agent ",
-                q(label),
-                " finished starting after its project was deleted, so dux stopped it. Its \
-                 worktree at ",
-                n(folder),
-                " is one you made, so it was left as it is."
-            ]
         } else {
             crate::status_text![
                 "Agent ",
@@ -1167,7 +1166,7 @@ impl Engine {
                 " finished starting after its project was deleted, so dux stopped it. Its \
                  worktree at ",
                 n(folder),
-                " existed before this agent, so it was left in place."
+                kept_because
             ]
         }
     }
