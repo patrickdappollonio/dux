@@ -103,6 +103,7 @@ When a change conflicts with a rule here, the rule wins.
 - Never truncate a user-visible string by bytes (`.len()`, `[..n]`); count and cut by chars.
 - Prove a change with tests, sized to its risk. A test must be able to fail: none that only restates the code. When debugging, write the failing test before the fix.
 - When a change affects anything `README.md` or `website/` describes (features, pane layouts, config paths, provider behavior), update them in the same change.
+- A change to what a screen shows retakes every docs screenshot of that screen in the same change, with `tools/preview-env/screens/reshoot.sh`.
 
 ## Verification
 
