@@ -1,0 +1,16 @@
+{
+  "still": "88b5c4237e9d5128",
+  "inputs": {
+    "src/data/tour.json": "4de0370176eb0e78",
+    "src/lib/tour.ts": "2a314f103063d4f9",
+    "src/styles/tour-faces.css": "b5276e00b1590075",
+    "src/figure/moments.json": "d7fea75010d705c6",
+    "src/figure/phone-moments.json": "f46b61b271ff82f4",
+    "src/figure/figure.css": "824f83c8563c2606",
+    "public/screens/tui-palette-matches.png": "65c7562c3cc30ece",
+    "src/lib/heroLayout.ts": "522251d7a423830b",
+    "src/lib/heroStage.ts": "391172553b6b9fd2",
+    "scripts/shoot-hero-still.mjs": "f5c75f4f53535aae",
+    "src/components/Hero.astro (the windows' styles)": "a03e3b3cad69e453"
+  }
+}

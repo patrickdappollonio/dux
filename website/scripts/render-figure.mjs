@@ -1,6 +1,7 @@
 // Renders the web-UI figures, a prep step run before `astro dev` and `astro build`: the
 // demo's still to `src/figure/figure.html`, and the hero's moments of the recording, the
-// first whole and the rest as edits to it, to `src/figure/moments.json`. It runs outside the Astro page so the components
+// first whole and the rest as edits to it, to `src/figure/moments.json` and, for the phone,
+// `src/figure/phone-moments.json`. It runs outside the Astro page so the components
 // and the store seed share one module graph; as separate instances the tree renders
 // without its workspace.
 import { spawnSync } from "node:child_process";

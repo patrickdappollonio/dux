@@ -27,6 +27,11 @@ describe("the checks on the moments the hero fills its pages with", () => {
     expect(momentsProblems(committed(name), name)).toEqual([]);
   });
 
+  it("hold the floor the demo's figure is held to", () => {
+    expect(MIN_FIGURE_BYTES).toBe(20_000);
+    expect(momentsProblems({ base: "x".repeat(5_000), moments: [{ at: 0, edits: [] }] }, "m")).toHaveLength(1);
+  });
+
   it("refuse a collapsed page, naming the moment", () => {
     const moments = { base: "x".repeat(MIN_FIGURE_BYTES), moments: [{ at: 0, edits: [] }, { at: 1, edits: [[0, 100, ""]] }] };
     const problems = momentsProblems(moments, "the page's moments");
