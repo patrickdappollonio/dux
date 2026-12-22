@@ -60,6 +60,8 @@ mod external_worktree_delete_tests;
 #[cfg(test)]
 mod external_worktree_features_tests;
 #[cfg(test)]
+mod external_worktree_life_tests;
+#[cfg(test)]
 mod folder_removal_tests;
 #[cfg(test)]
 mod grok_conversation_tests;

@@ -5318,23 +5318,7 @@ impl Engine {
                 )
             }
             EventReaction::WorktreeRemoveKept { session_id, reason } => {
-                let facts = self.pending_delete_reports_web.get(session_id).cloned();
-                if let Some(facts) = &facts {
-                    self.note_delete_parts(
-                        session_id,
-                        crate::operations::agent_delete_kept_parts(
-                            &facts.directory,
-                            &facts.branch_name,
-                            reason.message(),
-                        ),
-                    );
-                }
-                self.resolve_web_delete_op(
-                    session_id,
-                    &crate::engine::WebDeleteOutcome::Kept {
-                        message: delete_session_kept_message(facts.as_ref(), reason),
-                    },
-                )
+                self.resolve_kept_web_delete(session_id, reason)
             }
             _ => vec![],
         }
@@ -5373,6 +5357,32 @@ impl Engine {
 
     /// Pop the web delete op for `session_id` and resolve it into its keyed final. Returns `[]`
     /// when no op is stashed (the TUI path, or a synthetic completion with no `AsyncStarted`).
+    /// Resolve a web delete whose worktree was kept for `reason`, another
+    /// worktree inside it, noting it as kept in the delete's record.
+    fn resolve_kept_web_delete(
+        &mut self,
+        session_id: &str,
+        reason: &StatusText,
+    ) -> Vec<WireStatus> {
+        let facts = self.pending_delete_reports_web.get(session_id).cloned();
+        if let Some(facts) = &facts {
+            self.note_delete_parts(
+                session_id,
+                crate::operations::agent_delete_kept_parts(
+                    &facts.directory,
+                    &facts.branch_name,
+                    reason.message(),
+                ),
+            );
+        }
+        self.resolve_web_delete_op(
+            session_id,
+            &crate::engine::WebDeleteOutcome::Kept {
+                message: delete_session_kept_message(facts.as_ref(), reason),
+            },
+        )
+    }
+
     fn resolve_web_delete_op(
         &mut self,
         session_id: &str,
