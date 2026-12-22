@@ -15529,32 +15529,57 @@ mod tests {
         let held = guard_with(ops, Vec::new(), Vec::new());
         assert_eq!(refused_blocker(repo.path(), &held), Blocker::Claimed);
 
-        let now = chrono::Utc::now();
-        let standalone = crate::model::AgentSession {
-            id: "sa1".to_string(),
-            slot_tab_id: "sa1-slot".to_string(),
-            provider: crate::model::ProviderKind::new("claude"),
-            workspace: crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace::chosen(
-                inside.to_string_lossy().into_owned(),
-            )),
-            title: None,
-            started_providers: Vec::new(),
-            desired_running: false,
-            auto_reopen_enabled: false,
-            status: crate::model::SessionStatus::Detached,
-            created_at: now,
-            updated_at: now,
-            last_focused_tab: None,
+        let standalone_at = |folder: &Path| {
+            let now = chrono::Utc::now();
+            crate::model::AgentSession {
+                id: "sa1".to_string(),
+                slot_tab_id: "sa1-slot".to_string(),
+                provider: crate::model::ProviderKind::new("claude"),
+                workspace: crate::model::AgentWorkspace::Folder(
+                    crate::model::FolderWorkspace::chosen(folder.to_string_lossy().into_owned()),
+                ),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: crate::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            }
         };
         let stored = crate::checkout_move::CheckoutMoveGuard::new(
             crate::process_sessions::AgentProcessRegistry::default(),
             db.path().join("sessions.sqlite3"),
             crate::worktree_ops::WorktreeOps::default(),
-            vec![standalone],
+            vec![standalone_at(&inside)],
             Vec::new(),
             Vec::new(),
         );
         assert_eq!(refused_blocker(repo.path(), &stored), Blocker::Standalone);
+
+        let mut persons = standalone_at(&inside);
+        persons.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: Some(repo.path().to_string_lossy().into_owned()),
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: inside.to_string_lossy().into_owned(),
+            });
+        let theirs = crate::checkout_move::CheckoutMoveGuard::new(
+            crate::process_sessions::AgentProcessRegistry::default(),
+            db.path().join("sessions.sqlite3"),
+            crate::worktree_ops::WorktreeOps::default(),
+            vec![persons],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            refused_blocker(repo.path(), &theirs),
+            Blocker::PersonsWorktree
+        );
     }
 
     /// An error from the guard that is not one of its refusals is a failure of the pull,

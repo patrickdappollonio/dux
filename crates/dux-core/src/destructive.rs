@@ -20,6 +20,8 @@ pub(crate) enum Blocker {
     Starting,
     /// A standalone agent's folder stands there, whether or not anything runs in it.
     Standalone,
+    /// A worktree the person made, with an agent in it, stands there.
+    PersonsWorktree,
     /// What stands there could not be read, so nobody can say what it is.
     Unreadable,
 }

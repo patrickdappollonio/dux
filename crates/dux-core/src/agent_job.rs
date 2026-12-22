@@ -4508,6 +4508,17 @@ fn refused_pull_note(
             n(checkout),
             " that the update would remove or replace, so the agent starts from the local branch as it is. Pull the project yourself once that is settled; the details are in dux.log."
         ],
+        Blocker::PersonsWorktree => crate::status_text![
+            "Warning: dux did not pull ",
+            q(leading_branch),
+            " from origin, because a worktree you made stands in a path in ",
+            n(checkout),
+            " that the update would remove or replace, so the agent starts from the local branch as it is. Move that worktree out of the checkout with ",
+            n("git worktree move"),
+            ", or remove it with ",
+            n("git worktree remove"),
+            ", then pull the project yourself; the path in the way is in dux.log."
+        ],
     }
 }
 
@@ -9065,6 +9076,10 @@ mod tests {
                 Blocker::Unreadable,
                 "Warning: dux did not pull \"main\" from origin, because it could not tell what is in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Pull the project yourself once that is settled; the details are in dux.log.",
             ),
+            (
+                Blocker::PersonsWorktree,
+                "Warning: dux did not pull \"main\" from origin, because a worktree you made stands in a path in /srv/work/app that the update would remove or replace, so the agent starts from the local branch as it is. Move that worktree out of the checkout with git worktree move, or remove it with git worktree remove, then pull the project yourself; the path in the way is in dux.log.",
+            ),
         ];
         for (blocker, sentence) in cases {
             let note = refused_pull_note(blocker, "main", repo);
@@ -9078,7 +9093,15 @@ mod tests {
                     crate::prose::ProseSegment::Text(_) => None,
                 })
                 .collect();
-            assert_eq!(chips, ["main", "/srv/work/app"], "{blocker:?}");
+            let commands: &[&str] = match blocker {
+                Blocker::PersonsWorktree => &["git worktree move", "git worktree remove"],
+                _ => &[],
+            };
+            assert_eq!(
+                chips,
+                [&["main", "/srv/work/app"][..], commands].concat(),
+                "{blocker:?}"
+            );
         }
     }
 

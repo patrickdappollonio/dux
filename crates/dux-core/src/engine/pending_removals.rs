@@ -969,12 +969,14 @@ impl Occupant {
         use crate::destructive::Blocker;
         match self {
             Occupant::Agent {
-                kind:
-                    crate::model::AgentWorkspaceKind::Managed
-                    | crate::model::AgentWorkspaceKind::External,
+                kind: crate::model::AgentWorkspaceKind::Managed,
                 ..
             }
             | Occupant::Project { .. } => Blocker::Nested,
+            Occupant::Agent {
+                kind: crate::model::AgentWorkspaceKind::External,
+                ..
+            } => Blocker::PersonsWorktree,
             Occupant::Agent {
                 kind: crate::model::AgentWorkspaceKind::Folder,
                 ..
