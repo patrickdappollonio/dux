@@ -5,9 +5,9 @@ group: Web UI
 order: 65
 ---
 
-Tailscale gives your machine a stable private address that follows it between networks,
-dux binds that address by default, and your phone opens a URL. No port forwarding, no
-dynamic DNS, no VPN client to babysit.
+Tailscale gives your machine a private address that stays the same as it moves between
+networks. dux binds that address by default, so your phone opens dux at a URL, with no port
+forwarding or dynamic DNS to set up.
 
 > [!WARNING]
 > This is the point where dux stops being reachable only by you. A password is optional
@@ -15,7 +15,7 @@ dynamic DNS, no VPN client to babysit.
 > [Who can get in](/docs/server-mode#who-can-get-in) and
 > [The web password](/docs/web-login) first.
 
-## What dux actually does
+## What dux does
 
 Tailscale binding is **on by default**, and the setting has three answers:
 
@@ -102,7 +102,7 @@ under `require = "everywhere"`.
 
 To find out, dux runs the `tailscale` command, looking for it on your `PATH`, in
 `/usr/local/bin`, and inside the macOS app (`/Applications/Tailscale.app`, always as the
-command line tool, never opening the app). dux serves in every case below. What changes is
+command line tool, never opening the app). dux serves in every case below. The cases differ in
 whether it takes a request to `localhost` at its word.
 
 **It does, when nothing can publish it.**
@@ -208,12 +208,12 @@ You do not have to edit `config.toml` and restart. In the terminal UI the palett
 **set-tailscale-mode** opens a three-row picker; in the browser it is the **Bind your
 Tailscale address** row in the Preferences dialog. Both save the value to
 `config.toml` **and** apply it to the listener that is serving right now, and both
-tell you what actually happened rather than just "saved".
+tell you what happened to the listener.
 
 - Choosing **`"no"`** stops the interface watcher, drops the Tailscale listener, and
   stops dux answering to this machine's MagicDNS name.
   Anything connected over your tailnet loses its connection, including the browser
-  tab you clicked in. That is allowed on purpose, and the row says so: reopen dux on
+  tab you clicked in. dux lets you do this, and the row warns you: reopen dux on
   its other address.
 - Choosing **`"yes"`** looks for the address, and reads the MagicDNS name and any
   `tailscale serve` route, right then. If no address is found you get
@@ -227,7 +227,7 @@ listener starts, and the message says so. A run started with `dux server
 outranks the file; the value still saves for the next run. Editing the file and
 running `reload-config` is live too, and takes the same path.
 
-## Your MagicDNS name just works
+## Your MagicDNS name works with no setup
 
 Unless the mode is `"no"`, dux asks Tailscale for this machine's own MagicDNS name and
 answers to it on any port, so `http://box.your-tailnet.ts.net:3890` opens dux with no
@@ -433,7 +433,7 @@ front of it. A tailnet address over plain HTTP is not a "secure context" as brow
 it, and browsers switch off a handful of APIs there:
 
 - **Right-click paste stops working.** Reading your clipboard needs a secure context. dux
-  toasts a hint pointing you at `Ctrl+v` instead, rather than failing silently.
+  toasts a hint pointing you at `Ctrl+v` instead.
 - **`Ctrl+v` still works.** dux intercepts the chord and lets the browser's native paste
   event feed the terminal, which needs no secure context.
 - **Copying still works.** Select-to-copy, press-and-hold selection on a phone, the copy
@@ -446,25 +446,25 @@ it, and browsers switch off a handful of APIs there:
   clipboard. The same window applies over HTTPS.
 - **Desktop notifications are unavailable.** The **Enable browser notifications** row hides
   itself when the browser exposes no notification API, and nothing fires. The **Desktop
-  notifications** preference stays visible and toggleable regardless, so it can look armed
-  while being inert.
+  notifications** preference stays visible and can still be switched on, so it can look on
+  while nothing fires.
 - **Installing dux as an app is unavailable.** Browsers require a secure origin to offer
   installation. The in-app "Reconnecting to dux…" overlay works fine either way; only the
   branded "dux is unreachable" page for a reload made while the server is down needs HTTPS.
-- **Everything that matters still works.** The terminal, the live WebSocket streams, the file
-  editor, git, macros, the mobile compose bar.
+- **The rest works.** The terminal, the live WebSocket streams, the file editor, git,
+  macros and the mobile compose bar all work over plain HTTP.
 
-One more that is *not* a TLS problem: the editor's **Open local editor** menu, which launches an editor on
-the machine dux runs on, appears only for `localhost` and other loopback
-names, `0.0.0.0`, `::1` and private-network IPv4 addresses. It is left out everywhere else,
-which includes tailnet addresses and names and any other hostname. That is a host check, not
-a certificate one.
+The editor's **Open local editor** menu, which launches an editor on the machine dux runs
+on, appears only for `localhost` and other loopback names, `0.0.0.0`, `::1` and
+private-network IPv4 addresses. It is left out everywhere else, which includes tailnet
+addresses and names and any other hostname. dux decides this by the host name, so HTTPS does
+not bring the menu back.
 
 > [!TIP]
 > If those tradeoffs bother you, put Tailscale's own HTTPS in front of dux:
 > [one command, and dux picks it up by itself](#https-with-tailscale-serve).
 
-## Caveats worth knowing
+## Caveats
 
 > [!CAUTION]
 > **Without a password, routing is your only access control.** Anyone who can reach the
@@ -480,7 +480,7 @@ every device of every member can reach every other device, on every port, until 
 edits the ACL. If your tailnet has other people in it, restrict dux's port in your policy
 file, set a password with `require = "tailnet"`, or both.
 
-**On `"auto"`, "reachable on my tailnet" is a standing fact, not a snapshot.** dux being
+**On `"auto"`, dux can become reachable on your tailnet at any moment.** dux being
 loopback-only right now does not mean it will stay that way: the listener comes back with the
 interface, without asking. For a run that can never grow that address, use `--no-tailscale`.
 
@@ -491,8 +491,8 @@ console.
 
 ### Tailscale Funnel
 
-Funnel publishes a service to the anonymous public internet. dux does not stop you, and it
-does not pretend that is the same as your tailnet:
+Funnel publishes a service to the anonymous public internet. dux lets you Funnel it, and
+treats what arrives that way apart from your tailnet:
 
 - **Every request through Funnel is asked for the password**, whatever `require` says.
   Tailscale 1.72 and later mark those requests, and dux never takes one for your tailnet
@@ -506,7 +506,7 @@ does not pretend that is the same as your tailnet:
 - **With a password set**, Funnel visitors get the sign-in page and nothing more, and
   this machine's MagicDNS name keeps working. See
   [Tailscale serve and Funnel](/docs/web-login#tailscale-serve-and-funnel).
-- **With no password**, dux serves anyway and says so as loudly as it can:
+- **With no password**, dux serves anyway, warns you and withdraws a name:
   - a warning in every serving mode (red in `dux server`'s output and the flip's log
     viewer);
   - a red banner in every browser, unless its **Don't show again** turned it off;
