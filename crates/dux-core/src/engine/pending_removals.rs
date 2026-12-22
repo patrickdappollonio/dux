@@ -911,12 +911,15 @@ fn persons_worktree_kept_message(worktree: &str, label: &str, directory: &str) -
         text.push_name(dir);
         text.push(", inside it");
     }
-    text.push(
-        ", and dux never removes a worktree you made or stops its agent to make way. Delete \
-         that agent, or move that worktree out with git, then remove this worktree from the \
-         worktree manager.",
-    );
-    text
+    crate::status_text![
+        text,
+        ", and dux never removes a worktree you made or stops its agent to make way. Move that \
+         worktree out with ",
+        n("git worktree move"),
+        ", or remove it with ",
+        n("git worktree remove"),
+        ", then remove this worktree from the worktree manager."
+    ]
 }
 
 /// Whether processes still stopping in a folder are in the way of removing it.
@@ -1026,7 +1029,11 @@ impl Occupant {
                     prose
                         .text("a worktree you made at ")
                         .name(dir)
-                        .text("; delete that agent, or move that worktree out with git, first")
+                        .text("; move that worktree out with ")
+                        .name("git worktree move")
+                        .text(", or remove it with ")
+                        .name("git worktree remove")
+                        .text(", first")
                 }
             }
             Occupant::Agent {

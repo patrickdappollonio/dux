@@ -804,15 +804,7 @@ impl AdmittedRemoval {
                 |_| {},
                 &[&registry],
                 crate::engine::RemovalPlace::CreatedFolder,
-                || {
-                    crate::engine::occupant_after_wait(
-                        &lease,
-                        &registry,
-                        &registry,
-                        &processes,
-                        Some((&paths.sessions_db_path, None)),
-                    )
-                },
+                || last_look(&lease, &registry, &processes, &paths, &project.path),
             )
             .map_err(kept)
         };
@@ -842,6 +834,32 @@ impl AdmittedRemoval {
         lease.finish(lease_outcome(&outcome));
         outcome
     }
+}
+
+/// What keeps the worktree `lease` removes after the wait: an occupant, or a
+/// worktree git lists for the repository at `repo` inside it. Blocking.
+fn last_look(
+    lease: &crate::worktree_ops::RemovalLease,
+    registry: &crate::process_sessions::AgentProcessRegistry,
+    processes: &crate::engine::RemovalProcesses,
+    paths: &DuxPaths,
+    repo: &str,
+) -> Option<crate::engine::KeptReason> {
+    crate::engine::occupant_after_wait(
+        lease,
+        registry,
+        registry,
+        processes,
+        Some((&paths.sessions_db_path, None)),
+    )
+    .or_else(|| {
+        crate::engine::removal::worktree_inside_keeps(
+            repo,
+            &lease.path().to_string_lossy(),
+            None,
+            "remove this one again",
+        )
+    })
 }
 
 /// The error for a worktree kept by `reason`: programs standing in it are the

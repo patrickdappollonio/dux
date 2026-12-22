@@ -455,6 +455,120 @@
       ]
     },
     {
+      "what": "deleting a project with an agent in a worktree the person made",
+      "sentence": "delete_project_confirm",
+      "args": {
+        "project_name": "dux",
+        "agent_count": 3,
+        "removed": [
+          "/w/dux/one",
+          "/w/dux/two"
+        ],
+        "persons": [
+          "/src/dux-mine"
+        ]
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "dux",
+          "quoted": true
+        },
+        ", its 3 agents, and 2 worktrees on disk from dux. This is irreversible. The source checkout is kept. The worktree you made at ",
+        {
+          "name": "/src/dux-mine",
+          "quoted": false
+        },
+        " stays as it is."
+      ]
+    },
+    {
+      "what": "deleting a project whose only worktree of dux's holds one the person made",
+      "sentence": "delete_project_confirm",
+      "args": {
+        "project_name": "dux",
+        "agent_count": 2,
+        "holding": [
+          "/w/dux/one"
+        ],
+        "persons": [
+          "/w/dux/one/mine"
+        ]
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "dux",
+          "quoted": true
+        },
+        " and its 2 agents from dux. This is irreversible. The source checkout is kept. The worktree you made at ",
+        {
+          "name": "/w/dux/one/mine",
+          "quoted": false
+        },
+        " stays as it is. The worktree at ",
+        {
+          "name": "/w/dux/one",
+          "quoted": false
+        },
+        ", which holds one you made, is kept too."
+      ]
+    },
+    {
+      "what": "deleting a project with many worktrees the person made",
+      "sentence": "delete_project_confirm",
+      "args": {
+        "project_name": "dux",
+        "agent_count": 7,
+        "removed": [
+          "/w/dux/one"
+        ],
+        "holding": [
+          "/w/dux/two",
+          "/w/dux/three"
+        ],
+        "persons": [
+          "/m/a",
+          "/m/b",
+          "/m/c",
+          "/w/dux/two/d"
+        ]
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "dux",
+          "quoted": true
+        },
+        ", its 7 agents, and 1 worktree on disk from dux. This is irreversible. The source checkout is kept. The worktrees you made at ",
+        {
+          "name": "/m/a",
+          "quoted": false
+        },
+        ", ",
+        {
+          "name": "/m/b",
+          "quoted": false
+        },
+        ", ",
+        {
+          "name": "/m/c",
+          "quoted": false
+        },
+        " and 1 more stay as they are. The worktrees at ",
+        {
+          "name": "/w/dux/two",
+          "quoted": false
+        },
+        " and ",
+        {
+          "name": "/w/dux/three",
+          "quoted": false
+        },
+        ", which hold ones you made, are kept too."
+      ]
+    },
+    {
       "what": "removing a project with no agents",
       "sentence": "remove_project_confirm",
       "args": {

@@ -62,21 +62,28 @@ pub fn rename_branch_note_prose(branch: &str, open_pr: Option<u64>, pushed: Bran
 /// other agent: a managed one's branch is dux's to rename, and a standalone one
 /// has none, so its rename is its name alone.
 fn persons_branch_rename_refusal(session: &crate::model::AgentSession) -> Option<StatusText> {
-    match &session.workspace {
-        crate::model::AgentWorkspace::Managed(_) | crate::model::AgentWorkspace::Folder(_) => None,
-        crate::model::AgentWorkspace::External(external) => Some(crate::status_text![
+    let worktree = crate::home_path::shorten_home(Path::new(session.workspace.persons_worktree()?));
+    let branch = session.branch_name().unwrap_or_default();
+    if branch.is_empty() {
+        return Some(crate::status_text![
             "dux did not rename agent ",
             q(session.display_label()),
-            ": its branch ",
-            q(external.branch_name.clone()),
-            " is checked out in ",
-            q(crate::home_path::shorten_home(Path::new(
-                &external.worktree_path
-            ))),
-            ", a worktree you made, and dux never renames its branch. Rename the agent \
-             without its branch."
-        ]),
+            ": it runs in ",
+            n(worktree),
+            ", a worktree you made with no branch checked out, and dux never renames a branch \
+             of a worktree you made. Rename the agent without its branch."
+        ]);
     }
+    Some(crate::status_text![
+        "dux did not rename agent ",
+        q(session.display_label()),
+        ": its branch ",
+        q(branch),
+        " is checked out in ",
+        n(worktree),
+        ", a worktree you made, and dux never renames its branch. Rename the agent without \
+         its branch."
+    ])
 }
 
 /// What a rename does about the agent's git branch.
@@ -626,13 +633,25 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 "dux did not rename agent \"x1-title\": its branch \"mine\" is checked out in \
-                 \"/elsewhere/repo-mine\", a worktree you made, and dux never renames its \
-                 branch. Rename the agent without its branch.",
+                 /elsewhere/repo-mine, a worktree you made, and dux never renames its branch. \
+                 Rename the agent without its branch.",
                 "{name:?}"
             );
             assert_eq!(engine.sessions[0].title.as_deref(), Some("x1-title"));
             assert_eq!(engine.sessions[0].branch_name(), Some("mine"));
         }
+
+        engine.sessions[0].workspace.set_branch_name("");
+        let err = engine
+            .rename_agent("x1", "new-name", crate::engine::BranchRename::AlsoTheBranch)
+            .expect_err("refused with no branch checked out too");
+        assert_eq!(
+            err.to_string(),
+            "dux did not rename agent \"x1-title\": it runs in /elsewhere/repo-mine, a \
+             worktree you made with no branch checked out, and dux never renames a branch of a \
+             worktree you made. Rename the agent without its branch."
+        );
+        engine.sessions[0].workspace.set_branch_name("mine");
 
         let status = only_status(
             &engine

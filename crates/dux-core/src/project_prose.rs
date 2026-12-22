@@ -16,52 +16,160 @@ fn project(prose: Prose, project_name: Option<&str>) -> Prose {
     }
 }
 
+/// How many paths a sentence names before it counts the rest.
+const PATHS_NAMED: usize = 3;
+
+/// `paths`, home-shortened, as names in a list: `A`, `A and B`, `A, B and C`,
+/// or past [`PATHS_NAMED`] the first ones and `and N more`.
+pub fn listed_paths(paths: &[String]) -> Prose {
+    let shown: Vec<String> = paths
+        .iter()
+        .take(PATHS_NAMED)
+        .map(|path| crate::home_path::shorten_home(std::path::Path::new(path)))
+        .collect();
+    let more = paths.len().saturating_sub(PATHS_NAMED);
+    let mut prose = Prose::new();
+    for (index, path) in shown.iter().enumerate() {
+        let last_named = index + 1 == shown.len();
+        if index > 0 {
+            prose = prose.text(if last_named && more == 0 {
+                " and "
+            } else {
+                ", "
+            });
+        }
+        prose = prose.name(path.clone());
+    }
+    if more > 0 {
+        prose = prose.text(format!(" and {more} more"));
+    }
+    prose
+}
+
+/// What deleting a project does with its agents' worktrees, as dux's records
+/// have them, each worktree once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectWorktrees {
+    /// The worktrees dux made that the delete removes.
+    pub removed: Vec<String>,
+    /// The worktrees dux made that the delete keeps, as a worktree the person
+    /// made is inside each.
+    pub holding: Vec<String>,
+    /// The worktrees the person made that agents of the project run in.
+    pub persons: Vec<String>,
+}
+
+impl ProjectWorktrees {
+    /// What deleting project `project_id` does with the worktrees of its agents in `sessions`.
+    pub fn of(sessions: &[crate::model::AgentSession], project_id: &str) -> Self {
+        fn push_once(paths: &mut Vec<String>, path: &str) {
+            if !paths.iter().any(|known| known == path) {
+                paths.push(path.to_string());
+            }
+        }
+        let agents: Vec<&crate::model::AgentSession> = sessions
+            .iter()
+            .filter(|session| session.project_id() == Some(project_id))
+            .collect();
+        let mut worktrees = Self::default();
+        for path in agents
+            .iter()
+            .filter_map(|session| session.workspace.persons_worktree())
+        {
+            push_once(&mut worktrees.persons, path);
+        }
+        for path in agents
+            .iter()
+            .filter_map(|session| session.workspace.managed_worktree())
+        {
+            if worktrees.persons_inside(path).is_some() {
+                push_once(&mut worktrees.holding, path);
+            } else {
+                push_once(&mut worktrees.removed, path);
+            }
+        }
+        worktrees
+    }
+
+    /// The worktree the person made inside `worktree`, one dux made, when one is.
+    pub fn persons_inside(&self, worktree: &str) -> Option<&str> {
+        self.persons
+            .iter()
+            .find(|persons| {
+                crate::worktree_ops::folder_contains(
+                    std::path::Path::new(worktree),
+                    std::path::Path::new(persons.as_str()),
+                )
+            })
+            .map(String::as_str)
+    }
+
+    /// Whether the delete removes `worktree`.
+    pub fn removes(&self, worktree: &str) -> bool {
+        self.removed.iter().any(|removed| removed == worktree)
+    }
+
+    /// Whether the delete keeps any worktree an agent of the project runs in.
+    fn keeps_any(&self) -> bool {
+        !self.holding.is_empty() || !self.persons.is_empty()
+    }
+}
+
+/// What a project delete says of the worktrees the person made, which stay:
+/// `<article>worktree you made at <path> stays as it is`, where `article` is
+/// `The ` at the start of a sentence and `the ` inside one.
+pub fn persons_worktrees_stay_prose(persons: &[String], article: &str) -> Prose {
+    let (noun, verb) = match persons {
+        [] => return Prose::new(),
+        [_] => ("worktree", " stays as it is"),
+        _ => ("worktrees", " stay as they are"),
+    };
+    Prose::new()
+        .text(format!("{article}{noun} you made at "))
+        .then(listed_paths(persons))
+        .text(verb)
+}
+
 /// The "delete project?" body: the project, every agent in it and the
-/// worktrees dux made for them go; the source checkout and the
-/// `own_worktrees` worktrees the person made, which agents ran in, stay.
+/// worktrees dux made for them go; the source checkout, the worktrees the
+/// person made and a worktree dux made that holds one of theirs stay.
 pub fn delete_project_confirm_prose(
     project_name: Option<&str>,
     agent_count: usize,
-    own_worktrees: usize,
+    worktrees: &ProjectWorktrees,
 ) -> Prose {
     let lead = project(Prose::new().text("This deletes "), project_name);
-    let removed = agent_count.saturating_sub(own_worktrees);
-    let lead = match (agent_count, removed) {
+    let agents = count_of(agent_count, "agent");
+    let lead = match (agent_count, worktrees.removed.len()) {
         (0, _) => lead,
-        (agents, 0) => lead.text(format!(" and its {}", count_of(agents, "agent"))),
-        (agents, removed) => {
-            let worktrees = match (own_worktrees, agents) {
-                (0, 1) => "its worktree".to_string(),
-                (0, _) => "their worktrees".to_string(),
-                _ => count_of(removed, "worktree"),
-            };
-            lead.text(format!(
-                ", its {}, and {worktrees} on disk",
-                count_of(agents, "agent")
-            ))
+        (1, _) if !worktrees.keeps_any() => {
+            lead.text(format!(", its {agents}, and its worktree on disk"))
         }
+        (_, _) if !worktrees.keeps_any() => {
+            lead.text(format!(", its {agents}, and their worktrees on disk"))
+        }
+        (_, 0) => lead.text(format!(" and its {agents}")),
+        (_, removed) => lead.text(format!(
+            ", its {agents}, and {} on disk",
+            count_of(removed, "worktree")
+        )),
     };
-    let kept = match own_worktrees {
-        0 => "The source checkout is kept.".to_string(),
-        1 => "The source checkout and the worktree you made are kept.".to_string(),
-        own => format!("The source checkout and the {own} worktrees you made are kept."),
+    let mut prose = lead.text(" from dux. This is irreversible. The source checkout is kept.");
+    if !worktrees.persons.is_empty() {
+        prose = prose
+            .text(" ")
+            .then(persons_worktrees_stay_prose(&worktrees.persons, "The "))
+            .text(".");
+    }
+    let (noun, holds) = match worktrees.holding.len() {
+        0 => return prose,
+        1 => ("worktree", ", which holds one you made, is kept too."),
+        _ => ("worktrees", ", which hold ones you made, are kept too."),
     };
-    lead.text(format!(" from dux. This is irreversible. {kept}"))
-}
-
-/// How many of the agents of project `project_id` run in a worktree the
-/// person made, which deleting the project keeps.
-pub fn own_worktree_count(sessions: &[crate::model::AgentSession], project_id: &str) -> usize {
-    sessions
-        .iter()
-        .filter(|session| session.project_id() == Some(project_id))
-        .filter(|session| match session.workspace.folder_removal_right() {
-            crate::model::FolderRemovalRight::ExternalWorktree { .. } => true,
-            crate::model::FolderRemovalRight::NotAFolder
-            | crate::model::FolderRemovalRight::ChosenByUser { .. }
-            | crate::model::FolderRemovalRight::CreatedByDux { .. } => false,
-        })
-        .count()
+    prose
+        .text(format!(" The {noun} at "))
+        .then(listed_paths(&worktrees.holding))
+        .text(holds)
 }
 
 /// The record-only removal: the project leaves dux, any agents it still holds
@@ -155,67 +263,112 @@ pub enum ProjectGoneVerb {
 mod tests {
     use super::*;
 
+    fn paths(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(ToString::to_string).collect()
+    }
+
     #[test]
     fn the_delete_body_names_the_cascade_only_when_there_is_one() {
+        let none = ProjectWorktrees::default();
         assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 0, 0).plain(),
+            delete_project_confirm_prose(Some("dux"), 0, &none).plain(),
             "This deletes \"dux\" from dux. This is irreversible. The source checkout is kept."
         );
         assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 2, 0).plain(),
+            delete_project_confirm_prose(Some("dux"), 2, &none).plain(),
             "This deletes \"dux\", its 2 agents, and their worktrees on disk from dux. This is \
              irreversible. The source checkout is kept."
         );
     }
 
-    /// With agents in worktrees the person made, the body counts only the
-    /// worktrees that go, and says the person's own stay.
+    /// With worktrees the person made, the body counts the worktrees that go,
+    /// names the person's that stay, up to a few, and names a worktree dux
+    /// made that is kept because one of theirs is inside it.
     #[test]
-    fn the_delete_body_counts_the_worktrees_that_go_and_keeps_the_persons_own() {
+    fn the_delete_body_counts_the_worktrees_that_go_and_names_those_that_stay() {
+        let one_of_theirs = ProjectWorktrees {
+            removed: paths(&["/w/a", "/w/b"]),
+            holding: Vec::new(),
+            persons: paths(&["/mine/x"]),
+        };
         assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 3, 1).plain(),
+            delete_project_confirm_prose(Some("dux"), 3, &one_of_theirs).plain(),
             "This deletes \"dux\", its 3 agents, and 2 worktrees on disk from dux. This is \
-             irreversible. The source checkout and the worktree you made are kept."
+             irreversible. The source checkout is kept. The worktree you made at /mine/x stays \
+             as it is."
         );
+        let held = ProjectWorktrees {
+            removed: Vec::new(),
+            holding: paths(&["/w/a"]),
+            persons: paths(&["/w/a/x"]),
+        };
         assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 2, 1).plain(),
-            "This deletes \"dux\", its 2 agents, and 1 worktree on disk from dux. This is \
-             irreversible. The source checkout and the worktree you made are kept."
-        );
-        assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 2, 2).plain(),
+            delete_project_confirm_prose(Some("dux"), 2, &held).plain(),
             "This deletes \"dux\" and its 2 agents from dux. This is irreversible. The source \
-             checkout and the 2 worktrees you made are kept."
+             checkout is kept. The worktree you made at /w/a/x stays as it is. The worktree at \
+             /w/a, which holds one you made, is kept too."
+        );
+        let many = ProjectWorktrees {
+            removed: paths(&["/w/a"]),
+            holding: paths(&["/w/b", "/w/c"]),
+            persons: paths(&["/m/1", "/m/2", "/m/3", "/m/4", "/m/5"]),
+        };
+        assert_eq!(
+            delete_project_confirm_prose(Some("dux"), 8, &many).plain(),
+            "This deletes \"dux\", its 8 agents, and 1 worktree on disk from dux. This is \
+             irreversible. The source checkout is kept. The worktrees you made at /m/1, /m/2, \
+             /m/3 and 2 more stay as they are. The worktrees at /w/b and /w/c, which hold ones \
+             you made, are kept too."
         );
     }
 
-    /// Only an agent of the project in a worktree the person made is counted.
+    /// Only a project's own agents count; each worktree is counted once, and
+    /// a worktree dux made with one of the person's inside it is kept, not removed.
     #[test]
-    fn the_persons_own_worktrees_of_a_project_are_counted() {
+    fn a_projects_worktrees_are_sorted_by_what_its_delete_does_with_them() {
         use crate::engine::test_support::{sample_session, sample_standalone_session};
-        let mut external = sample_session("x1", "p1", "mine");
-        external.workspace =
-            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
-                project_id: "p1".to_string(),
-                project_path: None,
-                source_branch: "main".to_string(),
-                branch_name: "mine".to_string(),
-                initial_branch: "mine".to_string(),
-                worktree_path: "/elsewhere/mine".to_string(),
-            });
-        let mut other_project = external.clone();
-        other_project.id = "x2".to_string();
-        if let crate::model::AgentWorkspace::External(workspace) = &mut other_project.workspace {
-            workspace.project_id = "p2".to_string();
-        }
+        let external = |id: &str, project: &str, path: &str| {
+            let mut session = sample_session(id, project, "mine");
+            session.workspace =
+                crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                    project_id: project.to_string(),
+                    project_path: None,
+                    source_branch: "main".to_string(),
+                    branch_name: "mine".to_string(),
+                    initial_branch: "mine".to_string(),
+                    worktree_path: path.to_string(),
+                });
+            session
+        };
+        let managed = |id: &str, path: &str| {
+            let mut session = sample_session(id, "p1", id);
+            if let Some(managed) = session.workspace.as_managed_mut() {
+                managed.worktree_path = path.to_string();
+            }
+            session
+        };
         let sessions = vec![
-            sample_session("s1", "p1", "feat"),
+            managed("s1", "/w/one"),
+            managed("s2", "/w/one"),
+            managed("s3", "/w/outer"),
             sample_standalone_session("sa1", "/notes"),
-            external,
-            other_project,
+            external("x1", "p1", "/elsewhere/mine"),
+            external("x2", "p1", "/elsewhere/mine"),
+            external("x3", "p1", "/w/outer/nested"),
+            external("x4", "p2", "/elsewhere/other"),
         ];
-        assert_eq!(own_worktree_count(&sessions, "p1"), 1);
-        assert_eq!(own_worktree_count(&sessions, "p3"), 0);
+        assert_eq!(
+            ProjectWorktrees::of(&sessions, "p1"),
+            ProjectWorktrees {
+                removed: paths(&["/w/one"]),
+                holding: paths(&["/w/outer"]),
+                persons: paths(&["/elsewhere/mine", "/w/outer/nested"]),
+            }
+        );
+        assert_eq!(
+            ProjectWorktrees::of(&sessions, "p3"),
+            ProjectWorktrees::default()
+        );
     }
 
     #[test]

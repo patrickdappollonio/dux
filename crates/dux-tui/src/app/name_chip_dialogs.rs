@@ -273,22 +273,35 @@ fn the_delete_project_dialog_counts_the_uncommitted_files_per_worktree() {
     assert_eq!(buf[looking].fg, app.theme.hint_desc_fg, "{}", screen(&buf));
 }
 
-/// An agent of the project that runs in a worktree the person made is not
-/// counted among the worktrees the delete removes, and the body says the
-/// person's own worktree is kept.
-#[test]
-fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
-    let mut app = test_app(default_bindings());
-    let project_id = project_with_agents(&mut app, 3);
-    app.engine.sessions[2].workspace =
+/// Agent `index` of the fixture runs in a worktree the person made at `path`.
+fn in_persons_worktree(app: &mut App, index: usize, project_id: &str, path: &str) {
+    app.engine.sessions[index].workspace =
         dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
-            project_id: project_id.clone(),
+            project_id: project_id.to_string(),
             project_path: None,
             source_branch: "main".to_string(),
             branch_name: "mine".to_string(),
             initial_branch: "mine".to_string(),
-            worktree_path: "/elsewhere/repo-mine".to_string(),
+            worktree_path: path.to_string(),
         });
+}
+
+/// Agent `index` of the fixture runs in a worktree dux made at `path`.
+fn in_managed_worktree(app: &mut App, index: usize, path: &str) {
+    if let Some(managed) = app.engine.sessions[index].workspace.as_managed_mut() {
+        managed.worktree_path = path.to_string();
+    }
+}
+
+/// An agent of the project that runs in a worktree the person made is not
+/// counted among the worktrees the delete removes, and the body names the
+/// person's own worktree as staying.
+#[test]
+fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 3);
+    in_managed_worktree(&mut app, 1, "/wt/proj-del/two");
+    in_persons_worktree(&mut app, 2, &project_id, "/elsewhere/repo-mine");
     let buf = open(
         &mut app,
         PromptState::ConfirmDeleteProject {
@@ -304,10 +317,48 @@ fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
     let flat = dialog_text(&buf, "Delete Project");
     for words in [
         "its 3 agents, and 2 worktrees on disk from dux.",
-        "The source checkout and the worktree you made are kept.",
+        "The source checkout is kept. The worktree you made at /elsewhere/repo-mine stays as it is.",
     ] {
         assert!(flat.contains(words), "{words:?} in {flat}");
     }
+    assert_chipped(&app, &buf, "/elsewhere/repo-mine");
+}
+
+/// A worktree dux made with one of the person's inside it stays through the
+/// delete: the dialog removes no worktree, names that one as kept, and has no
+/// line saying its files will be deleted.
+#[test]
+fn the_delete_project_dialog_keeps_a_worktree_holding_the_persons_own() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_managed_worktree(&mut app, 0, "/wt/proj-del/outer");
+    in_persons_worktree(&mut app, 1, &project_id, "/wt/proj-del/outer/mine");
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let PromptState::ConfirmDeleteProject { worktree_files, .. } = &app.prompt else {
+        panic!("the dialog is open");
+    };
+    assert!(
+        worktree_files.is_empty(),
+        "no worktree's uncommitted files are said to go: {worktree_files:?}"
+    );
+    let buf = render(&mut app);
+    let flat = dialog_text(&buf, "Delete Project");
+    for words in [
+        "and its 2 agents from dux.",
+        "The worktree you made at /wt/proj-del/outer/mine stays as it is.",
+        "The worktree at /wt/proj-del/outer",
+        "which holds one you made, is kept too.",
+    ] {
+        assert!(flat.contains(words), "{words:?} in {flat}");
+    }
+    assert!(!flat.contains("on disk"), "{flat}");
 }
 
 /// Deleting an agent in a worktree the person made offers no worktree box and

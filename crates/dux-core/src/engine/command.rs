@@ -3154,6 +3154,7 @@ pub(super) fn create_launch_final(
             attempted_name,
             left_folder,
             left_branch,
+            persons_worktree,
         } => {
             // Sticky: the worktree exists but its session row does not, so dux
             // forgets it on restart and leaves the directory for the user.
@@ -3177,6 +3178,15 @@ pub(super) fn create_launch_final(
                     " is left behind."
                 ],
                 (None, None) => failed.into(),
+            };
+            let message = match persons_worktree {
+                Some(worktree) => crate::status_text![
+                    message,
+                    " Your worktree ",
+                    n(worktree),
+                    " was left as it was."
+                ],
+                None => message,
             };
             Final::error(after_clone(message, attempted_name.as_deref())).sticky()
         }

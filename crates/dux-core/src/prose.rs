@@ -476,13 +476,17 @@ mod tests {
         Value::Array(out)
     }
 
-    /// The "delete project?" body; a case that names no worktrees the person
-    /// made has none.
+    /// The "delete project?" body; a case that lists no worktrees removes
+    /// and keeps none by path.
     fn delete_project_confirm(args: &Value) -> Prose {
         crate::project_prose::delete_project_confirm_prose(
             args["project_name"].as_str(),
             crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),
-            crate::numeric::u64_to_usize(args["own_worktrees"].as_u64().unwrap_or(0)),
+            &crate::project_prose::ProjectWorktrees {
+                removed: strings(&args["removed"]),
+                holding: strings(&args["holding"]),
+                persons: strings(&args["persons"]),
+            },
         )
     }
 

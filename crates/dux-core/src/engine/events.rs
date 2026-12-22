@@ -920,6 +920,9 @@ pub(crate) fn perform_deferred_removal_in(
                         processes,
                         Some((&db_path, Some(session_id))),
                     )
+                    .or_else(|| {
+                        super::removal::managed_worktree_inside_keeps(project_path, managed, place)
+                    })
                 },
             )
         };
@@ -1919,21 +1922,32 @@ fn asks_to_delete_a_branch(request: &crate::branch_history::BranchDeleteRequest)
 }
 
 /// The refusal for a request to delete the branch of an agent in a worktree
-/// the person made. Nothing is deleted, the agent included.
+/// the person made, on `branch`, empty when none is checked out. Nothing is
+/// deleted, the agent included.
 pub(crate) fn external_branch_delete_refusal(
     agent_name: &str,
     worktree: &str,
     branch: &str,
 ) -> StatusText {
+    let worktree = crate::home_path::shorten_home(std::path::Path::new(worktree));
+    if branch.is_empty() {
+        return crate::status_text![
+            "dux did not delete agent ",
+            q(agent_name),
+            ": you asked for its branch to be deleted too, but it runs in ",
+            n(worktree),
+            ", a worktree you made with no branch checked out, and dux never deletes a branch \
+             of a worktree you made. Delete the agent without its branch; the worktree stays as \
+             it is."
+        ];
+    }
     crate::status_text![
         "dux did not delete agent ",
         q(agent_name),
         ": you asked for its branch ",
         q(branch),
         " to be deleted too, but that branch is checked out in ",
-        q(crate::home_path::shorten_home(std::path::Path::new(
-            worktree
-        ))),
+        n(worktree),
         ", a worktree you made, and dux never deletes its branch. Delete the agent without \
          its branch; the worktree and its branch stay as they are."
     ]
@@ -2840,6 +2854,10 @@ impl Engine {
                 attempted_name: Some(session.display_label()),
                 left_folder,
                 left_branch,
+                persons_worktree: session
+                    .workspace
+                    .persons_worktree()
+                    .map(|path| crate::home_path::shorten_home(std::path::Path::new(path))),
             },
         );
         (
@@ -3212,9 +3230,22 @@ impl Engine {
             );
         }
 
+        // A program no delete stopped first (a project removed keeping its
+        // worktrees, a cascade member whose delete was refused) is stopped here.
+        let live_tabs: Vec<TabId> = self
+            .tab_ids_for_session(&session.id)
+            .into_iter()
+            .filter(|id| self.providers.contains_key(id.as_ref_id()))
+            .collect();
+        let has_terminals = self
+            .companion_terminals
+            .values()
+            .any(|terminal| terminal.owner.closed_by_session_delete(&session.id));
+        if !live_tabs.is_empty() || has_terminals {
+            self.stop_session_programs(&session, &live_tabs);
+        }
         // Tear down the runtime maps for every tab, then drop the session, its
-        // companion terminals and extra-tab records. The graceful delete already
-        // moved live PTYs to the terminating set, so `providers.remove` is a no-op.
+        // companion terminals and extra-tab records.
         self.clear_session_tab_runtime(&session.id);
         for tab_id in self.tab_ids_for_session(&session.id) {
             self.forget_gone_tab(&tab_id);
@@ -3332,6 +3363,25 @@ impl Engine {
         self.refresh_branch_history(session_id);
     }
 
+    /// Ask every program agent `session` runs to stop, as a delete that keeps
+    /// its directory does: each live tab in `live_tabs` and each terminal of it.
+    fn stop_session_programs(&mut self, session: &AgentSession, live_tabs: &[TabId]) {
+        for id in live_tabs {
+            let owner = self.terminating_owner_for_tab(&session.id, id.as_ref_id());
+            self.begin_close_provider(id, session.display_label(), Some(owner));
+        }
+        self.begin_close_session_terminals(&session.id);
+        // The record of what it started is retired, keeping its kind: the
+        // processes of an agent whose folder dux never removes are never
+        // ended by any removal.
+        if !session.workspace.removal_ends_its_processes() {
+            self.process_registry.mark_standalone(&session.id);
+        }
+        // A startup command still running is a process dux started for this
+        // agent: forgetting the agent ends it too, whether the worktree goes.
+        let _ = self.process_registry.forget_agent(&session.id);
+    }
+
     fn begin_session_tab_shutdown(
         &mut self,
         session: &AgentSession,
@@ -3343,20 +3393,7 @@ impl Engine {
             .filter(|id| self.providers.contains_key(id.as_ref_id()))
             .collect();
         let Some(mut removal) = worktree_removal else {
-            for id in &live_tabs {
-                let owner = self.terminating_owner_for_tab(&session.id, id.as_ref_id());
-                self.begin_close_provider(id, session.display_label(), Some(owner));
-            }
-            self.begin_close_session_terminals(&session.id);
-            // The record of what it started is retired, keeping its kind: the
-            // processes of an agent whose folder dux never removes are never
-            // ended by any removal.
-            if !session.workspace.removal_ends_its_processes() {
-                self.process_registry.mark_standalone(&session.id);
-            }
-            // A startup command still running is a process dux started for this
-            // agent: forgetting the agent ends it too, whether the worktree goes.
-            let _ = self.process_registry.forget_agent(&session.id);
+            self.stop_session_programs(session, &live_tabs);
             return;
         };
 
@@ -3707,8 +3744,7 @@ impl Engine {
                 ),
             };
         }
-        if let crate::model::FolderRemovalRight::ExternalWorktree { path } =
-            session.workspace.folder_removal_right()
+        if let Some(path) = session.workspace.persons_worktree()
             && asks_to_delete_a_branch(branches)
         {
             return BeginDeleteSessionOutcome::Refused {
@@ -10768,6 +10804,7 @@ mod tests {
             agents: 1,
             failures: vec![(worktree.to_string_lossy().into_owned(), reason)],
             removed: 0,
+            kept_holding: Vec::new(),
             kept_own: Vec::new(),
             persist_failure: None,
         };

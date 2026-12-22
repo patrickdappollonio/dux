@@ -316,12 +316,27 @@ fn a_request_to_delete_the_persons_branch_is_refused_with_a_sentence() {
         message.message(),
         format!(
             "dux did not delete agent \"x1-title\": you asked for its branch \"mine\" to be \
-             deleted too, but that branch is checked out in \"{worktree_label}\", a worktree you \
+             deleted too, but that branch is checked out in {worktree_label}, a worktree you \
              made, and dux never deletes its branch. Delete the agent without its branch; the \
              worktree and its branch stay as they are."
         )
     );
     assert!(engine.sessions.iter().any(|s| s.id == "x1"));
+    assert_eq!(
+        crate::engine::events::external_branch_delete_refusal(
+            "x1-title",
+            &persons.worktree.to_string_lossy(),
+            ""
+        )
+        .message(),
+        format!(
+            "dux did not delete agent \"x1-title\": you asked for its branch to be deleted too, \
+             but it runs in {worktree_label}, a worktree you made with no branch checked out, and \
+             dux never deletes a branch of a worktree you made. Delete the agent without its \
+             branch; the worktree stays as it is."
+        ),
+        "with no branch checked out, no empty branch name is printed"
+    );
     settle(&mut engine);
     persons.assert_untouched("a refused branch delete");
 }

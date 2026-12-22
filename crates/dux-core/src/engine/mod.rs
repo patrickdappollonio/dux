@@ -1258,6 +1258,9 @@ pub enum CreateLaunchOutcome {
         left_folder: Option<String>,
         /// The branch when dux created it for this agent, which stays too.
         left_branch: Option<String>,
+        /// The worktree the person made that the agent was to run in
+        /// (home-shortened), which the create left as it was.
+        persons_worktree: Option<String>,
     },
     /// The launch (or the create worker) failed; `message` is the already-formatted
     /// error line.
@@ -5805,12 +5808,12 @@ impl Engine {
             .clone();
         // The database is read outside the plan's lock, so the branch-sync worker
         // never waits on a rebuild for a plan to read; the plan is swapped in below.
-        // A standalone agent has no branch to keep in step with, and an agent whose
-        // directory is gone has nowhere to run git, so neither is enrolled.
+        // A standalone agent has no branch to keep in step with, and a managed agent
+        // whose working copy is gone has no directory to run in, so neither is enrolled.
         let plan: Vec<BranchSyncEntry> = self
             .sessions
             .iter()
-            .filter(|s| !self.directory_gone(&s.id))
+            .filter(|s| !self.working_copy_missing(&s.id))
             .filter_map(|s| self.branch_sync_entry(s, &previous))
             .collect();
         *self

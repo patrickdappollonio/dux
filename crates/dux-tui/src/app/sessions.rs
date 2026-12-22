@@ -5029,15 +5029,18 @@ impl App {
         self.follow_project_worktrees();
     }
 
-    /// Every agent worktree a delete of `project_id` removes, as `projects rm
-    /// --delete-worktrees` counts them.
+    /// Every agent worktree a delete of `project_id` removes, with its agent;
+    /// one kept for a worktree the person made inside it is not among them.
     fn project_worktrees(&self, project_id: &str) -> Vec<(String, String, String)> {
+        let worktrees =
+            dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id);
         self.engine
             .sessions
             .iter()
             .filter(|s| s.project_id() == Some(project_id))
             .filter_map(|s| {
                 s.managed_worktree()
+                    .filter(|path| worktrees.removes(path))
                     .map(|path| (s.id.clone(), s.display_label(), path.to_string()))
             })
             .collect()
@@ -5054,23 +5057,15 @@ impl App {
         else {
             return;
         };
-        let current = self
-            .engine
-            .sessions
-            .iter()
-            .filter(|s| {
-                s.project_id() == Some(project_id.as_str()) && s.managed_worktree().is_some()
-            })
-            .map(|s| s.id.as_str());
+        let project_id = project_id.clone();
+        let worktrees = self.project_worktrees(&project_id);
         let unchanged = worktree_files
             .iter()
             .map(|entry| entry.session_id.as_str())
-            .eq(current);
+            .eq(worktrees.iter().map(|(session_id, ..)| session_id.as_str()));
         if unchanged {
             return;
         }
-        let project_id = project_id.clone();
-        let worktrees = self.project_worktrees(&project_id);
         let PromptState::ConfirmDeleteProject { worktree_files, .. } = &mut self.prompt else {
             return;
         };
