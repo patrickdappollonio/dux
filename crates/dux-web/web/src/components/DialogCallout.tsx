@@ -6,6 +6,12 @@ import { Notice } from "@/components/Notice"
 // "destroys" is red, for what a confirm loses for good; "caution" is yellow,
 // for a caution or a refusal that loses nothing.
 export type DialogCalloutKind = "destroys" | "caution"
+// What a screen reader hears before the sentence, so the kinds differ without
+// colour; each holds for every use of its kind.
+const SPOKEN_KIND: Record<DialogCalloutKind, string> = {
+  destroys: "Danger: ",
+  caution: "Caution: ",
+}
 // "standing" is a note: the statement is there when the dialog opens, which
 // announces it. "alert" is for words that appear after the user acted.
 export type DialogCalloutAnnounce = "standing" | "alert"
@@ -33,7 +39,10 @@ export function DialogCallout({
       icon={TriangleAlert}
       announce={announce === "alert" ? "alert" : "static"}
     >
-      <div className="wrap-break-word [&>p+p]:mt-1.5">{children}</div>
+      <div className="wrap-break-word [&>p+p]:mt-1.5">
+        <span className="sr-only">{SPOKEN_KIND[kind]}</span>
+        {children}
+      </div>
     </Notice>
   )
 }
