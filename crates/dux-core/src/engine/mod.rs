@@ -1282,9 +1282,9 @@ pub enum CreateLaunchOutcome {
         left_folder: Option<String>,
         /// The branch when dux created it for this agent, which stays too.
         left_branch: Option<String>,
-        /// The worktree the person made that the agent was to run in
-        /// (home-shortened), which the create left as it was.
-        persons_worktree: Option<String>,
+        /// The worktree the person made that the agent was to run in, which
+        /// the create left as it was.
+        persons_worktree: Option<PathBuf>,
     },
     /// The launch (or the create worker) failed; `message` is the already-formatted
     /// error line.

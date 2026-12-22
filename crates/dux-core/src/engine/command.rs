@@ -1275,11 +1275,7 @@ impl Engine {
                 already_running_status: Some(StatusUpdate::error(
                     crate::operations::CREATE_IN_FLIGHT_REFUSAL,
                 )),
-                panic_event: Some(Box::new(move |reason| WorkerEvent::CreateAgentFailed {
-                    status_op_id: op_id_panic,
-                    attempted_name: None,
-                    message: format!("Agent-creation worker panicked: {reason}").into(),
-                })),
+                panic_event: Some(create_worker_panic_event(&request, op_id_panic)),
             },
             move |tx| {
                 crate::agent_job::run_create_agent_job(
@@ -3254,12 +3250,7 @@ pub(super) fn create_launch_final(
                 (None, None) => failed.into(),
             };
             let message = match persons_worktree {
-                Some(worktree) => crate::status_text![
-                    message,
-                    " Your worktree ",
-                    n(worktree),
-                    " was left as it was."
-                ],
+                Some(worktree) => crate::agent_job::persons_worktree_left_told(message, worktree),
                 None => message,
             };
             Final::error(after_clone(message, attempted_name.as_deref())).sticky()
@@ -3269,6 +3260,28 @@ pub(super) fn create_launch_final(
             attempted_name,
         } => Final::error(after_clone(message.clone(), attempted_name.as_deref())),
     }
+}
+
+/// The failure a create worker of `request` posts under `op_id` when it
+/// panics: an agent to work in the person's own worktree says it was left as
+/// it was.
+fn create_worker_panic_event(
+    request: &CreateAgentRequest,
+    op_id: String,
+) -> Box<dyn FnOnce(String) -> WorkerEvent + Send> {
+    let persons_worktree = request.persons_worktree().map(std::path::Path::to_path_buf);
+    Box::new(move |reason| {
+        let message: crate::status_text::StatusText =
+            format!("Agent-creation worker panicked: {reason}").into();
+        WorkerEvent::CreateAgentFailed {
+            status_op_id: op_id,
+            attempted_name: None,
+            message: match persons_worktree {
+                Some(worktree) => crate::agent_job::persons_worktree_left_told(message, &worktree),
+                None => message,
+            },
+        }
+    })
 }
 
 /// What Recover config adds when the file's `[server.auth]` had no password
@@ -6153,5 +6166,48 @@ mod tests {
                 "{provider}"
             );
         }
+    }
+
+    /// A create worker that fails unexpectedly while starting an agent in the
+    /// person's own worktree says the worktree was left as it was; one in a
+    /// worktree dux made says nothing about the person's.
+    #[test]
+    fn a_create_worker_failure_in_the_persons_worktree_says_it_was_left_as_it_was() {
+        let worktree = tempfile::tempdir().expect("worktree dir");
+        let project = crate::engine::test_support::sample_project(
+            "p1",
+            worktree.path().to_string_lossy().as_ref(),
+        );
+        let said = |request: &CreateAgentRequest| match create_worker_panic_event(
+            request,
+            "op-1".to_string(),
+        )("boom".to_string())
+        {
+            WorkerEvent::CreateAgentFailed { message, .. } => message.message().to_string(),
+            other => panic!("not a create failure: {other:?}"),
+        };
+        let persons = said(&CreateAgentRequest::ExternalWorktree {
+            project: project.clone(),
+            worktree_path: worktree.path().to_path_buf(),
+            branch_name: "main".to_string(),
+            custom_name: None,
+            agents: Vec::new(),
+            projects: Vec::new(),
+        });
+        assert!(persons.contains("boom"), "{persons}");
+        assert!(
+            persons.ends_with(&format!(
+                ". Your worktree {} was left as it was.",
+                crate::home_path::shorten_home(worktree.path())
+            )),
+            "{persons}"
+        );
+        let adopted = said(&CreateAgentRequest::ExistingManagedWorktree {
+            project,
+            worktree_path: worktree.path().to_path_buf(),
+            branch_name: "main".to_string(),
+            custom_name: None,
+        });
+        assert!(!adopted.contains("Your worktree"), "{adopted}");
     }
 }

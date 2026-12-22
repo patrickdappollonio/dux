@@ -945,6 +945,20 @@ pub enum CreateAgentRequest {
 }
 
 impl CreateAgentRequest {
+    /// The person's own worktree the agent is to work in, or `None` for every
+    /// other create.
+    pub fn persons_worktree(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::ExternalWorktree { worktree_path, .. } => Some(worktree_path),
+            Self::NewProject { .. }
+            | Self::PullRequest { .. }
+            | Self::ForkSession { .. }
+            | Self::ExistingManagedWorktree { .. }
+            | Self::Standalone { .. }
+            | Self::StandaloneInNewFolder { .. } => None,
+        }
+    }
+
     /// The project id this request belongs to, or `None` for a standalone agent,
     /// which belongs to no project.
     pub fn project_id(&self) -> Option<&str> {

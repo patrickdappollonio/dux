@@ -3840,19 +3840,29 @@ fn failed_create_told(
 ) -> crate::status_text::StatusText {
     match session.workspace.folder_removal_right() {
         crate::model::FolderRemovalRight::ExternalWorktree { path } => {
-            let ended = message.message().trim_end().ends_with(['.', '!', '?']);
-            crate::status_text![
-                message,
-                if ended { " " } else { ". " },
-                "Your worktree ",
-                n(path),
-                " was left as it was."
-            ]
+            persons_worktree_left_told(message, Path::new(path))
         }
         crate::model::FolderRemovalRight::NotAFolder
         | crate::model::FolderRemovalRight::ChosenByUser { .. }
         | crate::model::FolderRemovalRight::CreatedByDux { .. } => message,
     }
+}
+
+/// `message`, the failure of a create of an agent in the person's own worktree
+/// at `worktree`, followed by the sentence that says the worktree was left as
+/// it was. Every failure exit of such a create ends with it.
+pub(crate) fn persons_worktree_left_told(
+    message: crate::status_text::StatusText,
+    worktree: &Path,
+) -> crate::status_text::StatusText {
+    let ended = message.message().trim_end().ends_with(['.', '!', '?']);
+    crate::status_text![
+        message,
+        if ended { " " } else { ". " },
+        "Your worktree ",
+        n(crate::home_path::shorten_home(worktree)),
+        " was left as it was."
+    ]
 }
 
 /// What a create's final says, and how loudly.

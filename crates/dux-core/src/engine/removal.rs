@@ -1248,11 +1248,14 @@ impl Engine {
                 self.begin_close_provider(tab_id, label.clone(), Some(owner));
             }
         }
-        let kept_because = match session.workspace.persons_worktree() {
-            Some(_) => " is one you made, so it was left as it is.",
-            None => " existed before this agent, so it was left in place.",
-        };
-        if taken_back.is_some() {
+        let stopped = crate::status_text![
+            "Agent ",
+            q(label.clone()),
+            " finished starting after its project was deleted, so dux stopped it."
+        ];
+        if let Some(worktree) = session.workspace.persons_worktree() {
+            crate::agent_job::persons_worktree_left_told(stopped, Path::new(worktree))
+        } else if taken_back.is_some() {
             crate::status_text![
                 "Agent ",
                 q(label),
@@ -1264,12 +1267,10 @@ impl Engine {
             ]
         } else {
             crate::status_text![
-                "Agent ",
-                q(label),
-                " finished starting after its project was deleted, so dux stopped it. Its \
-                 worktree at ",
+                stopped,
+                " Its worktree at ",
                 n(folder),
-                kept_because
+                " existed before this agent, so it was left in place."
             ]
         }
     }
@@ -3073,7 +3074,7 @@ mod tests {
                 error,
                 format!(
                     "Agent \"x1-title\" finished starting after its project was deleted, so dux \
-                     stopped it. Its worktree at {} is one you made, so it was left as it is.",
+                     stopped it. Your worktree {} was left as it was.",
                     crate::home_path::shorten_home(&mine)
                 ),
                 "owns_worktree={owns_worktree}"

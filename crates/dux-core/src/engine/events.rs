@@ -2857,7 +2857,7 @@ impl Engine {
                 persons_worktree: session
                     .workspace
                     .persons_worktree()
-                    .map(|path| crate::home_path::shorten_home(std::path::Path::new(path))),
+                    .map(std::path::PathBuf::from),
             },
         );
         (
