@@ -5,9 +5,8 @@ group: Getting started
 order: 2
 ---
 
-dux follows one rule above all others: **the config file is the documentation.** Every
-setting is configurable, and every setting is commented inline. You should never have to
-leave `config.toml` to understand what an option does.
+The config file is the documentation. Every setting is configurable and has a comment
+beside it, so you never have to leave `config.toml` to understand what an option does.
 
 ## Where it lives
 
@@ -24,8 +23,8 @@ does not move is `reporters/`, which holds the small hooks and plugins dux gives
 it [tracks](/docs/supported-agents#what-dux-adds-to-a-launch): it stays in
 `~/.config/dux` (`~/.dux` on macOS) whatever `DUX_HOME` or `XDG_CONFIG_HOME` say.
 
-Themes are preselected, keybindings are ready to remap, and the default providers are
-already wired in. Open it, read the comments, change what you like.
+The file arrives with a theme chosen, the keybindings written out for you to remap, and
+the default providers set up. Open it, read the comments, and change what you like.
 
 The remotes the [command line](/docs/command-line#another-machines-dux) can talk to, and
 its sign-ins to them, are kept beside it in `remotes.toml`, readable only by you. They
@@ -98,7 +97,7 @@ dux config set providers.claude.command claude
 #### What `get` prints
 
 - **What the file says**, or, when the file leaves the setting out, **the value dux
-  actually uses**. A note on stderr says which, so a script capturing the value gets the
+  uses**. A note on stderr says which, so a script capturing the value gets the
   value alone.
 - **What dux uses, when that differs from the file.** A log level dux does not know runs
   as `info`, a value past its ceiling runs at the ceiling, and a `0` that means "default"
@@ -288,7 +287,7 @@ Some things to know:
 The summary compares your file as written against the built-in defaults, so it reports
 what you typed rather than what dux normalizes it into: no clamping of out-of-range
 numbers, and no default provider block quietly folded in. A setting added in a new release
-turns up in your diff the day it ships, with no list for anyone to maintain.
+turns up in your diff the day it ships; nobody keeps a list of them by hand.
 
 Some things are summarized rather than printed:
 
@@ -327,7 +326,7 @@ It is careful with your data:
 - Applying it writes a timestamped backup first and prints where it went.
 - Settings dux does not recognize are kept as they are, not quietly deleted, and are
   listed in the output.
-- A few sections dux genuinely no longer reads are removed, and the removal is reported.
+- A few sections dux no longer reads are removed, and the removal is reported.
 - If the file cannot be parsed, the command refuses and changes nothing rather than
   falling back to defaults, which would throw your settings away.
 
@@ -538,7 +537,7 @@ About `path`:
 wait_timeout_seconds = 600  # 10 minutes
 ```
 
-A change made from the `dux` command line waits until it has really finished before the
+A change made from the `dux` command line waits until it has finished before the
 command ends. `wait_timeout_seconds` is how long it waits. Past that, the command stops
 waiting and says the outcome is unknown, naming the change's id so
 `dux operations show <id>` can look it up later. The change itself keeps running either way.
@@ -658,7 +657,7 @@ window they are timed by:
 - **`0`** turns auto-clearing off.
 
 In the terminal UI, messages take turns on the status line, and each one gets its full
-window once it is actually on screen. While a message is clearing itself, the right end of
+window once it is on screen. While a message is clearing itself, the right end of
 the line counts down the seconds it has left (`5s`, `4s`, …).
 
 Done reading early? Run **`clear-status-line`** from the command palette to take the message
@@ -750,7 +749,7 @@ mentioning it. Use `[env]` for what dux has to add or override.
 API_KEY = "${FOO_KEY}"   # resolved from the environment dux itself was launched in
 ```
 
-Three details that matter:
+How the lookup works:
 
 - The lookup happens in dux's environment, not the agent's shell, so the variable must be
   exported *before* dux starts. Launch dux from a shell where it is set, or from a
@@ -858,8 +857,8 @@ windowed pane instead, and to an agent's docked terminal while you type into it;
 `focus_next` and `focus_prev` (`Ctrl-o` and `Ctrl-y` by default) move between panes
 whichever way it is set.
 
-Rather than memorizing hotkeys, reach most actions through the terminal UI's command
-palette. It is the fastest way to discover what dux can do.
+The terminal UI's command palette reaches most actions by name, so you do not have to
+memorize hotkeys, and it is the fastest way to discover what dux can do.
 
 The palette matches on names and descriptions. Exact phrase matches lead the list, and
 anything that matched only loosely follows them, so a half-remembered phrase still finds
@@ -959,8 +958,7 @@ the folder the terminal is actually in, and a terminal never turns a paste into 
 
 `upload_write_gitignore` and `upload_pasted_text_chars` are rows in the web UI's
 **Preferences** dialog, as *Hide dropped and pasted files from git* and *Save long pastes
-as a file*. `upload_directory` is not: it is a path, and a free-text box is a poor way to
-pick one. The full story is in
+as a file*. `upload_directory` is not, because it is a path: set it in the file or with `dux config set`. The full story is in
 [Dropping and pasting files onto an agent](/docs/dropping-files).
 
 ## Editing settings from the web
@@ -1018,8 +1016,8 @@ refused, the dialog brings the password row back on screen so you can see why.
 providers dialog and the raw config file editor. Both wait until nothing is unsaved, because
 leaving Preferences drops unsaved edits and `config.toml` does not have them yet.
 
-The Tailscale row does more than save a value: it also moves the listener that is
-serving right now and tells you what happened to it. Choosing **No** from a browser
+Saving the Tailscale row also moves the listener that is serving right now, and the row
+tells you what happened to it. Choosing **No** from a browser
 reached over your tailnet closes that tab's own connection, which the row says before
 you pick it. See [Changing the mode while dux is serving](/docs/tailscale#changing-the-mode-while-dux-is-serving).
 

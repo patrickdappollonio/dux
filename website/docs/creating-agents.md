@@ -16,7 +16,7 @@ filesystem. Repository not on the machine yet? Skip the shell trip:
 its first agent in one go.
 
 One path skips all of that. A **standalone agent** works right in a folder and edits the
-files there: no branch, no copy, no project, no git needed. Give it a name and dux makes a
+files there, without a branch, a copy, a project or git. Give it a name and dux makes a
 new folder for it, or point it at a folder you already have. See [Running a standalone agent](#running-a-standalone-agent).
 
 Every path below exists on both front ends and does the same thing on each. Only the way
@@ -51,7 +51,7 @@ local config behave exactly as they do in the main checkout.
 
 ## Naming an agent
 
-Every creation path that makes a branch ends at a naming prompt, and there the name IS
+Every creation path that makes a branch ends at a naming prompt, and there the name is
 the branch name. Nearly any name git accepts for a branch works, so a pull request's head branch
 can almost always name its agent, whatever it is called:
 
@@ -99,7 +99,7 @@ the command line refuses an empty name, because it cannot use one to go back to 
   agents that have a branch. Tick it and dux renames the branch to the new name as well.
 
   - The name can't be empty then, because a branch can't be renamed to nothing.
-  - Once the branch carries the new name the agent simply shows its branch name, so a
+  - Once the branch carries the new name the agent shows its branch name, so a
     later branch rename carries the label along too.
 
 > [!WARNING]
@@ -279,7 +279,7 @@ with the changes left in the checkout.
 In the browser the warning also goes once dux has asked whether to attach to an existing branch of the name you typed, because an attach starts at that branch. The warning compares the branch with `origin`'s copy
 as dux last fetched it, without contacting `origin`, so it can miss commits pushed since;
 the fetch when you press create decides, and the status message says where the agent
-really started.
+started.
 
 ### Copying uncommitted changes
 
@@ -306,8 +306,8 @@ and empty directories.
 
 ## Cloning a repository
 
-The repository you want to work on lives on a remote and not on this machine? One action
-clones it, adds it as a project and starts its first agent there. In the browser it is
+When the repository you want to work on lives on a remote and not on this machine, one
+action clones it, adds it as a project and starts its first agent there. In the browser it is
 **Clone a repository…**, beside **Add project…** under **Projects** in the menu the
 launcher's **▾** opens, and in the app menu's **Add project** submenu. In the terminal UI it is the
 `clone-project` palette command.
@@ -377,7 +377,7 @@ ends with one outcome: the agent is running, or what stopped it and how far it g
 >   anything from it) so it is trusted, and load an ssh key with a passphrase into your
 >   agent.
 
-A few more things worth knowing:
+More about how dux clones:
 
 - **The machine that clones is the one dux runs on.** A path or `file://` address is read
   from that machine's disk, not from the device your browser is on, and the destination
@@ -462,8 +462,8 @@ the path is hidden outright on both front ends. One expired login does not take 
 others down: if you are signed in to two hosts and one token is stale, the working host
 keeps the GitHub features on.
 
-**A failed check is never final.** While GitHub features are unavailable, dux quietly
-asks `gh` again every few minutes and turns them back on the moment it works, so a
+**A failed check is never final.** While GitHub features are unavailable, dux asks `gh`
+again in the background every few minutes and turns them back on as soon as it works, so a
 GitHub rate limit or a short outage while dux was starting does not mean restarting it.
 The interval is yours:
 
@@ -537,8 +537,8 @@ menu in the browser starts in that mode.
 
 ### What the field accepts
 
-It is generous on purpose, because you are pasting from a browser bar, a chat message, or
-memory. Every one of these names the same repository:
+It accepts many spellings, so you can paste from a browser bar or a chat message, or type
+from memory. Every one of these names the same repository:
 
 ```
 example/application
@@ -594,7 +594,7 @@ branch contains it.
 
 - **It contains the pull request:** dux attaches to it, and the delete dialog later offers
   that branch unticked, the way it does for any branch you had first.
-- **It is simply behind,** with no commits of its own and not checked out anywhere: dux
+- **It is only behind,** with no commits of its own and not checked out anywhere: dux
   moves it forward to the pull request's latest commit and attaches to it, and the
   confirmation says it did.
 - **It has gone its own way:** dux leaves your branch alone and offers a
@@ -661,12 +661,12 @@ for a different reason or under a different name, dux asks again instead of goin
 > [!WARNING]
 > Commits you have not pushed yet are not in the copy.
 >
-> - **The copy is simply behind the busy branch:** the confirmation leads with how many
+> - **The copy is only behind the busy branch:** the confirmation leads with how many
 >   commits it lacks, as a warning. Push first if the reviewer should see them.
 > - **The two have gone separate ways** (a pull request that was rebased or force-pushed,
 >   or one from a fork whose branch happens to share a name with yours, such as `main`):
 >   there is no count and no warning, because the copy is not an older version of the busy
->   branch and nothing in it is simply missing.
+>   branch: it is not missing commits, it is a different history.
 
 #### Names you type yourself
 
@@ -748,7 +748,7 @@ refresh you ask for yourself still asks during a pause; if GitHub refuses, it sa
 > [!NOTE]
 > Status tracking and the banner go through `gh`, so they follow pull requests on GitHub and
 > GitHub Enterprise only. On a GitLab or Bitbucket project the agent works as usual and
-> simply has no pill.
+> has no pill.
 
 Above or below the agent's terminal, a one-line banner carries a pull request's number,
 its state and its title, on both surfaces. An agent with several pull requests shows one at
@@ -947,9 +947,9 @@ right now. Fork at a decision point to explore two approaches to the same proble
 
 ## Running a standalone agent
 
-Everything above creates a branch and a working copy. A **standalone agent** does not:
-the AI works right in a folder and edits the files there, no git needed. Just want to talk
-to an agent? Give it a name and dux makes a new folder for it. Or pick a folder you already
+Everything above creates a branch and a working copy. A **standalone agent** works right
+in a folder instead and edits the files there, with no git needed. To talk to an agent
+without any folder in mind, give it a name and dux makes a new folder for it. Or pick a folder you already
 have: a scratch directory, a notes folder, a pile of downloads to sort, or a repository you
 want worked on in place.
 
@@ -1039,7 +1039,7 @@ initializes nothing in it.
 Often the folder you are after is one dux already knows: a project's. So the picker lists
 your projects above the folder browser, each with its name and its folder. Pick one and
 the browser goes to that project's folder, exactly as if you had browsed there yourself.
-It is a shortcut and nothing more: you can still browse on to somewhere else.
+It is only a shortcut: you can still browse on to somewhere else.
 
 With no projects there is no list, and the picker is the folder browser alone.
 
@@ -1089,7 +1089,7 @@ nothing and leaves the folder untouched.
   created: nearly any name git accepts for a branch, with spaces becoming dashes as you type.
   See [Naming an agent](#naming-an-agent).
 
-What a standalone agent does NOT have:
+What a standalone agent does not have:
 
 - **No branch and no worktree.** On disk, dux creates the folder of one started with only
   a name, and in it a small hidden file, `.dux-agent-folder`, that marks the folder as the

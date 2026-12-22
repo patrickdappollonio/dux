@@ -1,22 +1,22 @@
 ---
-title: Managing Themes
+title: Managing themes
 description: Switch the built-in themes, preview them live, or write your own from scratch.
 group: Guides
 order: 40
 ---
 
-dux ships with a generous set of built-in themes and lets you write your own.
+dux comes with a long list of built-in themes, and you can write your own.
 
 > [!IMPORTANT]
-> Theming is a terminal UI feature. The web UI is dark-only: it ships one tuned dark
-> palette, ignores your `theme` setting, and does not follow your system light/dark
-> preference. A theme you write changes the terminal UI only.
+> Themes apply to the terminal UI only. The web UI has one dark palette: it ignores your
+> `theme` setting and your system's light or dark preference, and a theme you write does
+> not change it.
 
 ## Changing the theme
 
 Open the **theme picker** from the terminal UI's command palette and arrow through the
-options with a live preview. It discovers every built-in plus anything you have
-authored, and labels where each one came from.
+options; the screen behind it previews each one as you go. It lists every built-in theme
+and every theme you wrote, and labels where each one came from.
 
 ![The terminal UI theme picker open over the workspace, listing dux_dark as the current theme with the bundled themes below it.](/screens/tui-theme-picker.png)
 
@@ -41,22 +41,22 @@ theme = "tokyo_night"
 theme = "gruvbox_dark"
 ```
 
-There are far more: Catppuccin's four flavors, Tokyo Night's variants, Solarized,
-Rose Pine, Everforest, Kanagawa, One Dark, and others. The picker is the list that
-never goes stale.
+The full set also has Catppuccin's four flavors, Tokyo Night's variants, Solarized,
+Rose Pine, Everforest, Kanagawa, One Dark and more. The picker always shows the complete,
+current list.
 
 ## Nerd Font icons
 
-Running a [Nerd Font](https://www.nerdfonts.com) in your terminal? dux can trade its
-plain icons for proper ones: a folder for the project, a star for standalone rows, the
-pull-request and warning marks, the disclosure chevrons, and the serving and terminals
-chips in the header. Out of the box dux draws the plain set every screenshot in these
-docs shows, so it looks right in any font:
+If your terminal uses a [Nerd Font](https://www.nerdfonts.com), dux can draw Nerd Font
+icons in place of its plain ones: a folder for the project, a star for standalone rows,
+the pull-request and warning marks, the disclosure chevrons, and the serving and
+terminals chips in the header. By default dux draws the plain set, which looks right in
+any font and is the one every screenshot in these docs shows:
 
 ![The terminal UI sidebar: three active agents, one of them running three tabs, and a collapsed Inactive tail.](/screens/tui-agent-list-two-line.png)
 
-Flip it with the `toggle-nerd-font-icons` command in the terminal UI's command palette.
-It takes effect on the spot and is saved for next time. You can also find it as **Nerd
+Turn it on or off with the `toggle-nerd-font-icons` command in the terminal UI's
+command palette. The change shows at once and is saved for next time. You can also find it as **Nerd
 Font icons** in the web UI's Preferences dialog, or set it by hand:
 
 ```toml
@@ -66,21 +66,22 @@ nerd_font_icons = true   # off by default
 
 > [!IMPORTANT]
 > This needs a Nerd Font (a patched font) set as your terminal's font. Without one the
-> icons come out as empty boxes; flip the setting back and the plain set returns. It
+> icons come out as empty boxes; turn the setting off and the plain set returns. It
 > changes the terminal UI only: the web UI draws its own icons either way.
 
 ## How a theme name is resolved
 
 When you set `theme = "<name>"`, dux looks in this order:
 
-1. A user theme at `<config dir>/themes/<name>.toml`. Your own themes win first.
+1. A user theme at `<config dir>/themes/<name>.toml`, so your own theme wins over a
+   built-in of the same name.
 2. The bundled `dux_dark` theme.
 3. An [Opaline](https://github.com/hyperb1iss/opaline) built-in (Catppuccin, Nord,
-   Dracula, and friends).
+   Dracula and the rest).
 
 > [!NOTE]
-> A name that matches nothing is not fatal. dux tells you so and falls back to a safe
-> default rather than launching into an unreadable color scheme.
+> If the name matches nothing, dux still starts: it tells you so and uses a safe default
+> theme, so the screen stays readable.
 
 ## Writing your own theme
 
@@ -102,11 +103,11 @@ The file name, without `.toml`, is the theme's id.
 > Start from the theme dux already uses. Grab
 > [`assets/themes/dux_dark.toml`](https://github.com/patrickdappollonio/dux/blob/main/assets/themes/dux_dark.toml)
 > from the repository, drop it in your themes directory under a new name, and recolor
-> it. It defines every surface dux paints, so you will never hit a missing color.
+> it. It sets a color for every surface dux paints, so none is left undefined.
 
 ### The shape of a theme file
 
-Theme files use the Opaline format. Three parts matter most:
+Theme files use the Opaline format. These three sections matter most:
 
 ```toml
 [meta]
@@ -134,13 +135,11 @@ pink   = "#ff4fd8"
 
 You have two ways to define colors:
 
-- **Set `dux.*` tokens explicitly** for control over each surface: borders, headers,
-  selection, diff colors, status line, and the rest. This is what the bundled theme
-  does.
-- **Rely on the fallback.** Any `dux.*` token you leave out is derived from Opaline's
-  standard semantic tokens (`text.*`, `bg.*`, `accent.*`, `border.*`, `code.*`). A
-  complete, standard Opaline theme works in dux as-is, even if it was never written
-  with dux in mind.
+- Set `dux.*` tokens yourself to choose the color of each surface: borders, headers,
+  selection, diff colors, the status line and the rest. The bundled theme does this.
+- Leave them out. dux derives any `dux.*` token you leave out from Opaline's standard
+  semantic tokens (`text.*`, `bg.*`, `accent.*`, `border.*`, `code.*`), so a complete,
+  standard Opaline theme works in dux as it is, even one written with no thought of dux.
 
 Names inside dialogs (branches, paths, agent and project names) are drawn as small chips:
 the dialog background (`dux.overlay_bg`) on the dialog text color (`dux.text_fg`). There is
@@ -148,8 +147,9 @@ nothing extra to set.
 
 > [!TIP]
 > The cards inside a pane, like the note in the changes pane when a folder has no
-> repository, sit on the pane's own background (`dux.app_bg`) with just a border. Want them
-> to stand out? Set `dux.pane_card_bg` and they get a fill of their own.
+> repository, sit on the pane's own background (`dux.app_bg`) with just a border. Set
+> `dux.pane_card_bg` to give them a fill of their own.
 
 Save the file and open the theme picker: your theme is listed alongside the built-ins,
-labeled as user-authored, with the same live preview. Tweak, save, re-pick, repeat.
+labeled as user-authored, with the same live preview. Pick it again after each save to
+see your change.
