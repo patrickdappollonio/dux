@@ -1,6 +1,8 @@
 // Replays DOM mouse events so xterm handles cell math, protocol gating, and
 // encoding (xterm exposes no encoding getter; X10 reports arrive on `onBinary`).
 
+import type { Terminal } from "@xterm/xterm"
+
 import { isDuxReplay, markDuxReplay } from "./termreplay"
 
 /** Which node an event has to be dispatched at to reach xterm's handler. */
@@ -48,19 +50,49 @@ const WHEEL_REPORTING_MODES: ReadonlySet<string> = new Set([
   "any",
 ])
 
-/** Call from xterm's custom wheel handler: xterm reports one wheel step per
- * event however far it would scroll, so a person's step is replayed until the
- * program gets `times` reports. dux's own replays are left at one. */
-export function repeatReportedWheel(
+/** The size, in pixels, below which xterm treats a pixel wheel event as a
+ * trackpad's (`isLikelyTrackpad` in its `CoreMouseService.consumeWheelEvent`). */
+const MOUSE_WHEEL_MIN_PIXELS = 50
+
+/** Whether xterm turns this wheel event into input for the program by itself.
+ * It sends at most one report (or arrow key) per event, however far the wheel
+ * moved, and builds pixel amounts up in a partial line first: a mouse wheel's
+ * step (a line or page amount, or at least `MOUSE_WHEEL_MIN_PIXELS` pixels)
+ * always sends one, while a trackpad's small amounts send one now and then. */
+function isWholeWheelStep(ev: WheelEvent): boolean {
+  if (ev.deltaY === 0 || ev.shiftKey) return false
+  return (
+    ev.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+    Math.abs(ev.deltaY) >= MOUSE_WHEEL_MIN_PIXELS
+  )
+}
+
+/** Whether xterm hands a wheel event to the program rather than its own
+ * scrollback: a report when the program asked for the wheel, else an arrow key
+ * on the alternate screen, which has no scrollback. */
+function wheelReachesProgram(
+  mouseTrackingMode: string,
+  bufferType: string,
+): boolean {
+  return WHEEL_REPORTING_MODES.has(mouseTrackingMode) || bufferType === "alternate"
+}
+
+/** Call from xterm's custom wheel handler: a mouse wheel's step sends the
+ * program one report or arrow key, however far it would scroll, so it is
+ * replayed until the program gets `times`. dux's own replays and a trackpad's
+ * partial lines are left alone, which xterm already paces. */
+export function repeatWheelStep(
   ev: WheelEvent,
   element: HTMLElement | null | undefined,
   mouseTrackingMode: string,
+  bufferType: string,
   times: number,
 ): void {
   if (
     !element ||
     isDuxReplay(ev) ||
-    !WHEEL_REPORTING_MODES.has(mouseTrackingMode)
+    !wheelReachesProgram(mouseTrackingMode, bufferType) ||
+    !isWholeWheelStep(ev)
   ) {
     return
   }
@@ -83,6 +115,20 @@ export function repeatReportedWheel(
     })
     element.dispatchEvent(markDuxReplay(copy))
   }
+}
+
+/** Gives `term` the wheel step repeat of `repeatWheelStep`. */
+export function attachWheelStepRepeat(term: Terminal, times: number): void {
+  term.attachCustomWheelEventHandler((ev) => {
+    repeatWheelStep(
+      ev,
+      term.element,
+      term.modes.mouseTrackingMode,
+      term.buffer.active.type,
+      times,
+    )
+    return true
+  })
 }
 
 /** Client-coordinate center of `rect` (used when a page scroll has no touch point). */

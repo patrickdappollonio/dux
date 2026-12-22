@@ -5,7 +5,7 @@ import {
   dispatchMouseReplay,
   latin1Bytes,
   rectCenter,
-  repeatReportedWheel,
+  repeatWheelStep,
   tapReplaySteps,
   wheelReplaySteps,
 } from "@/lib/termmouse"
@@ -266,11 +266,12 @@ describe("a replayed tap through xterm's pipeline", () => {
   // report scrolls as far as the scrollback does.
   const turnWheel = (
     element: HTMLElement,
-    mode: Parameters<typeof repeatReportedWheel>[2],
+    mode: string,
     deltaY: number,
+    bufferType = "normal",
   ) => {
     element.addEventListener("wheel", (ev) =>
-      repeatReportedWheel(ev, element, mode, 3),
+      repeatWheelStep(ev, element, mode, bufferType, 3),
     )
     const p = at(4, 3)
     element.dispatchEvent(
@@ -302,10 +303,18 @@ describe("a replayed tap through xterm's pipeline", () => {
     expect(seen).toBe(1)
   })
 
+  it("repeats the step for a full-window program that did not ask for the wheel", () => {
+    const { element } = setup("X10", "SGR")
+    let seen = 0
+    element.addEventListener("wheel", () => seen++)
+    turnWheel(element, "x10", -100, "alternate")
+    expect(seen).toBe(3)
+  })
+
   it("leaves dux's own replayed wheel steps at one report each", () => {
     const { element, data } = setup("VT200", "SGR")
     element.addEventListener("wheel", (ev) =>
-      repeatReportedWheel(ev, element, "vt200", 3),
+      repeatWheelStep(ev, element, "vt200", "normal", 3),
     )
     const p = at(4, 3)
     dispatchMouseReplay(element, wheelReplaySteps(-1), p.clientX, p.clientY)

@@ -5,7 +5,7 @@ import { Terminal } from "@xterm/xterm"
 import { registerAgentNotifications } from "@/lib/agentNotifications"
 import { inactiveCursorStyle } from "@/lib/composebar"
 import { isApplePlatform } from "@/lib/platform"
-import { repeatReportedWheel } from "@/lib/termmouse"
+import { attachWheelStepRepeat } from "@/lib/termmouse"
 import { suppressViewerReports } from "@/lib/suppressViewerReports"
 import {
   clampTerminalFontSize,
@@ -101,15 +101,7 @@ export function createTerminalSetup(
   term.unicode.activeVersion = "11"
   links.setTerminal(term)
   suppressViewerReports(term)
-  term.attachCustomWheelEventHandler((ev) => {
-    repeatReportedWheel(
-      ev,
-      term.element,
-      term.modes.mouseTrackingMode,
-      WHEEL_SCROLL_SENSITIVITY,
-    )
-    return true
-  })
+  attachWheelStepRepeat(term, WHEEL_SCROLL_SENSITIVITY)
 
   const disposeAgentNotifications = registerAgentNotifications(term, {
     enabled: () => live.current.webNotifications,
