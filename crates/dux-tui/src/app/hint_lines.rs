@@ -436,6 +436,8 @@ fn every_surface(bindings: fn() -> RuntimeBindings, width: u16, height: u16) -> 
             provider_name: None,
             session_active,
         };
+    let mut app_on_the_agent_pane = fresh();
+    app_on_the_agent_pane.focus = FocusPane::Center;
     let pane_lines: Vec<(&str, Line<'static>, &'static [&'static str])> = vec![
         ("scroll mode cue", app.scroll_mode_cue_line(200), &[]),
         (
@@ -458,6 +460,14 @@ fn every_surface(bindings: fn() -> RuntimeBindings, width: u16, height: u16) -> 
         (
             "inactive live agent",
             app.inactive_terminal_hint_line(
+                &context(SessionSurface::Agent, false, true, Some("session-1")),
+                200,
+            ),
+            &["Scroll"],
+        ),
+        (
+            "inactive live agent (agent pane focused)",
+            app_on_the_agent_pane.inactive_terminal_hint_line(
                 &context(SessionSurface::Agent, false, true, Some("session-1")),
                 200,
             ),

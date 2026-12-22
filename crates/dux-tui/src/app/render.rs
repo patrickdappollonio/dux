@@ -5380,6 +5380,18 @@ impl App {
             };
             return Line::from(Span::styled(text, desc_style));
         }
+        // Away from the agent pane the scroll keys move the focused pane, and
+        // the wheel over this one still scrolls it.
+        if context.session_active && self.focus != FocusPane::Center {
+            return pane_hint_line(
+                &self.theme,
+                &[
+                    Hint::key(focus_agent, "focus and type").pinned(),
+                    Hint::fixed("Scroll", "scroll"),
+                ],
+                width,
+            );
+        }
         if context.session_active {
             let scroll_up = self.bindings.labels_for(Action::ScrollPageUp);
             let scroll_down = self.bindings.labels_for(Action::ScrollPageDown);
@@ -16789,6 +16801,39 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    /// The page keys go to the agents list while it has the focus, so the
+    /// agent pane's footer offers them only while its own pane has it.
+    #[test]
+    fn the_agent_footer_offers_the_page_keys_only_while_its_pane_has_the_focus() {
+        let mut app = test_app(default_bindings());
+        let context = AgentTerminalContext {
+            active_surface: SessionSurface::Agent,
+            terminal_status: CompanionTerminalStatus::Running,
+            is_input: false,
+            receives_keys: false,
+            part_focus: FocusState::Unfocused,
+            session_id: Some("session-1".to_string()),
+            focused_tab: None,
+            provider_name: None,
+            session_active: true,
+        };
+        let page_up = app.bindings.label_for(Action::ScrollPageUp);
+        let focus = app.bindings.label_for(Action::FocusAgent);
+        assert!(!page_up.is_empty());
+
+        app.focus = FocusPane::Left;
+        let from_list = line_text(&app.inactive_terminal_hint_line(&context, 200));
+        assert!(
+            !from_list.contains(&page_up),
+            "the agents list takes the page keys: {from_list:?}"
+        );
+        assert!(from_list.contains(&focus), "{from_list:?}");
+
+        app.focus = FocusPane::Center;
+        let from_pane = line_text(&app.inactive_terminal_hint_line(&context, 200));
+        assert!(from_pane.contains(&page_up), "{from_pane:?}");
     }
 
     fn debugger_screen(app: &mut App) -> Vec<String> {
