@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react"
-import type { ComponentProps, ComponentType, ReactNode } from "react"
+import { useId, type ComponentProps, type ComponentType, type ReactNode } from "react"
 
 import { Spinner, type RingSize } from "@/components/Spinner"
 import { StartTruncatedText } from "@/components/StartTruncatedText"
@@ -264,6 +264,10 @@ type WordsBase = {
    * a spinner in the chevron's place while an action from that menu runs, the
    * button still pressable so the menu stays reachable. */
   opensMenu?: boolean | "working"
+  /** A smaller, quieter line under the words, for a button that names a choice
+   * and says what it does. The words alone name the button; the line is its
+   * description. Meant for `rowWrap`, where both wrap. */
+  description?: string
 } & Toggle &
   Sizing &
   Folding
@@ -294,6 +298,7 @@ type AddressWords = AnchorPassed & {
   disabled?: boolean
   pressed?: undefined
   foldWords?: undefined
+  description?: undefined
 }
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
@@ -303,6 +308,7 @@ type LinkBase = {
   quietIn?: undefined
   pressed?: undefined
   foldWords?: undefined
+  description?: undefined
 }
 // In a sentence a link is a plain anchor: no size of its own, and always its address.
 type LinkInText = AnchorPassed &
@@ -334,6 +340,7 @@ type IconOnly = {
   linkIn?: undefined
   foldWords?: undefined
   wordsAre?: undefined
+  description?: undefined
 } & Toggle
 
 type ButtonProps = (Passed & Shared & (QuietWords | OtherWords | IconOnly)) | AddressWords
@@ -343,6 +350,7 @@ export type ActionButtonProps = ButtonProps | LinkProps
 
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
 export function ActionButton(props: ActionButtonProps) {
+  const descriptionId = useId()
   if (props.purpose === "link") return <LinkAction {...props} />
   if (props.href !== undefined) return <AddressButton {...props} />
   const {
@@ -359,6 +367,7 @@ export function ActionButton(props: ActionButtonProps) {
     pressed,
     foldWords,
     wordsAre,
+    description,
     href: _href,
     newTab: _newTab,
     children,
@@ -372,6 +381,8 @@ export function ActionButton(props: ActionButtonProps) {
     WIDTH[listRow ? "row" : width],
     keepsFocus && KEEPS_FOCUS,
     foldWords && FOLD[foldWords].button,
+    description !== undefined &&
+      "h-auto min-h-10 items-start justify-start gap-2.5 py-2 whitespace-normal [&>[data-icon=inline-start]]:mt-0.5",
   )
   return (
     <Button
@@ -385,10 +396,18 @@ export function ActionButton(props: ActionButtonProps) {
       disabled={rest.disabled === true || loading === true}
       focusableWhenDisabled={rest.focusableWhenDisabled ?? (loading ? true : undefined)}
       aria-busy={loading || opensMenu === "working" ? true : undefined}
-      aria-label={iconOnly ? children : rest["aria-label"]}
+      aria-label={iconOnly || description !== undefined ? children : rest["aria-label"]}
+      aria-describedby={description !== undefined ? descriptionId : rest["aria-describedby"]}
     >
       {lead}
-      {iconOnly ? null : foldWords ? (
+      {iconOnly ? null : description !== undefined ? (
+        <span className="flex min-w-0 flex-col gap-px">
+          <span>{children}</span>
+          <span id={descriptionId} className="text-xs leading-snug font-normal text-muted-foreground">
+            {description}
+          </span>
+        </span>
+      ) : foldWords ? (
         <span className={FOLD[foldWords].words}>{children}</span>
       ) : (
         words(children, listRow ? "row" : width, wordsAre)

@@ -24,6 +24,18 @@ const atRest = (el: Element) => (el.getAttribute("class") ?? "").split(/\s+/).fi
 const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
 
 describe("ActionButton", () => {
+  it("is named by its words alone and describes itself by the line under them", () => {
+    render(
+      <ActionButton purpose="standard" width="rowWrap" description="Starts a session in a new folder.">
+        New agent
+      </ActionButton>,
+    )
+    const button = screen.getByRole("button", { name: "New agent" })
+    expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Starts a session in a new folder.",
+    )
+  })
+
   // The hand comes from the family's own classes, which the app-wide rule for
   // other pressable things must not override: an unlayered rule outranks every
   // utility, so it leaves the family's buttons out.
