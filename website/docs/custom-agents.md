@@ -1,13 +1,13 @@
 ---
-title: Custom CLI Agents
-description: Configure any CLI as a dux provider, no adapters or protocol layer, just config.
+title: Custom CLI agents
+description: Configure any CLI as a dux provider in config.toml, with no adapter or protocol layer to write.
 group: Guides
 order: 50
 ---
 
 A provider is the CLI behind an agent. Claude Code, Codex, OpenCode, Copilot, Grok and
-Antigravity are configured out of the box, and **any other CLI can be a provider**. Adding one is a
-config change, not a code change.
+Antigravity are configured out of the box, and **any other CLI can be a provider**. Adding one takes a
+config change and no code.
 
 ## The one rule
 
@@ -220,8 +220,8 @@ hand before dux started or while it was running), dux never tries to run a progr
 after the missing provider.
 
 Instead, whenever dux loads or reloads its config and whenever an agent or tab starts, it
-falls back to the configured default provider for new agents — or to `claude` if the
-default itself is not configured — and surfaces a warning naming both the missing provider
+falls back to the configured default provider for new agents (or to `claude` if the
+default itself is not configured) and shows a warning naming both the missing provider
 and the one used in its place.
 
 ## When a provider's command is not installed

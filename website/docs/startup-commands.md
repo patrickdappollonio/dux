@@ -136,7 +136,7 @@ Deleting an agent also cleans up after its startup command:
 > agent's whole project, and the change is written back to `config.toml`. None of these
 > four entries appear for a standalone agent, which belongs to no project.
 
-### Dux-injected variables
+### dux-injected variables
 
 dux sets these for every startup command, on top of any `[env]` and `[[projects]] env`
 keys you configure. They always win: if your config sets a variable with one of these

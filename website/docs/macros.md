@@ -1,13 +1,13 @@
 ---
-title: Managing Macros
+title: Managing macros
 description: Define reusable text snippets in config and send them to an agent or terminal with a quick keystroke.
 group: Guides
 order: 20
 ---
 
 Macros are named text snippets stored in your config. Trigger one and dux types it into
-the focused agent or terminal for you. Good for prompts you repeat constantly, long
-build commands you never want to mistype, or anything you keep copy-pasting.
+the focused agent or terminal for you. Use them for prompts you repeat, long build
+commands you never want to mistype, or anything you keep copy-pasting.
 
 One `[macros]` list drives both the terminal UI and the web UI. Edits made in either
 place, or by hand in the file, land in the same block.
@@ -112,7 +112,7 @@ page.
 To change a macro instead of sending it, click **Edit macros…** at the bottom of the picker:
 it opens the editor on the whole list, which is also where new macros come from.
 
-The text simply appears at the prompt; there is no confirmation toast. If the pane's message
+The text appears at the prompt; there is no confirmation toast. If the pane's message
 box is your typing surface, the macro lands in the box instead, ready for you to edit and
 send.
 
@@ -136,7 +136,7 @@ editor. With no macros at all, it links straight to **Edit macros…**.
 ## Managing macros in the terminal UI
 
 Run `edit-macros` from the command palette to open the macros editor overlay. The action
-has no default key binding; the palette is the intended entry point.
+has no default key binding, so the palette is where you start it.
 
 Inside the list:
 
@@ -149,9 +149,9 @@ Inside the list:
 - `new_macro` creates a macro, `delete_macro` stages a deletion and asks you to confirm.
 - Rows are clickable: one click highlights, a double click opens.
 
-The macro form is an ordinary modal, not a wizard. The name field, the text field, the
-Agent / Terminal / Both selector, and the Cancel and Save buttons are all on screen at once,
-and each is a focus stop. Everything is clickable.
+The macro form is one modal. The name field, the text field, the Agent / Terminal / Both
+selector, and the Cancel and Save buttons are all on screen at once, and each is a focus
+stop. Everything is clickable.
 
 - **Movement keys** (`toggle_selection` in `[keys]`) move focus and never change a value;
   Space acts on whatever has focus.

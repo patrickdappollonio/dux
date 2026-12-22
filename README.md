@@ -6,7 +6,7 @@
 
 Your AI agents deserve a proper office. **dux** (pronounced "dooks") runs multiple AI coding agents side by side, each in its own git worktree (or, for a standalone agent, in a plain folder), with companion terminals, provider tabs, macros, and a full git staging area. Drive it from a terminal, or run `dux server` and drive the same workspace from a browser, phone included, or script it from a shell with the `dux` command line.
 
-No protocol layers. No adapters. No JSON-RPC. Just real CLIs running in real terminals.
+dux runs the real CLIs in real terminals, with no protocol layer, adapter or JSON-RPC in between.
 
 Oh, and it's fast and consumes low resources: more RAM is left for Claude, Codex or any of the other agents 👍
 
@@ -14,11 +14,11 @@ Oh, and it's fast and consumes low resources: more RAM is left for Claude, Codex
 
 ## Why dux?
 
-Most AI coding tools give you one agent in one directory. dux gives you **unlimited agents across unlimited worktrees**, all visible at once. Spawn five agents on five branches and let them work in parallel. Fork a session to try a different approach without losing the original. Run several provider tabs inside a single agent to point, say, Claude and Codex at the very same checkout at once. Open companion terminals next to your agents for builds, tests, or just poking around.
+Most AI coding tools give you one agent in one directory. dux gives you **as many agents across as many worktrees as you like**, all visible at once. Spawn five agents on five branches and let them work in parallel. Fork a session to try a different approach without losing the original. Run several provider tabs inside a single agent to point, say, Claude and Codex at the very same checkout at once. Open companion terminals next to your agents for builds, tests, or just poking around.
 
-Every agent runs through a PTY, the same pseudo-terminal your shell uses. That means the CLI tool (Claude, Codex, Copilot, Grok, OpenCode, Antigravity, or literally anything else) runs exactly like it would in your regular terminal. Your MCP servers, hooks, skills, slash commands, and permission dialogs all work. We don't mess with your setup. The one thing dux trims is the environment: an agent's CLI gets only the variables [`[agent_environment]`](https://getdux.app/docs/configuration#which-variables-an-agent-inherits) lets through, so a variable your CLI or one of its MCP servers needs may have to be named there.
+Every agent runs through a PTY, the same pseudo-terminal your shell uses. That means the CLI tool (Claude, Codex, Copilot, Grok, OpenCode, Antigravity, or any other CLI) runs exactly like it would in your regular terminal. Your MCP servers, hooks, skills, slash commands, and permission dialogs all work. We don't mess with your setup. The one thing dux trims is the environment: an agent's CLI gets only the variables [`[agent_environment]`](https://getdux.app/docs/configuration#which-variables-an-agent-inherits) lets through, so a variable your CLI or one of its MCP servers needs may have to be named there.
 
-## Two Front Ends, One Workspace
+## Two front ends, one workspace
 
 dux has two front ends over one running app: a terminal UI and a web UI. Both are first class, and both are staying. They share the same projects, the same agents, the same worktrees and the same config file, so an agent you start in one is the same agent in the other.
 
@@ -26,9 +26,9 @@ They are not identical, on purpose. Each surface does what its medium is good at
 
 You won't find a per-feature comparison table here, because a table like that is stale the week after it's written. The app is the reference: in the terminal, the help overlay and the command palette; in the browser, the cog menu and the row `⋯` menus.
 
-Beside the two front ends there is a command line, for scripts and for the times a shell is quicker than a pane: `dux agents ls`, `dux agents rm`, `dux macros add` and the rest list and change the same workspace through whichever dux is running. [Command Line](#command-line) has the tour.
+Beside the two front ends there is a command line, for scripts and for the times a shell is quicker than a pane: `dux agents ls`, `dux agents rm`, `dux macros add` and the rest list and change the same workspace through whichever dux is running. [Command line](#command-line) has the tour.
 
-One thing worth knowing before you point a browser at anything: **the web UI's password is optional, and off until you set one.** [Server Mode](#server-mode) explains who can get in and which shapes are safe; read it before you bind anything but loopback.
+Before you point a browser at anything: **the web UI's password is optional, and off until you set one.** [Server mode](#server-mode) explains who can get in and which shapes are safe; read it before you bind anything but loopback.
 
 ## Prerequisites
 
@@ -105,9 +105,9 @@ sha256sum -c dux-linux-amd64.tar.gz.sha256
 sha256sum -c dux-checksums.txt
 ```
 
-Worth being straight about what that buys you: it catches a corrupt or truncated download, and it gives you a value you can compare out of band. It is not tamper protection. The checksums are unsigned and served from the same place as the archives, so anyone able to replace an archive could replace its checksum too. Signing would be the answer to that, and dux does not sign releases yet.
+What that buys you: it catches a corrupt or truncated download, and it gives you a value you can compare out of band. It is not tamper protection. The checksums are unsigned and served from the same place as the archives, so anyone able to replace an archive could replace its checksum too. Signing would be the answer to that, and dux does not sign releases yet.
 
-Whichever route you took, you start dux by typing `dux`. The first launch on a machine opens a one-time welcome screen instead of an empty sidebar, and offers to add your first project right there. [First Run and What's New](#first-run-and-whats-new) has the rest.
+Whichever route you took, you start dux by typing `dux`. The first launch on a machine opens a one-time welcome screen instead of an empty sidebar, and offers to add your first project right there. [First run and what's new](#first-run-and-whats-new) has the rest.
 
 ## Documentation
 
@@ -125,11 +125,11 @@ The full documentation lives at **[getdux.app/docs](https://getdux.app/docs)**. 
 - **Hosting dux on the public internet**: TLS in front, with the dux password or oauth2-proxy and GitHub sign-in as the gate.
 - **Known issues**: the things that look broken until you know why, such as signing in to an agent CLI from another device, and what to do about each.
 
-## How It Works
+## How it works
 
-dux organizes work around **projects** (git repos) and **agents** (worktree sessions). When you create an agent, dux branches off a new git worktree so the agent has its own isolated copy of the code. No conflicts with your main checkout, no stepping on other agents' changes. The worktree starts from the project's leading branch, freshly fetched from `origin` while `pull_before_creating_agent_by_default` is on (it is by default). Want your half-finished edits along for the ride? Tick **Copy uncommitted changes from the project checkout** in the naming prompt (it starts unticked unless `copy_uncommitted_changes_by_default` says otherwise, and it says how many files the copy will carry, such as **(3 files)**, once dux has counted them); when your branch and `origin`'s have both moved on, that means starting from your local branch, behind `origin`, and the prompt warns you before you press create.
+dux organizes work around **projects** (git repos) and **agents** (worktree sessions). When you create an agent, dux branches off a new git worktree so the agent has its own isolated copy of the code, which does not conflict with your main checkout or step on other agents' changes. The worktree starts from the project's leading branch, freshly fetched from `origin` while `pull_before_creating_agent_by_default` is on (it is by default). Want your half-finished edits along for the ride? Tick **Copy uncommitted changes from the project checkout** in the naming prompt (it starts unticked unless `copy_uncommitted_changes_by_default` says otherwise, and it says how many files the copy will carry, such as **(3 files)**, once dux has counted them); when your branch and `origin`'s have both moved on, that means starting from your local branch, behind `origin`, and the prompt warns you before you press create.
 
-You can also run an agent right in a folder, where it edits the files in place with no project, no branch, no copy and no git needed: a **standalone agent**. Give it a name and let dux create a folder for it, or point it at a folder you already have. In the terminal UI it has a key of its own in the agents pane and inside the project chooser (the `?` help overlay names both, and they are rebindable), plus the `new-standalone-agent` palette command; in the browser it lives in the menu behind the **▾** beside **New agent…** at the bottom of the sidebar. On both, the folder picker lists your projects above the folder browser as shortcuts to their folders: picking one uses that folder and nothing else of the project's, so its environment variables and startup command stay out of it. Several standalone agents can share one folder, each tab with its own conversation, and starting, stopping or deleting one leaves the others running; a managed agent's worktree is the one folder a standalone agent cannot use. A folder you chose is never created, moved or removed by dux; a folder dux created can be removed with the agent when you delete it (unless you choose to keep it), and only when no other agent uses it. The branch-identity features (push, pull, fork, pull-request detection, creating an agent from a pull request) do not exist for a standalone agent, though you can still attach pull requests to it by hand using a link or `owner/repo#123`. The changes panel follows the folder: when the folder is itself a git repository you get the git changes panel; when dux created the folder and it has no git repository, both the browser and the terminal UI list the folder's files and folders under one **Files** group (reading it only while the Changes pane is on screen, with git-only actions absent and **Discard** permanently deleting after confirmation); and when you chose a folder with no git repository, the panel stays quiet. Having no project, it gets the global `[env]` table with no project overlay on top, and no startup command runs, because a startup command is a provisioning step for a worktree dux just made. One more thing to know: in a folder you chose, the hidden upload directory dux keeps inside the folder for files you drop on the agent outlives the agent, since deleting that agent removes dux's own record and nothing of yours; remove that directory yourself if you don't want it.
+You can also run an agent right in a folder, where it edits the files in place with no project, no branch, no copy and no git needed: a **standalone agent**. Give it a name and let dux create a folder for it, or point it at a folder you already have. In the terminal UI it has a key of its own in the agents pane and inside the project chooser (the `?` help overlay names both, and they are rebindable), plus the `new-standalone-agent` palette command; in the browser it lives in the menu behind the **▾** beside **New agent…** at the bottom of the sidebar. On both, the folder picker lists your projects above the folder browser as shortcuts to their folders: picking one uses that folder and nothing else of the project's, so its environment variables and startup command stay out of it. Several standalone agents can share one folder, each tab with its own conversation, and starting, stopping or deleting one leaves the others running; a managed agent's worktree is the one folder a standalone agent cannot use. A folder you chose is never created, moved or removed by dux; a folder dux created can be removed with the agent when you delete it (unless you choose to keep it), and only when no other agent uses it. The branch-identity features (push, pull, fork, pull-request detection, creating an agent from a pull request) do not exist for a standalone agent, though you can still attach pull requests to it by hand using a link or `owner/repo#123`. The changes panel follows the folder: when the folder is itself a git repository you get the git changes panel; when dux created the folder and it has no git repository, both the browser and the terminal UI list the folder's files and folders under one **Files** group (reading it only while the Changes pane is on screen, with git-only actions absent and **Discard** permanently deleting after confirmation); and when you chose a folder with no git repository, the panel stays quiet. Having no project, it gets the global `[env]` table with no project overlay on top, and no startup command runs, because a startup command is a provisioning step for a worktree dux just made. In a folder you chose, the hidden upload directory dux keeps inside the folder for files you drop on the agent outlives the agent, since deleting that agent removes dux's own record and nothing of yours; remove that directory yourself if you don't want it.
 
 Already have a Git worktree you want dux to use? In the browser, **Worktrees…** in a project's `⋯` menu; in the terminal UI, the `new-agent-from-worktree` palette command lets you pick a project from the chooser and then choose from its existing worktrees. If the worktree is already managed by dux, dux reuses it and reconnects like a continuable session; if it's outside dux's managed worktree directory (terminal UI only), dux forks it: a new managed worktree branched from that worktree's current `HEAD`, with dirty and untracked files copied across, so the original checkout is left alone. Gitignored files do not travel.
 
@@ -145,7 +145,7 @@ Move focus between the panes with the keyboard, and resize them with keyboard or
 
 You can also end an agent's session from outside its own CLI. **Detach agent…** in the agent's `⋯` menu in the browser, and the `detach-agent` palette command on the selected agent in the terminal UI, ask everything the agent is running to shut down, wait the top-level `shutdown_timeout_seconds` from your config (30 seconds by default), and force-close whatever is still there. Both confirm first and name that wait. The agent stays in your list as detached and can be resumed later, but whatever it was in the middle of is interrupted.
 
-### Bring Any CLI
+### Bring any CLI
 
 Any terminal command can be a provider. The six defaults (Claude, Codex, Copilot, Grok, OpenCode, and Antigravity's `agy`) are pre-configured. In the browser, open **Configuration → Edit agent providers…** from the app menu (or **Edit agent providers…** in **Preferences…**) to add, edit, rename, delete or reset providers in place; you can also edit `config.toml` directly:
 
@@ -158,7 +158,7 @@ resume_args = ["--continue"]
 
 In the browser, a provider that runs a tool dux recognises wears that tool's own mark instead of the robot; the match is on the program's file name, so it follows the command and not the name you gave the provider, and every other program keeps the robot. The header above the terminal is the exception: the robot always stands for the agent, and the mark sits beside the tool's name.
 
-`resume_args` is your CLI's own resume flag. For a command whose conversations dux does not track, such as one of your own, when dux relaunches the provider in a worktree it has already run in, it passes those args so the CLI picks its own conversation for that directory back up. dux is not reattaching to a live process, it is starting a new one that continues where the old one left off. Omit `resume_args` if your CLI doesn't support resuming; dux will just relaunch it fresh. Two tabs of the *same* such provider can't both resume the one conversation, so only the first one up does; different providers in one agent each resume their own. A CLI whose conversations dux tracks uses them at most once, as the next paragraphs say.
+`resume_args` is your CLI's own resume flag. For a command whose conversations dux does not track, such as one of your own, when dux relaunches the provider in a worktree it has already run in, it passes those args so the CLI picks its own conversation for that directory back up. dux starts a new process that continues where the old one left off; it does not reattach to a live one. Omit `resume_args` if your CLI doesn't support resuming; dux relaunches it fresh. Two tabs of the *same* such provider can't both resume the one conversation, so only the first one up does; different providers in one agent each resume their own. A CLI whose conversations dux tracks uses them at most once, as the next paragraphs say.
 
 A provider whose `command` dux cannot find is flagged where you choose or launch it, and on the cards that start a stopped one: an exclamation icon with a tooltip in the browser, a note on the row or a line in the prompt in the terminal UI. It is a warning only, the provider stays launchable, and dux looks again every `[ui].provider_probe_interval_secs` seconds (30 by default).
 
@@ -182,7 +182,7 @@ Project-specific provider defaults are managed from inside dux with `change-proj
 
 If a project, agent, tab, or `[defaults].provider` names a provider that is not configured (for example after removing a `[providers.<name>]` block from `config.toml` by hand), dux does not try to run a program of that name. Instead, on config load, config reload, and agent or tab start, it falls back to the configured default provider for new agents (or `claude` if the default itself is unconfigured) and warns which provider was missing and which one it used instead.
 
-### Startup Commands
+### Startup commands
 
 Some projects need a little ceremony before an agent is useful. JavaScript projects want `npm install`, Rust projects may want a cache warmup, and some repos come with a setup script because apparently suffering builds character. Configure a project startup command and dux runs it in the new agent worktree before launching the provider.
 
@@ -203,7 +203,7 @@ command = "$SHELL"
 args = ["-l", "-c"]
 ```
 
-You can edit the command from the palette with `configure-startup-command`, or keep it in `config.toml` with the rest of your project intent. The multiline editor is not pretending to be fancy: dux passes the whole block as one script string to your configured shell, and shells already know that newlines separate commands. Put `npm install`, symlink setup, cache priming, or whatever tiny ritual your repo demands in there.
+You can edit the command from the palette with `configure-startup-command`, or keep it in `config.toml` with the rest of your project intent. The editor takes several lines, and dux passes the whole block as one script string to your configured shell, and shells already know that newlines separate commands. Put `npm install`, symlink setup, cache priming, or whatever tiny ritual your repo demands in there.
 
 Global env goes in the top-level `[env]` table and applies to every project:
 
@@ -230,7 +230,7 @@ If the command fails, dux still creates the agent. The failure shows in the stat
 
 ### Macros
 
-Tired of typing the same prompt over and over? Turn it into a macro. Macros are reusable text snippets you trigger from a quick-select bar. Search by name, hit enter, and the text gets sent to the active pane.
+Tired of typing the same prompt over and over? Turn it into a macro. Macros are reusable text snippets you trigger from a quick-select bar. Search by name, pick one, and the text gets sent to the active pane.
 
 ```toml
 [macros]
@@ -241,15 +241,15 @@ Tired of typing the same prompt over and over? Turn it into a macro. Macros are 
 
 Each macro can be scoped to the agent pane, the companion terminal, or both.
 
-### Git Integration
+### Git integration
 
-The right pane is a full git staging area. Stage and unstage files, view syntax-highlighted diffs, write your commit message, push, and pull, all without leaving dux. Want help wording it? Just ask your agent in its terminal to draft the commit for you.
+The right pane is a full git staging area. Stage and unstage files, view syntax-highlighted diffs, write your commit message, push, and pull, all without leaving dux. Want help wording it? Ask your agent in its terminal to draft the commit for you.
 
 A folder with nothing tracked inside it, like a fresh `node_modules`, is one row with its file count rather than one row per file, the way `git status` shows it; staged whole, it stays one row. Stage or unstage the whole folder from that row, or delete its untracked files (ignored files and repositories of their own inside it are kept). Staging a folder leaves out the repositories inside it, nested clones and worktrees alike, so none is recorded as a link, and its staged row says how many it left out. Expand it to see what is inside, a level at a time: click its name in the browser, or press the diff key in the terminal UI.
 
 **PR tracking:** With the `gh` CLI installed, dux tracks the pull requests of every branch an agent's worktree has been on, plus any you attach yourself, from any repository, and shows status pills right in the interface. An agent with several steps through them on its banner, and you can hide the ones you are done with, have dux hide the merged and closed ones while an open one is showing, or put them in your own order. Selecting or creating an agent refreshes its pull requests there and then, and a background check every few minutes picks up pushes and anything else, so the pills stay current without burning through your GitHub API quota. When you can't wait for that check, **Refresh pull request information** in the browser's pull request banner menu, or the `refresh-pull-requests` palette command in the terminal UI, asks GitHub about one agent's pull requests right away.
 
-### Companion Terminals
+### Companion terminals
 
 Each agent gets its own companion terminal: a separate shell session in the same worktree. Use it for builds, tests, git operations, or anything else you'd normally do in a terminal. You can spawn multiple companion terminals per agent.
 
@@ -261,21 +261,21 @@ And a **standalone terminal** belongs to nothing at all: no agent, no project. I
 
 Deleting an agent with its worktree stops everything that agent started. When something else dux started still has the worktree as its current folder, say a terminal you `cd`'d into it or a helper another agent's CLI left there, dux deletes the agent, keeps the worktree for the moment and asks: it names each program and the agent or terminal it runs under (a shell and the program it is running are two), and offers to stop exactly those and delete the worktree, or to keep it. Stopping sends each program still standing there SIGTERM, waits `stop_programs_wait_seconds` (5 by default), then forces what is left. When another device is driving the agent or terminal a program runs under, the stop is refused and names that device until you take it over; when a device lost its connection while driving it a moment ago, the dialog names it and lets you stop and delete anyway. Answering on one screen, removing the worktree, or its project leaving dux, whether by removing it or by a configuration reload that drops it, closes the question on every other screen that is open, and never a question asked after it; a browser that lost its connection meanwhile asks dux about its own question when it is back and closes it when it was settled, or when dux can no longer tell and says so; stopping from a dialog whose question was settled is refused; a screen opened afterwards does not ask it again. The worktree manager asks the same question for a worktree a delete kept.
 
-### Forking Sessions
+### Forking sessions
 
 See an agent going down the wrong path? Fork it. dux creates a new worktree with the current files copied over so you can try a different approach without losing the original session. It's branching, but for your AI conversations.
 
-### Adding Projects
+### Adding projects
 
-Point dux at any folder. A git repository joins the workspace as-is; a plain folder gets an offer to become one: dux runs `git init`, seeds a commented starter `.gitignore` for the dependency and build directories it finds (`node_modules`, `target`, and friends), creates an empty initial commit, and registers the project. Your existing files are left untouched (untracked). Folders inside an existing repository are refused with a pointer to the repository root, so projects never nest inside each other's history. In the web UI the picker can even create a new folder first, which makes starting a brand-new project from a phone entirely shell-free.
+Point dux at any folder. A git repository joins the workspace as-is; a plain folder gets an offer to become one: dux runs `git init`, seeds a commented starter `.gitignore` for the dependency and build directories it finds (`node_modules`, `target`, and friends), creates an empty initial commit, and registers the project. Your existing files are left untouched (untracked). Folders inside an existing repository are refused with a pointer to the repository root, so projects never nest inside each other's history. In the web UI the picker can create a new folder first, which makes starting a brand-new project from a phone entirely shell-free.
 
 Not on the machine yet? Clone it from dux: **Clone a repository…** beside Add project in the browser, or the `clone-project` palette command in the terminal UI. Paste the remote's address and dux clones its default branch, adds it as a project and starts the first agent on it, using your own git credentials and never stopping to ask for one.
 
-### First Run and What's New
+### First run and what's new
 
 The first time dux launches on a machine, it opens a one-time welcome screen instead of an empty sidebar: what a project is, what an agent is (its own git worktree, its own branch-style name), the fact that any AI CLI can be a provider, and the real path to your config file on this machine, which was written fully commented so you never have to leave it. Two buttons: add your first project, or close the screen. The website's address is printed beside them, and the frame names the key that closes it.
 
-After an update, dux shows a **What's new** screen for the release you just moved to: that release's headline, its opening paragraphs, and its feature titles, plus a button to the full notes on GitHub. dux asks GitHub for the tag it is actually running, not for whatever is newest, so you never get shown features you don't have. The notes are fetched at launch, with no account or token involved, and a copy is kept next to your config. If the fetch can't get through, dux shows nothing and stays quiet: a failure that might clear up (offline, timeout, rate limit) leaves the version unrecorded, so the notes are waiting on a later launch that has a network. A development build never auto-shows the what's-new screen, since there's no published release to describe.
+After an update, dux shows a **What's new** screen for the release you just moved to: that release's headline, its opening paragraphs, and its feature titles, plus a button to the full notes on GitHub. dux asks GitHub for the tag it is running, not for whatever is newest, so you never get shown features you don't have. The notes are fetched at launch, with no account or token involved, and a copy is kept next to your config. If the fetch can't get through, dux shows nothing and stays quiet: a failure that might clear up (offline, timeout, rate limit) leaves the version unrecorded, so the notes are waiting on a later launch that has a network. A development build never auto-shows the what's-new screen, since there's no published release to describe.
 
 Closed one too fast? Both screens are reachable on demand: `show-welcome-screen` and `show-release-notes` in the command palette, or **Welcome screen…** and **What's new…** in the web UI's cog menu. The version you've seen is stored once and shared, so dismissing on either surface settles it for both.
 
@@ -289,11 +289,11 @@ disable_release_notes            = false  # suppress the what's-new screen and t
 
 Each one suppresses only the *automatic* appearance. `disable_release_notes` additionally skips the startup network request entirely. Opening either screen yourself still works, and the release-notes command still fetches: the setting controls the automatic screen, not what the screen is allowed to show. In the web UI both are rows in the cog menu's **Preferences…** dialog, phrased the positive way round.
 
-### Command Palette
+### Command palette
 
-Press the palette key and you get searchable access to every action in dux, including features that don't have dedicated keybindings. Sort agents, toggle UI elements, open the resource monitor, rename sessions, edit macros, and more. If you forget a keybinding, just open the palette. Type the words in any order and only as much of each as you like: exact phrase matches come first, and anything looser the words still reach follows them in the same list.
+Press the palette key and you get searchable access to every action in dux, including features that don't have dedicated keybindings. Sort agents, toggle UI elements, open the resource monitor, rename sessions, edit macros, and more. If you forget a keybinding, open the palette. Type the words in any order and only as much of each as you like: exact phrase matches come first, and anything looser the words still reach follows them in the same list.
 
-### Server Mode
+### Server mode
 
 Everything dux does in your terminal, it can do in a browser:
 
@@ -301,13 +301,13 @@ Everything dux does in your terminal, it can do in a browser:
 dux server
 ```
 
-That serves the same workspace, not a copy of it and not a dashboard bolted on the side: the same `config.toml`, the same projects, the same agents on the same worktrees. Nothing is mirrored or re-synced, because there is nothing to mirror to. Only one dux runs against a dux directory at a time, so what the browser shows you is that same dux and the terminals it is driving, live, not a snapshot of them. Open the URL from your laptop, your phone, or a tablet on the couch. Start an agent at your desk, walk away, pick that exact session up somewhere else.
+That serves the same workspace: the same `config.toml`, the same projects, the same agents on the same worktrees. Nothing is mirrored or re-synced, because there is nothing to mirror to. Only one dux runs against a dux directory at a time, so what the browser shows you is that same dux and the terminals it is driving, live, not a snapshot of them. Open the URL from your laptop, your phone, or a tablet on the couch. Start an agent at your desk, walk away, pick that exact session up somewhere else.
 
-You get the workspace, not a read-only view of it: attach to any agent's terminal and its provider tabs, spawn companion and project terminals, create, fork and adopt agents, stage and commit and push, review diffs, edit any file in a worktree with a real editor right in the page (your `config.toml` included), add a project by browsing the server's filesystem, and get desktop notifications when an agent wants you.
+The browser can change the workspace as well as show it: attach to any agent's terminal and its provider tabs, spawn companion and project terminals, create, fork and adopt agents, stage and commit and push, review diffs, edit any file in a worktree with a real editor right in the page (your `config.toml` included), add a project by browsing the server's filesystem, and get desktop notifications when an agent wants you.
 
 Already in the TUI with agents running? You don't need a second dux, and you couldn't have one anyway: only one dux can use your dux directory at a time, so a second one refuses to start and says another dux is already running there. The one you have can serve the browser two ways instead. Run the `start-web-server` palette command and your running TUI starts serving in place: your agents keep running, no relaunch and no lost conversations; your terminal becomes a status screen, and leaving that screen drops you back into the TUI with everything still running. Or set `serve_while_tui = true` under `[server]` (the `start-background-server` palette command does it live, and `stop-background-server` stops it again with your agents still running) and dux serves the browser *behind* the TUI, so the same workspace is on your terminal and your phone at once. The TUI then joins the same one-driver-at-a-time model the browsers use: one device drives a terminal, everyone else waits behind a card, nothing passive ever takes it away or hands it back, and a card covers any terminal that is not yours to type into, naming the device that is driving it or saying Running in the background when nobody is. Its Take over button is the one way to claim it. The terminal and the browser show the same card. The top bar says `● serving :3890` for as long as the listener is up, growing a `· 2 browsers` when browsers are on it, which is worth knowing whether or not you have set a password.
 
-**How it binds.** By default `dux server` binds `127.0.0.1:3890` and `[::1]:3890`, loopback only, so nothing leaves the machine. Both are dux's, because `localhost` can mean either: a program already listening on either one stops dux from starting, and a machine without IPv6 just uses `127.0.0.1`. If the `tailscale` CLI is around it also binds this machine's Tailscale address on the same port, so your own tailnet devices reach dux over WireGuard. On the default `tailscale = "auto"` that leg follows the interface: dux binds it whenever your tailnet address is there, drops that one listener when it goes away, and binds it again when it comes back, all while serving. Set `tailscale = "yes"` under `[server]` to look once and keep what it finds, `"no"` (or `--no-tailscale` for a single run) to skip it, and when Tailscale isn't on the machine at all dux warns and serves the configured host only. While it consults Tailscale, dux also watches for a Tailscale Funnel publishing it: with a password set, Funnel visitors get the sign-in page, and with none dux serves and warns loudly. Whenever dux cannot rule such a relay out (always on `"no"`, and while it cannot ask Tailscale), a browser on this machine is asked for the password too; the [Tailscale docs](https://getdux.app/docs/tailscale) cover exactly how. You can change the mode while dux is serving, from the TUI palette's `set-tailscale-mode` or the browser's Preferences dialog: it moves the listener there and then and saves your choice. `--bind <ADDR:PORT>` sets an exact address and port, and it wants an IP literal and a port (`0.0.0.0:3890`, `127.0.0.1:9000`): hostnames are not resolved, and the flag may be given only once. `--port <PORT>` overrides just the port, and is ignored when `--bind` is set. A required address that can't bind is fatal and says so; the Tailscale leg failing to bind is only a warning. Both of the in-app ways, `start-web-server` and `serve_while_tui`, always serve loopback plus Tailscale and never a custom host, so reach for `dux server` when you need a specific interface. On a tailnet, `dux server` and the `start-web-server` flip also show QR codes for this machine's Tailscale IP and MagicDNS URLs, so your phone opens dux from the screen; `qr_codes = false` under `[server]` hides them.
+**How it binds.** By default `dux server` binds `127.0.0.1:3890` and `[::1]:3890`, loopback only, so nothing leaves the machine. Both are dux's, because `localhost` can mean either: a program already listening on either one stops dux from starting, and a machine without IPv6 uses `127.0.0.1`. If the `tailscale` CLI is around it also binds this machine's Tailscale address on the same port, so your own tailnet devices reach dux over WireGuard. On the default `tailscale = "auto"` that leg follows the interface: dux binds it whenever your tailnet address is there, drops that one listener when it goes away, and binds it again when it comes back, all while serving. Set `tailscale = "yes"` under `[server]` to look once and keep what it finds, `"no"` (or `--no-tailscale` for a single run) to skip it, and when Tailscale isn't on the machine at all dux warns and serves the configured host only. While it consults Tailscale, dux also watches for a Tailscale Funnel publishing it: with a password set, Funnel visitors get the sign-in page, and with none dux serves and warns loudly. Whenever dux cannot rule such a relay out (always on `"no"`, and while it cannot ask Tailscale), a browser on this machine is asked for the password too; the [Tailscale docs](https://getdux.app/docs/tailscale) cover how. You can change the mode while dux is serving, from the TUI palette's `set-tailscale-mode` or the browser's Preferences dialog: it moves the listener there and then and saves your choice. `--bind <ADDR:PORT>` sets an exact address and port, and it wants an IP literal and a port (`0.0.0.0:3890`, `127.0.0.1:9000`): hostnames are not resolved, and the flag may be given only once. `--port <PORT>` overrides just the port, and is ignored when `--bind` is set. A required address that can't bind is fatal and says so; the Tailscale leg failing to bind is only a warning. Both of the in-app ways, `start-web-server` and `serve_while_tui`, always serve loopback plus Tailscale and never a custom host, so reach for `dux server` when you need a specific interface. On a tailnet, `dux server` and the `start-web-server` flip also show QR codes for this machine's Tailscale IP and MagicDNS URLs, so your phone opens dux from the screen; `qr_codes = false` under `[server]` hides them.
 
 **Who gets in.** dux is a single-tenant, trusted-access tool: one owner, one workspace, no user accounts. Everyone who gets in can drive any agent or terminal, browse the server's filesystem, edit files in your worktrees, and see every session. What decides who gets in is where you bind and, optionally, a password:
 
@@ -323,7 +323,7 @@ Two defenses do always run, and they're about hostile web pages rather than abou
 
 The rest of `[server]` tunes presentation and limits: console color, the per-request access log, the shutdown grace period, and how many live connections of each kind dux accepts at once. As ever, each key explains itself inline in your config file.
 
-### Command Line
+### Command line
 
 `dux` is also a command-line tool for the workspace it runs:
 
@@ -340,7 +340,7 @@ dux remote add box https://box.tailnet-name.ts.net
 dux --remote box agents ls                       # the same commands, another machine
 ```
 
-Projects, agents, tabs, worktrees and terminals go through the dux that is running (the terminal UI, the flip, background serving or `dux server`, whichever it is); with none running the command says so and stops, and never reads dux's database behind its back. Macros, providers, keys, themes and the global environment live in `config.toml`, so those work with dux stopped too. A change waits until it has really finished, says how it went, and exits with a code a script can trust; one that would cut off somebody using an agent or a terminal is refused unless you add `--dangerously-ignore-connected`. A dux on another machine is a saved remote, signed in with its web password. There is no command to stage, commit, push, pull or discard an agent's work — no `dux agents commit`, no `dux agents push` — and that is deliberate: the Changes pane is a convenience over git, so a script runs git in the agent's folder, which `dux agents show <agent>` prints as `worktree_path` (or `folder` for a standalone agent, which need not be a git repository). The [command-line docs](https://getdux.app/docs/command-line) cover every command, flag and exit code.
+Projects, agents, tabs, worktrees and terminals go through the dux that is running (the terminal UI, the flip, background serving or `dux server`, whichever it is); with none running the command says so and stops, and never reads dux's database behind its back. Macros, providers, keys, themes and the global environment live in `config.toml`, so those work with dux stopped too. A change waits until it has finished, says how it went, and exits with a code a script can trust; one that would cut off somebody using an agent or a terminal is refused unless you add `--dangerously-ignore-connected`. A dux on another machine is a saved remote, signed in with its web password. There is no command to stage, commit, push, pull or discard an agent's work (no `dux agents commit`, no `dux agents push`), on purpose: the Changes pane is a convenience over git, so a script runs git in the agent's folder, which `dux agents show <agent>` prints as `worktree_path` (or `folder` for a standalone agent, which need not be a git repository). The [command-line docs](https://getdux.app/docs/command-line) cover every command, flag and exit code.
 
 ### Configuration
 
@@ -377,7 +377,7 @@ dux themes ls            # The themes the picker offers, the current one marked
 Projects, agents, their tabs and worktrees, and terminals live in the running dux, so
 their commands talk to it (over its control socket on this machine, or `--remote <name>`)
 and say so when no dux is running. A change asks first (`--yes` answers for you, and is
-needed without a terminal), waits until it has really finished and prints how it went,
+needed without a terminal), waits until it has finished and prints how it went,
 ending with the id of anything it created. The ordering commands (`dux projects move`,
 `dux agents move`, `dux terminals move`, `dux agents sort` and `dux agents tabs move`)
 ask the same way; each prints one sentence saying what it did, and a move that changes

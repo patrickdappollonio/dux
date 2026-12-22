@@ -9,7 +9,7 @@ You have a screenshot. Your agent is running on a machine somewhere else, and yo
 looking at it through a browser tab. Drag the image onto the terminal and let go: dux saves
 it on the server and pastes its path into the prompt, ready for you to finish the sentence.
 
-## Three gestures, one journey
+## Drag, paste or pick
 
 Drag, paste, or pick from a menu. All three save the file on the server and paste its path,
 with one toast at the end.
@@ -44,10 +44,10 @@ A few things specific to pasting:
   always has. When the clipboard carries an image *and* text, the image wins and the text is
   not pasted.
 - **`Ctrl+Shift+v` forces the text** (`Cmd+Shift+v` on a Mac), for that one keystroke. It
-  skips image handling entirely. Image-wins is right for a screenshot and wrong for rich
-  content: copy a range of spreadsheet cells and the clipboard carries a picture of the cells
-  alongside the numbers. It is also how you paste very long text as text.
-- **On a phone, the path joins your draft** rather than sending anything. The toast says so.
+  skips image handling entirely. Use it for rich content: copy a range of spreadsheet cells
+  and the clipboard carries a picture of the cells alongside the numbers, and the picture
+  would win. It is also how you paste very long text as text.
+- **On a phone, the path joins your draft** and nothing is sent. The toast says so.
 - **A screenshot usually has no name of its own.** Browsers hand one over as `image.png`, so
   several pastes collide, and dux saves the next one under a new name and tells you what it
   is. With no name at all, dux invents one from the clock, like
@@ -128,18 +128,18 @@ in. Open a terminal at your repo root, type `cd docs/images`, and a dropped file
 > the job before falling back to the shell:
 >
 > - **Linux:** it does, and the drop goes where the job is.
-> - **macOS:** dux refuses the drop in that one situation and asks you to try again, rather
->   than quietly saving into the shell's folder. Drop the file again and the program now in
->   the foreground answers for itself.
+> - **macOS:** dux refuses the drop in that one situation and asks you to try again; it does
+>   not save into the shell's folder instead. Drop the file again and the program now in the
+>   foreground answers for itself.
 >
 > Everything else on this page behaves the same on both platforms.
 
-If dux cannot read the process at all, it refuses the drop and tells you rather than writing
-somewhere else and naming that instead. A file that lands inside an agent's worktree shows
+If dux cannot read the process at all, it refuses the drop and tells you; it never writes
+the file somewhere else and names that place instead. A file that lands inside an agent's worktree shows
 up in that agent's Changes pane straight away; one that lands anywhere else changes nothing
 git is watching, and nothing claims otherwise.
 
-Drop several onto a terminal, type `cd` in the middle, and they genuinely do land in
+Drop several onto a terminal, type `cd` in the middle, and they land in
 different folders; the toast names the folder for each file.
 
 ### On the editor's file tree
@@ -154,7 +154,7 @@ The file goes in the folder you dropped on:
 The receiving row lights up while you are still holding the files, and the toast afterwards
 names the folder. A tree drop pastes nothing into any terminal.
 
-Nothing here goes near the upload folder and nothing writes an ignore file. These are
+A tree drop uses neither the upload folder nor an ignore file. These are
 **ordinary, visible files**: `git status` shows them, you can commit them, and they are still
 there after the agent is gone. The agent's Changes pane, the file tree and the file search
 all pick them up at once.
@@ -171,10 +171,10 @@ move anything into either. dux refuses and says so, and nothing is written.
 
 ### Odd drops
 
-- **Folders.** dux takes **files**, not folders. Drop a folder and it is refused by name,
+- **Folders.** dux takes only **files**. Drop a folder and it is refused by name,
   with any files you dropped alongside it still saved, and one toast says which was which.
 - **A folder that was deleted** since the tree last listed it: the drop is refused with that
-  folder named, rather than the folder being recreated.
+  folder named, and dux does not recreate the folder.
 - **Unreadable destination paths.** The whole path ends up in your prompt, so dux refuses a
   drop into a folder whose path holds any control character (a line feed arrives as a
   submit, an escape character is obeyed by the program reading your terminal), text that is
@@ -186,15 +186,14 @@ move anything into either. dux refuses and says so, and nothing is written.
 
 The upload folder hides itself. dux keeps a `.gitignore` in it containing a single `*`, which
 ignores everything in the folder **including the ignore file itself**. Run `git status` after
-dropping a screenshot and it prints nothing at all: not the image, not the ignore file, not
-even the folder. With the ignore file in place the Changes pane stays as it was; turn the
+dropping a screenshot and it prints nothing for the folder, the image or the ignore file. With the ignore file in place the Changes pane stays as it was; turn the
 ignore off and your screenshot shows up there as an untracked file straight away.
 
 dux tries to create that file on **every** upload, not only the first, so the folder repairs
 itself: delete the ignore file, or create the folder while the setting is off and turn it on
 later, and the next dropped file puts it back.
 
-Two things dux will not do:
+dux leaves two files alone:
 
 - **It never edits a `.gitignore` that is already there.** Your own rules in that folder win,
   and turning the setting on later will not overwrite them.
@@ -214,15 +213,15 @@ These are settings, on `[ui]` in `config.toml`:
 **`upload_directory`**
 
 - Relative to that agent's worktree. It must be a relative path with no `..` in it that a
-  filesystem could actually hold.
+  filesystem could hold.
 - Anything else falls back to the default and says so once in `dux.log`: an empty value, a
   path outside the worktree, one holding a control character or a null byte (a TOML `"\n"`
   escape will get you one), or one longer than a path is allowed to be. Uploads have to be
   somewhere the agent can read and somewhere that dies with the agent.
-- It deliberately has **no** Preferences row: picking a path properly needs a directory
-  picker the dialog does not have. Edit it in `config.toml`.
-- There is deliberately no way to point uploads at the worktree root itself: the folder is
-  what makes them easy to ignore, easy to find, and easy to throw away.
+- It has **no** Preferences row, because picking a path properly needs a directory picker
+  the dialog does not have. Edit it in `config.toml`.
+- You cannot point uploads at the worktree root itself, because a folder of their own is
+  what keeps them easy to ignore, find and throw away.
 
 **`upload_write_gitignore`**
 
@@ -257,16 +256,16 @@ drop it onto both.
 ## Nothing is ever overwritten
 
 Drop `screenshot.png` twice and you get two files. The second is saved under a new name, with
-a timestamp and a counter, and **the toast tells you the new name**, because the whole point
-is to reference the file.
+a timestamp and a counter, and **the toast tells you the new name**, because you need the name
+to refer to the file.
 
 dux refuses to write through a symlink, and if something unexpected is sitting at that name
-the drop fails and says so rather than quietly writing next to it.
+the drop fails and says so; it does not write next to it instead.
 
-A drop on the editor's file tree behaves the same way, and differs from **moving** a file in
-the editor: a move is *refused* when something is already at the destination, because you
-named that exact destination, while a drop names only a folder, so the next free name is the
-honest answer. Neither overwrites.
+A drop on the editor's file tree behaves the same way. **Moving** a file in the editor does
+not: a move is *refused* when something is already at the destination, because you named
+that exact destination. A drop names only a folder, so dux takes the next free name. Neither
+overwrites.
 
 ## How a dropped file is named
 
@@ -349,8 +348,8 @@ A file at `/home/you/Bob's Project/.dux/uploads/shot.png` goes out as:
 - If the path arrives visibly mangled, with stray quote or backslash characters, the CLI
   probably wants it `bare`.
 
-An absent key means `bare`, and so does a value dux does not recognise (it carries on
-rather than refusing to load your config).
+An absent key means `bare`, and so does a value dux does not recognise (dux still loads
+your config).
 
 The `web_` prefix marks the scope: this affects the browser and nothing else. In the terminal
 UI, dropping a file onto the window is your terminal emulator's job.
@@ -370,10 +369,9 @@ Anything else, including a provider you add yourself, gets `bare`.
 
 ### What is known to fail
 
-None of this is something dux can fix from its side. dux sends the correct bytes; the
-receiving tool rewrites them. The file's own name is not the trouble, because the upload
-folder [cleans it up](#how-a-dropped-file-is-named). What is left is the **folder** part of
-the path: your project's folder or home folder, the upload folder you configured, or a
+dux cannot fix these from its side: it sends the correct bytes, and the receiving tool
+rewrites them. The upload folder [cleans up](#how-a-dropped-file-is-named) the file's own
+name, so the trouble comes from the **folder** part of the path: your project's folder or home folder, the upload folder you configured, or a
 standalone agent's own folder.
 
 - **Single-quoting a path that contains an apostrophe breaks Claude Code.** POSIX quoting
@@ -396,8 +394,8 @@ standalone agent's own folder.
     block you happened to name `codex` that runs something else does not.
   - No other CLI has been measured to have a limit, and a terminal has none at all.
 
-A `file://` URL is deliberately **not** one of the four values. Codex and OpenCode both
-resolve one, but whether Claude Code does on its paste path has not been measured.
+The four values leave out a `file://` URL on purpose. Codex and OpenCode both resolve one,
+but whether Claude Code does on its paste path has not been measured.
 
 If the value is wrong for your CLI, the usual symptom is that the file is not attached
 automatically and its path sits in the prompt as ordinary text. You can still refer to the
@@ -440,20 +438,20 @@ editor's tree that is inside such an agent's folder. When several files are drop
 together and one is refused for this reason, the rest are not sent and the one message says
 so.
 
-A watcher who pastes an image is told rather than ignored: nothing is uploaded, and a toast
-says the image was not saved and that taking over is the way to paste it here.
+A watcher who pastes an image gets a toast: nothing is uploaded, and the toast says the
+image was not saved and that taking over is the way to paste it here.
 
 > [!IMPORTANT]
 > If you lose input to another device between the file being saved and its path being pasted,
-> dux tells you plainly: the file **was** saved, here is its full path, and the path was not
+> dux tells you: the file **was** saved, here is its full path, and the path was not
 > sent.
 >
 > Take over input and paste it yourself. That message waits for you instead of clearing
 > itself, because it holds the only copy of that path on screen.
 
 The same applies on a phone: if the compose box goes away mid-upload (the layout changed, or
-you switched the box off), dux reports the file as saved-but-not-added with its full
-path rather than claiming it joined a message you can no longer see.
+you switched the box off), dux reports the file as saved but not added, with its full
+path; it never claims the file joined a message you can no longer see.
 
 ## Limits, and switching it off
 
@@ -469,12 +467,13 @@ Two `[server]` settings. See [Server mode overview](/docs/server-mode) for the r
 - A file over the limit is refused with a message saying so, and nothing is written.
 - Set it to `0` to switch file drop off entirely: the pane stops offering a drop target, and
   the server refuses any upload that reaches it anyway.
-- The default is generous on purpose: screenshots from a high-resolution display are
-  routinely several megabytes.
+- The default is large because screenshots from a high-resolution display are often
+  several megabytes.
 
 **`file_drop_max_concurrency`**
 
-- This bounds how much upload dux holds in memory, not just how much work it does at a time.
+- This bounds how much upload data dux holds in memory, as well as how much work it does at
+  a time.
 - An upload beyond the limit waits up to 30 seconds for a slot. If none comes free it is
   refused with a `503` saying the server is busy, and the browser tells you to try the drop
   again in a moment.
@@ -486,7 +485,8 @@ Two `[server]` settings. See [Server mode overview](/docs/server-mode) for the r
 ## Why this is web-only
 
 Dropping a file onto a terminal window is your terminal emulator's job, with the file already
-on the machine the agent runs on. This feature closes the gap that only a browser has.
+on the machine the agent runs on. A browser is the one place where the file starts on another machine, and this feature
+covers it.
 
 There is no drag gesture on a phone, so dropping is a desktop gesture. Pasting is not: on a
 phone the compose bar is your typing surface (see

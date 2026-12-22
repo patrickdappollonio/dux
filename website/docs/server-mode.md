@@ -491,7 +491,7 @@ Hosts the guard accepts without an `allowed_hosts` entry:
 
 Every other name, another machine's on the same tailnet included, needs an `allowed_hosts`
 entry or the host guard answers `403`. See
-[Your MagicDNS name just works](/docs/tailscale#your-magicdns-name-just-works) and
+[Your MagicDNS name just works](/docs/tailscale#your-magicdns-name-works-with-no-setup) and
 [HTTPS with `tailscale serve`](/docs/tailscale#https-with-tailscale-serve).
 
 ## The `[server]` config keys
