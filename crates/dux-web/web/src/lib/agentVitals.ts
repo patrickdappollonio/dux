@@ -8,7 +8,7 @@ import type { ChangesSlice } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 import {
   folderWorkspace,
-  managedWorkspace,
+  projectWorktree,
   sessionLabel,
 } from "@/lib/agentWorkspace"
 
@@ -50,15 +50,15 @@ export function providersSummary(session: SessionView): string {
 }
 
 function branchValue(session: SessionView): string | null {
-  const managed = managedWorkspace(session.workspace)
-  if (!managed) return null
+  const worktree = projectWorktree(session.workspace)
+  if (!worktree) return null
   if (
-    managed.initial_branch &&
-    managed.initial_branch !== managed.branch_name
+    worktree.initial_branch &&
+    worktree.initial_branch !== worktree.branch_name
   ) {
-    return `${managed.initial_branch} → ${managed.branch_name}`
+    return `${worktree.initial_branch} → ${worktree.branch_name}`
   }
-  return managed.branch_name
+  return worktree.branch_name
 }
 
 /** Returns the loaded changed-file count only when `changes` belongs to `sessionId`, else `null`. */
@@ -86,16 +86,16 @@ export function buildAgentVitals(
   const branch = branchValue(session)
   if (branch) rows.push({ key: "branch", label: "Branch", value: branch, mono: true })
 
-  const managed = managedWorkspace(session.workspace)
+  const worktree = projectWorktree(session.workspace)
   if (
-    managed &&
-    managed.source_branch &&
-    managed.source_branch !== managed.branch_name
+    worktree &&
+    worktree.source_branch &&
+    worktree.source_branch !== worktree.branch_name
   ) {
     rows.push({
       key: "source",
       label: "Source",
-      value: managed.source_branch,
+      value: worktree.source_branch,
       mono: true,
     })
   }

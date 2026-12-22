@@ -35,12 +35,15 @@ export function RenameSessionDialog() {
     ? matchWorkspace<string | null>(session.workspace, {
         managed: (w) => w.branch_name,
         folder: () => null,
+        // Renaming never renames the branch of a worktree the person made.
+        external: () => null,
       })
     : null
   const fallbackName = session
     ? matchWorkspace(session.workspace, {
         managed: (w) => w.branch_name,
         folder: (w) => standaloneAgentDefaultName(w.folder_path),
+        external: (w) => w.branch_name,
       })
     : ""
   const branchNamed = branch !== null

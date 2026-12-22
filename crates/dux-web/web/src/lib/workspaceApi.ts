@@ -107,7 +107,11 @@ function normalizeSessionWorkspace(
   raw: RawWorkspace["sessions"][number],
 ): AgentWorkspaceWire {
   if (raw.workspace) {
-    if (raw.workspace.kind === "managed" || raw.workspace.kind === "folder") {
+    if (
+      raw.workspace.kind === "managed" ||
+      raw.workspace.kind === "folder" ||
+      raw.workspace.kind === "external"
+    ) {
       return raw.workspace
     }
     const unknown = raw.workspace as Record<string, unknown>

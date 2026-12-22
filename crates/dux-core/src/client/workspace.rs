@@ -24,8 +24,8 @@ use super::{CliError, Exit};
 use crate::answer::Reason;
 use crate::flat_list::{AgentRowFacts, FlatRow, TerminalRowFacts};
 use crate::model::{
-    AgentSession, AgentWorkspace, BranchProvenance, FolderWorkspace, ManagedWorkspace,
-    ProviderKind, SessionStatus,
+    AgentSession, AgentWorkspace, BranchProvenance, ExternalWorkspace, FolderWorkspace,
+    ManagedWorkspace, ProviderKind, SessionStatus,
 };
 use crate::pr_reference::TypedReference;
 use crate::prose::Prose;
@@ -84,32 +84,53 @@ enum Workspace {
         #[serde(default)]
         created_by_dux: bool,
     },
+    /// A worktree of a project that the person made, which dux never deletes,
+    /// nor its branch.
+    External {
+        project_id: String,
+        branch_name: String,
+        worktree_path: String,
+        /// The path shortened against the server's home directory.
+        worktree_label: String,
+    },
 }
 
 impl Workspace {
-    /// Whether dux manages the workspace, as a worktree of a project.
+    /// Whether dux manages the workspace, as a worktree it made for a project.
     fn is_managed(&self) -> bool {
         match self {
             Self::Managed { .. } => true,
-            Self::Folder { .. } => false,
+            Self::Folder { .. } | Self::External { .. } => false,
         }
     }
 
-    /// Whether the workspace is a worktree of `project_id`; a standalone
-    /// folder belongs to no project, whatever its path.
+    /// Whether the workspace is a worktree of `project_id`, made by dux or by
+    /// the person; a standalone folder belongs to no project, whatever its path.
     fn belongs_to_project(&self, project_id: &str) -> bool {
         match self {
             Self::Managed {
+                project_id: owned, ..
+            }
+            | Self::External {
                 project_id: owned, ..
             } => owned == project_id,
             Self::Folder { .. } => false,
         }
     }
 
-    /// Who made the standalone folder, or `None` for a managed worktree.
+    /// The kind as `dux agents ls` and `show` print it.
+    fn kind_shown(&self) -> &'static str {
+        match self {
+            Self::Managed { .. } => "worktree",
+            Self::Folder { .. } => "folder",
+            Self::External { .. } => "external worktree",
+        }
+    }
+
+    /// Who made the standalone folder, or `None` for a project's worktree.
     fn folder_made_by(&self) -> Option<crate::engine::FolderMadeBy> {
         match self {
-            Self::Managed { .. } => None,
+            Self::Managed { .. } | Self::External { .. } => None,
             Self::Folder { created_by_dux, .. } => Some(if *created_by_dux {
                 crate::engine::FolderMadeBy::Dux
             } else {
@@ -472,7 +493,9 @@ impl Agent {
             return title.clone();
         }
         match &self.workspace {
-            Workspace::Managed { branch_name, .. } => branch_name.clone(),
+            Workspace::Managed { branch_name, .. } | Workspace::External { branch_name, .. } => {
+                branch_name.clone()
+            }
             Workspace::Folder { folder_path, .. } => {
                 Path::new(folder_path).file_name().map_or_else(
                     || folder_path.clone(),
@@ -484,7 +507,9 @@ impl Agent {
 
     fn project_id(&self) -> Option<&str> {
         match &self.workspace {
-            Workspace::Managed { project_id, .. } => Some(project_id),
+            Workspace::Managed { project_id, .. } | Workspace::External { project_id, .. } => {
+                Some(project_id)
+            }
             Workspace::Folder { .. } => None,
         }
     }
@@ -492,7 +517,9 @@ impl Agent {
     /// The branch its worktree is on, `None` for a standalone agent.
     fn branch_name(&self) -> Option<&str> {
         match &self.workspace {
-            Workspace::Managed { branch_name, .. } => Some(branch_name),
+            Workspace::Managed { branch_name, .. } | Workspace::External { branch_name, .. } => {
+                Some(branch_name)
+            }
             Workspace::Folder { .. } => None,
         }
     }
@@ -500,7 +527,8 @@ impl Agent {
     /// Where the agent works: its worktree, or the folder it was started in.
     fn directory(&self) -> &str {
         match &self.workspace {
-            Workspace::Managed { worktree_path, .. } => worktree_path,
+            Workspace::Managed { worktree_path, .. }
+            | Workspace::External { worktree_path, .. } => worktree_path,
             Workspace::Folder { folder_path, .. } => folder_path,
         }
     }
@@ -851,10 +879,16 @@ pub fn agents_ls(
     }
     let rows = listed
         .map(|agent| {
-            let project_cell = match &agent.workspace {
-                Workspace::Managed { project_id, .. } => project_names
+            let project_name = |project_id: &String| {
+                project_names
                     .get(project_id.as_str())
-                    .map_or(project_id.clone(), std::string::ToString::to_string),
+                    .map_or(project_id.clone(), std::string::ToString::to_string)
+            };
+            let project_cell = match &agent.workspace {
+                Workspace::Managed { project_id, .. } => project_name(project_id),
+                Workspace::External { project_id, .. } => {
+                    format!("{} (your own worktree)", project_name(project_id))
+                }
                 Workspace::Folder { folder_label, .. } => format!("folder {folder_label}"),
             };
             let running = agent.tabs.iter().filter(|t| t.has_live_process).count();
@@ -875,9 +909,11 @@ pub fn agents_ls(
                     "id": agent.id,
                     "name": agent.name(),
                     "project": agent.project_id(),
+                    "workspace": agent.workspace.kind_shown(),
+                    "branch": agent.branch_name(),
                     "folder": match &agent.workspace {
                         Workspace::Folder { folder_path, .. } => Some(folder_path),
-                        Workspace::Managed { .. } => None,
+                        Workspace::Managed { .. } | Workspace::External { .. } => None,
                     },
                     "worktree_path": agent.directory(),
                     "provider": agent.provider,
@@ -965,10 +1001,25 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
             worktree_path,
             ..
         } => {
-            fields.insert("workspace".into(), "worktree".into());
+            fields.insert("workspace".into(), agent.workspace.kind_shown().into());
             fields.insert("project".into(), project_id.clone().into());
             fields.insert("branch".into(), branch_name.clone().into());
             fields.insert("worktree_path".into(), worktree_path.clone().into());
+        }
+        Workspace::External {
+            project_id,
+            branch_name,
+            worktree_path,
+            ..
+        } => {
+            fields.insert("workspace".into(), agent.workspace.kind_shown().into());
+            fields.insert("project".into(), project_id.clone().into());
+            fields.insert("branch".into(), branch_name.clone().into());
+            fields.insert("worktree_path".into(), worktree_path.clone().into());
+            fields.insert(
+                "note".into(),
+                "You made this worktree, so dux never deletes it or its branch.".into(),
+            );
         }
         Workspace::Folder { folder_path, .. } => {
             fields.insert("workspace".into(), "folder".into());
@@ -1817,7 +1868,9 @@ pub fn projects_rm(
     if delete_worktrees {
         let notes: Vec<String> = agents(client)?
             .iter()
-            .filter(|agent| agent.workspace.belongs_to_project(&project.id))
+            .filter(|agent| {
+                agent.workspace.is_managed() && agent.workspace.belongs_to_project(&project.id)
+            })
             .filter_map(|agent| {
                 uncommitted_note(&agent.name(), &read_uncommitted_files(client, agent))
             })
@@ -2980,7 +3033,8 @@ fn plan_branch_answers(
 /// # Errors
 ///
 /// Fails when the dux cannot be reached or refuses, `query` names no single
-/// agent, or a branch it was asked to delete cannot be read.
+/// agent, a branch it was asked to delete cannot be read, or it was asked to
+/// delete a worktree the person made, its branch, or its folder.
 pub fn agents_rm(
     client: &Client,
     query: &str,
@@ -2992,6 +3046,48 @@ pub fn agents_rm(
 ) -> Result<Planned, CliError> {
     let delete_worktree = worktree.deleted();
     let agent = find_agent(client, query)?;
+    if let Workspace::External {
+        branch_name,
+        worktree_label,
+        ..
+    } = &agent.workspace
+    {
+        let refused = if delete_branch == Some(true) || delete_other_branches == Some(true) {
+            Some("--delete-worktree and the branch flags")
+        } else if delete_worktree {
+            Some("--delete-worktree")
+        } else if delete_folder == Some(true) {
+            Some("--delete-folder")
+        } else {
+            None
+        };
+        if let Some(leave_out) = refused {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "dux did not delete agent {}: it runs in {worktree_label}, a worktree you \
+                     made on branch {branch_name}. dux did not create that worktree and never \
+                     deletes it or its branch. Leave out {leave_out} to delete the agent alone; \
+                     the worktree and its branch stay as they are.",
+                    agent.name()
+                ),
+            ));
+        }
+        return Ok(Planned::new(
+            format!(
+                "Delete agent {}, keeping its worktree {worktree_label} and its branch \
+                 {branch_name}, which you made and dux never deletes",
+                agent.name()
+            ),
+            Method::Delete,
+            format!(
+                "/api/v1/sessions/{}?delete_worktree=false",
+                segment(&agent.id)
+            ),
+            None,
+        )
+        .forced(if_attached));
+    }
     let mut question = format!("Delete agent {}", agent.name());
     let mut path = format!(
         "/api/v1/sessions/{}?delete_worktree={delete_worktree}",
@@ -3214,7 +3310,8 @@ pub enum RestartTabs {
 /// # Errors
 ///
 /// Fails when the dux cannot be reached or refuses, `query` names no single
-/// agent, the agent is standalone, or its working copy is still there.
+/// agent, the agent is standalone or works in a worktree the person made, or
+/// its working copy is still there.
 pub fn agents_recreate(
     client: &Client,
     query: &str,
@@ -3222,26 +3319,39 @@ pub fn agents_recreate(
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let listed = find_agent(client, query)?;
-    let Workspace::Managed {
-        branch_name,
-        worktree_path,
-        ..
-    } = &listed.workspace
-    else {
-        let made_by = listed
-            .workspace
-            .folder_made_by()
-            .unwrap_or(crate::engine::FolderMadeBy::User);
-        return Err(CliError::new(
-            Exit::Usage,
-            crate::engine::standalone_agent_refusal_in_folder(
-                &listed.name(),
-                made_by,
-                "recreate a working copy for",
-                "dux recreates only a worktree it manages for a project's agent.",
-            )
-            .plain(),
-        ));
+    let (branch_name, worktree_path) = match &listed.workspace {
+        Workspace::Managed {
+            branch_name,
+            worktree_path,
+            ..
+        } => (branch_name, worktree_path),
+        Workspace::External { worktree_label, .. } => {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "dux did not recreate a working copy for agent {}: it runs in \
+                     {worktree_label}, a worktree you made, and dux recreates only a worktree \
+                     it manages. Bring the worktree back with git, or delete this agent.",
+                    listed.name()
+                ),
+            ));
+        }
+        Workspace::Folder { .. } => {
+            let made_by = listed
+                .workspace
+                .folder_made_by()
+                .unwrap_or(crate::engine::FolderMadeBy::User);
+            return Err(CliError::new(
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal_in_folder(
+                    &listed.name(),
+                    made_by,
+                    "recreate a working copy for",
+                    "dux recreates only a worktree it manages for a project's agent.",
+                )
+                .plain(),
+            ));
+        }
     };
     // Nothing may have shown the agent since its folder went, so the dux looks
     // now; the agent is read again for the restart offer that look settles.
@@ -3326,28 +3436,36 @@ pub fn agents_startup_rerun(
 ) -> Result<Planned, CliError> {
     let agent = find_agent(client, query)?;
     let name = agent.name();
-    let Workspace::Managed {
-        project_id,
-        worktree_path,
-        ..
-    } = &agent.workspace
-    else {
-        let made_by = agent
-            .workspace
-            .folder_made_by()
-            .unwrap_or(crate::engine::FolderMadeBy::User);
-        return Err(CliError::new(
-            Exit::Usage,
-            crate::engine::standalone_agent_refusal_in_folder(
-                &name,
-                made_by,
-                "run a startup command for",
-                "A startup command provisions a new worktree, and this agent runs in a folder \
-                 that already exists. Add its folder as a project if you want dux to provision \
-                 worktrees for it.",
-            )
-            .plain(),
-        ));
+    // The dux decides whether a worktree the person made runs the command again.
+    let (project_id, worktree_path) = match &agent.workspace {
+        Workspace::Managed {
+            project_id,
+            worktree_path,
+            ..
+        }
+        | Workspace::External {
+            project_id,
+            worktree_path,
+            ..
+        } => (project_id, worktree_path),
+        Workspace::Folder { .. } => {
+            let made_by = agent
+                .workspace
+                .folder_made_by()
+                .unwrap_or(crate::engine::FolderMadeBy::User);
+            return Err(CliError::new(
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal_in_folder(
+                    &name,
+                    made_by,
+                    "run a startup command for",
+                    "A startup command provisions a new worktree, and this agent runs in a \
+                     folder that already exists. Add its folder as a project if you want dux \
+                     to provision worktrees for it.",
+                )
+                .plain(),
+            ));
+        }
     };
     let projects = projects(client)?;
     let project = projects
@@ -3568,7 +3686,8 @@ fn startup_logs(
 /// # Errors
 ///
 /// Fails when the dux cannot be reached or refuses, `query` names no single
-/// agent, `name` is empty, or the branch is to be renamed and the agent has none.
+/// agent, `name` is empty, or the branch is to be renamed and the agent has none
+/// or works in a worktree the person made.
 pub fn agents_rename(
     client: &Client,
     query: &str,
@@ -3584,6 +3703,23 @@ pub fn agents_rename(
         ));
     }
     let agent = find_agent(client, query)?;
+    if let Workspace::External {
+        branch_name,
+        worktree_label,
+        ..
+    } = &agent.workspace
+        && rename_branch == crate::engine::BranchRename::AlsoTheBranch
+    {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "dux did not rename agent {}: its branch {branch_name} belongs to \
+                 {worktree_label}, a worktree you made, and dux never renames it. Leave out \
+                 --rename-branch to rename only the agent.",
+                agent.name()
+            ),
+        ));
+    }
     let branch = agent.branch_name().map(str::to_string);
     if branch.is_none() && rename_branch == crate::engine::BranchRename::AlsoTheBranch {
         let made_by = agent
@@ -4312,6 +4448,19 @@ fn session_model(agent: &Agent) -> AgentSession {
             branch_name: branch_name.clone(),
             initial_branch: branch_name.clone(),
             branch_provenance: BranchProvenance::Unknown,
+            worktree_path: worktree_path.clone(),
+        }),
+        Workspace::External {
+            project_id,
+            branch_name,
+            worktree_path,
+            ..
+        } => AgentWorkspace::External(ExternalWorkspace {
+            project_id: project_id.clone(),
+            project_path: None,
+            source_branch: String::new(),
+            branch_name: branch_name.clone(),
+            initial_branch: branch_name.clone(),
             worktree_path: worktree_path.clone(),
         }),
         Workspace::Folder { folder_path, .. } => {
@@ -10062,6 +10211,282 @@ mod repair_tests {
         assert_eq!(
             state(r#","turn_failed":true,"turn_failed_unseen":true,"needs_attention":true"#),
             "needs you"
+        );
+    }
+}
+
+#[cfg(test)]
+mod external_worktree_tests {
+    use super::*;
+    use crate::client::connect::{Target, connect};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
+
+    const PROJECTS: &str = r#"[{"id":"p1","name":"app","path":"/src/app"}]"#;
+    /// A sessions reply holding one agent of each kind, the last in a worktree
+    /// the person made, as the dux sends it.
+    const SESSIONS: &str = r#"[
+        {"id":"a1","title":"feat","provider":"claude","status":"detached","workspace":{"kind":"managed","project_id":"p1","branch_name":"feat","worktree_path":"/wt/feat"}},
+        {"id":"a2","title":"otter","provider":"claude","status":"detached","workspace":{"kind":"folder","folder_path":"/home/me/otter","folder_label":"~/otter","created_by_dux":false}},
+        {"id":"a3","provider":"claude","status":"detached","workspace":{"kind":"external","project_id":"p1","branch_name":"spike","initial_branch":"spike","source_branch":"main","worktree_path":"/home/me/src/app-spike","worktree_label":"~/src/app-spike","repo_status":"working_repo","quiet_reason":"","no_branch_checked_out":false}}
+    ]"#;
+
+    /// `run` against a dux holding [`SESSIONS`], and every request it received.
+    fn against_dux<T>(run: impl FnOnce(&Client) -> T) -> (T, Vec<String>) {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/projects" => Reply::json(200, PROJECTS),
+            "/api/v1/sessions" => Reply::json(200, SESSIONS),
+            "/api/v1/sessions/a1/uncommitted-files" | "/api/v1/sessions/a3/uncommitted-files" => {
+                Reply::json(
+                    200,
+                    r#"{"uncommitted_files":3,"uncommitted_files_error":null}"#,
+                )
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let answer = run(&client);
+        let asked = fake
+            .seen()
+            .into_iter()
+            .map(|seen| format!("{} {}", seen.method, seen.path))
+            .collect();
+        (answer, asked)
+    }
+
+    fn rm(
+        client: &Client,
+        worktree: Worktrees,
+        branch: Option<bool>,
+        folder: Option<bool>,
+    ) -> Result<Planned, CliError> {
+        agents_rm(
+            client,
+            "spike",
+            worktree,
+            branch,
+            None,
+            folder,
+            IfAttached::Refuse,
+        )
+    }
+
+    #[test]
+    fn listing_and_showing_read_an_agent_in_the_persons_own_worktree() {
+        let ((listed, json, shown, projects), _) = against_dux(|client| {
+            (
+                agents_ls(client, None, AgentColumns::All, Shape::Table).unwrap(),
+                agents_ls(client, Some("app"), AgentColumns::All, Shape::Json).unwrap(),
+                agents_show(client, "a3").unwrap(),
+                projects_ls(client, Shape::Json).unwrap(),
+            )
+        });
+        let row = listed
+            .lines()
+            .find(|line| line.starts_with("a3"))
+            .unwrap_or_else(|| panic!("{listed}"));
+        assert!(row.contains("spike"), "{row}");
+        assert!(row.contains("app (your own worktree)"), "{row}");
+        assert!(row.contains("/home/me/src/app-spike"), "{row}");
+        let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            ["a1", "a3"],
+            "the project's agents, the person's worktree among them"
+        );
+        assert_eq!(rows[1]["workspace"], "external worktree");
+        assert_eq!(rows[1]["branch"], "spike");
+        for line in [
+            "workspace: external worktree",
+            "project: p1",
+            "branch: spike",
+            "worktree_path: /home/me/src/app-spike",
+            "note: You made this worktree, so dux never deletes it or its branch.",
+        ] {
+            assert!(
+                shown.lines().any(|shown| shown == line),
+                "{line} in {shown}"
+            );
+        }
+        let projects: Vec<Value> = serde_json::from_str(&projects).unwrap();
+        assert_eq!(projects[0]["agents"], 2);
+    }
+
+    #[test]
+    fn deleting_the_persons_worktree_is_refused_before_anything_is_asked() {
+        let (refused, asked) = against_dux(|client| {
+            [
+                rm(client, Worktrees::Delete, None, None),
+                rm(client, Worktrees::Delete, Some(false), None),
+            ]
+            .map(|planned| planned.unwrap_err())
+        });
+        for refused in refused {
+            assert_eq!(refused.exit, Exit::Usage);
+            assert_eq!(
+                refused.message,
+                "dux did not delete agent spike: it runs in ~/src/app-spike, a worktree you \
+                 made on branch spike. dux did not create that worktree and never deletes it or \
+                 its branch. Leave out --delete-worktree to delete the agent alone; the worktree \
+                 and its branch stay as they are."
+            );
+        }
+        assert!(
+            asked
+                .iter()
+                .all(|asked| asked.starts_with("GET ") && !asked.contains("a3/")),
+            "only the lists are read: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn deleting_the_persons_branch_is_refused_before_anything_is_asked() {
+        let (refused, asked) = against_dux(|client| {
+            [
+                rm(client, Worktrees::Delete, Some(true), None),
+                agents_rm(
+                    client,
+                    "spike",
+                    Worktrees::Delete,
+                    None,
+                    Some(true),
+                    None,
+                    IfAttached::Refuse,
+                ),
+            ]
+            .map(|planned| planned.unwrap_err())
+        });
+        for refused in refused {
+            assert_eq!(refused.exit, Exit::Usage);
+            assert_eq!(
+                refused.message,
+                "dux did not delete agent spike: it runs in ~/src/app-spike, a worktree you \
+                 made on branch spike. dux did not create that worktree and never deletes it or \
+                 its branch. Leave out --delete-worktree and the branch flags to delete the \
+                 agent alone; the worktree and its branch stay as they are."
+            );
+        }
+        assert!(
+            !asked.iter().any(|asked| asked.contains("a3/")),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn deleting_the_persons_worktree_as_a_folder_is_refused() {
+        let (refused, _) =
+            against_dux(|client| rm(client, Worktrees::Keep, None, Some(true)).unwrap_err());
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "dux did not delete agent spike: it runs in ~/src/app-spike, a worktree you made \
+             on branch spike. dux did not create that worktree and never deletes it or its \
+             branch. Leave out --delete-folder to delete the agent alone; the worktree and its \
+             branch stay as they are."
+        );
+    }
+
+    #[test]
+    fn a_plain_delete_says_the_worktree_and_its_branch_stay() {
+        let ((plain, kept), asked) = against_dux(|client| {
+            (
+                rm(client, Worktrees::Keep, None, None).unwrap(),
+                rm(client, Worktrees::Keep, Some(false), Some(false)).unwrap(),
+            )
+        });
+        for planned in [plain, kept] {
+            assert_eq!(
+                planned.question,
+                "Delete agent spike, keeping its worktree ~/src/app-spike and its branch spike, \
+                 which you made and dux never deletes"
+            );
+            assert_eq!(planned.path, "/api/v1/sessions/a3?delete_worktree=false");
+            assert!(planned.notice.is_none());
+        }
+        assert!(
+            !asked.iter().any(|asked| asked.contains("a3/")),
+            "{asked:?}"
+        );
+    }
+
+    /// Removing the project with its worktrees counts the uncommitted files
+    /// only of the worktrees that go, never the person's own.
+    #[test]
+    fn removing_the_project_counts_nothing_in_the_persons_worktree() {
+        let (planned, asked) = against_dux(|client| {
+            projects_rm(client, "app", Worktrees::Delete, IfAttached::Refuse).unwrap()
+        });
+        assert_eq!(
+            planned.notice.as_deref(),
+            Some("3 files in feat aren't committed and will be deleted.")
+        );
+        assert!(
+            !asked.iter().any(|asked| asked.contains("a3/")),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn renaming_the_persons_branch_is_refused() {
+        let ((refused, renamed), _) = against_dux(|client| {
+            (
+                agents_rename(
+                    client,
+                    "spike",
+                    "tidy",
+                    crate::engine::BranchRename::AlsoTheBranch,
+                    IfAttached::Refuse,
+                )
+                .unwrap_err(),
+                agents_rename(
+                    client,
+                    "spike",
+                    "tidy",
+                    crate::engine::BranchRename::NameOnly,
+                    IfAttached::Refuse,
+                )
+                .unwrap(),
+            )
+        });
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "dux did not rename agent spike: its branch spike belongs to ~/src/app-spike, a \
+             worktree you made, and dux never renames it. Leave out --rename-branch to rename \
+             only the agent."
+        );
+        assert_eq!(renamed.question, "Rename agent spike to tidy");
+    }
+
+    #[test]
+    fn recreating_the_persons_worktree_is_refused() {
+        let (refused, asked) = against_dux(|client| {
+            agents_recreate(client, "spike", RestartTabs::Leave, IfAttached::Refuse).unwrap_err()
+        });
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "dux did not recreate a working copy for agent spike: it runs in ~/src/app-spike, \
+             a worktree you made, and dux recreates only a worktree it manages. Bring the \
+             worktree back with git, or delete this agent."
+        );
+        assert!(
+            !asked.iter().any(|asked| asked.contains("a3/")),
+            "{asked:?}"
         );
     }
 }

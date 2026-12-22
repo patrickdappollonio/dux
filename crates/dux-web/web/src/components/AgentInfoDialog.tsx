@@ -123,6 +123,24 @@ export function AgentInfoDialog() {
               <MissingDirectoryLine workspace={workspace} />
             </>
           ),
+          external: (workspace) => (
+            <>
+              <InfoRow label="Current branch">
+                <InlineCode>{workspace.branch_name}</InlineCode>
+              </InfoRow>
+              {drifted ? (
+                <InfoRow label="Original branch">
+                  <InlineCode>{workspace.initial_branch}</InlineCode>
+                </InfoRow>
+              ) : null}
+              <InfoRow label="Worktree">
+                <SimpleTooltip content="A worktree you made. dux runs the provider here and never removes it or its branch.">
+                  <InlineCode>{workspace.worktree_label}</InlineCode>
+                </SimpleTooltip>
+              </InfoRow>
+              <MissingDirectoryLine workspace={workspace} />
+            </>
+          ),
         })}
         <InfoRow label="Status">{statusLabel(session.status)}</InfoRow>
         <InfoRow label="Created">
