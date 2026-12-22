@@ -3162,18 +3162,41 @@ mod scrolling {
         (typed, format!("\x1b[<{button};{};{}M", column + 1, row + 1))
     }
 
-    fn wheel(pane: Pane, focus: FocusPane, button: u16) -> (Outcome, String) {
+    /// Where the person is when the wheel turns or a page key comes.
+    #[derive(Clone, Copy, Debug)]
+    enum Person {
+        /// Typing into the agent: dux reads the terminal's bytes raw and
+        /// forwards what is the program's.
+        TypingIntoTheAgent,
+        /// On the agent pane without typing into it.
+        OnTheAgentPane,
+        OnTheAgentsList,
+    }
+
+    fn rig_for(pane: Pane, person: Person) -> Rig {
         let mut rig = rig_with_released_block(pane);
-        rig.app.focus = focus;
+        match person {
+            Person::TypingIntoTheAgent => {
+                rig.app.focus = FocusPane::Center;
+                rig.app.input_target = InputTarget::Agent;
+            }
+            Person::OnTheAgentPane => rig.app.focus = FocusPane::Center,
+            Person::OnTheAgentsList => rig.app.focus = FocusPane::Left,
+        }
         rig.draw();
+        rig
+    }
+
+    fn wheel(pane: Pane, person: Person, button: u16) -> (Outcome, String) {
+        let mut rig = rig_for(pane, person);
         let (typed, report) = wheel_over_the_grid(&rig, button);
         rig.type_bytes(&typed);
         rig.settle();
         (rig.outcome(), report)
     }
 
-    fn page(pane: Pane, key: &[u8]) -> Outcome {
-        let mut rig = rig_with_released_block(pane);
+    fn page(pane: Pane, person: Person, key: &[u8]) -> Outcome {
+        let mut rig = rig_for(pane, person);
         rig.type_bytes(key);
         rig.settle();
         rig.outcome()
@@ -3181,10 +3204,14 @@ mod scrolling {
 
     #[test]
     fn the_wheel_reaches_the_program_in_the_windowed_pane_typing_into_it_or_not() {
-        for focus in [FocusPane::Center, FocusPane::Left] {
+        for person in [
+            Person::TypingIntoTheAgent,
+            Person::OnTheAgentPane,
+            Person::OnTheAgentsList,
+        ] {
             for button in [WHEEL_UP, WHEEL_DOWN] {
-                let (outcome, report) = wheel(Pane::Windowed, focus, button);
-                assert_eq!(outcome.received, report, "{focus:?}, button {button}");
+                let (outcome, report) = wheel(Pane::Windowed, person, button);
+                assert_eq!(outcome.received, report, "{person:?}, button {button}");
             }
         }
     }
@@ -3192,20 +3219,24 @@ mod scrolling {
     #[test]
     fn the_wheel_reaches_the_maximized_program() {
         for button in [WHEEL_UP, WHEEL_DOWN] {
-            let (outcome, report) = wheel(Pane::Maximized, FocusPane::Center, button);
+            let (outcome, report) = wheel(Pane::Maximized, Person::TypingIntoTheAgent, button);
             assert_eq!(outcome.received, report, "button {button}");
         }
     }
 
     #[test]
-    fn the_page_keys_reach_the_program_windowed_and_maximized() {
-        for pane in [Pane::Windowed, Pane::Maximized] {
+    fn the_page_keys_reach_the_program_maximized_and_windowed_typing_into_it_or_not() {
+        for (pane, person) in [
+            (Pane::Maximized, Person::TypingIntoTheAgent),
+            (Pane::Windowed, Person::TypingIntoTheAgent),
+            (Pane::Windowed, Person::OnTheAgentPane),
+        ] {
             for key in [PAGE_UP, PAGE_DOWN] {
-                let outcome = page(pane, key);
+                let outcome = page(pane, person, key);
                 assert_eq!(
                     outcome.received.as_bytes(),
                     key,
-                    "{pane:?}, {}",
+                    "{pane:?}, {person:?}, {}",
                     String::from_utf8_lossy(key)
                 );
             }
