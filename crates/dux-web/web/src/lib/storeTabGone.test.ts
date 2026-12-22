@@ -187,6 +187,21 @@ describe("a tab's socket finding its tab gone", () => {
     expect(await goneToasts()).toHaveLength(1)
   })
 
+  // dux refuses to start, by opening it, a tab whose last run failed, under the
+  // tab's `tab-open-` key: the tab stays, so a close from elsewhere is still news.
+  it("still tells a tab closed elsewhere after this page was refused opening it", async () => {
+    const mod = await loadStoreWithBothTabs()
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "tab-open-b2",
+      tone: "warning",
+      message: "This tab's last run failed, so it will not be started by opening it.",
+    })
+    dropSecondTab(mod)
+    mod.handleTabGone("s1", "b2")
+    expect(await goneToasts()).toHaveLength(1)
+  })
+
   it("forgets the oldest failed launches rather than keeping every one", async () => {
     const mod = await loadStoreWithBothTabs()
     for (let n = 0; n < 200; n += 1) launchFailed(mod, `gone-${n}`)

@@ -6153,10 +6153,12 @@ fn handle_subscribe(
     }
     // Subscribing force-launches a dormant tab deliberately, but must not start one whose
     // last run failed or one a recreate is restarting: either would relaunch on every attach.
+    // The refusal has a key apart from the tab's launches: the browser reads a
+    // warning under `tab-launch-` as a launch that failed and took its tab away.
     if engine.tab_last_run_failed(&tab_id) {
         let _ = status_tx.send(
             WireStatus::new("warning", last_run_failed_refusal())
-                .with_key(format!("tab-launch-{tab_id}")),
+                .with_key(format!("tab-open-{tab_id}")),
         );
         let _ = reply.send(Err(last_run_failed_refusal()));
         return;
@@ -7878,7 +7880,7 @@ mod tests {
         );
         assert_eq!(
             emitted.key.as_deref(),
-            Some(format!("tab-launch-{}", slot.as_str()).as_str()),
+            Some(format!("tab-open-{}", slot.as_str()).as_str()),
             "keyed on the tab, so a second refused attach replaces the toast"
         );
         assert!(pending.is_empty(), "no launch may be waited on");
@@ -8225,10 +8227,12 @@ mod tests {
         );
 
         let emitted = status_rx.try_recv().expect("the refusal is said out loud");
+        // The browser reads a warning under `tab-launch-` as a launch that failed
+        // and removed its tab; this tab stays, so its refusal has a key of its own.
         assert_eq!(
             emitted.key.as_deref(),
-            Some("tab-launch-t2"),
-            "keyed on the promoted tab's own id"
+            Some("tab-open-t2"),
+            "keyed on the promoted tab's own id, apart from its launches"
         );
         assert!(pending.is_empty(), "no launch may be waited on");
         assert!(
