@@ -819,7 +819,13 @@ impl App {
             && let Some(translated) = translated
         {
             self.terminal_selection = None;
-            let reports = translated.repeat(MOUSE_WHEEL_LINES);
+            // Only up and down are lines the program moves by; a sideways wheel
+            // is reported as it arrived.
+            let lines = match mouse_event.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => MOUSE_WHEEL_LINES,
+                _ => 1,
+            };
+            let reports = translated.repeat(lines);
             if self.write_into_focused_pty(&reports) {
                 dispatch.forwarded.note(&reports);
             }
@@ -1250,6 +1256,24 @@ mod tests {
             MOUSE_WHEEL_LINES,
             "one wheel step must reach the program once per line dux scrolls; got {rendered:?}"
         );
+    }
+
+    /// Only up and down are lines the program moves by: a sideways wheel is
+    /// reported once, as it arrived, however many lines dux's history would move.
+    #[test]
+    fn a_sideways_wheel_in_fullscreen_reaches_the_program_once() {
+        let mut app = test_app(default_bindings());
+        install_mouse_forward_child(&mut app, "\\033[?1049h\\033[?1000h\\033[?1006h");
+        app.input_target = InputTarget::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+
+        // Left, right, then an up step at another cell that ends the stream.
+        app.process_raw_input_bytes(b"\x1b[<66;31;6M\x1b[<67;31;6M\x1b[<64;32;6M");
+
+        let up = "[<64;11;5M";
+        let rendered = wait_for_forwarded_echo(&app, &format!("^[{up}").repeat(MOUSE_WHEEL_LINES));
+        assert_eq!(rendered.matches("[<66;10;5M").count(), 1, "{rendered:?}");
+        assert_eq!(rendered.matches("[<67;10;5M").count(), 1, "{rendered:?}");
     }
 
     /// The hatch works in fullscreen too, and the raw bytes carry the Ctrl bit
