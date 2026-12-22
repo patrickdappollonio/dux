@@ -216,7 +216,11 @@ pub fn check_adopt_worktree(
     .ok_or_else(|| not_adoptable(worktree_path, &project.name))?;
     if let Some(reason) = entry.unavailable() {
         return Err(crate::answer::Refused::prose(
-            crate::project_browser::worktree_unavailable_prose(&reason, &entry.path, &project.name),
+            crate::project_browser::worktree_unavailable_prose(
+                &reason,
+                Path::new(worktree_path),
+                &project.name,
+            ),
         )
         .into());
     }

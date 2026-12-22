@@ -392,6 +392,15 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "a sentence as parts, and its plain-text spelling",
     ),
     (
+        "dux_core::project_prose::persons_worktrees_stay_prose",
+        Vetted::Function(
+            "crates/dux-core/src/project_prose.rs",
+            "persons_worktrees_stay_prose",
+        ),
+        "the sentence naming the worktrees the person made that a project delete keeps, \
+         its paths shortened against the home folder",
+    ),
+    (
         "dux_core::status_text::ReviewCopyOutlook",
         Vetted::Data,
         "the data a server answers with about a review copy; it has no code of its own",
@@ -569,6 +578,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "dux_core::model::BranchProvenance",
         Vetted::Type("crates/dux-core/src/model.rs", "BranchProvenance"),
         "who made an agent's branch",
+    ),
+    (
+        "dux_core::model::ExternalWorkspace",
+        Vetted::Data,
+        "an agent in the person's own worktree: its fields; it has no code of its own",
     ),
     (
         "dux_core::model::FolderWorkspace",

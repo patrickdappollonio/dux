@@ -600,6 +600,26 @@ pub fn folder_contains(outer: &Path, inner: &Path) -> bool {
         .any(|inner| outers.iter().any(|outer| spelled_under(inner, outer)))
 }
 
+/// `reported`, a path git or the system gave with its links resolved, spelled
+/// under `folder` as dux or the person wrote it when it lies there, so a
+/// sentence names the folder they know; else `reported` as it is.
+pub fn as_written_under(folder: &Path, reported: &Path) -> PathBuf {
+    let written = folder.components().collect::<PathBuf>();
+    spellings(folder)
+        .iter()
+        .find_map(|spelling| reported.strip_prefix(spelling).ok())
+        .map_or_else(
+            || reported.to_path_buf(),
+            |rest| {
+                if rest.as_os_str().is_empty() {
+                    written.clone()
+                } else {
+                    written.join(rest)
+                }
+            },
+        )
+}
+
 /// Whether `inner`, a folder the system reported resolved or one dux keeps, is
 /// one of `outers` ([`spellings`]) or inside it. Reads nothing from disk.
 pub(crate) fn known_under(outers: &[PathBuf], inner: &Path) -> bool {
@@ -1273,6 +1293,27 @@ mod tests {
             CaseRule::Exact
         ));
         assert_eq!(spelled_under(inner, outer), cfg!(target_os = "macos"));
+    }
+
+    /// A path git reports resolved is named under the folder as it was
+    /// written, through the link the person or dux went by.
+    #[test]
+    fn a_resolved_path_is_spelled_under_the_folder_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("wt").join("inner")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let folder = link.join("wt");
+        let resolved = real.canonicalize().unwrap().join("wt").join("inner");
+
+        assert_eq!(as_written_under(&folder, &resolved), folder.join("inner"));
+        assert_eq!(
+            as_written_under(&folder, &resolved.parent().unwrap().to_path_buf()),
+            folder
+        );
+        let elsewhere = dir.path().canonicalize().unwrap().join("elsewhere");
+        assert_eq!(as_written_under(&folder, &elsewhere), elsewhere);
     }
 
     /// A link inside a folder that points outside is inside it (lexical

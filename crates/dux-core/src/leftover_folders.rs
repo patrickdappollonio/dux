@@ -554,7 +554,8 @@ fn contained_without_links(root: &Path, path: &Path) -> bool {
 
 /// The worktrees git lists for the repository at `repo` that are `folder` or
 /// inside it and whose folder is there: a registration whose folder is gone
-/// loses nothing when `folder` goes. Blocking: runs git.
+/// loses nothing when `folder` goes. Each is spelled under `folder` as
+/// written, not as git resolved it. Blocking: runs git.
 ///
 /// # Errors
 ///
@@ -566,6 +567,7 @@ pub fn registered_worktrees_within(repo: &Path, folder: &Path) -> Result<Vec<Pat
         .map(|worktree| worktree.path)
         .filter(|path| crate::worktree_ops::folder_contains(folder, path))
         .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .map(|path| crate::worktree_ops::as_written_under(folder, &path))
         .collect())
 }
 

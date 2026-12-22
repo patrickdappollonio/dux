@@ -815,7 +815,9 @@ impl AdmittedRemoval {
         } else {
             BranchRemoval::Keep
         };
-        let kept = |reason| kept_error(&project.id, &worktree, branch, reason);
+        // Said of the folder as the request spelled it, the spelling the person
+        // was shown, never the one git resolved.
+        let kept = |reason| kept_error(&project.id, &requested, branch, reason);
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
@@ -834,7 +836,16 @@ impl AdmittedRemoval {
                 |_| {},
                 &[&registry],
                 crate::engine::RemovalPlace::CreatedFolder,
-                || last_look(&lease, &registry, &processes, &paths, &project.path),
+                || {
+                    last_look(
+                        &lease,
+                        &registry,
+                        &processes,
+                        &paths,
+                        &project.path,
+                        &requested,
+                    )
+                },
             )
             .map_err(kept)
         };
@@ -866,14 +877,16 @@ impl AdmittedRemoval {
     }
 }
 
-/// What keeps the worktree `lease` removes after the wait: an occupant, or a
-/// worktree git lists for the repository at `repo` inside it. Blocking.
+/// What keeps the worktree `lease` removes, which the request spelled
+/// `requested`, after the wait: an occupant, or a worktree git lists for the
+/// repository at `repo` inside it. Blocking.
 fn last_look(
     lease: &crate::worktree_ops::RemovalLease,
     registry: &crate::process_sessions::AgentProcessRegistry,
     processes: &crate::engine::RemovalProcesses,
     paths: &DuxPaths,
     repo: &str,
+    requested: &Path,
 ) -> Option<crate::engine::KeptReason> {
     crate::engine::occupant_after_wait(
         lease,
@@ -885,7 +898,7 @@ fn last_look(
     .or_else(|| {
         crate::engine::removal::worktree_inside_keeps(
             repo,
-            &lease.path().to_string_lossy(),
+            &requested.to_string_lossy(),
             None,
             "remove this one again",
         )

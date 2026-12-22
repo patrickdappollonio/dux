@@ -7,6 +7,7 @@ import { ProviderIcon } from "@/components/ProviderIcon"
 import { Modal, ModalGroupHeading, useModalLifetime } from "@/components/modal"
 import { RowStateWord } from "@/components/RowStateWord"
 import { EmptyState } from "@/components/ui/empty"
+import { InlineCode } from "@/components/ui/inline-code"
 import { scrollListMoveTarget } from "@/components/ui/scroll-list"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
@@ -433,7 +434,7 @@ function AgentFolder({ session }: { session: SessionView }) {
       </span>
     ),
     external: (w) => (
-      <span className="min-w-0 truncate font-mono text-[11.5px]">{w.worktree_label}</span>
+      <InlineCode className="min-w-0 truncate text-[11.5px]">{w.worktree_label}</InlineCode>
     ),
   })
 }

@@ -696,6 +696,14 @@ async fn boot_with_gated_startup_command() -> (
         .status()
         .expect("spawn mkfifo");
     assert!(made.success(), "mkfifo {} failed", gate.display());
+    // The agent works in the project's checkout, which git must confirm is a
+    // repository before dux runs the startup command in it.
+    let init = dux_core::test_git::fixture_git()
+        .args(["init", "-q"])
+        .arg(&root)
+        .status()
+        .expect("spawn git init");
+    assert!(init.success(), "git init {} failed", root.display());
 
     let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
@@ -737,20 +745,35 @@ async fn boot_with_gated_startup_command() -> (
 
 /// Release the gated startup command by opening its FIFO for writing.
 ///
-/// Opening a FIFO for write blocks until a reader is present, so a reader that
-/// never arrives would park this forever and the test would look hung rather
-/// than failed. The bound turns that into a named failure.
+/// Opening a FIFO for write blocks until a reader is present, and a blocked
+/// thread would keep the test's runtime from ever shutting down, so a reader
+/// that never arrives would look like a hang rather than a failure. The FIFO is
+/// opened without blocking, again and again until a reader is there, and the
+/// bound turns a reader that never comes into a named failure.
 async fn release_gate(gate: std::path::PathBuf) {
-    let display = gate.display().to_string();
-    let writer = tokio::task::spawn_blocking(move || {
-        let _ = std::fs::write(&gate, b"go\n");
-    });
-    tokio::time::timeout(Duration::from_secs(20), writer)
-        .await
-        .unwrap_or_else(|_| {
-            panic!("nothing ever opened {display} for reading, so the gate could not be released")
-        })
-        .expect("gate writer");
+    use std::os::unix::fs::OpenOptionsExt;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&gate);
+        match opened {
+            Ok(mut writer) => {
+                std::io::Write::write_all(&mut writer, b"go\n").expect("write the gate");
+                return;
+            }
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "nothing ever opened {} for reading, so the gate could not be released",
+                    gate.display()
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("open {} for writing: {error}", gate.display()),
+        }
+    }
 }
 
 /// The connect-time snapshot replay, in both directions, over a real socket.
