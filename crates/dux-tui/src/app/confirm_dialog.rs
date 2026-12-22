@@ -1716,7 +1716,7 @@ impl App {
             // confirmation, and a standalone create makes no branch.
             CreateAgentRequest::ForkSession { .. }
             | CreateAgentRequest::ExistingManagedWorktree { .. }
-            | CreateAgentRequest::ForkExternalWorktree { .. }
+            | CreateAgentRequest::ExternalWorktree { .. }
             | CreateAgentRequest::Standalone { .. }
             | CreateAgentRequest::StandaloneInNewFolder { .. } => unreachable!(),
         };

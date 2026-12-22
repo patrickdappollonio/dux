@@ -479,12 +479,9 @@ fn name_new_agent_context(request: &CreateAgentRequest) -> Option<(&'static str,
             " This starts a fresh agent session in ",
             worktree_path.display().to_string(),
         )),
-        CreateAgentRequest::ForkExternalWorktree {
-            source_worktree_path,
-            ..
-        } => Some((
-            " External worktree will be copied into a fresh managed dux worktree: ",
-            source_worktree_path.display().to_string(),
+        CreateAgentRequest::ExternalWorktree { worktree_path, .. } => Some((
+            " This starts the agent in your own worktree, as it is: ",
+            worktree_path.display().to_string(),
         )),
         _ => None,
     }
@@ -8727,7 +8724,7 @@ impl App {
         } else {
             Style::default().fg(self.theme.hint_dim_desc_fg)
         };
-        let kind = if entry.is_project_checkout {
+        let kind = if entry.is_project_checkout() {
             "project"
         } else if entry.is_external() {
             "external"
@@ -8735,12 +8732,11 @@ impl App {
             "managed"
         };
         let session_suffix = entry
-            .existing_session_id
-            .as_ref()
+            .existing_session_id()
             .map_or_default(|id| format!("  agent {id}"));
         let kind_style = if !entry.is_selectable() {
             Style::default().fg(self.theme.hint_dim_desc_fg)
-        } else if entry.is_managed_by_dux {
+        } else if !entry.is_external() {
             Style::default().fg(self.theme.branch_fg)
         } else {
             Style::default().fg(self.theme.hint_desc_fg)

@@ -53,6 +53,7 @@ pub(crate) struct ProjectWorktreeInputs {
     pub(crate) project: dux_core::model::Project,
     pub(crate) paths: dux_core::config::DuxPaths,
     pub(crate) sessions: Vec<dux_core::model::AgentSession>,
+    pub(crate) projects: Vec<dux_core::model::Project>,
     pub(crate) busy: Vec<dux_core::worktree_manager::BusyFolder>,
 }
 
@@ -5919,6 +5920,7 @@ fn project_worktree_inputs(engine: &Engine, project_id: &str) -> Option<ProjectW
             project,
             paths: engine.paths.clone(),
             sessions: engine.sessions.clone(),
+            projects: engine.projects.clone(),
             busy: engine.busy_folders(),
         })
 }

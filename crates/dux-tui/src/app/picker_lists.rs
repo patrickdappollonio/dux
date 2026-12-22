@@ -211,9 +211,12 @@ fn project_worktree_entry(name: &str) -> ProjectWorktreeEntry {
         path: PathBuf::from(format!("/repo/worktrees/{name}")),
         branch_name: name.to_string(),
         branch: Some(name.to_string()),
-        is_managed_by_dux: true,
-        existing_session_id: None,
-        is_project_checkout: false,
+        made_by: dux_core::worker::WorktreeMaker::Dux,
+        checkout: None,
+        holder: None,
+        in_dux_folder: true,
+        folder_gone: false,
+        locked: false,
     }
 }
 

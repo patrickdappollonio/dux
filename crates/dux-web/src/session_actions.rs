@@ -428,6 +428,7 @@ async fn checked_adopt_command(
             &inputs.project,
             &inputs.paths,
             &inputs.sessions,
+            &inputs.projects,
             &path,
         )
     })

@@ -54,13 +54,15 @@ impl InitialCommitChecked {
     }
 }
 
-/// The managed worktree an agent is adopting, as the listing found it.
+/// The worktree an agent is started in, as the listing found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdoptChecked {
     /// The worktree's path as the listing names it.
     pub path: PathBuf,
     /// Its branch's name.
     pub branch_name: String,
+    /// Who made it: dux's own is adopted, the person's is run in place.
+    pub made_by: crate::worker::WorktreeMaker,
 }
 
 /// The repository at `path`, validated against `registered` (the project
@@ -183,17 +185,20 @@ pub fn check_add_project_init_repo(path: &str, registered: &[String]) -> anyhow:
         .map_err(|status| crate::answer::Refused::status(status).into())
 }
 
-/// The managed worktree at `worktree_path` that an agent of `project` may be
-/// started in: one dux manages, with no agent in it yet.
+/// The worktree at `worktree_path` that an agent of `project` may be started
+/// in: one of the project's worktrees, dux's or the person's own, that no
+/// agent works in and that [`crate::worker::WorktreeUnavailable`] does not rule
+/// out. `projects` are every dux project.
 ///
 /// # Errors
 ///
 /// [`crate::answer::Failed`] when git cannot list the project's worktrees;
-/// the refusal when the path is not one of those an agent may adopt.
+/// the refusal, saying why, when no agent may be started in it.
 pub fn check_adopt_worktree(
     project: &Project,
     paths: &crate::config::DuxPaths,
     sessions: &[AgentSession],
+    projects: &[Project],
     worktree_path: &str,
 ) -> anyhow::Result<AdoptChecked> {
     let requested = crate::project_browser::canonical_or_original(Path::new(worktree_path));
@@ -203,21 +208,27 @@ pub fn check_adopt_worktree(
             &error,
         )
     })?;
-    let entry =
-        crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees)
-            .into_iter()
-            .filter(|entry| entry.is_selectable() && entry.is_managed_by_dux)
-            .find(|entry| entry.path == requested)
-            .ok_or_else(|| not_adoptable(worktree_path, &project.name))?;
+    let entry = crate::project_browser::classify_project_worktrees(
+        project, paths, sessions, projects, worktrees,
+    )
+    .into_iter()
+    .find(|entry| entry.path == requested)
+    .ok_or_else(|| not_adoptable(worktree_path, &project.name))?;
+    if let Some(reason) = entry.unavailable() {
+        return Err(crate::answer::Refused::prose(
+            crate::project_browser::worktree_unavailable_prose(&reason, &entry.path, &project.name),
+        )
+        .into());
+    }
     // `branch_name` is the row label, `detached <sha>` for a detached HEAD;
-    // the agent's branch is the real branch, so a worktree with none has
-    // nothing to adopt.
+    // the agent's branch is the real branch, which an available worktree has.
     let Some(branch_name) = entry.branch else {
         return Err(no_branch_checked_out(worktree_path));
     };
     Ok(AdoptChecked {
         path: entry.path,
         branch_name,
+        made_by: entry.made_by,
     })
 }
 
@@ -461,10 +472,36 @@ mod tests {
             &project,
             &paths,
             &[],
+            &[],
             worktree.to_str().expect("a utf-8 path"),
         )
         .expect("a worktree on a branch is adoptable");
         assert_eq!(checked.branch_name, "agent-one");
+    }
+
+    /// A worktree the person made outside dux's folder is one an agent may be
+    /// started in, as the person's own.
+    #[test]
+    fn a_worktree_the_person_made_is_offered_as_their_own() {
+        let scratch = ScratchDir::new();
+        let (project, paths, _managed) = a_project_with_managed_worktree(&scratch);
+        let mine = scratch.path().join("mine");
+        git(
+            Path::new(&project.path),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "mine",
+                mine.to_str().unwrap(),
+            ],
+        );
+        let checked = check_adopt_worktree(&project, &paths, &[], &[], mine.to_str().unwrap())
+            .expect("the person's worktree is offered");
+        assert_eq!(checked.branch_name, "mine");
+        assert_eq!(checked.made_by, crate::worker::WorktreeMaker::Person);
+        assert_eq!(checked.path, mine.canonicalize().unwrap());
     }
 
     /// A worktree whose HEAD is detached has no branch to adopt: the listing's
@@ -477,7 +514,7 @@ mod tests {
         let spelled = worktree.to_str().expect("a utf-8 path");
         git(&worktree, &["checkout", "-q", "--detach"]);
 
-        let refusal = check_adopt_worktree(&project, &paths, &[], spelled)
+        let refusal = check_adopt_worktree(&project, &paths, &[], &[], spelled)
             .expect_err("a detached worktree has no branch to adopt");
         let message = refusal.to_string();
         assert!(message.contains(spelled), "{message}");

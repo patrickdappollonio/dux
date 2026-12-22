@@ -237,9 +237,12 @@ fn picker_entry(name: &str, branch: &str) -> ProjectWorktreeEntry {
         path: PathBuf::from(format!("/srv/worktrees/demo/{name}")),
         branch_name: branch.to_string(),
         branch: Some(branch.to_string()),
-        is_managed_by_dux: true,
-        existing_session_id: None,
-        is_project_checkout: false,
+        made_by: dux_core::worker::WorktreeMaker::Dux,
+        checkout: None,
+        holder: None,
+        in_dux_folder: true,
+        folder_gone: false,
+        locked: false,
     }
 }
 

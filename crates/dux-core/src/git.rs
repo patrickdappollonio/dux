@@ -48,7 +48,7 @@ fn git_program() -> Command {
 }
 
 /// One entry of `git worktree list`: a working tree and what it has checked out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitWorktree {
     /// The worktree's path.
     pub path: PathBuf,
@@ -58,6 +58,25 @@ pub struct GitWorktree {
     pub branch_name: Option<String>,
     /// Whether HEAD is detached.
     pub detached: bool,
+    /// Which of the repository's entries it is.
+    pub role: WorktreeRole,
+    /// `git worktree lock` keeps git from pruning, moving or removing it.
+    pub locked: bool,
+    /// git would prune it: its folder is gone.
+    pub prunable: bool,
+}
+
+/// Which of a repository's entries in `git worktree list` a worktree is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorktreeRole {
+    /// The main working tree: the entry git lists first.
+    Main,
+    /// A worktree added with `git worktree add`.
+    #[default]
+    Linked,
+    /// A bare repository's own entry, which git lists first and which has no
+    /// working tree.
+    Bare,
 }
 
 impl GitWorktree {
@@ -986,9 +1005,12 @@ pub(crate) fn parse_worktree_list_porcelain_z(bytes: &[u8]) -> Vec<GitWorktree> 
             }
             current = Some(GitWorktree {
                 path: PathBuf::from(std::ffi::OsStr::from_bytes(path)),
-                head: None,
-                branch_name: None,
-                detached: false,
+                role: if worktrees.is_empty() {
+                    WorktreeRole::Main
+                } else {
+                    WorktreeRole::Linked
+                },
+                ..GitWorktree::default()
             });
             continue;
         }
@@ -1006,10 +1028,15 @@ pub(crate) fn parse_worktree_list_porcelain_z(bytes: &[u8]) -> Vec<GitWorktree> 
                         .to_string(),
                 );
             }
-        } else if token == "detached"
-            && let Some(entry) = &mut current
-        {
-            entry.detached = true;
+        } else if let Some(entry) = &mut current {
+            // `locked` and `prunable` may carry a reason after a space.
+            match token.split(' ').next() {
+                Some("detached") => entry.detached = true,
+                Some("bare") => entry.role = WorktreeRole::Bare,
+                Some("locked") => entry.locked = true,
+                Some("prunable") => entry.prunable = true,
+                _ => {}
+            }
         }
     }
 
@@ -10078,6 +10105,83 @@ mod tests {
         assert_eq!(entries[2].branch_name, None);
         assert!(entries[2].detached);
         assert_eq!(entries[2].label(), "detached abcdef1");
+    }
+
+    /// git lists the main working tree first; a bare repository's own entry
+    /// comes first instead and is no working tree, and `locked` and `prunable`
+    /// are read with or without the reason git may print after them.
+    #[test]
+    fn parse_worktree_list_porcelain_z_reads_main_bare_locked_and_prunable() {
+        let input = b"worktree /repo.git\0bare\0\0worktree /a\0HEAD 1111\0branch refs/heads/a\0locked\0\0worktree /b\0HEAD 2222\0branch refs/heads/b\0locked moved to a stick\0prunable gitdir file points to non-existent location\0\0";
+        let entries = parse_worktree_list_porcelain_z(input);
+        let flags = entries
+            .iter()
+            .map(|e| (e.role, e.locked, e.prunable))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            flags,
+            [
+                (WorktreeRole::Bare, false, false),
+                (WorktreeRole::Linked, true, false),
+                (WorktreeRole::Linked, true, true)
+            ]
+        );
+
+        let entries = parse_worktree_list_porcelain_z(
+            b"worktree /main\0HEAD 1111\0branch refs/heads/main\0\0worktree /linked\0HEAD 2222\0detached\0\0",
+        );
+        assert_eq!(entries[0].role, WorktreeRole::Main);
+        assert_eq!(entries[1].role, WorktreeRole::Linked);
+        assert!(entries[1].detached);
+    }
+
+    /// What `git worktree list` says of a real repository's worktrees: the
+    /// main one, a locked one and one whose folder is gone.
+    #[test]
+    fn list_worktrees_marks_the_main_a_locked_and_a_prunable_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let locked = root.join("locked");
+        let gone = root.join("gone");
+        for (branch, path) in [("locked", &locked), ("gone", &gone)] {
+            run_git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    branch,
+                    path.to_str().unwrap(),
+                ],
+            );
+        }
+        run_git(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
+        fs::remove_dir_all(&gone).unwrap();
+
+        let listed = list_worktrees(&repo).unwrap();
+        let find = |path: &Path| listed.iter().find(|e| e.path == path).unwrap();
+        let flags = |path: &Path| (find(path).role, find(path).locked, find(path).prunable);
+        assert_eq!(flags(&repo), (WorktreeRole::Main, false, false));
+        assert_eq!(flags(&locked), (WorktreeRole::Linked, true, false));
+        assert_eq!(flags(&gone), (WorktreeRole::Linked, false, true));
     }
 
     /// A worktree path keeps git's bytes, and a refname git printed as bytes

@@ -96,7 +96,7 @@ fn set_create_agent_request_custom_name(request: &mut CreateAgentRequest, name: 
         | CreateAgentRequest::ForkSession { custom_name, .. }
         | CreateAgentRequest::PullRequest { custom_name, .. }
         | CreateAgentRequest::ExistingManagedWorktree { custom_name, .. }
-        | CreateAgentRequest::ForkExternalWorktree { custom_name, .. } => {
+        | CreateAgentRequest::ExternalWorktree { custom_name, .. } => {
             *custom_name = Some(name);
         }
         // A standalone create resolves its title before dispatching, so its field
@@ -262,7 +262,7 @@ impl App {
             | CreateAgentRequest::PullRequest { .. }
             | CreateAgentRequest::ForkSession { .. }
             | CreateAgentRequest::ExistingManagedWorktree { .. }
-            | CreateAgentRequest::ForkExternalWorktree { .. } => return false,
+            | CreateAgentRequest::ExternalWorktree { .. } => return false,
         };
         let selected = options.iter().position(|o| o.is_current).unwrap_or(0);
         self.prompt = PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
@@ -1444,7 +1444,7 @@ impl App {
         let initial_name = match &request {
             CreateAgentRequest::NewProject { custom_name, .. }
             | CreateAgentRequest::ForkSession { custom_name, .. }
-            | CreateAgentRequest::ForkExternalWorktree { custom_name, .. } => custom_name.clone(),
+            | CreateAgentRequest::ExternalWorktree { custom_name, .. } => custom_name.clone(),
             // A standalone create already has its title (resolved from the
             // folder), so the prompt opens pre-filled with it.
             CreateAgentRequest::Standalone { title, .. }
@@ -6538,15 +6538,15 @@ impl App {
                 q(&project.name),
                 "..."
             ],
-            CreateAgentRequest::ForkExternalWorktree {
+            CreateAgentRequest::ExternalWorktree {
                 project,
-                source_label,
+                worktree_path,
                 ..
             } => dux_core::status_text![
-                "Copying external worktree ",
-                q(source_label),
-                " into a managed worktree ",
+                "Starting agent ",
                 q(name),
+                " in your worktree ",
+                n(worktree_path.display()),
                 " for project ",
                 q(&project.name),
                 "..."
@@ -17509,18 +17509,14 @@ mod tests {
                 project,
                 worktree_path,
                 ..
-            } => vec![
-                "feature".to_string(),
-                worktree_path.display().to_string(),
-                project.name.clone(),
-            ],
-            CreateAgentRequest::ForkExternalWorktree {
+            }
+            | CreateAgentRequest::ExternalWorktree {
                 project,
-                source_label,
+                worktree_path,
                 ..
             } => vec![
                 "feature".to_string(),
-                source_label.clone(),
+                worktree_path.display().to_string(),
                 project.name.clone(),
             ],
         }
@@ -17580,12 +17576,13 @@ mod tests {
                 branch_name: "source".to_string(),
                 custom_name: None,
             },
-            CreateAgentRequest::ForkExternalWorktree {
+            CreateAgentRequest::ExternalWorktree {
                 project,
-                source_worktree_path: folder,
-                source_label: "source".to_string(),
-                source_branch: "source".to_string(),
+                worktree_path: folder,
+                branch_name: "source".to_string(),
                 custom_name: None,
+                agents: Vec::new(),
+                projects: Vec::new(),
             },
         ]
     }

@@ -185,10 +185,66 @@ struct ManagedCreatePlan {
     /// The pull request to pin the agent to once it is committed; see
     /// [`crate::worker::PullRequestPin`].
     pull_request_pin: Option<Box<crate::worker::PullRequestPin>>,
-    branch_provenance: BranchProvenance,
+    /// Which worktree the agent works in.
+    worktree: PlannedWorktree,
     /// The branch this create moved forward, put back if the create fails
     /// after the move.
     moved_forward: Option<MovedForward>,
+}
+
+/// Which worktree a planned create's agent works in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlannedWorktree {
+    /// One of dux's, on a branch whose provenance this records.
+    Managed(BranchProvenance),
+    /// One the person made, run in as it is.
+    External,
+}
+
+impl PlannedWorktree {
+    /// The new agent's workspace in `project`, at `worktree_path` on
+    /// `branch_name`, started from `source_branch`.
+    fn workspace(
+        self,
+        project: &crate::model::Project,
+        source_branch: String,
+        branch_name: String,
+        worktree_path: &Path,
+    ) -> AgentWorkspace {
+        let worktree_path = worktree_path.to_string_lossy().to_string();
+        match self {
+            Self::Managed(branch_provenance) => AgentWorkspace::Managed(ManagedWorkspace {
+                project_id: project.id.clone(),
+                project_path: Some(project.path.clone()),
+                source_branch,
+                initial_branch: branch_name.clone(),
+                branch_provenance,
+                branch_name,
+                worktree_path,
+            }),
+            Self::External => AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: project.id.clone(),
+                project_path: Some(project.path.clone()),
+                source_branch,
+                initial_branch: branch_name.clone(),
+                branch_name,
+                worktree_path,
+            }),
+        }
+    }
+
+    /// The project's environment variables the agent starts with: the
+    /// project's in one of dux's worktrees, none in the person's own.
+    fn project_env(
+        self,
+        project: &crate::model::Project,
+    ) -> &std::collections::BTreeMap<String, String> {
+        static NONE: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        match self {
+            Self::Managed(_) => &project.env,
+            Self::External => &NONE,
+        }
+    }
 }
 
 /// A branch moved from `old_tip` to `commit` for a create.
@@ -1134,18 +1190,19 @@ impl CreatePlanContext<'_> {
                 branch_name,
                 custom_name,
             } => self.plan_existing_worktree(&project, worktree_path, branch_name, custom_name),
-            CreateAgentRequest::ForkExternalWorktree {
+            CreateAgentRequest::ExternalWorktree {
                 project,
-                source_worktree_path,
-                source_label,
-                source_branch,
+                worktree_path,
+                branch_name: _,
                 custom_name,
+                agents,
+                projects,
             } => self.plan_external_worktree(
                 &project,
-                source_worktree_path,
-                &source_label,
-                source_branch,
+                &worktree_path,
                 custom_name,
+                &agents,
+                &projects,
             ),
         }
     }
@@ -1571,11 +1628,11 @@ impl CreatePlanContext<'_> {
             pending_copy,
             status_lead: None,
             pull_request_pin: None,
-            branch_provenance: if attach_existing {
+            worktree: PlannedWorktree::Managed(if attach_existing {
                 BranchProvenance::AttachedExisting
             } else {
                 BranchProvenance::CreatedByDux
-            },
+            }),
             moved_forward: None,
         })
     }
@@ -2361,7 +2418,7 @@ impl CreatePlanContext<'_> {
             pending_copy: None,
             status_lead,
             pull_request_pin,
-            branch_provenance,
+            worktree: PlannedWorktree::Managed(branch_provenance),
             moved_forward,
         })
     }
@@ -2520,7 +2577,7 @@ impl CreatePlanContext<'_> {
                 status_lead: None,
                 pull_request_pin: None,
                 // A fork always creates a new branch off the source's HEAD.
-                branch_provenance: BranchProvenance::CreatedByDux,
+                worktree: PlannedWorktree::Managed(BranchProvenance::CreatedByDux),
                 moved_forward: None,
             }
         })
@@ -2597,113 +2654,98 @@ impl CreatePlanContext<'_> {
             pull_request_pin: None,
             // Adopting an existing worktree adopts its branch too: it
             // predates the agent and is not dux's to delete.
-            branch_provenance: BranchProvenance::Adopted,
+            worktree: PlannedWorktree::Managed(BranchProvenance::Adopted),
             moved_forward: None,
         })
     }
 
+    /// The plan for an agent in the person's own worktree at `worktree_path`, run
+    /// in place: the worktree is listed and judged again here, as git has it now
+    /// and with the `agents` and `projects` the dispatch saw, and nothing is
+    /// made, copied or run in it.
     fn plan_external_worktree(
-        &self,
+        &mut self,
         project: &crate::model::Project,
-        source_worktree_path: PathBuf,
-        source_label: &str,
-        source_branch: String,
+        worktree_path: &Path,
         custom_name: Option<String>,
+        agents: &[AgentSession],
+        projects: &[crate::model::Project],
     ) -> Option<ManagedCreatePlan> {
-        Some({
-            self.send_progress(crate::status_text![
-                "Creating a managed worktree from external worktree ",
-                q(source_label),
-                "..."
-            ]);
-            let source_head = match git::head_commit(&source_worktree_path) {
-                Ok(head) => head,
-                Err(err) => {
-                    logger::error(&format!(
-                        "failed to resolve HEAD for {}: {err}",
-                        source_worktree_path.display()
-                    ));
-                    self.send_unnamed_failure(crate::status_text![
-                        "Failed to inspect external worktree ",
-                        q(source_label),
-                        ": ",
-                        git::failure_reason(&err)
-                    ]);
-                    return None;
-                }
-            };
-            if let Some(name) = custom_name.as_deref()
-                && self.refuse_occupied_folder(&project.name, name)
-            {
+        let spelled = worktree_path.to_string_lossy();
+        let entry = match crate::route_checks::check_adopt_worktree(
+            project, self.paths, agents, projects, &spelled,
+        ) {
+            Ok(entry) => entry,
+            Err(refused) => {
+                logger::info(&format!(
+                    "refused an agent in worktree {}: {refused:#}",
+                    worktree_path.display()
+                ));
+                self.send_unnamed_failure(crate::status_text::StatusText::from_error(&refused));
                 return None;
             }
-            let repo_path = PathBuf::from(&project.path);
-            let claim = |path: &Path| self.claim_worktree_path(path);
-            let (branch_name, worktree_path) = match git::create_worktree_from_start_point_claimed(
-                &repo_path,
-                &self.paths.worktrees_root,
-                &project.name,
-                Some(&source_head),
-                custom_name.as_deref(),
-                &claim,
-            ) {
-                Ok(result) => result,
-                Err(err) => {
-                    logger::error(&format!(
-                        "external worktree fork creation failed for {}: {err}",
-                        project.path
-                    ));
-                    self.send_unnamed_failure(crate::status_text![
-                        "Failed to create a managed worktree from external worktree ",
-                        q(source_label),
-                        ": ",
-                        git::failure_reason(&err)
-                    ]);
-                    return None;
-                }
-            };
-            let resolved_provider =
-                crate::config::resolve_provider(self.config, &project.default_provider);
-            let status_message = crate::status_text![
-                "Created ",
-                n(resolved_provider.provider.as_str()),
-                " agent ",
-                q(branch_name),
-                " from external worktree ",
-                q(source_label),
-                " in project ",
-                q(project.name),
-                ". Uncommitted and untracked changes were copied into the managed worktree (gitignored files are not copied)."
-            ];
-            // Equal HEADs hold by construction (the worktree was just created
-            // from the external worktree's head); the copy runs in the tail.
-            let pending_copy = Some(PendingCopy {
-                source: source_worktree_path,
-                source_desc: crate::status_text!["external worktree ", q(source_label)],
-                on_head_mismatch: HeadMismatch::Fail,
-            });
-            ManagedCreatePlan {
-                project: project.clone(),
-                resolved_provider,
-                source_branch,
-                status_message,
-                // Loud: the copy rule, and what it skipped, is invisible.
-                status_quiet: crate::statusline::QuietSurfaces::LOUD,
-                branch_name,
-                worktree_path,
-                owns_worktree: true,
-                // A typed name becomes the agent's durable title; None leaves the
-                // display tracking the branch (an auto-derived worktree name).
-                title: custom_name,
-                launch_with_resume: false,
-                pending_copy,
-                status_lead: None,
-                pull_request_pin: None,
-                // The managed worktree is created here on a new branch; the
-                // external worktree it was seeded from is untouched.
-                branch_provenance: BranchProvenance::CreatedByDux,
-                moved_forward: None,
+        };
+        match entry.made_by {
+            crate::worker::WorktreeMaker::Person => {}
+            crate::worker::WorktreeMaker::Dux => {
+                self.send_unnamed_failure(crate::status_text![
+                    "Worktree ",
+                    n(entry.path.display()),
+                    " is one dux made, so dux did not start an agent in it as your own. \
+                     Refresh the list and start the agent in it again."
+                ]);
+                return None;
             }
+        }
+        let agent_name = custom_name
+            .clone()
+            .unwrap_or_else(|| entry.branch_name.clone());
+        let resolved_provider =
+            crate::config::resolve_provider(self.config, &project.default_provider);
+        self.send_progress(crate::status_text![
+            "Launching ",
+            n(resolved_provider.provider.as_str()),
+            " in your worktree ",
+            n(entry.path.display()),
+            "..."
+        ]);
+        let status_message = crate::status_text![
+            "Started ",
+            n(resolved_provider.provider.as_str()),
+            " agent ",
+            q(agent_name),
+            " in your worktree ",
+            n(entry.path.display()),
+            " for project ",
+            q(project.name),
+            "."
+        ];
+        let note = crate::project_browser::external_worktree_note_prose(
+            &entry.path.to_string_lossy(),
+            &entry.branch_name,
+            project.startup_command.as_deref(),
+        );
+        self.creation_notes.push(note.into());
+        Some(ManagedCreatePlan {
+            project: project.clone(),
+            resolved_provider,
+            source_branch: project
+                .leading_branch
+                .clone()
+                .unwrap_or_else(|| entry.branch_name.clone()),
+            status_message,
+            // Loud: the note says what dux leaves undone in the worktree.
+            status_quiet: crate::statusline::QuietSurfaces::LOUD,
+            branch_name: entry.branch_name,
+            worktree_path: entry.path,
+            owns_worktree: false,
+            title: custom_name,
+            launch_with_resume: self.resume_start.is_resume(),
+            pending_copy: None,
+            status_lead: None,
+            pull_request_pin: None,
+            worktree: PlannedWorktree::External,
+            moved_forward: None,
         })
     }
 }
@@ -3387,7 +3429,7 @@ fn launch_managed_create(
         pending_copy,
         status_lead,
         pull_request_pin,
-        branch_provenance,
+        worktree,
         moved_forward: _,
     } = plan;
     let repo_path = PathBuf::from(&project.path);
@@ -3403,21 +3445,8 @@ fn launch_managed_create(
     } else {
         Vec::new()
     };
-    let managed = ManagedWorkspace {
-        project_id: project.id.clone(),
-        project_path: Some(project.path.clone()),
-        source_branch,
-        initial_branch: branch_name.clone(),
-        branch_provenance,
-        branch_name,
-        worktree_path: worktree_path.to_string_lossy().to_string(),
-    };
-    let session = new_agent_session(
-        resolved.provider,
-        AgentWorkspace::Managed(managed.clone()),
-        title,
-        started_providers,
-    );
+    let workspace = worktree.workspace(&project, source_branch, branch_name, &worktree_path);
+    let session = new_agent_session(resolved.provider, workspace, title, started_providers);
     let provider_cfg = resolved.config;
     let status_lead =
         prepend_missing_provider_lead(resolved.replaced.as_deref(), &session, status_lead);
@@ -3453,7 +3482,7 @@ fn launch_managed_create(
     ProvisionedCreate {
         project,
         session,
-        managed,
+        worktree,
         provider_cfg,
         repo_path,
         owns_worktree,
@@ -3510,8 +3539,8 @@ struct ProvisionedCreate {
     project: crate::model::Project,
     /// The agent.
     session: AgentSession,
-    /// Its worktree.
-    managed: ManagedWorkspace,
+    /// Which worktree it works in.
+    worktree: PlannedWorktree,
     /// How its provider runs.
     provider_cfg: crate::config::ProviderCommandConfig,
     /// The project's repository.
@@ -3553,6 +3582,30 @@ fn birth_identity_of(
     })
 }
 
+/// The run of `project`'s startup command a new `session` gets, when the project
+/// has one: only a worktree dux made runs it; the person's own was set up by
+/// them, and the create's note says the command was not run there.
+fn startup_command_run(
+    project: &crate::model::Project,
+    session: &AgentSession,
+    config: &Config,
+    env: &[(String, String)],
+) -> Option<StartupCommandRun> {
+    let command = project
+        .startup_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())?;
+    Some(StartupCommandRun {
+        project: project.clone(),
+        session: session.clone(),
+        managed: session.workspace.as_managed()?.clone(),
+        command: command.to_string(),
+        terminal: config.startup_command_terminal.clone(),
+        env: env.to_vec(),
+    })
+}
+
 impl ProvisionedCreate {
     /// Resolve the agent's environment, run the project's startup command, and launch
     /// the provider, reporting each step to `worker_tx` under `create_key`.
@@ -3568,7 +3621,7 @@ impl ProvisionedCreate {
         let Self {
             project,
             session,
-            managed,
+            worktree,
             provider_cfg,
             repo_path,
             owns_worktree,
@@ -3589,40 +3642,28 @@ impl ProvisionedCreate {
             worker_tx,
             create_key,
         };
-        let env = match crate::config::resolve_agent_env(&config.env, &project.env) {
-            Ok(env) => env,
-            Err(err) => {
-                // The worktree exists by now, so a failed create removes it like every other
-                // failure past this point; left behind, it would push the next attempt onto a name.
-                failed.report(
-                    &session,
-                    crate::status_text![
-                        "Invalid environment variables for project ",
-                        q(project.name),
-                        format!(": {:#}", err)
-                    ],
-                );
-                return;
-            }
-        };
-        let startup_result = project
-            .startup_command
-            .as_deref()
-            .map(str::trim)
-            .filter(|command| !command.is_empty())
-            .map(|command| {
-                let run = StartupCommandRun {
-                    project: project.clone(),
-                    session: session.clone(),
-                    managed: managed.clone(),
-                    command: command.to_string(),
-                    terminal: config.startup_command_terminal.clone(),
-                    env: env.clone(),
-                };
-                Box::new(run_create_startup_command(
-                    paths, run, &registry, worker_tx, create_key,
-                ))
-            });
+        let env =
+            match crate::config::resolve_agent_env(&config.env, worktree.project_env(&project)) {
+                Ok(env) => env,
+                Err(err) => {
+                    // The worktree exists by now, so a failed create removes it like every other
+                    // failure past this point; left behind, it would push the next attempt onto a name.
+                    failed.report(
+                        &session,
+                        crate::status_text![
+                            "Invalid environment variables for project ",
+                            q(project.name),
+                            format!(": {:#}", err)
+                        ],
+                    );
+                    return;
+                }
+            };
+        let startup_result = startup_command_run(&project, &session, config, &env).map(|run| {
+            Box::new(run_create_startup_command(
+                paths, run, &registry, worker_tx, create_key,
+            ))
+        });
         let start = if launch_with_resume {
             crate::model::ConversationStart::Resume
         } else {
@@ -3739,6 +3780,29 @@ pub(crate) fn adopted_worktree_session(
     )
 }
 
+/// The session a create in the person's own worktree at `worktree_path` will
+/// make, before the create has made it: what the engine's resume decision reads.
+pub(crate) fn persons_worktree_session(
+    project: &crate::model::Project,
+    provider: crate::model::ProviderKind,
+    branch_name: &str,
+    worktree_path: &Path,
+) -> AgentSession {
+    new_agent_session(
+        provider,
+        AgentWorkspace::External(crate::model::ExternalWorkspace {
+            project_id: project.id.clone(),
+            project_path: Some(project.path.clone()),
+            source_branch: branch_name.to_string(),
+            initial_branch: branch_name.to_string(),
+            branch_name: branch_name.to_string(),
+            worktree_path: worktree_path.to_string_lossy().into_owned(),
+        }),
+        None,
+        Vec::new(),
+    )
+}
+
 /// How a managed create that fails once its worktree exists reports it: the
 /// worktree it made is rolled back first.
 struct CreateFailure<'a> {
@@ -3766,8 +3830,31 @@ impl CreateFailure<'_> {
         let _ = self.worker_tx.send(WorkerEvent::CreateAgentFailed {
             status_op_id: self.create_key.to_string(),
             attempted_name: Some(session.display_label()),
-            message,
+            message: failed_create_told(session, message),
         });
+    }
+}
+
+/// `message`, the failure of a create of `session`, followed by what became of
+/// the person's worktree when the agent was to work in one: it was left as it was.
+fn failed_create_told(
+    session: &AgentSession,
+    message: crate::status_text::StatusText,
+) -> crate::status_text::StatusText {
+    match session.workspace.folder_removal_right() {
+        crate::model::FolderRemovalRight::ExternalWorktree { path } => {
+            let ended = message.message().trim_end().ends_with(['.', '!', '?']);
+            crate::status_text![
+                message,
+                if ended { " " } else { ". " },
+                "Your worktree ",
+                n(path),
+                " was left as it was."
+            ]
+        }
+        crate::model::FolderRemovalRight::NotAFolder
+        | crate::model::FolderRemovalRight::ChosenByUser { .. }
+        | crate::model::FolderRemovalRight::CreatedByDux { .. } => message,
     }
 }
 
@@ -4106,8 +4193,13 @@ pub fn run_agent_launch_job(
 }
 
 /// Take back the worktree a create's launch `request` made, now that the
-/// launch failed: only a create's, and only one the create made.
-fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollback>) {
+/// launch failed: only a create's, and only one the create made; answers the
+/// failure's `message`, saying what became of the person's worktree.
+fn roll_back_failed_create(
+    request: &AgentLaunchRequest,
+    rollback: Option<&Rollback>,
+    message: crate::status_text::StatusText,
+) -> crate::status_text::StatusText {
     // A create's folder that dux created was created by this very create, so
     // the failed launch takes it back, and only while nothing is in it.
     if let AgentLaunchKind::Create { .. } = &request.kind
@@ -4125,6 +4217,10 @@ fn roll_back_failed_create(request: &AgentLaunchRequest, rollback: Option<&Rollb
         && let Some(managed) = request.session.workspace.as_managed()
     {
         rollback_created_worktree(Path::new(repo_path), managed, &request.session.id, rollback);
+    }
+    match request.kind {
+        AgentLaunchKind::Create { .. } => failed_create_told(&request.session, message),
+        _ => message,
     }
 }
 
@@ -4247,7 +4343,7 @@ fn run_agent_launch_job_with(
     // Every failure ends the same way: take back what the create made, then
     // tell the engine the launch failed.
     let fail = |request: AgentLaunchRequest, message: crate::status_text::StatusText| {
-        roll_back_failed_create(&request, rollback);
+        let message = roll_back_failed_create(&request, rollback, message);
         let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
             AgentLaunchFailedData { request, message },
         )));
@@ -4651,6 +4747,23 @@ mod tests {
         setup: impl FnOnce(&DuxPaths),
         registries: CreateJobRegistries,
     ) -> JobRun {
+        drive_create_job_run_built(
+            repo,
+            |paths| {
+                setup(paths);
+                request
+            },
+            registries,
+        )
+    }
+
+    /// Same, with the request built against the job's `DuxPaths`, for a test
+    /// whose request names a folder inside dux's own.
+    fn drive_create_job_run_built(
+        repo: &Path,
+        build: impl FnOnce(&DuxPaths) -> CreateAgentRequest,
+        registries: CreateJobRegistries,
+    ) -> JobRun {
         let paths_root = tempfile::tempdir().unwrap();
         let paths = DuxPaths {
             root: paths_root.path().to_path_buf(),
@@ -4663,7 +4776,7 @@ mod tests {
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         // The database as start-up leaves it, before any job runs.
         crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
-        setup(&paths);
+        let request = build(&paths);
 
         let _ = repo; // repo is referenced by the request; kept alive by caller.
         let mut config = Config::default();
@@ -4685,7 +4798,8 @@ mod tests {
         // What the engine's one resume decision answers for the request: an
         // adopted worktree must continue the conversation left in its folder.
         let resume_start = match &request {
-            CreateAgentRequest::ExistingManagedWorktree { .. } => {
+            CreateAgentRequest::ExistingManagedWorktree { .. }
+            | CreateAgentRequest::ExternalWorktree { .. } => {
                 crate::model::ConversationStart::Resume
             }
             _ => crate::model::ConversationStart::Fresh,
@@ -5187,10 +5301,77 @@ mod tests {
                 wants_fullscreen: false,
                 status_quiet: crate::statusline::QuietSurfaces::LOUD,
             };
-            roll_back_failed_create(&request, None);
+            let _ = roll_back_failed_create(&request, None, "failed".into());
         }
         assert!(!created.path.exists(), "the empty folder goes");
         assert!(kept.path.join("note").exists(), "a folder with files stays");
+    }
+
+    /// A create's launch that fails in the person's own worktree leaves it as
+    /// it was, and its failure sentence says so.
+    #[test]
+    fn a_failed_launch_in_the_persons_worktree_says_it_was_left_as_it_was() {
+        let repo = init_test_repo();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mine = persons_worktree(repo.path(), "mine", &elsewhere.path().join("mine"));
+        let before = repository_state(repo.path(), &mine);
+        let session = persons_worktree_session(
+            &test_project(repo.path()),
+            ProviderKind::new("ghost"),
+            "mine",
+            &mine,
+        );
+        let request = AgentLaunchRequest {
+            tab_id: session.slot_tab_id().to_owned(),
+            provider: session.provider.clone(),
+            replaced_missing_provider: None,
+            resume: false,
+            plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
+            session,
+            provider_config: crate::config::ProviderCommandConfig {
+                command: "dux-no-such-provider-binary".to_string(),
+                ..Default::default()
+            },
+            env: Vec::new(),
+            identity: crate::term_identity::TerminalIdentity::default(),
+            agent_environment: crate::agent_environment::AgentEnvironment::default(),
+            pty_size: (24, 80),
+            scrollback_lines: 100,
+            kind: AgentLaunchKind::Create {
+                status_message: "made".into(),
+                status_warns: false,
+                status_notes: None,
+                pull_request_pin: None,
+                repo_path: repo.path().to_string_lossy().into_owned(),
+                owns_worktree: false,
+                startup_result: None,
+                status_op_id: "op".to_string(),
+                birth_identity: None,
+            },
+            wants_fullscreen: false,
+            status_quiet: crate::statusline::QuietSurfaces::LOUD,
+        };
+        let (tx, rx) = mpsc::channel();
+        let gate = crate::process_sessions::SpawnGate::new(
+            crate::process_sessions::AgentProcessRegistry::default(),
+            crate::worktree_ops::WorktreeOps::new(),
+        );
+        run_agent_launch_job(request, &tx, &gate);
+        let failed = rx
+            .try_iter()
+            .find_map(|event| match event {
+                WorkerEvent::AgentLaunchFailed(data) => Some(data.message.to_string()),
+                _ => None,
+            })
+            .expect("the launch fails");
+        assert!(
+            failed.ends_with(&format!(
+                "Your worktree {} was left as it was.",
+                mine.display()
+            )),
+            "{failed}"
+        );
+        assert_eq!(repository_state(repo.path(), &mine), before);
     }
 
     fn drive_standalone_request(request: CreateAgentRequest, config: &Config) -> StandaloneRun {
@@ -5289,22 +5470,6 @@ mod tests {
         assert_eq!(session.initial_branch().unwrap(), "forked-agent");
     }
 
-    #[test]
-    fn fork_external_worktree_arm_sets_title_and_initial_branch_from_typed_name() {
-        let repo = init_test_repo();
-        let request = CreateAgentRequest::ForkExternalWorktree {
-            project: test_project(repo.path()),
-            source_worktree_path: repo.path().to_path_buf(),
-            source_label: "ext worktree".to_string(),
-            source_branch: "main".to_string(),
-            custom_name: Some("external-agent".to_string()),
-        };
-        let session = drive_create_job(repo.path(), request);
-        assert_eq!(session.title.as_deref(), Some("external-agent"));
-        assert_eq!(session.branch_name().unwrap(), "external-agent");
-        assert_eq!(session.initial_branch().unwrap(), "external-agent");
-    }
-
     /// A worktree whose HEAD is detached has no branch to name an agent
     /// after: the create refuses it with the no-branch sentence, whatever
     /// branch name the request carried, and no agent is created.
@@ -5361,24 +5526,6 @@ mod tests {
         );
         assert_eq!(session.branch_name(), Some("agent-one"));
         assert_eq!(session.initial_branch(), Some("agent-one"));
-    }
-
-    #[test]
-    fn fork_external_worktree_arm_without_name_keeps_title_none() {
-        let repo = init_test_repo();
-        let request = CreateAgentRequest::ForkExternalWorktree {
-            project: test_project(repo.path()),
-            source_worktree_path: repo.path().to_path_buf(),
-            source_label: "ext worktree".to_string(),
-            source_branch: "main".to_string(),
-            custom_name: None,
-        };
-        let session = drive_create_job(repo.path(), request);
-        // No typed name: title stays None, but the auto-derived branch is still
-        // recorded as the immutable initial branch.
-        assert_eq!(session.title, None);
-        assert_eq!(session.initial_branch(), session.branch_name());
-        assert_ne!(session.branch_name().unwrap(), "");
     }
 
     #[test]
@@ -7016,7 +7163,7 @@ mod tests {
             | CreateAgentRequest::PullRequest { project, .. }
             | CreateAgentRequest::ForkSession { project, .. }
             | CreateAgentRequest::ExistingManagedWorktree { project, .. }
-            | CreateAgentRequest::ForkExternalWorktree { project, .. } => Some(project.clone()),
+            | CreateAgentRequest::ExternalWorktree { project, .. } => Some(project.clone()),
             CreateAgentRequest::Standalone { .. }
             | CreateAgentRequest::StandaloneInNewFolder { .. } => None,
         };
@@ -7356,23 +7503,6 @@ mod tests {
     }
 
     #[test]
-    fn forking_an_external_worktree_owns_the_managed_branch_it_creates() {
-        let repo = init_test_repo();
-        let request = CreateAgentRequest::ForkExternalWorktree {
-            project: test_project(repo.path()),
-            source_worktree_path: repo.path().to_path_buf(),
-            source_label: "ext worktree".to_string(),
-            source_branch: "main".to_string(),
-            custom_name: Some("external-agent".to_string()),
-        };
-        let session = drive_create_job(repo.path(), request);
-        assert_eq!(
-            session.branch_provenance().unwrap(),
-            crate::model::BranchProvenance::CreatedByDux
-        );
-    }
-
-    #[test]
     fn adopting_an_existing_worktree_adopts_its_branch_too() {
         let repo = init_test_repo();
         let request = CreateAgentRequest::ExistingManagedWorktree {
@@ -7661,10 +7791,10 @@ mod tests {
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::WEB);
     }
 
-    /// The two creates whose sentence carries a copy rule the screen never
-    /// shows: what travelled from the source, and what was deliberately left.
+    /// The fork's sentence carries a copy rule the screen never shows: what
+    /// travelled from the source, and what was deliberately left.
     #[test]
-    fn the_fork_and_external_worktree_creates_stay_loud() {
+    fn the_fork_create_stays_loud() {
         let repo = init_test_repo();
         let run = drive_create_job_run(
             repo.path(),
@@ -7683,26 +7813,297 @@ mod tests {
                 .contains("gitignored files are not copied")
         );
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
+    }
 
-        let repo = init_test_repo();
-        let run = drive_create_job_run(
-            repo.path(),
-            CreateAgentRequest::ForkExternalWorktree {
-                project: test_project(repo.path()),
-                source_worktree_path: repo.path().to_path_buf(),
-                source_label: "ext worktree".to_string(),
-                source_branch: "main".to_string(),
-                custom_name: Some("external-agent".to_string()),
-            },
+    // ── an agent in the person's own worktree ─────────────────────
+
+    /// `git worktree add -b <branch>` of a worktree at `path`, outside dux's
+    /// folder, holding an untracked file; its canonical path.
+    fn persons_worktree(repo: &Path, branch: &str, path: &Path) -> PathBuf {
+        git_in(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+            ],
         );
-        assert!(run.failure.is_none(), "creation must succeed");
+        std::fs::write(path.join("draft.txt"), "mine, uncommitted\n").unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    /// What git and the disk say of `repo` and its worktree at `worktree`:
+    /// the worktree list, every branch with its commit, and every file of the
+    /// worktree with its bytes.
+    fn repository_state(repo: &Path, worktree: &Path) -> (String, String, Vec<(PathBuf, Vec<u8>)>) {
+        let git_out = |args: &[&str]| {
+            let out = crate::git::test_support::git_command()
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let mut files = Vec::new();
+        let mut folders = vec![worktree.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.push((path.clone(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        (
+            git_out(&["worktree", "list", "--porcelain"]),
+            git_out(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ]),
+            files,
+        )
+    }
+
+    /// The request for an agent in the person's worktree at `path`.
+    fn in_persons_worktree(project: Project, path: &Path) -> CreateAgentRequest {
+        CreateAgentRequest::ExternalWorktree {
+            project,
+            worktree_path: path.to_path_buf(),
+            branch_name: "as-listed".to_string(),
+            custom_name: Some("in-place".to_string()),
+            agents: Vec::new(),
+            projects: Vec::new(),
+        }
+    }
+
+    /// An agent in the person's worktree runs in that folder as it is: no
+    /// worktree, branch or file is made, copied or changed, the project's
+    /// startup command does not run, and the create's note says both.
+    #[test]
+    fn an_agent_in_the_persons_worktree_runs_in_it_as_it_is() {
+        let repo = init_test_repo();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mine = persons_worktree(repo.path(), "mine", &elsewhere.path().join("mine"));
+        let mut project = test_project(repo.path());
+        project.startup_command = Some("touch startup-ran".to_string());
+        let before = repository_state(repo.path(), &mine);
+
+        let run = drive_create_job_run(repo.path(), in_persons_worktree(project, &mine));
+
+        assert_eq!(run.failure, None);
+        let session = run.session.expect("the agent starts");
+        assert_eq!(
+            session.workspace.kind(),
+            crate::model::AgentWorkspaceKind::External
+        );
+        assert_eq!(Path::new(session.directory()), mine);
+        assert_eq!(session.branch_name(), Some("mine"));
+        assert_eq!(session.title.as_deref(), Some("in-place"));
+        assert_eq!(repository_state(repo.path(), &mine), before);
+        assert!(!mine.join("startup-ran").exists());
+        let said = run.status_message.expect("a create message");
         assert!(
-            run.status_message
-                .as_deref()
-                .expect("a create message")
-                .contains("gitignored files are not copied")
+            said.contains("are your own: dux did not create them"),
+            "{said}"
+        );
+        assert!(
+            said.contains("does not run the project's startup command"),
+            "{said}"
         );
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
+    }
+
+    /// A create that fails after it was planned, here for a provider that is
+    /// not installed, leaves the person's worktree as it was and says so.
+    #[test]
+    fn a_failed_create_in_the_persons_worktree_leaves_it_as_it_was() {
+        let repo = init_test_repo();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mine = persons_worktree(repo.path(), "mine", &elsewhere.path().join("mine"));
+        let mut project = test_project(repo.path());
+        project.default_provider = ProviderKind::new("definitely-not-a-real-command-dux");
+        let before = repository_state(repo.path(), &mine);
+
+        let run = drive_create_job_run(repo.path(), in_persons_worktree(project, &mine));
+
+        let failure = run.failure.expect("the create fails");
+        assert!(
+            failure.ends_with(&format!(
+                "Your worktree {} was left as it was.",
+                mine.display()
+            )),
+            "{failure}"
+        );
+        assert!(run.session.is_none());
+        assert_eq!(repository_state(repo.path(), &mine), before);
+    }
+
+    /// Every worktree no agent may start in as the person's own is refused
+    /// with a sentence that says why, and nothing is made or changed.
+    #[test]
+    fn a_worktree_no_agent_may_start_in_is_refused_with_why() {
+        let repo = init_test_repo();
+        let canonical_repo = repo.path().canonicalize().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let held = persons_worktree(repo.path(), "held", &elsewhere.path().join("held"));
+        let loose = persons_worktree(repo.path(), "loose", &elsewhere.path().join("loose"));
+        git_in(&loose, &["checkout", "-q", "--detach"]);
+        let gone = persons_worktree(repo.path(), "gone", &elsewhere.path().join("gone"));
+        std::fs::remove_dir_all(&gone).unwrap();
+        let other = persons_worktree(repo.path(), "other", &elsewhere.path().join("other"));
+        let linked = persons_worktree(repo.path(), "linked", &elsewhere.path().join("linked"));
+
+        let mut agent = fork_source_session(&held);
+        agent.title = Some("busy-bee".to_string());
+        agent.workspace = AgentWorkspace::External(crate::model::ExternalWorkspace {
+            project_id: "proj-1".to_string(),
+            project_path: None,
+            source_branch: "main".to_string(),
+            branch_name: "held".to_string(),
+            initial_branch: "held".to_string(),
+            worktree_path: held.to_string_lossy().into_owned(),
+        });
+        let mut other_project = test_project(&other);
+        other_project.id = "proj-2".to_string();
+        other_project.name = "elsewhere".to_string();
+        let mut at_linked = test_project(&linked);
+        at_linked.path = linked.to_string_lossy().into_owned();
+
+        let refused = |request: CreateAgentRequest| {
+            let before = crate::git::test_support::git_command()
+                .args(["for-each-ref", "refs/heads"])
+                .current_dir(repo.path())
+                .output()
+                .unwrap()
+                .stdout;
+            let run = drive_create_job_run(repo.path(), request);
+            assert!(run.session.is_none());
+            let after = crate::git::test_support::git_command()
+                .args(["for-each-ref", "refs/heads"])
+                .current_dir(repo.path())
+                .output()
+                .unwrap()
+                .stdout;
+            assert_eq!(before, after, "no branch is made");
+            run.failure.expect("the create is refused")
+        };
+        let with = |path: &Path, edit: &dyn Fn(&mut CreateAgentRequest)| {
+            let mut request = in_persons_worktree(test_project(repo.path()), path);
+            edit(&mut request);
+            refused(request)
+        };
+        let no_edit = |_: &mut CreateAgentRequest| {};
+
+        let second = with(&held, &|request| {
+            if let CreateAgentRequest::ExternalWorktree { agents, .. } = request {
+                agents.push(agent.clone());
+            }
+        });
+        assert!(
+            second.starts_with("Agent \"busy-bee\" already works in worktree"),
+            "{second}"
+        );
+        let own = with(&canonical_repo, &no_edit);
+        assert!(
+            own.contains("is the checkout of project \"repo\" itself"),
+            "{own}"
+        );
+        let detached = with(&loose, &no_edit);
+        assert!(detached.contains("has no branch checked out"), "{detached}");
+        let missing = with(&gone, &no_edit);
+        assert!(missing.contains("has no folder any more"), "{missing}");
+        let another = with(&other, &|request| {
+            if let CreateAgentRequest::ExternalWorktree { projects, .. } = request {
+                projects.push(other_project.clone());
+            }
+        });
+        assert!(
+            another.contains("is the checkout of project \"elsewhere\""),
+            "{another}"
+        );
+        let main = refused(in_persons_worktree(at_linked.clone(), &canonical_repo));
+        assert!(
+            main.contains("is the repository's main working tree"),
+            "{main}"
+        );
+    }
+
+    /// A worktree inside dux's own folder never becomes the person's own
+    /// agent: one there is dux's, or must move out first; one made inside
+    /// another worktree there is the person's and may.
+    #[test]
+    fn a_worktree_in_duxs_folder_becomes_the_persons_only_when_nested() {
+        let repo = init_test_repo();
+        let add = |path: &Path, branch: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            git_in(
+                repo.path(),
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    branch,
+                    path.to_str().unwrap(),
+                ],
+            );
+        };
+        let run = drive_create_job_run_built(
+            repo.path(),
+            |paths| {
+                let dux_made = paths.worktrees_root.join("repo").join("dux-made");
+                add(&dux_made, "dux-made");
+                in_persons_worktree(test_project(repo.path()), &dux_made)
+            },
+            CreateJobRegistries::default(),
+        );
+        let failure = run.failure.expect("dux's own worktree is refused");
+        assert!(failure.contains("is one dux made"), "{failure}");
+
+        let run = drive_create_job_run_built(
+            repo.path(),
+            |paths| {
+                let stray = paths.worktrees_root.join("old-name").join("stray");
+                add(&stray, "stray");
+                in_persons_worktree(test_project(repo.path()), &stray)
+            },
+            CreateJobRegistries::default(),
+        );
+        let failure = run
+            .failure
+            .expect("a stray worktree in dux's folder is refused");
+        assert!(
+            failure.contains("is inside dux's own worktree folder"),
+            "{failure}"
+        );
+
+        let run = drive_create_job_run_built(
+            repo.path(),
+            |paths| {
+                let outer = paths.worktrees_root.join("repo").join("outer");
+                add(&outer, "outer");
+                let nested = outer.join(".worktrees").join("nested");
+                add(&nested, "nested");
+                in_persons_worktree(test_project(repo.path()), &nested)
+            },
+            CreateJobRegistries::default(),
+        );
+        assert_eq!(run.failure, None);
+        assert_eq!(
+            run.session
+                .expect("the nested worktree starts")
+                .workspace
+                .kind(),
+            crate::model::AgentWorkspaceKind::External
+        );
     }
 
     /// A creation note is a fact the screen does not show, so it makes even an

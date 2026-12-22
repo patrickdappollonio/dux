@@ -668,42 +668,85 @@ fn project_from<S: std::hash::BuildHasher>(
     }
 }
 
-/// Tags each of a project's git worktrees with whether dux manages it, which agent holds it and
-/// whether it is the project's own checkout, the ones an agent can be started on first.
+/// Says of each of a project's git worktrees who made it, which checkout it is,
+/// which agent works in it and whether its folder is gone, the ones an agent can
+/// be started in first. A bare repository's entry is left out: it is no working tree.
+///
+/// A worktree in dux's folder for the project is dux's, unless it lies inside
+/// another worktree in dux's folder: then the person made it there. `projects`
+/// are every dux project, to name another project's checkout. Blocking: it
+/// looks at each folder.
 pub fn classify_project_worktrees(
     project: &Project,
     paths: &DuxPaths,
     sessions: &[AgentSession],
+    projects: &[Project],
     worktrees: Vec<GitWorktree>,
 ) -> Vec<ProjectWorktreeEntry> {
-    let managed_project_root = paths.worktrees_root.join(&project.name);
+    use crate::worker::{WorktreeCheckout, WorktreeHolder, WorktreeMaker};
+
+    let dux_folder = canonical_or_original(&paths.worktrees_root);
+    let project_folder = canonical_or_original(&paths.worktrees_root.join(&project.name));
     let project_checkout_path = canonical_or_original(Path::new(&project.path));
-    let session_by_path = sessions
+    let holder_by_path = sessions
         .iter()
         .map(|session| {
             (
                 // The directory this agent occupies, canonical and remembered, so a
                 // symlinked standalone folder still reads as occupied here.
                 resolve_path_key(session.directory()),
-                session.id.clone(),
+                WorktreeHolder {
+                    session_id: session.id.clone(),
+                    name: session.display_label(),
+                },
             )
         })
         .collect::<HashMap<_, _>>();
-
-    let mut entries = worktrees
+    let other_project_by_path = projects
+        .iter()
+        .filter(|other| other.id != project.id)
+        .map(|other| (resolve_path_key(&other.path), other.name.clone()))
+        .collect::<HashMap<_, _>>();
+    let listed = worktrees
         .into_iter()
-        .map(|worktree| {
-            let canonical_path = canonical_or_original(&worktree.path);
-            let existing_session_id = session_by_path.get(&canonical_path).cloned();
-            let is_project_checkout = canonical_path == project_checkout_path;
-            let is_managed_by_dux = git::is_under(&managed_project_root, &worktree.path);
+        .filter(|worktree| worktree.role != git::WorktreeRole::Bare)
+        .map(|worktree| (canonical_or_original(&worktree.path), worktree))
+        .collect::<Vec<_>>();
+    // A worktree in dux's folder that another one there contains was made
+    // inside that one, by the person.
+    let is_nested = |path: &Path| {
+        listed.iter().any(|(outer, _)| {
+            outer.as_path() != path && outer.starts_with(&dux_folder) && path.starts_with(outer)
+        })
+    };
+
+    let mut entries = listed
+        .iter()
+        .map(|(canonical_path, worktree)| {
+            let nested = is_nested(canonical_path);
+            let made_by = if !nested && canonical_path.starts_with(&project_folder) {
+                WorktreeMaker::Dux
+            } else {
+                WorktreeMaker::Person
+            };
+            let checkout = if *canonical_path == project_checkout_path {
+                Some(WorktreeCheckout::ThisProject)
+            } else if let Some(name) = other_project_by_path.get(canonical_path) {
+                Some(WorktreeCheckout::OtherProject { name: name.clone() })
+            } else {
+                (worktree.role == git::WorktreeRole::Main)
+                    .then_some(WorktreeCheckout::MainWorkingTree)
+            };
             ProjectWorktreeEntry {
-                path: canonical_path,
+                path: canonical_path.clone(),
                 branch_name: worktree.label(),
                 branch: worktree.branch_name.clone(),
-                is_managed_by_dux,
-                existing_session_id,
-                is_project_checkout,
+                made_by,
+                checkout,
+                holder: holder_by_path.get(canonical_path).cloned(),
+                in_dux_folder: !nested && canonical_path.starts_with(&dux_folder),
+                folder_gone: worktree.prunable || !canonical_path.is_dir(),
+                locked: worktree.locked,
             }
         })
         .collect::<Vec<_>>();
@@ -712,7 +755,7 @@ pub fn classify_project_worktrees(
         a.is_selectable()
             .cmp(&b.is_selectable())
             .reverse()
-            .then_with(|| a.is_project_checkout.cmp(&b.is_project_checkout))
+            .then_with(|| a.is_project_checkout().cmp(&b.is_project_checkout()))
             .then_with(|| {
                 a.branch_name
                     .to_lowercase()
@@ -721,6 +764,96 @@ pub fn classify_project_worktrees(
             .then_with(|| a.path.cmp(&b.path))
     });
     entries
+}
+
+/// Why no agent was started in the worktree at `path` of project `project_name`,
+/// as one sentence that says what the person can do.
+pub fn worktree_unavailable_prose(
+    reason: &crate::worker::WorktreeUnavailable,
+    path: &Path,
+    project_name: &str,
+) -> crate::prose::Prose {
+    use crate::prose::Prose;
+    use crate::worker::WorktreeUnavailable;
+
+    let path = path.to_string_lossy();
+    let worktree = || Prose::new().text("Worktree ").name(path.as_ref());
+    match reason {
+        WorktreeUnavailable::ProjectCheckout => worktree()
+            .text(" is the checkout of project ")
+            .quoted(project_name)
+            .text(
+                " itself, so dux did not start an agent in it. Pick a worktree of the project \
+                 instead.",
+            ),
+        WorktreeUnavailable::OtherProjectCheckout { name } => worktree()
+            .text(" is the checkout of project ")
+            .quoted(name.as_str())
+            .text(
+                ", so dux did not start an agent of another project in it. Start the agent in \
+                 that project instead.",
+            ),
+        WorktreeUnavailable::MainWorkingTree => worktree().text(
+            " is the repository's main working tree, so dux did not start an agent in it. Pick \
+             one of its linked worktrees instead.",
+        ),
+        WorktreeUnavailable::HeldByAgent(holder) => Prose::new()
+            .text("Agent ")
+            .quoted(holder.name.as_str())
+            .text(" already works in worktree ")
+            .name(path.as_ref())
+            .text(
+                ", so dux did not start a second agent in it. Open that agent, or pick another \
+                 worktree.",
+            ),
+        WorktreeUnavailable::InsideDuxFolder => worktree()
+            .text(
+                " is inside dux's own worktree folder but dux did not make it, so dux did not \
+             start an agent in it. Move it out of that folder with ",
+            )
+            .name("git worktree move")
+            .text(", then try again."),
+        WorktreeUnavailable::FolderGone => worktree()
+            .text(
+                " has no folder any more, so dux did not start an agent in it. Bring the folder \
+             back, or remove the worktree with ",
+            )
+            .name("git worktree prune")
+            .text("."),
+        WorktreeUnavailable::NoBranch => {
+            crate::route_checks::no_branch_checked_out_prose(path.as_ref())
+        }
+    }
+}
+
+/// The note on an agent started in the person's own worktree at `path`, on
+/// `branch`: dux leaves the worktree as it is, so anything else working in it
+/// conflicts with the agent, and the project's `startup_command`, when it has
+/// one, is not run there.
+pub fn external_worktree_note_prose(
+    path: &str,
+    branch: &str,
+    startup_command: Option<&str>,
+) -> crate::prose::Prose {
+    let has_startup_command = startup_command.is_some_and(|command| !command.trim().is_empty());
+    let note = crate::prose::Prose::new()
+        .text("Worktree ")
+        .name(path)
+        .text(" and its branch ")
+        .quoted(branch)
+        .text(
+            " are your own: dux did not create them and will not remove them. The agent works \
+             in the folder as it is, so anything else working there, such as another tool, an \
+             editor or an agent outside dux, would conflict with it.",
+        );
+    if has_startup_command {
+        note.text(
+            " dux does not run the project's startup command in it; run the command yourself \
+             if the worktree needs it.",
+        )
+    } else {
+        note
+    }
 }
 
 pub(crate) fn run_project_branch_status_job(project: Project, worker_tx: &Sender<WorkerEvent>) {
@@ -1470,7 +1603,7 @@ mod tests {
             path: path.to_path_buf(),
             head: Some(head.to_string()),
             branch_name: Some(branch.to_string()),
-            detached: false,
+            ..git::GitWorktree::default()
         }
     }
 
@@ -1540,12 +1673,11 @@ mod tests {
             listed_worktree(&existing, "3333333", "existing"),
         ];
 
-        let entries = classify_project_worktrees(&project, &paths, &sessions, worktrees);
+        let entries = classify_project_worktrees(&project, &paths, &sessions, &[], worktrees);
         let managed_entry = entries
             .iter()
             .find(|entry| entry.path == managed.canonicalize().unwrap())
             .unwrap();
-        assert!(managed_entry.is_managed_by_dux);
         assert!(!managed_entry.is_external());
         assert!(managed_entry.is_selectable());
 
@@ -1553,7 +1685,6 @@ mod tests {
             .iter()
             .find(|entry| entry.path == external.canonicalize().unwrap())
             .unwrap();
-        assert!(!external_entry.is_managed_by_dux);
         assert!(external_entry.is_external());
         assert!(external_entry.is_selectable());
 
@@ -1561,20 +1692,216 @@ mod tests {
             .iter()
             .find(|entry| entry.path == existing.canonicalize().unwrap())
             .unwrap();
-        assert_eq!(
-            existing_entry.existing_session_id.as_deref(),
-            Some("session-1")
-        );
+        assert_eq!(existing_entry.existing_session_id(), Some("session-1"));
         assert!(!existing_entry.is_selectable());
 
         let project_checkout_entry = entries
             .iter()
             .find(|entry| entry.path == repo.canonicalize().unwrap())
             .unwrap();
-        assert!(project_checkout_entry.is_project_checkout);
+        assert!(project_checkout_entry.is_project_checkout());
         assert!(!project_checkout_entry.is_selectable());
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// A real repository for project `demo` and the paths of a dux whose
+    /// worktree folder is `<root>/worktrees`.
+    fn demo_repository(root: &Path) -> (Project, DuxPaths) {
+        let repo = crate::engine::test_support::repo(root);
+        let mut project = crate::engine::test_support::sample_project("p1", "");
+        project.name = "demo".to_string();
+        project.path = repo.to_string_lossy().into_owned();
+        let paths = DuxPaths {
+            root: root.to_path_buf(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        (project, paths)
+    }
+
+    /// `git worktree add -b <branch> <path>` in the project's repository.
+    fn add_worktree(project: &Project, branch: &str, path: &Path) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::engine::test_support::git(
+            Path::new(&project.path),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+            ],
+        );
+        path.canonicalize().unwrap()
+    }
+
+    /// The listing's entry at `path`.
+    fn entry_at(entries: &[ProjectWorktreeEntry], path: &Path) -> ProjectWorktreeEntry {
+        entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("{} is listed: {entries:?}", path.display()))
+    }
+
+    /// A worktree the person made inside one of dux's own worktrees lies under
+    /// dux's folder, yet it is the person's own and not dux's to remove.
+    #[test]
+    fn a_worktree_nested_inside_a_dux_worktree_is_the_persons_own() {
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (project, paths) = demo_repository(scratch.path());
+        let outer = add_worktree(
+            &project,
+            "agent-one",
+            &paths.worktrees_root.join("demo").join("agent-one"),
+        );
+        let nested = add_worktree(&project, "mine", &outer.join(".worktrees").join("mine"));
+
+        let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+        let entries = classify_project_worktrees(&project, &paths, &[], &[], worktrees);
+
+        assert!(!entry_at(&entries, &outer).is_external());
+        assert!(entry_at(&entries, &nested).is_external());
+    }
+
+    /// Each kind of worktree a project lists, made with real `git worktree add`,
+    /// says who made it and why no agent may start in it.
+    #[test]
+    fn each_worktree_says_who_made_it_and_why_no_agent_may_start_in_it() {
+        use crate::worker::{WorktreeMaker as Maker, WorktreeUnavailable as Why};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let root = scratch.path();
+        let (project, paths) = demo_repository(root);
+        let repo = PathBuf::from(&project.path).canonicalize().unwrap();
+        let dux = add_worktree(
+            &project,
+            "dux-one",
+            &paths.worktrees_root.join("demo").join("dux-one"),
+        );
+        let mine = add_worktree(&project, "mine", &root.join("mine"));
+        crate::engine::test_support::git(&repo, &["worktree", "lock", mine.to_str().unwrap()]);
+        let stray = add_worktree(
+            &project,
+            "stray",
+            &paths.worktrees_root.join("old-name").join("stray"),
+        );
+        let gone = add_worktree(&project, "gone", &root.join("gone"));
+        fs::remove_dir_all(&gone).unwrap();
+        let detached = add_worktree(&project, "loose", &root.join("loose"));
+        crate::engine::test_support::git(&detached, &["checkout", "-q", "--detach"]);
+        let held = add_worktree(&project, "held", &root.join("held"));
+        let other = add_worktree(&project, "other", &root.join("other"));
+
+        let mut agent = crate::engine::test_support::sample_session("s1", "p1", "held");
+        agent.title = Some("busy-bee".to_string());
+        agent.workspace = crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+            project_id: "p1".to_string(),
+            project_path: Some(project.path.clone()),
+            source_branch: "main".to_string(),
+            branch_name: "held".to_string(),
+            initial_branch: "held".to_string(),
+            worktree_path: held.to_string_lossy().into_owned(),
+        });
+        let mut other_project = crate::engine::test_support::sample_project("p2", "");
+        other_project.name = "elsewhere".to_string();
+        other_project.path = other.to_string_lossy().into_owned();
+
+        let worktrees = git::list_worktrees(&repo).unwrap();
+        let entries = classify_project_worktrees(
+            &project,
+            &paths,
+            &[agent],
+            &[project.clone(), other_project],
+            worktrees,
+        );
+        let said = |path: &Path| {
+            let entry = entry_at(&entries, path);
+            (entry.made_by, entry.unavailable())
+        };
+        assert_eq!(said(&dux), (Maker::Dux, None));
+        assert_eq!(said(&mine), (Maker::Person, None));
+        assert!(entry_at(&entries, &mine).locked);
+        assert_eq!(said(&repo), (Maker::Person, Some(Why::ProjectCheckout)));
+        assert_eq!(said(&stray), (Maker::Person, Some(Why::InsideDuxFolder)));
+        assert_eq!(said(&gone), (Maker::Person, Some(Why::FolderGone)));
+        assert_eq!(said(&detached), (Maker::Person, Some(Why::NoBranch)));
+        assert_eq!(
+            said(&held),
+            (
+                Maker::Person,
+                Some(Why::HeldByAgent(crate::worker::WorktreeHolder {
+                    session_id: "s1".to_string(),
+                    name: "busy-bee".to_string(),
+                }))
+            )
+        );
+        assert_eq!(
+            said(&other),
+            (
+                Maker::Person,
+                Some(Why::OtherProjectCheckout {
+                    name: "elsewhere".to_string()
+                })
+            )
+        );
+
+        // Added at a linked worktree, the project lists the main working tree
+        // as one no agent may start in.
+        let mut at_linked = project.clone();
+        at_linked.path = mine.to_string_lossy().into_owned();
+        let entries = classify_project_worktrees(
+            &at_linked,
+            &paths,
+            &[],
+            &[],
+            git::list_worktrees(&repo).unwrap(),
+        );
+        assert_eq!(
+            entry_at(&entries, &repo).unavailable(),
+            Some(Why::MainWorkingTree)
+        );
+        assert_eq!(
+            entry_at(&entries, &mine).unavailable(),
+            Some(Why::ProjectCheckout)
+        );
+    }
+
+    /// A bare repository's own entry is no working tree and is never listed;
+    /// its linked worktrees are ordinary ones of the person's.
+    #[test]
+    fn a_bare_repositorys_own_entry_is_never_listed() {
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let root = scratch.path();
+        let (mut project, paths) = demo_repository(root);
+        let bare = root.join("bare.git");
+        crate::engine::test_support::git(
+            root,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &project.path,
+                bare.to_str().unwrap(),
+            ],
+        );
+        project.path = bare.to_string_lossy().into_owned();
+        let linked = add_worktree(&project, "linked", &root.join("linked"));
+
+        let entries = classify_project_worktrees(
+            &project,
+            &paths,
+            &[],
+            &[],
+            git::list_worktrees(&bare).unwrap(),
+        );
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].path, linked);
+        assert_eq!(entries[0].unavailable(), None);
     }
 
     /// THE WORKTREE-MANAGER GUARD. The manager can force-remove any directory
@@ -1638,16 +1965,16 @@ mod tests {
             path: occupied.clone(),
             head: Some("1111111".to_string()),
             branch_name: Some("whatever".to_string()),
-            detached: false,
+            ..git::GitWorktree::default()
         }];
 
-        let entries = classify_project_worktrees(&project, &paths, &sessions, worktrees);
+        let entries = classify_project_worktrees(&project, &paths, &sessions, &[], worktrees);
         let entry = entries
             .iter()
             .find(|e| e.path == occupied.canonicalize().unwrap())
             .expect("the occupied worktree is listed");
         assert_eq!(
-            entry.existing_session_id.as_deref(),
+            entry.existing_session_id(),
             Some("sa1"),
             "a standalone agent occupies this directory and must be seen doing so"
         );
