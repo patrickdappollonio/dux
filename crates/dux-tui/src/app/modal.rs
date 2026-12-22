@@ -1544,15 +1544,34 @@ pub(super) mod tests {
         let theme = app.theme;
         app.theme.input_cursor_fg = Color::Rgb(0x12, 0x34, 0x56);
         app.theme.input_cursor_bg = Color::Rgb(0x65, 0x43, 0x21);
-        let chip = theme.name_style();
         assert!(
-            chip.fg != Some(app.theme.input_cursor_fg)
-                && chip.bg != Some(app.theme.input_cursor_bg),
-            "the probe's caret colors must not be the chip's"
+            chip_colors(&theme).into_iter().all(|(fg, bg)| {
+                fg != app.theme.input_cursor_fg && bg != app.theme.input_cursor_bg
+            }),
+            "the probe's caret colors must not be a chip's"
         );
         let probe = painted_buffer(app, prompt, width, height);
         app.theme = theme;
         (buf, probe)
+    }
+
+    /// The colors a name chip is drawn in: full strength, and each quiet tone a
+    /// chip takes inside hints, tips and information statuses.
+    fn chip_colors(
+        theme: &crate::theme::Theme,
+    ) -> Vec<(ratatui::style::Color, ratatui::style::Color)> {
+        let mut colors = vec![(
+            theme
+                .name_style()
+                .fg
+                .expect("the chip names its text color"),
+            theme
+                .name_style()
+                .bg
+                .expect("the chip names its background"),
+        )];
+        colors.extend(theme.quiet_tones().map(|tone| (theme.overlay_bg, tone)));
+        colors
     }
 
     /// Every chip-colored run the dialog added to a row that begins mid-name,
@@ -1570,7 +1589,7 @@ pub(super) mod tests {
         buf: &ratatui::buffer::Buffer,
         probe: &ratatui::buffer::Buffer,
         baseline: &ratatui::buffer::Buffer,
-        chip: (ratatui::style::Color, ratatui::style::Color),
+        chips: &[(ratatui::style::Color, ratatui::style::Color)],
     ) -> Vec<(u16, String)> {
         let area = buf.area;
         let mut found = Vec::new();
@@ -1578,9 +1597,10 @@ pub(super) mod tests {
             let mut x = 0;
             while x < area.width {
                 let is_chip = |x: u16| {
-                    (buf[(x, y)].fg, buf[(x, y)].bg) == chip
-                        && (probe[(x, y)].fg, probe[(x, y)].bg) == chip
-                        && baseline[(x, y)] != buf[(x, y)]
+                    chips.iter().any(|chip| {
+                        (buf[(x, y)].fg, buf[(x, y)].bg) == *chip
+                            && (probe[(x, y)].fg, probe[(x, y)].bg) == *chip
+                    }) && baseline[(x, y)] != buf[(x, y)]
                 };
                 if !is_chip(x) {
                     x += 1;
@@ -1619,16 +1639,12 @@ pub(super) mod tests {
             // folder it would be longer than a row on macOS, where a name that
             // cannot fit has to break.
             app.engine.projects[0].path = "/home/me/code/my cool project".to_string();
-            let chip_style = app.theme.name_style();
-            let chip = (
-                chip_style.fg.expect("the chip names its text color"),
-                chip_style.bg.expect("the chip names its background"),
-            );
+            let chips = chip_colors(&app.theme);
             for width in 44..=100u16 {
                 let baseline = painted_buffer(&mut app, PromptState::None, width, 40);
                 for (name, prompt) in every_prompt(&app) {
                     let (buf, probe) = painted_with_caret_probe(&mut app, prompt, width, 40);
-                    for (row, run) in split_chips(&buf, &probe, &baseline, chip) {
+                    for (row, run) in split_chips(&buf, &probe, &baseline, &chips) {
                         offenders.push(format!(
                             "{name} ({theme}) at width {width}, row {row}: {run:?}"
                         ));
@@ -1693,26 +1709,26 @@ pub(super) mod tests {
         buf.set_string(0, 0, "a ", Style::default());
         buf.set_string(2, 0, " My Cool ", chip);
         assert!(
-            split_chips(&buf, &buf, &blank, colors).is_empty(),
+            split_chips(&buf, &buf, &blank, &[colors]).is_empty(),
             "a whole chip"
         );
         let mut clipped = blank.clone();
         clipped.set_string(8, 0, " My ", chip);
         clipped.set_string(10, 1, " M", chip);
         assert!(
-            split_chips(&clipped, &clipped, &blank, colors).is_empty(),
+            split_chips(&clipped, &clipped, &blank, &[colors]).is_empty(),
             "a chip clipped by the row's edge is not a split"
         );
         let mut cut = blank.clone();
         cut.set_string(9, 0, " My", chip);
         cut.set_string(0, 1, "Cool ", chip);
         assert_eq!(
-            split_chips(&cut, &cut, &blank, colors),
+            split_chips(&cut, &cut, &blank, &[colors]),
             vec![(1, "Cool ".to_string())],
             "the continuation row is what proves the cut"
         );
         assert!(
-            split_chips(&cut, &cut, &cut, colors).is_empty(),
+            split_chips(&cut, &cut, &cut, &[colors]).is_empty(),
             "chip colors already on screen with no dialog open are not the dialog's"
         );
         let mut caret = blank.clone();
@@ -1721,13 +1737,27 @@ pub(super) mod tests {
         let mut recolored = caret.clone();
         recolored.set_string(1, 0, "b", Style::default().fg(Color::Black));
         assert!(
-            split_chips(&caret, &recolored, &blank, colors).is_empty(),
+            split_chips(&caret, &recolored, &blank, &[colors]).is_empty(),
             "a caret in the chip's colors is not half a chip once the probe moves it"
         );
         assert_eq!(
-            split_chips(&caret, &caret, &blank, colors),
+            split_chips(&caret, &caret, &blank, &[colors]),
             vec![(0, "b".to_string())],
             "without the probe that caret reads as a cut chip"
+        );
+        let quiet = (Color::Rgb(4, 5, 6), Color::Rgb(7, 8, 9));
+        let quiet_chip = Style::default().fg(quiet.0).bg(quiet.1);
+        let mut quiet_cut = blank.clone();
+        quiet_cut.set_string(9, 0, " My", quiet_chip);
+        quiet_cut.set_string(0, 1, "Cool ", quiet_chip);
+        assert_eq!(
+            split_chips(&quiet_cut, &quiet_cut, &blank, &[colors, quiet]),
+            vec![(1, "Cool ".to_string())],
+            "a quiet chip cut across rows is a split too"
+        );
+        assert!(
+            split_chips(&quiet_cut, &quiet_cut, &blank, &[colors]).is_empty(),
+            "a scan told only the full chip does not see the quiet one"
         );
     }
 
@@ -1740,11 +1770,8 @@ pub(super) mod tests {
     fn the_split_chip_scan_passes_a_caret_in_the_chip_colors() {
         let mut app = test_app(default_bindings());
         app.theme = crate::theme::load("github_light", &app.engine.paths).expect("github_light");
-        let chip_style = app.theme.name_style();
-        let chip = (
-            chip_style.fg.expect("the chip names its text color"),
-            chip_style.bg.expect("the chip names its background"),
-        );
+        let chips = chip_colors(&app.theme);
+        let chip = chips[0];
         assert_eq!(
             (app.theme.input_cursor_fg, app.theme.input_cursor_bg),
             chip,
@@ -1773,7 +1800,7 @@ pub(super) mod tests {
             .collect();
         assert_eq!(caret.len(), 1, "the caret sits on the one letter a");
         assert_eq!(
-            split_chips(&buf, &probe, &baseline, chip),
+            split_chips(&buf, &probe, &baseline, &chips),
             Vec::<(u16, String)>::new()
         );
     }
