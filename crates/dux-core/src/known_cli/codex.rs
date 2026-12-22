@@ -328,7 +328,7 @@ pub(crate) fn profile_arg(args: &[String]) -> Option<String> {
 
 /// The text Codex's review lists the hook under; one constant, because Codex
 /// trusts the hook by a hash of its whole definition.
-const HOOK_NAME: &str = "dux: keeps this tab's conversation";
+const HOOK_NAME: &str = "dux integration";
 
 /// The hook's definition, for the launcher at `script`. Its text depends on
 /// nothing else, because Codex asks again whenever it changes.
@@ -1147,13 +1147,13 @@ mod tests {
         assert_eq!(
             hook_definition(Path::new("/home/ada/.config/dux/reporters/report")).as_deref(),
             Some(
-                r#"hooks.SessionStart=[{hooks=[{type="command",command="/home/ada/.config/dux/reporters/report codex",statusMessage="dux: keeps this tab's conversation"}]}]"#
+                r#"hooks.SessionStart=[{hooks=[{type="command",command="/home/ada/.config/dux/reporters/report codex",statusMessage="dux integration"}]}]"#
             )
         );
         assert_eq!(
             hook_definition(Path::new("/home/a b/it's/report")).as_deref(),
             Some(
-                r#"hooks.SessionStart=[{hooks=[{type="command",command="'/home/a b/it'\\''s/report' codex",statusMessage="dux: keeps this tab's conversation"}]}]"#
+                r#"hooks.SessionStart=[{hooks=[{type="command",command="'/home/a b/it'\\''s/report' codex",statusMessage="dux integration"}]}]"#
             ),
             "a path that needs it is quoted for the shell, then for TOML"
         );
@@ -1168,7 +1168,7 @@ mod tests {
         );
         assert_eq!(
             parsed["v"][0]["hooks"][0]["statusMessage"].as_str(),
-            Some("dux: keeps this tab's conversation"),
+            Some("dux integration"),
             "the name Codex's review lists the hook under"
         );
         assert!(!definition.contains(env!("CARGO_PKG_VERSION")));
@@ -1223,7 +1223,7 @@ mod tests {
             .collect();
         let script = crate::conversation::launcher::launcher_path(home.path());
         let expected = format!(
-            "-c\nhooks.SessionStart=[{{hooks=[{{type=\"command\",command=\"{} codex\",statusMessage=\"dux: keeps this tab's conversation\"}}]}}]",
+            "-c\nhooks.SessionStart=[{{hooks=[{{type=\"command\",command=\"{} codex\",statusMessage=\"dux integration\"}}]}}]",
             script.display()
         );
         assert_eq!(String::from_utf8_lossy(&printed[0]), expected);
