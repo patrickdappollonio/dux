@@ -325,6 +325,23 @@ on every reshoot: the pet name in `tui-name-new-agent.png`, the run timestamp in
 `tui-startup-command-log.png`, and how far a streaming fixture has counted in any
 shot of a working agent. Everything else should come back the same.
 
+## The home page's tour
+
+The home page plays a recording of the real terminal UI: agents working, one that
+comes to need you, the selection moving to it, an answer typed in, and a diff.
+Redo it, for a release or after a UI change, with one command:
+
+```bash
+tour/record.sh
+```
+
+It builds dux, runs `tour/journey.js` in the same disposable container as
+`tui-shot.sh` with every agent on `fake-agent.sh`'s `tour` fixture, and writes
+`website/src/data/tour.json` (what the page plays) and `assets/dux-screenshot.svg`
+(its still, shown by `README.md` and the site). Look at the result in a site build
+before committing both; the site's tests fail when the still and the recording
+come from different runs.
+
 ## Button sample page
 
 The button family has a sample page of its own, `crates/dux-web/web/buttons.html`,
@@ -432,8 +449,9 @@ host (`BASE_IMAGE=<image> ./up.sh`) or use the in-container build.
 | `up.sh` | Host: build binary + start/restart the container. |
 | `shot.sh` / `shot.js` | Host: screenshot one page of the running preview; also the boilerplate reference for throwaway interaction scripts. |
 | `tui-shot.sh` / `tui-shot.js` | Host: run a deterministic TUI scene and render its captured cells as a PNG (`--crop sidebar` frames the left pane). |
-| `tui-driver.js` | Container: seed disposable state, run one journey, and export capture artifacts. |
+| `tui-driver.js` | Container: seed disposable state, run one journey, and export capture artifacts, or for the tour a recording of the screen. |
 | `tui-journey.example.js` | Minimal example that agents copy into ignored, task-specific journeys. |
+| `tour/` | The home page's tour: `record.sh`, its journey, and `convert.js`, which turns the recording into the site's data and the still. |
 | `screens/reshoot.sh` | Host: regenerate the docs screenshots under `website/public/screens`. |
 | `screens/buttons.sh` / `screens/buttons.js` | Host: serve the button sample page inside the preview and photograph it into `shots/buttons/`. |
 | `screens/seed.js` | The one idempotent workspace every browser scene is shot against. |

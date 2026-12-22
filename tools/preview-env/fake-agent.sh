@@ -66,6 +66,103 @@ case "$fixture" in
     printf '\033]7501;state=error\007'
     while :; do sleep 60; done
     ;;
+  tour)
+    # The home page's recorded tour (tour/journey.js). Every agent in it runs this
+    # fixture, and its worktree's name, which is the agent's, picks its part. The
+    # parts report through OSC 7501 so the sidebar shows the states the tour is
+    # about, and they edit their worktree so the Changes pane has files. The one
+    # that comes to need the person waits for the journey to create
+    # /tmp/dux-tour-ask, so the moment is the journey's, not the clock's.
+    E=$(printf '\033')
+    say() { printf '%b\n' "$1"; sleep "${2:-0.4}"; }
+    report() { printf '\033]7501;state=%s\007' "$1"; }
+    case "$(basename "$PWD")" in
+      retry-budget)
+        # Starts its work when the journey creates /tmp/dux-tour-go, so the tour
+        # opens on it reading, editing and testing rather than mid-way through.
+        report working
+        say "${E}[90m>${E}[0m add a bounded retry to the request path" 0
+        until [ -e /tmp/dux-tour-go ]; do sleep 0.2; done
+        say ""
+        say "${E}[36m●${E}[0m Reading ${E}[1msrc/client.rs${E}[0m" 0.6
+        say "${E}[36m●${E}[0m Reading ${E}[1mtests/client.rs${E}[0m" 0.6
+        printf 'pub fn request() -> Result<(), String> {\n    retry::with_budget(3, send)\n}\n' > src/client.rs
+        say "${E}[33m●${E}[0m Editing ${E}[1msrc/client.rs${E}[0m ${E}[32m+3${E}[0m ${E}[31m-1${E}[0m" 0.7
+        printf 'pub fn with_budget<T>(budget: usize, call: impl Fn() -> T) -> T {\n    call()\n}\n' > src/retry.rs
+        say "${E}[32m●${E}[0m Creating ${E}[1msrc/retry.rs${E}[0m" 0.7
+        say "${E}[36m●${E}[0m Running ${E}[1mcargo test retry${E}[0m" 0.5
+        say ""
+        i=1
+        while :; do
+          printf '  test retry::budget_case_%02d ... %bok%b\n' "$i" "${E}[32m" "${E}[0m"
+          i=$((i + 1))
+          sleep 0.45
+        done
+        ;;
+      cache-warmup)
+        say "${E}[90m>${E}[0m warm the cache before the first request" 0
+        say "" 0
+        say "${E}[32m●${E}[0m The cache now fills on start; the first request is 4x faster." 0
+        report idle
+        while :; do sleep 60; done
+        ;;
+      dark-mode)
+        report working
+        say "${E}[90m>${E}[0m give the settings page a dark mode" 0.2
+        say ""
+        mkdir -p src/ui
+        i=1
+        for part in header sidebar buttons forms tables dialogs toasts charts menus tabs; do
+          say "${E}[33m●${E}[0m Restyling ${E}[1msrc/ui/${part}.css${E}[0m" 0.9
+          printf '.%s { color-scheme: dark; }\n' "$part" > "src/ui/${part}.css"
+        done
+        while :; do
+          printf '  %bvisual check %02d passed%b\n' "${E}[90m" "$i" "${E}[0m"
+          i=$((i + 1))
+          sleep 1.1
+        done
+        ;;
+      login-redirect)
+        report working
+        say "${E}[90m>${E}[0m fix the redirect loop after login" 0.2
+        say ""
+        say "${E}[36m●${E}[0m Reading ${E}[1msrc/client.rs${E}[0m" 0.3
+        say "${E}[36m●${E}[0m Searching for ${E}[1msession_lookup${E}[0m across 42 files" 0.3
+        say ""
+        say "  The redirect re-reads the session on every hop, so a cold cache" 0
+        say "  turns one login into three lookups that race the cookie write." 0
+        until [ -e /tmp/dux-tour-ask ]; do sleep 0.2; done
+        say ""
+        say "${E}[33m?${E}[0m Run the migration that adds the session index?" 0
+        say "    ${E}[1mnpm run db:migrate${E}[0m" 0
+        say ""
+        printf '  Answer: '
+        report blocked:kind=permission
+        read -r _answer
+        report working
+        say ""
+        say "${E}[36m●${E}[0m Running ${E}[1mnpm run db:migrate${E}[0m" 0.5
+        say "    ${E}[32m✓${E}[0m 0007_session_index applied" 0.4
+        mkdir -p migrations
+        printf 'CREATE INDEX sessions_by_token ON sessions (token);\n' > migrations/0007_session_index.sql
+        say "${E}[32m●${E}[0m Creating ${E}[1mmigrations/0007_session_index.sql${E}[0m" 0.4
+        printf 'pub fn request() -> Result<(), String> {\n    session::lookup_once()?;\n    Ok(())\n}\n' > src/client.rs
+        say "${E}[33m●${E}[0m Editing ${E}[1msrc/client.rs${E}[0m ${E}[32m+3${E}[0m ${E}[31m-1${E}[0m" 0.4
+        printf '#[test]\nfn login_redirects_once() {\n    assert_eq!(redirects_after_login(), 1);\n}\n' > tests/redirect.rs
+        say "${E}[32m●${E}[0m Creating ${E}[1mtests/redirect.rs${E}[0m" 0.4
+        say "${E}[36m●${E}[0m Running ${E}[1mcargo test redirect${E}[0m" 0.6
+        say "    ${E}[32mok${E}[0m  login_redirects_once" 0.3
+        say ""
+        say "  One lookup per login now, and a test that fails if it ever loops." 0
+        report done
+        while :; do sleep 60; done
+        ;;
+      *)
+        echo "fake-agent: the tour has no part for $(basename "$PWD")" >&2
+        exit 64
+        ;;
+    esac
+    ;;
   quit-on-command)
     # A clean exit on demand, for measuring what dux does when a provider ends
     # the way a user quitting one ends it: status 0, after real typed input.

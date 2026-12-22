@@ -1,0 +1,262 @@
+---
+// The terminal UI's tour, played by the page itself from a recording kept in the
+// repository (`tools/preview-env/tour/record.sh` writes it). The still below is the
+// recording's poster frame, rendered at build time, so the section is whole before
+// any script runs; the recording itself is fetched only when it is about to play.
+import tourData from "../data/tour.json";
+import tourUrl from "../data/tour.json?url";
+import monoRegular from "@/assets/fonts/dux-mono-regular.woff2?url";
+import monoBold from "@/assets/fonts/dux-mono-bold.woff2?url";
+import monoSymbols from "@/assets/fonts/dux-mono-symbols.woff2?url";
+import monoFill from "@/assets/fonts/dux-mono-fill.woff2?url";
+import { blockCss, rowHtml, screenAt, styleCss, type Tour } from "../lib/tour";
+
+const tour = tourData as unknown as Tour;
+const still = screenAt(tour, tour.poster);
+const stillCursor = tour.frames[tour.poster][2];
+const rows = still.map((runs, row) =>
+  rowHtml(runs, stillCursor && stillCursor[1] === row ? stillCursor[0] : null),
+);
+
+// The faces and ranges the web UI's terminal uses (`crates/dux-web/web/src/index.css`),
+// under names of their own; a face downloads only once a character in its range shows.
+// The text faces take the symbol face's ascent and descent, so both share a baseline
+// and a block or a border fills its row exactly instead of standing 3% low.
+const css = `
+@font-face { font-family: "Dux Tour Symbols"; src: url(${monoSymbols}) format("woff2"); font-display: block; unicode-range: U+2190-21FF, U+2300-23FF, U+2500-25FF, U+2600-27BF, U+2800-28FF, U+E0A0-E0D7; }
+@font-face { font-family: "Dux Tour Mono"; src: url(${monoRegular}) format("woff2"); font-weight: 400; font-display: block; ascent-override: 102%; descent-override: 30%; line-gap-override: 0%; }
+@font-face { font-family: "Dux Tour Mono"; src: url(${monoBold}) format("woff2"); font-weight: 700; font-display: block; ascent-override: 102%; descent-override: 30%; line-gap-override: 0%; }
+@font-face { font-family: "Dux Tour Fill"; src: url(${monoFill}) format("woff2"); font-display: block; unicode-range: U+2000-2BFF, U+2E00-2E7F, U+1F000-1FBFF; }
+${styleCss(tour, ".tour-grid")}
+${blockCss(".tour-grid")}
+`;
+const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${tour.background}; --tour-fg: ${tour.foreground}; color: var(--tour-fg);`;
+---
+
+<section class="py-16 sm:py-24">
+  <div id="demo" class="anchor-offset container-app">
+    <span class="pill">▶ demo</span>
+    <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+      See it before you <span class="text-[color:var(--color-pink)]">trust</span> it.
+    </h2>
+    <p class="mt-4 text-sm text-[color:var(--color-muted)] leading-relaxed">
+      The real terminal UI, recorded from a build of dux with stand-in agents: two hard at work, one idling, and one that stops to ask before it migrates your database. Hop over, answer it, peek at the diff. The same workspace runs in a browser too, and you can flip between the two in the section below.
+    </p>
+
+    <Fragment set:html={`<style>${css}</style>`} />
+
+    <figure class="term relative mt-6" data-tour data-src={tourUrl}>
+      <div class="term-bar">
+        <span class="term-dot" style="background:#ff5f56"></span>
+        <span class="term-dot" style="background:#febc2e"></span>
+        <span class="term-dot" style="background:#28c840"></span>
+        <span class="ml-3 mono text-[11px] text-[color:var(--color-dim)]">dux</span>
+        <button
+          type="button"
+          data-tour-toggle
+          class="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3 text-xs font-medium text-[color:var(--color-muted)] transition-colors hover:border-[color:var(--color-accent)]/60 hover:text-[color:var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-accent)]"
+        >
+          <svg data-icon="play" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>
+          <svg data-icon="pause" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+          <span data-label>Play</span>
+        </button>
+      </div>
+      <div class="tour-screen p-2 sm:p-3" style={`background: ${tour.background};`}>
+        <div class="tour-grid" style={gridVars} aria-hidden="true">
+          {rows.map((html) => <div class="tour-row" set:html={html} />)}
+        </div>
+      </div>
+      <figcaption class="sr-only">
+        A recording of the dux terminal UI: a list of four agents on the left, the selected
+        agent's terminal in the middle and its changed files on the right. One agent comes to
+        need you; the selection moves to it, an answer is typed into its terminal, it carries
+        on, and one of the files it changed opens as a diff.
+      </figcaption>
+    </figure>
+  </div>
+
+  <style>
+    .tour-screen {
+      container-type: inline-size;
+    }
+    /* The grid scales to the frame's width: each cell is 0.6em wide, and its width is
+       rounded down to a whole pixel, because a browser that rounds a glyph's advance
+       would otherwise push every row past its frame. A row is the face's own 1.32em,
+       so line-drawing characters join up between rows. Until it nears the viewport
+       the grid is neither laid out nor painted, so its faces are not fetched either;
+       the aspect ratio holds its place meanwhile. */
+    .tour-grid {
+      content-visibility: auto;
+      aspect-ratio: calc(var(--cols) * 0.6) / calc(var(--rows) * 1.32);
+      width: calc(var(--cols) * 0.6em);
+      margin-inline: auto;
+      font-family: "Dux Tour Symbols", "Dux Tour Mono", "Dux Tour Fill", ui-monospace, monospace;
+      font-size: calc(100cqw / (var(--cols) * 0.6));
+      font-size: calc(round(down, 100cqw / var(--cols), 1px) / 0.6);
+      line-height: 1.32;
+      white-space: pre;
+      font-kerning: none;
+      font-variant-ligatures: none;
+      overflow: hidden;
+    }
+    .tour-row {
+      position: relative;
+      height: 1.32em;
+    }
+    .tour-row :global(span) {
+      position: absolute;
+      top: 0;
+      left: calc(var(--c) * 0.6em);
+      width: calc(var(--n) * 0.6em);
+      height: 100%;
+    }
+    .tour-grid :global(.cur) {
+      background: var(--tour-fg);
+      color: var(--tour-bg);
+    }
+  </style>
+
+  <script>
+    import { applyFrame, frameTimes, screenAt, rowHtml, tourProblem, type Cursor, type Runs, type Tour } from "../lib/tour";
+
+    for (const root of document.querySelectorAll<HTMLElement>("[data-tour]")) setUpTour(root);
+
+    function setUpTour(root: HTMLElement) {
+      const rows = Array.from(root.querySelectorAll<HTMLElement>(".tour-row"));
+      const button = root.querySelector<HTMLButtonElement>("[data-tour-toggle]")!;
+      const label = button.querySelector<HTMLElement>("[data-label]")!;
+      const playIcon = button.querySelector<SVGElement>('[data-icon="play"]')!;
+      const pauseIcon = button.querySelector<SVGElement>('[data-icon="pause"]')!;
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+      let loading: Promise<Tour | null> | null = null;
+      let tour: Tour | null = null;
+      let times: number[] = [];
+      let screen: Runs[] = [];
+      let cursor: Cursor | null = null;
+      let index = 0;
+      // Where in the tour playback stood at `startedAt`, in milliseconds.
+      let position = 0;
+      let startedAt = 0;
+      let frameRequest = 0;
+      let playing = false;
+      let inView = false;
+      // A press of pause holds the tour until a press of play, whatever scrolls by.
+      let heldByPerson = false;
+
+      const load = () =>
+        (loading ??= fetch(root.dataset.src!)
+          .then((response) => {
+            if (!response.ok) throw new Error(`the recording answered ${response.status}`);
+            return response.json() as Promise<Tour>;
+          })
+          .then((data) => {
+            const problem = tourProblem(data);
+            if (problem) throw new Error(`the recording cannot be played: ${problem}`);
+            tour = data;
+            times = frameTimes(data);
+            index = data.poster;
+            screen = screenAt(data, index);
+            cursor = data.frames[index][2];
+            position = times[index];
+            return data;
+          })
+          .catch((error) => {
+            // The still stays up and the control goes: there is nothing to play.
+            console.warn(`dux tour: ${error instanceof Error ? error.message : String(error)}`);
+            button.hidden = true;
+            return null;
+          }));
+
+      const draw = (changed: Iterable<number>) => {
+        for (const row of changed) {
+          rows[row].innerHTML = rowHtml(screen[row], cursor && cursor[1] === row ? cursor[0] : null);
+        }
+      };
+
+      const tick = (now: number) => {
+        if (!tour) return;
+        const changed = new Set<number>();
+        if (position + (now - startedAt) >= tour.duration + tour.endHold) {
+          index = 0;
+          screen = Array.from({ length: tour.rows }, () => []);
+          applyFrame(screen, tour.frames[0]);
+          cursor = tour.frames[0][2];
+          for (let row = 0; row < tour.rows; row++) changed.add(row);
+          position = 0;
+          startedAt = now;
+        }
+        const at = position + (now - startedAt);
+        while (index + 1 < tour.frames.length && times[index + 1] <= at) {
+          index += 1;
+          for (const row of applyFrame(screen, tour.frames[index])) changed.add(row);
+          const next = tour.frames[index][2];
+          if (String(next) !== String(cursor)) {
+            if (cursor) changed.add(cursor[1]);
+            if (next) changed.add(next[1]);
+            cursor = next;
+          }
+        }
+        draw(changed);
+        frameRequest = requestAnimationFrame(tick);
+      };
+
+      const showState = () => {
+        label.textContent = playing ? "Pause" : "Play";
+        playIcon.toggleAttribute("hidden", playing);
+        pauseIcon.toggleAttribute("hidden", !playing);
+        button.setAttribute("aria-label", playing ? "Pause the recording" : "Play the recording");
+      };
+
+      const play = async () => {
+        if (playing) return;
+        playing = true;
+        showState();
+        const data = await load();
+        if (!data) {
+          playing = false;
+          showState();
+          return;
+        }
+        if (!playing) return;
+        startedAt = performance.now();
+        frameRequest = requestAnimationFrame(tick);
+      };
+
+      const pause = () => {
+        if (!playing) return;
+        playing = false;
+        cancelAnimationFrame(frameRequest);
+        if (tour && startedAt) position += performance.now() - startedAt;
+        startedAt = 0;
+        showState();
+      };
+
+      const shouldAutoplay = () =>
+        inView && !heldByPerson && !reducedMotion.matches && document.visibilityState === "visible";
+
+      const follow = () => (shouldAutoplay() ? play() : !heldByPerson && pause());
+
+      button.addEventListener("click", () => {
+        if (playing) {
+          heldByPerson = true;
+          pause();
+        } else {
+          heldByPerson = false;
+          play();
+        }
+      });
+
+      new IntersectionObserver(
+        ([entry]) => {
+          inView = entry.isIntersecting;
+          if (!inView) pause();
+          else follow();
+        },
+        { threshold: 0.35 },
+      ).observe(root);
+      document.addEventListener("visibilitychange", () => (document.hidden ? pause() : follow()));
+      reducedMotion.addEventListener("change", () => (reducedMotion.matches ? pause() : follow()));
+    }
+  </script>
+</section>

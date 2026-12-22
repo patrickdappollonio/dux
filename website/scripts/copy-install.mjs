@@ -3,6 +3,8 @@
 // static site stays a single source of truth:
 //   - install.sh  -> served at https://getdux.app/install.sh
 //   - dux-logo.png -> the conductor-duck logo used across the site
+//   - dux-screenshot.svg -> the terminal UI's still, written by
+//     tools/preview-env/tour/record.sh beside the tour the home page plays
 // Run as a prebuild step in `npm run build`.
 
 import { copyFile, access } from "node:fs/promises";

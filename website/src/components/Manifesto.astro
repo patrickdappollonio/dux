@@ -6,8 +6,15 @@
 // build time (see `src/figure/`), embedded from /figure/web-ui in an iframe; the phone
 // slot is an optional real capture, sized from its own PNG header.
 import { publicPng } from "../lib/public-image";
+import stillSvg from "../../../assets/dux-screenshot.svg?raw";
 
 const phone = publicPng("dux-web-phone");
+
+// The terminal UI's still is the home page tour's poster frame, drawn as an SVG by
+// `tools/preview-env/tour/record.sh`; its size is read from the file it wrote.
+const stillSize = (name: string) => Number(new RegExp(`<svg[^>]* ${name}="(\\d+)"`).exec(stillSvg)?.[1]);
+const STILL_W = stillSize("width");
+const STILL_H = stillSize("height");
 
 // The iframe's logical viewport, laid out at this size and scaled down in CSS so the app
 // always renders its desktop layout; the pair reaches CSS as custom properties on the wrapper.
@@ -111,9 +118,9 @@ const tab =
           <div class="surface-panel" data-surface="tui">
             <img
               src="/dux-screenshot.svg"
-              alt="dux running in a terminal: a projects pane with a tree of agent sessions on the left, a Claude agent's live terminal in the center, and the dux header bar showing project, branch, agent, and provider."
-              width="1609"
-              height="784"
+              alt="dux running in a terminal: the agent list on the left with agents working, idle and needing you, the selected agent's live terminal in the center, its changed files on the right, and the header bar showing project, branch, agent and provider."
+              width={STILL_W}
+              height={STILL_H}
               loading="lazy"
               class="block w-full"
             />

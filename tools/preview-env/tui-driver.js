@@ -388,6 +388,47 @@ async function selectAgent(name, maxRows = 24) {
   throw new Error(`never reached the agent ${name}\n\n${captureText()}`)
 }
 
+// A recording of the screen while a journey runs, for the home page's tour: the
+// styled cells and the cursor, sampled on wall-clock time, kept only when they change.
+const recording = { frames: [], timer: null, startedAt: 0, poster: null }
+
+function sampleScreen() {
+  const target = `${session}:0.0`
+  const out = run("tmux", [
+    "-L", socket,
+    "capture-pane", "-p", "-e", "-N", "-t", target, ";",
+    "display-message", "-p", "-t", target, "#{cursor_x} #{cursor_y} #{cursor_flag}",
+  ])
+  const lines = out.replace(/\n$/, "").split("\n")
+  const [x, y, shown] = lines.pop().split(" ").map(Number)
+  const ansi = lines.join("\n")
+  const cursor = shown ? [x, y] : null
+  const last = recording.frames[recording.frames.length - 1]
+  if (last && last.ansi === ansi && JSON.stringify(last.cursor) === JSON.stringify(cursor)) return
+  recording.frames.push({ t: Date.now() - recording.startedAt, ansi, cursor })
+}
+
+function startRecording(intervalMs = 40) {
+  if (recording.timer) throw new Error("the recording has already started")
+  recording.startedAt = Date.now()
+  sampleScreen()
+  recording.timer = setInterval(sampleScreen, intervalMs)
+}
+
+function stopRecording() {
+  if (!recording.timer) throw new Error("the recording was never started")
+  clearInterval(recording.timer)
+  recording.timer = null
+  sampleScreen()
+}
+
+// The frame on screen now is the tour's still: what the page shows before it plays.
+function markPoster() {
+  if (!recording.timer) throw new Error("the poster can only be marked while recording")
+  sampleScreen()
+  recording.poster = recording.frames.length - 1
+}
+
 async function main() {
   seedState()
   standInTailscale()
@@ -431,7 +472,11 @@ async function main() {
     sendText,
     setFixture,
     sleep,
+    startRecording,
+    stopRecording,
+    markPoster,
     waitFor,
+    waitUntil,
   })
   await sleep(Number(process.env.DUX_TUI_SETTLE_MS || 400))
 
@@ -440,6 +485,18 @@ async function main() {
   const capturedRows = text.endsWith("\n") ? text.slice(0, -1).split("\n").length : text.split("\n").length
   if (capturedRows !== rows) throw new Error(`captured ${capturedRows} rows; expected ${rows}`)
 
+
+  if (recording.timer) throw new Error("the journey ended without stopping its recording")
+  if (recording.frames.length) {
+    if (recording.poster === null) throw new Error("a recording needs a poster: call markPoster")
+    fs.writeFileSync(path.join(output, `${outputStem}.frames.json`), JSON.stringify({
+      columns: cols,
+      rows,
+      theme,
+      poster: recording.poster,
+      frames: recording.frames,
+    }))
+  }
 
   fs.writeFileSync(path.join(output, `${outputStem}.ansi`), ansi)
   fs.writeFileSync(path.join(output, `${outputStem}.txt`), text)
