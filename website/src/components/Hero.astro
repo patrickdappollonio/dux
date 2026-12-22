@@ -59,6 +59,7 @@ const WEB_FRAME = {
 <section class="hero-fold flex items-end" data-hero>
   {/* The copy carries the whole meaning; the windows behind it are decoration. */}
   <div class="hero-still" style={stillVars} aria-hidden="true"></div>
+  <div class="hero-dots" data-hero-dots aria-hidden="true"></div>
   <div
     class="hero-stage"
     data-hero-stage
@@ -208,6 +209,38 @@ const WEB_FRAME = {
     .hero-stage {
       transition: none;
     }
+  }
+
+  /* The still grid the rings light up, from the stage's width up; the canvas the rings
+     are drawn on covers it. */
+  .hero-dots {
+    display: none;
+  }
+
+  @media (min-width: 1024px) {
+    .hero-dots {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background-image: radial-gradient(
+        circle at 50% 50%,
+        rgb(143 161 214 / 0.055) 0,
+        rgb(143 161 214 / 0.055) 1.1px,
+        rgb(143 161 214 / 0) 1.7px
+      );
+      background-size: 44px 44px;
+      -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 9rem), transparent);
+      mask-image: linear-gradient(to bottom, #000 calc(100% - 9rem), transparent);
+    }
+  }
+
+  .hero-dots :global(canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
   }
 
   .hero-stage :global(.hero-world) {
@@ -462,12 +495,22 @@ const WEB_FRAME = {
   const start = () => {
     if (started || !hero || !wide.matches || document.readyState !== "complete") return;
     started = true;
-    void import("../lib/heroStage").then(({ mountHeroStage }) => {
-      const stage = mountHeroStage(hero);
-      // The site has no view transitions today, so this never fires; it is the
-      // cheap insurance that adding them later does not leave a stage playing.
-      document.addEventListener("astro:before-swap", () => stage?.destroy(), { once: true });
-    });
+    void Promise.all([import("../lib/heroStage"), import("../lib/heroDots")]).then(
+      ([{ mountHeroStage }, { mountHeroDots }]) => {
+        const stage = mountHeroStage(hero);
+        const dots = mountHeroDots(hero, wide);
+        // The site has no view transitions today, so this never fires; it is the
+        // cheap insurance that adding them later does not leave a stage playing.
+        document.addEventListener(
+          "astro:before-swap",
+          () => {
+            stage?.destroy();
+            dots?.destroy();
+          },
+          { once: true },
+        );
+      },
+    );
   };
   wide.addEventListener("change", start);
   if (document.readyState === "complete") start();
