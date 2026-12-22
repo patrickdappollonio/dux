@@ -8726,10 +8726,12 @@ impl App {
         };
         let kind = if entry.is_project_checkout() {
             "project"
-        } else if entry.is_external() {
-            "external"
         } else {
-            "managed"
+            match entry.made_by {
+                dux_core::worker::WorktreeMaker::Dux => "managed",
+                dux_core::worker::WorktreeMaker::Person => "external",
+                dux_core::worker::WorktreeMaker::Unknown(_) => "unknown",
+            }
         };
         let session_suffix = entry
             .existing_session_id()
@@ -16853,6 +16855,55 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    /// The worktree picker labels a worktree whose maker dux cannot tell as
+    /// such, never as one dux manages, and keeps it unselectable.
+    #[test]
+    fn the_worktree_picker_labels_a_worktree_of_unknown_maker_as_unknown() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let entry = |name: &str, made_by| dux_core::worker::ProjectWorktreeEntry {
+            path: std::path::PathBuf::from(format!("/tmp/{name}")),
+            branch_name: name.to_string(),
+            branch: Some(name.to_string()),
+            made_by,
+            checkout: None,
+            holder: None,
+            in_project_folder: false,
+            folder_gone: false,
+            locked: false,
+        };
+        let unsure = entry(
+            "unsure-tree",
+            dux_core::worker::WorktreeMaker::Unknown(dux_core::worker::MakerDoubt::ThroughLink),
+        );
+        assert!(!unsure.is_selectable());
+        app.prompt = PromptState::PickProjectWorktree(crate::app::PickProjectWorktreePrompt {
+            project,
+            entries: vec![
+                unsure,
+                entry("theirs-tree", dux_core::worker::WorktreeMaker::Person),
+            ],
+            loading: false,
+            selected: Some(1),
+            error: None,
+        });
+        let mut terminal = test_terminal();
+        draw_frame(&mut app, &mut terminal);
+        let shown = screen(terminal.backend().buffer());
+
+        let row = |name: &str| {
+            shown
+                .lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("{name} is listed:\n{shown}"))
+                .to_string()
+        };
+        let unsure_row = row("unsure-tree");
+        assert!(unsure_row.contains("unknown"), "{unsure_row}");
+        assert!(!unsure_row.contains("managed"), "{unsure_row}");
+        assert!(row("theirs-tree").contains("external"));
     }
 
     /// The page keys go to the agents list while it has the focus, so the
