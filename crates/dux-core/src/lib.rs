@@ -10,6 +10,7 @@ pub mod add_project_prose;
 pub mod agent_environment;
 pub mod agent_folders;
 pub mod agent_job;
+pub mod agent_name;
 pub mod agent_search;
 pub mod agent_tabs;
 pub mod answer;
