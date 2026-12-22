@@ -18,6 +18,7 @@ import {
 } from "@/lib/layoutGesture"
 import { installXtermMouseModel } from "@/lib/xtermMouseModel"
 import { VIEWER_MIN_FONT_SIZE } from "@/lib/viewerFit"
+import { WHEEL_SCROLL_SENSITIVITY } from "@/components/terminal/constants"
 import { replayWaitMs } from "@/lib/connectionTiming"
 import {
   HANDOFF_GRACE_MS,
@@ -223,6 +224,8 @@ class TermStub {
     rect(element, this.cols * g.cellWidth, this.rows * g.cellHeight)
     rect(screen, this.cols * g.cellWidth, this.rows * g.cellHeight)
     this.element = element
+    // xterm asks the custom wheel handler before it reports a wheel step.
+    element.addEventListener("wheel", (ev) => this.wheelHandler?.(ev))
     this.mouse = installXtermMouseModel({
       element,
       screen,
@@ -277,6 +280,10 @@ class TermStub {
     for (const cb of [...this.resizeListeners]) cb({ cols, rows })
   }
   attachCustomKeyEventHandler() {}
+  wheelHandler: ((ev: WheelEvent) => boolean) | null = null
+  attachCustomWheelEventHandler(cb: (ev: WheelEvent) => boolean) {
+    this.wheelHandler = cb
+  }
   focus() {}
   getSelection() {
     const sel = this.selection
@@ -2527,6 +2534,27 @@ describe("TerminalPane forwards a touch drag as wheel reports", () => {
     term.buffer = { active: { type: "alternate" } }
     dragUp()
     expect(sent()).toEqual([])
+  })
+})
+
+// A program that moves one line per wheel report scrolls as far as xterm's own
+// scrollback does for the same step of a mouse wheel.
+describe("TerminalPane reports a wheel step to a mouse-tracking program", () => {
+  it("sends one report per scrollback line of the step", () => {
+    render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
+    const term = TermStub.instances.at(-1)
+    if (!term?.mouse || !term.element) throw new Error("no term constructed")
+    term.modes.mouseTrackingMode = "vt200"
+    term.mouse.setProtocol("VT200")
+    term.mouse.setEncoding("SGR")
+    // The centre of cell (4, 3) on the stub's 10x20 cells at (100, 50).
+    fireEvent.wheel(term.element, { deltaY: -100, clientX: 135, clientY: 100 })
+    const pty = FakePtySocket.instances.at(-1)
+    if (!pty) throw new Error("no pty constructed")
+    const dec = new TextDecoder("latin1")
+    expect(
+      pty.sendInput.mock.calls.map((c) => dec.decode(c[0] as Uint8Array)),
+    ).toEqual(Array(WHEEL_SCROLL_SENSITIVITY).fill("\x1b[<64;4;3M"))
   })
 })
 

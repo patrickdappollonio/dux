@@ -87,6 +87,7 @@ class TermStub {
     for (const cb of [...this.resizeListeners]) cb({ cols, rows })
   }
   attachCustomKeyEventHandler() {}
+  attachCustomWheelEventHandler() {}
   focus() {}
   hasSelection() {
     return false

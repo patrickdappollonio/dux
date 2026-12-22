@@ -85,6 +85,7 @@ class TermStub {
   /// text-paste hatch is a KEY event arming a latch a PASTE event consumes, and
   /// only exercising both halves proves the two meet.
   keyHandler: ((e: KeyboardEvent) => boolean) | null = null
+  attachCustomWheelEventHandler() {}
   attachCustomKeyEventHandler(cb: (e: KeyboardEvent) => boolean) {
     this.keyHandler = cb
   }

@@ -3149,8 +3149,9 @@ mod scrolling {
         format!("\x1b[<{button};{};{}M", column + 1, row + 1).into_bytes()
     }
 
-    /// A wheel turned over the middle of the program's grid, and the report
-    /// the program gets for it, at its own grid position.
+    /// A wheel turned over the middle of the program's grid, and the reports
+    /// the program gets for it, at its own grid position: one per line dux
+    /// would scroll its own history by.
     fn wheel_over_the_grid(rig: &Rig, button: u16) -> (Vec<u8>, String) {
         let grid = rig
             .app
@@ -3159,7 +3160,11 @@ mod scrolling {
             .expect("the program's grid is drawn");
         let (column, row) = (grid.width / 2, grid.height / 2);
         let typed = wheel_at(button, grid.x + column, grid.y + row);
-        (typed, format!("\x1b[<{button};{};{}M", column + 1, row + 1))
+        let report = format!("\x1b[<{button};{};{}M", column + 1, row + 1);
+        (
+            typed,
+            report.repeat(crate::app::mouse_events::MOUSE_WHEEL_LINES),
+        )
     }
 
     /// Where the person is when the wheel turns or a page key comes.

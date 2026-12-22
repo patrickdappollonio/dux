@@ -5,6 +5,7 @@ import {
   dispatchMouseReplay,
   latin1Bytes,
   rectCenter,
+  repeatReportedWheel,
   tapReplaySteps,
   wheelReplaySteps,
 } from "@/lib/termmouse"
@@ -258,5 +259,56 @@ describe("a replayed tap through xterm's pipeline", () => {
 
   it("is a no-op with no terminal element", () => {
     expect(() => dispatchMouseReplay(null, tapReplaySteps(), 1, 1)).not.toThrow()
+  })
+
+  // A person's wheel over a program that asked for the mouse goes out once per
+  // line the local scrollback would move, so a program that moves one line per
+  // report scrolls as far as the scrollback does.
+  const turnWheel = (
+    element: HTMLElement,
+    mode: Parameters<typeof repeatReportedWheel>[2],
+    deltaY: number,
+  ) => {
+    element.addEventListener("wheel", (ev) =>
+      repeatReportedWheel(ev, element, mode, 3),
+    )
+    const p = at(4, 3)
+    element.dispatchEvent(
+      new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        clientX: p.clientX,
+        clientY: p.clientY,
+        deltaY,
+        deltaMode: 0,
+      }),
+    )
+  }
+
+  it("reports a person's wheel step once per scrollback line, up and down", () => {
+    const up = setup("VT200", "SGR")
+    turnWheel(up.element, "vt200", -100)
+    expect(up.data).toEqual(Array(3).fill("\x1b[<64;4;3M"))
+    const down = setup("ANY", "SGR")
+    turnWheel(down.element, "any", 100)
+    expect(down.data).toEqual(Array(3).fill("\x1b[<65;4;3M"))
+  })
+
+  it("adds no reports while the program has not asked for the wheel", () => {
+    const { element } = setup("X10", "SGR")
+    let seen = 0
+    element.addEventListener("wheel", () => seen++)
+    turnWheel(element, "x10", -100)
+    expect(seen).toBe(1)
+  })
+
+  it("leaves dux's own replayed wheel steps at one report each", () => {
+    const { element, data } = setup("VT200", "SGR")
+    element.addEventListener("wheel", (ev) =>
+      repeatReportedWheel(ev, element, "vt200", 3),
+    )
+    const p = at(4, 3)
+    dispatchMouseReplay(element, wheelReplaySteps(-1), p.clientX, p.clientY)
+    expect(data).toEqual(["\x1b[<64;4;3M"])
   })
 })

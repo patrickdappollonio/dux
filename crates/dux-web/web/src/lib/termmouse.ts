@@ -1,7 +1,7 @@
 // Replays DOM mouse events so xterm handles cell math, protocol gating, and
 // encoding (xterm exposes no encoding getter; X10 reports arrive on `onBinary`).
 
-import { markDuxReplay } from "./termreplay"
+import { isDuxReplay, markDuxReplay } from "./termreplay"
 
 /** Which node an event has to be dispatched at to reach xterm's handler. */
 export type MouseReplayTarget = "element" | "document"
@@ -39,6 +39,50 @@ export function wheelReplaySteps(notches: number): MouseReplayStep[] {
     buttons: 0,
     deltaY,
   }))
+}
+
+/** xterm's `mouseTrackingMode` names for the protocols that report the wheel. */
+const WHEEL_REPORTING_MODES: ReadonlySet<string> = new Set([
+  "vt200",
+  "drag",
+  "any",
+])
+
+/** Call from xterm's custom wheel handler: xterm reports one wheel step per
+ * event however far it would scroll, so a person's step is replayed until the
+ * program gets `times` reports. dux's own replays are left at one. */
+export function repeatReportedWheel(
+  ev: WheelEvent,
+  element: HTMLElement | null | undefined,
+  mouseTrackingMode: string,
+  times: number,
+): void {
+  if (
+    !element ||
+    isDuxReplay(ev) ||
+    !WHEEL_REPORTING_MODES.has(mouseTrackingMode)
+  ) {
+    return
+  }
+  for (let i = 1; i < times; i++) {
+    const copy = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      clientX: ev.clientX,
+      clientY: ev.clientY,
+      screenX: ev.screenX,
+      screenY: ev.screenY,
+      deltaX: ev.deltaX,
+      deltaY: ev.deltaY,
+      deltaZ: ev.deltaZ,
+      deltaMode: ev.deltaMode,
+      ctrlKey: ev.ctrlKey,
+      altKey: ev.altKey,
+      shiftKey: ev.shiftKey,
+      metaKey: ev.metaKey,
+    })
+    element.dispatchEvent(markDuxReplay(copy))
+  }
 }
 
 /** Client-coordinate center of `rect` (used when a page scroll has no touch point). */

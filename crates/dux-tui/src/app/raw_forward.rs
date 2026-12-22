@@ -4,6 +4,7 @@
 
 use super::MouseReporting;
 use super::center::{should_forward_page, should_forward_wheel};
+use super::mouse_events::MOUSE_WHEEL_LINES;
 use super::mouse_targets::contains_point;
 use super::pty_ownership::PtyWrite;
 use super::terminal_links::{TerminalPressAction, decide_terminal_press, sgr_button_code};
@@ -818,8 +819,9 @@ impl App {
             && let Some(translated) = translated
         {
             self.terminal_selection = None;
-            if self.write_into_focused_pty(&translated) {
-                dispatch.forwarded.note(&translated);
+            let reports = translated.repeat(MOUSE_WHEEL_LINES);
+            if self.write_into_focused_pty(&reports) {
+                dispatch.forwarded.note(&reports);
             }
         } else if self.handle_mouse(mouse_event) {
             return RawInputFlow::Return(true);
@@ -1162,6 +1164,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use crate::app::mouse_events::MOUSE_WHEEL_LINES;
     use crate::app::test_support::*;
     use crate::keybindings::Action;
     use crate::model::SessionSurface;
@@ -1228,6 +1231,8 @@ mod tests {
     /// A program that scrolls whatever is under the pointer must be told where
     /// the pointer is on its own grid, not on dux's screen. The grid starts at
     /// screen column 21 and row 1, so screen point (31, 6) is (10, 5) to it.
+    /// One wheel step reaches it as many times as dux's own history would move
+    /// in lines for that step.
     #[test]
     fn a_wheel_in_fullscreen_reaches_the_program_at_its_own_grid_position() {
         let mut app = test_app(default_bindings());
@@ -1237,10 +1242,13 @@ mod tests {
 
         app.process_raw_input_bytes(b"\x1b[<64;31;6M");
 
-        let rendered = wait_for_forwarded_echo(&app, "[<64;");
-        assert!(
-            rendered.contains("[<64;10;5M"),
-            "the wheel must arrive at the grid's own column and row; got {rendered:?}"
+        let report = "[<64;10;5M";
+        let rendered =
+            wait_for_forwarded_echo(&app, &format!("^[{report}").repeat(MOUSE_WHEEL_LINES));
+        assert_eq!(
+            rendered.matches(report).count(),
+            MOUSE_WHEEL_LINES,
+            "one wheel step must reach the program once per line dux scrolls; got {rendered:?}"
         );
     }
 

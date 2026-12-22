@@ -497,7 +497,7 @@ impl App {
                 && let Some(translated) =
                     crate::raw_input::translate_sgr_mouse_on_grid(&screen_seq, term_area)
             {
-                self.write_into_focused_pty(&translated)
+                self.write_into_focused_pty(&translated.repeat(MOUSE_WHEEL_LINES))
             } else {
                 false
             };
@@ -1754,27 +1754,15 @@ mod tests {
 
         app.handle_mouse(mouse(MouseEventKind::ScrollUp, term.x + 5, term.y + 3));
 
-        let mut echoed = false;
-        for _ in 0..400 {
-            let rendered: String = app
-                .selected_terminal_surface_client()
-                .expect("provider for selected session")
-                .snapshot()
-                .cells
-                .iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect();
-            // `cat -v` renders ESC as `^[`, so the SGR wheel report reads
-            // `^[[<64;col;rowM` once the child has it.
-            if rendered.contains("[<64;") {
-                echoed = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(
-            echoed,
-            "a wheel tick over the maximized agent must still reach the child as an SGR report"
+        // `cat -v` renders ESC as `^[`, so each SGR wheel report reads
+        // `^[[<64;col;rowM` once the child has it.
+        let report = format!("[<64;{};{}M", 6, 4);
+        let rendered =
+            wait_for_forwarded_echo(&app, &format!("^[{report}").repeat(MOUSE_WHEEL_LINES));
+        assert_eq!(
+            rendered.matches(&report).count(),
+            MOUSE_WHEEL_LINES,
+            "a wheel tick over the maximized agent must reach the child once per line dux scrolls; got {rendered:?}"
         );
         assert_eq!(
             app.selected_terminal_surface_client()

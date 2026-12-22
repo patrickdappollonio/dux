@@ -11,8 +11,9 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use dux_core::pty::ScrollDirection;
 use std::time::{Duration, Instant};
 
-/// Lines moved per mouse-wheel tick for local scrolling; a forwarded wheel event
-/// sends one report per tick. Matches the web's `scrollSensitivity` in TerminalPane.tsx.
+/// Lines moved per mouse-wheel tick for local scrolling, and wheel reports a
+/// forwarded tick sends, so a program that moves a line per report keeps pace.
+/// Matches `WHEEL_SCROLL_SENSITIVITY` in the web's `components/terminal/constants.ts`.
 pub(super) const MOUSE_WHEEL_LINES: usize = 3;
 
 pub(super) fn wheel_lines<T: TryFrom<usize>>() -> T {

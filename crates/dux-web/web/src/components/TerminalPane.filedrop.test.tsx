@@ -69,6 +69,7 @@ class TermStub {
     return { dispose() {} }
   }
   attachCustomKeyEventHandler() {}
+  attachCustomWheelEventHandler() {}
   focus() {}
   getSelection() {
     return ""
