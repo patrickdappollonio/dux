@@ -25,7 +25,7 @@ export function ConfirmVanishedEditorDialog() {
       cancelLabel="Keep it open"
       confirm={{ label: "Discard & leave", tone: "destructive", onSelect: discardVanishedEditor }}
     >
-      <DialogCallout kind="caution">
+      <DialogCallout kind="destroys">
         {isTerminal
           ? "The editor was rooted at the directory that terminal started in, and that root went with it, so your unsaved edits can no longer be saved from here."
           : "The editor was rooted at that agent's worktree, and it went with it, so your unsaved edits can no longer be saved from here."}{" "}

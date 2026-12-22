@@ -61,9 +61,9 @@ describe("the vanished-root confirm", () => {
     expect(discardMock).not.toHaveBeenCalled()
   })
 
-  // Keeping it open loses nothing, so the sentence is a caution, yellow, and
-  // it is there when the dialog opens, so a note and not an alert.
-  it("says what happened to the edits in a warning callout, for an agent and for a terminal", () => {
+  // Its confirm discards the unsaved edits, the same loss the close-tab confirm
+  // names in red, and the sentence is there when the dialog opens: a note.
+  it("says what happened to the edits in a danger callout, for an agent and for a terminal", () => {
     for (const gone of [
       { kind: "agent", sessionId: "s1" },
       { kind: "terminal", terminalId: "t1", owner: { kind: "standalone" } },
@@ -71,7 +71,7 @@ describe("the vanished-root confirm", () => {
       seed(gone)
       render(<ConfirmVanishedEditorDialog />)
       const read = calloutAround(screen.getByText(/Keep this open if you want to copy the text out first/))
-      expect(read?.tone).toBe("warning")
+      expect(read?.tone).toBe("danger")
       expect(read?.role).toBe("note")
       expect(read?.element.textContent).toContain("can no longer be saved from here")
       cleanup()

@@ -37,13 +37,16 @@ describe("the save conflict", () => {
   })
 
   // Writing it back creates a file and cancelling keeps the text: nothing is
-  // lost, so it is a caution.
-  it("cautions in a warning callout when the file is gone", () => {
+  // lost, so what the confirm would do is a caution, and what happened is plain
+  // text, as in the changed case.
+  it("states the fact outside the callout and cautions in a warning callout when the file is gone", () => {
     saveConflict(true)
-    const read = calloutAround(screen.getByText(/was deleted\s+after you opened it/))
+    const read = calloutAround(screen.getByText(/write your\s+version back as a new file/))
     expect(read?.tone).toBe("warning")
     expect(read?.role).toBe("note")
     expect(read?.element.textContent).toContain("cancel and keep the text here.")
+    expect(read?.element.textContent).not.toContain("so nothing was saved")
+    expect(calloutAround(screen.getByText(/was deleted\s+after you opened it, so nothing was saved/))).toBeNull()
   })
 })
 

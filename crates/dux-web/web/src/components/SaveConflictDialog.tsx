@@ -70,14 +70,18 @@ export function SaveConflictDialog({
       }}
     >
       {deleted ? (
-        // Writing it back makes a new file and cancelling keeps the text:
-        // nothing is lost, so it is a caution.
-        <DialogCallout kind="caution">
-          <InlineCode>{path}</InlineCode> was deleted
-          after you opened it, so nothing was saved. You can write your
-          version back as a new file at the same path, or cancel and keep
-          the text here.
-        </DialogCallout>
+        <>
+          <p className="text-sm">
+            <InlineCode>{path}</InlineCode> was deleted
+            after you opened it, so nothing was saved.
+          </p>
+          {/* Writing it back makes a new file and cancelling keeps the text:
+            * nothing is lost, so it is a caution. */}
+          <DialogCallout kind="caution">
+            You can write your version back as a new file at the same path,
+            or cancel and keep the text here.
+          </DialogCallout>
+        </>
       ) : (
         <>
           <p className="text-sm">

@@ -141,11 +141,12 @@ describe("RenameSessionDialog", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "Type a name to rename the branch to. An empty name only resets the agent's name.",
     )
-    // The refusal is about the whole save and loses nothing: a warning callout,
-    // announced because the user's own tick brought it up.
-    const read = calloutAround(screen.getByText(/Type a name to rename the branch to/))
-    expect(read?.tone).toBe("warning")
-    expect(read?.role).toBe("alert")
+    // The refusal is the branch box's own message, field text announced as
+    // an alert, and not a callout.
+    const line = screen.getByText(/Type a name to rename the branch to/)
+    expect(calloutAround(line)).toBeNull()
+    expect(line.tagName).toBe("P")
+    expect(line.className).toContain("text-destructive")
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" })
     expect(submitRename).not.toHaveBeenCalled()
 
