@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Post-build guard for the web-UI figure, run from `npm run build` because the
 // deploy workflow does not run `npm test`. It asserts what `astro build` will not:
-// the page exists and carries the fabricated workspace, the app's stylesheet, no
+// the page exists and carries the recording's workspace, the app's stylesheet, no
 // script at all, and the homepage's demo embeds it once, opening on the terminal UI.
 
 import { existsSync, readFileSync } from "node:fs";
@@ -30,15 +30,12 @@ const figure = readFileSync(figurePage, "utf8");
 // Workspace content, each piece owned by a different real component; if the seed
 // stops reaching the tree these vanish while the wrapper markup stays.
 const EXPECTED = [
-  ["the focused agent (sidebar + header)", "checkout-retry"],
-  ["a sibling agent (sidebar flat list)", "webhook-replay"],
-  ["a project name (sidebar)", "storefront"],
-  ["a second project (sidebar)", "billing-api"],
-  ["the focused branch (header crumbs)", "dux/checkout-retry"],
-  ["a project terminal (sidebar terminals section)", "npm run dev"],
-  ["the pull request (PR lane)", "482"],
-  ["a staged file (changes pane)", "retry-policy.ts"],
-  ["an unstaged file (changes pane)", "CheckoutSummary.tsx"],
+  ["the focused agent (sidebar + header)", "login-redirect"],
+  ["a sibling agent (sidebar flat list)", "cache-warmup"],
+  ["a project name (sidebar)", "demo-api"],
+  ["a second project (sidebar)", "demo-web"],
+  ["a changed file (changes pane)", "tests/redirect.rs"],
+  ["the recording's output (terminal)", "One lookup per login now"],
 ];
 
 for (const [what, needle] of EXPECTED) {

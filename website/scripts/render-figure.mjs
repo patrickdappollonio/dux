@@ -1,5 +1,6 @@
-// Renders the web-UI figure to `src/figure/figure.html`, a prep step run before
-// `astro dev` and `astro build`. It runs outside the Astro page so the components
+// Renders the web-UI figures, a prep step run before `astro dev` and `astro build`: the
+// demo's still to `src/figure/figure.html`, and the hero's moments of the recording, the
+// first whole and the rest as edits to it, to `src/figure/moments.json`. It runs outside the Astro page so the components
 // and the store seed share one module graph; as separate instances the tree renders
 // without its workspace.
 import { spawnSync } from "node:child_process";
@@ -12,6 +13,7 @@ import { webUiAlias, webUiReactBridge } from "../src/lib/web-ui-alias.mjs";
 
 const APP = fileURLToPath(new URL("../../crates/dux-web/web/", import.meta.url));
 const OUT = fileURLToPath(new URL("../src/figure/figure.html", import.meta.url));
+const MOMENTS_OUT = fileURLToPath(new URL("../src/figure/moments.json", import.meta.url));
 
 // A fresh clone lacks the sibling app's dependencies; `npm ci` is idempotent, so
 // install here. Install only, never `npm run build`: the figure renders from source.
@@ -54,12 +56,29 @@ try {
   const react = await server.ssrLoadModule("react");
   const { renderToStaticMarkup } = await server.ssrLoadModule("react-dom/server");
   const { seedFigureWorkspace } = await server.ssrLoadModule("/src/figure/seed.ts");
+  const { MOMENTS, STILL_AT } = await server.ssrLoadModule("/src/figure/workspace.ts");
   const { WebUIFigure } = await server.ssrLoadModule("/src/figure/WebUIFigure.tsx");
+  const { TourTerminal, terminalCss } = await server.ssrLoadModule("/src/figure/TourTerminal.tsx");
+  const { editsFrom } = await server.ssrLoadModule("/src/lib/webMoments.ts");
+  const h = react.createElement;
 
   // Seed before rendering: the components read the store, so it has to hold the
-  // fabricated workspace by the time React is asked for markup.
+  // workspace by the time React is asked for markup.
   seedFigureWorkspace();
-  const html = renderToStaticMarkup(react.createElement(WebUIFigure));
+  const html =
+    `<style>${terminalCss}</style>` +
+    renderToStaticMarkup(h(WebUIFigure, { terminal: h(TourTerminal, { at: STILL_AT }) }));
+
+  // The hero plays the recording into the terminal's place itself.
+  const slot = h("div", { "data-hero-term": "", className: "h-full min-h-0 overflow-hidden bg-background" });
+  const rendered = MOMENTS.map((moment) => {
+    seedFigureWorkspace(moment);
+    return renderToStaticMarkup(h(WebUIFigure, { terminal: slot }));
+  });
+  const moments = {
+    base: rendered[0],
+    moments: MOMENTS.map((moment, i) => ({ at: moment.at, edits: editsFrom(rendered[0], rendered[i]) })),
+  };
 
   // A render far smaller than a real one means the tree collapsed or the seed
   // did not land. Refuse to overwrite a good artifact with that.
@@ -74,6 +93,9 @@ try {
 
   await writeFile(OUT, html);
   console.log(`render-figure: wrote src/figure/figure.html (${html.length} bytes).`);
+  const json = JSON.stringify(moments);
+  await writeFile(MOMENTS_OUT, json);
+  console.log(`render-figure: wrote src/figure/moments.json (${MOMENTS.length} moments, ${json.length} bytes).`);
 } finally {
   await server.close();
 }

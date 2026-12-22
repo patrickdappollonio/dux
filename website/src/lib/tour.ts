@@ -195,3 +195,30 @@ export function styleCss(tour: Tour, scope: string): string {
     })
     .join("");
 }
+
+/** The index of the frame on screen `ms` into the recording, given each frame's time. */
+export function frameAt(times: number[], ms: number): number {
+  let index = 0;
+  while (index + 1 < times.length && times[index + 1] <= ms) index += 1;
+  return index;
+}
+
+/** The faces the site's own copies of the terminal UI draw in, declared in `styles/tour-faces.css`. */
+export const TOUR_FACES = '"Dux Tour Symbols", "Dux Tour Mono", "Dux Tour Fill", ui-monospace, monospace';
+
+/**
+ * The CSS for a grid of the recording's rows under `scope`: each row a `.tr` of spans
+ * that `rowHtml` placed, the grid `--cols` cells wide and `--rows` rows high, shifted
+ * left by `--c0` cells so a grid can show a rectangle cut from the screen. A cell is
+ * 0.6em wide and a row the face's own 1.32em, so the grid's size follows its font size.
+ */
+export function gridCss(tour: Tour, scope: string, faces: string = TOUR_FACES): string {
+  return [
+    `${scope}{position:relative;overflow:hidden;width:calc(var(--cols)*.6em);height:calc(var(--rows)*1.32em);font-family:${faces};line-height:1.32;white-space:pre;font-kerning:none;font-variant-ligatures:none;color:${tour.foreground}}`,
+    `${scope} .tr{position:relative;height:1.32em;left:calc(var(--c0,0)*-.6em)}`,
+    `${scope} .tr span{position:absolute;top:0;left:calc(var(--c)*.6em);width:calc(var(--n)*.6em);height:100%}`,
+    `${scope} .cur{background:${tour.foreground};color:${tour.background}}`,
+    styleCss(tour, scope),
+    blockCss(scope),
+  ].join("");
+}

@@ -16,10 +16,7 @@
 // without scripts gets the address up front, in a `<noscript>` copy.
 import tourData from "../data/tour.json";
 import tourUrl from "../data/tour.json?url";
-import monoRegular from "@/assets/fonts/dux-mono-regular.woff2?url";
-import monoBold from "@/assets/fonts/dux-mono-bold.woff2?url";
-import monoSymbols from "@/assets/fonts/dux-mono-symbols.woff2?url";
-import monoFill from "@/assets/fonts/dux-mono-fill.woff2?url";
+import "../styles/tour-faces.css";
 import { DEMO_WEB_UI_ID } from "../lib/demoAnchor";
 import { blockCss, rowHtml, screenAt, styleCss, type Tour } from "../lib/tour";
 
@@ -30,15 +27,8 @@ const rows = still.map((runs, row) =>
   rowHtml(runs, stillCursor && stillCursor[1] === row ? stillCursor[0] : null),
 );
 
-// The faces and ranges the web UI's terminal uses (`crates/dux-web/web/src/index.css`),
-// under names of their own; a face downloads only once a character in its range shows.
-// The text faces take the symbol face's ascent and descent, so both share a baseline
-// and a block or a border fills its row exactly instead of standing 3% low.
+// The grid's faces are in `styles/tour-faces.css`, shared with the hero's windows.
 const css = `
-@font-face { font-family: "Dux Tour Symbols"; src: url(${monoSymbols}) format("woff2"); font-display: block; unicode-range: U+2190-21FF, U+2300-23FF, U+2500-25FF, U+2600-27BF, U+2800-28FF, U+E0A0-E0D7; }
-@font-face { font-family: "Dux Tour Mono"; src: url(${monoRegular}) format("woff2"); font-weight: 400; font-display: block; ascent-override: 102%; descent-override: 30%; line-gap-override: 0%; }
-@font-face { font-family: "Dux Tour Mono"; src: url(${monoBold}) format("woff2"); font-weight: 700; font-display: block; ascent-override: 102%; descent-override: 30%; line-gap-override: 0%; }
-@font-face { font-family: "Dux Tour Fill"; src: url(${monoFill}) format("woff2"); font-display: block; unicode-range: U+2000-2BFF, U+2E00-2E7F, U+1F000-1FBFF; }
 ${styleCss(tour, ".tour-grid")}
 ${blockCss(".tour-grid")}
 `;
@@ -128,9 +118,9 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
               <noscript><iframe {...figureFrame} src={FIGURE_URL} /></noscript>
             </div>
             <figcaption class="sr-only">
-              The dux web UI in a browser: projects, agents and terminals in the sidebar on the
-              left, the selected agent's terminal in the middle and its staged and unstaged files
-              on the right.
+              The dux web UI in a browser, over the same four agents as the recording: the
+              projects and agents in the sidebar on the left, login-redirect's terminal with the
+              work it finished in the middle, and the files it changed on the right.
             </figcaption>
           </figure>
         </div>

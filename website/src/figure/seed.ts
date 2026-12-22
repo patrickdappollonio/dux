@@ -1,33 +1,23 @@
 import { seedStaticSnapshot } from "@/lib/store"
 
-import {
-  bootstrap,
-  focusedSessionId,
-  spine,
-  stagedFiles,
-  unstagedFiles,
-} from "./workspace"
+import { bootstrap, spineAt, STILL_MOMENT, type Moment } from "./workspace"
 
-// Puts the fabricated workspace into the REAL store, so the components read it through the
-// real `useDux()`; runs once at build time, before `renderToStaticMarkup`, never in a browser.
-let seeded = false
-
-export function seedFigureWorkspace(): void {
-  if (seeded) return
-  seeded = true
+// Puts the workspace at `moment` into the REAL store, so the components read it through the
+// real `useDux()`; runs at build time, before each `renderToStaticMarkup`, never in a browser.
+export function seedFigureWorkspace(moment: Moment = STILL_MOMENT): void {
   seedStaticSnapshot({
     booted: true,
     conn: "open",
-    spine,
+    spine: spineAt(moment),
     bootstrap,
-    selectedTarget: { kind: "agent", sessionId: focusedSessionId, tabId: focusedSessionId },
-    selectedSessionId: focusedSessionId,
+    selectedTarget: { kind: "agent", sessionId: moment.focused, tabId: moment.focused },
+    selectedSessionId: moment.focused,
     changes: {
-      sessionId: focusedSessionId,
+      sessionId: moment.focused,
       phase: "loaded",
       rev: 1,
-      staged: stagedFiles,
-      unstaged: unstagedFiles,
+      staged: [],
+      unstaged: moment.files,
       error: null,
     },
   })

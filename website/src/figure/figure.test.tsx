@@ -4,14 +4,13 @@ import { describe, expect, it } from "vitest"
 import { AgentTabsStrip } from "@/components/AgentTabsStrip"
 import { ChangedFiles } from "@/components/ChangedFiles"
 import { InsetHeader } from "@/components/InsetHeader"
-import { PrBanner } from "@/components/PrBanner"
-import { sessionPrs } from "@/lib/pr"
 import { AppSidebar } from "@/components/Sidebar"
 import { SidebarProvider } from "@/components/ui/sidebar"
 
+import { TourTerminal } from "./TourTerminal"
 import { WebUIFigure } from "./WebUIFigure"
 import { seedFigureWorkspace } from "./seed"
-import { focusedSessionId, spine } from "./workspace"
+import { MOMENTS, spineAt, STILL_AT, STILL_MOMENT } from "./workspace"
 
 // THE DRIFT GUARD.
 //
@@ -33,7 +32,8 @@ import { focusedSessionId, spine } from "./workspace"
 
 seedFigureWorkspace()
 
-const session = spine.sessions.find((s) => s.id === focusedSessionId)!
+const focusedSessionId = STILL_MOMENT.focused
+const session = spineAt(STILL_MOMENT).sessions.find((s) => s.id === focusedSessionId)!
 
 // Each entry renders one real component on its own. `AppSidebar` and the tab
 // strip both read the sidebar context, so those go inside the real provider,
@@ -58,20 +58,8 @@ const CASES: { name: string; render: () => string }[] = [
         </SidebarProvider>,
       ),
   },
-  {
-    name: "PrBanner",
-    render: () =>
-      renderToStaticMarkup(
-        <PrBanner
-          prs={sessionPrs(session)}
-          cursor={null}
-          onCursor={() => {}}
-          onManage={() => {}}
-          position="top"
-        />,
-      ),
-  },
   { name: "ChangedFiles", render: () => renderToStaticMarkup(<ChangedFiles />) },
+  { name: "TourTerminal", render: () => renderToStaticMarkup(<TourTerminal at={STILL_AT} />) },
 ]
 
 describe("web UI figure", () => {
@@ -82,22 +70,39 @@ describe("web UI figure", () => {
   })
 
   // The composed figure, which is what the homepage actually ships. Asserting on
-  // the fabricated CONTENT rather than on markup shape: if the store seed ever
+  // the workspace's CONTENT rather than on markup shape: if the store seed ever
   // stops reaching the components, every one of these disappears while the
   // wrapper divs stay, and a length check alone would not notice.
-  it("renders the whole figure with the fabricated workspace in it", () => {
-    const html = renderToStaticMarkup(<WebUIFigure />)
+  it("renders the whole figure with the recording's workspace and output in it", () => {
+    const html = renderToStaticMarkup(<WebUIFigure terminal={<TourTerminal at={STILL_AT} />} />)
     for (const needle of [
-      "checkout-retry", // the focused agent
-      "webhook-replay", // a sibling agent, from the sidebar's flat list
-      "storefront", // a project
-      "billing-api", // a second project
-      "dux/checkout-retry", // the focused agent's branch, in the header
-      "482", // the pull request on the PR lane
-      "retry-policy.ts", // a staged file in the changes pane
-      "CheckoutSummary.tsx", // an unstaged file in the changes pane
+      "login-redirect", // the focused agent
+      "cache-warmup", // a sibling agent, from the sidebar's flat list
+      "demo-api", // a project
+      "demo-web", // a second project
+      "tests/redirect.rs", // a changed file in the changes pane
+      "One lookup per login now", // the agent's last words in the recording
     ]) {
       expect(html).toContain(needle)
+    }
+  })
+
+  // The hero's web UI follows the recording: the moment the selection moves, the agent
+  // that needs the person and the files it changed each reach the rendered page.
+  it("renders each moment of the recording as the web UI would show it", () => {
+    const at = (ms: number) => {
+      const moment = [...MOMENTS].reverse().find((m) => m.at <= ms)!
+      seedFigureWorkspace(moment)
+      return renderToStaticMarkup(<WebUIFigure terminal={null} />)
+    }
+    try {
+      expect(at(1000)).not.toContain("src/retry.rs")
+      expect(at(5000)).toContain("src/retry.rs")
+      expect(at(7000)).toContain("Needs you")
+      expect(at(17000)).toContain("tests/redirect.rs")
+      expect(at(18000)).not.toContain("Needs you")
+    } finally {
+      seedFigureWorkspace()
     }
   })
 
@@ -108,6 +113,6 @@ describe("web UI figure", () => {
   it("needs no browser globals during render", () => {
     expect(typeof window).toBe("undefined")
     expect(typeof document).toBe("undefined")
-    expect(() => renderToStaticMarkup(<WebUIFigure />)).not.toThrow()
+    expect(() => renderToStaticMarkup(<WebUIFigure terminal={<TourTerminal at={STILL_AT} />} />)).not.toThrow()
   })
 })
