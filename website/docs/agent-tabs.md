@@ -383,7 +383,7 @@ seconds, nobody had a chance to send it anything, and it left something readable
 however short, dux raises a notice once the agent has no other tab running. It says the
 agent could not resume its previous session and quotes the provider's own last words,
 remedy and all: a toast in the browser, and the status line in the terminal UI, which also
-raises it when the refused tab is the first tab of the agent on screen. While another of
+raises it when the refused tab is the agent's original tab and that agent is on screen. While another of
 its tabs still runs, you only hear that the tab exited.
 
 The card still has the full output.

@@ -131,9 +131,8 @@ would normally name the project.
 > which is what lets an agent whose CLI keeps its history per directory resume the same
 > conversation. The browser has the same action in the agent's menu. The code changes that
 > were in the old directory are gone: this puts the directory back, not its contents.
-> It works only for a working copy dux made. For a worktree you made yourself, bring it
-> back with git or delete the agent; for a standalone agent, restore its folder or delete
-> the agent.
+> It works for an agent in a working copy of a project. For a standalone agent, restore
+> its folder yourself or delete the agent.
 
 ### Recreating it while the agent is running
 

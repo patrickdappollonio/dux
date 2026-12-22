@@ -492,7 +492,7 @@ Hosts the guard accepts without an `allowed_hosts` entry:
   renamed.
 
 Every other name, another machine's on the same tailnet included, needs an `allowed_hosts`
-entry or the host guard refuses it. See
+entry or the host guard refuses it with a `403`. See
 [Your MagicDNS name just works](/docs/tailscale#your-magicdns-name-works-with-no-setup) and
 [HTTPS with `tailscale serve`](/docs/tailscale#https-with-tailscale-serve).
 
@@ -621,14 +621,14 @@ The details:
   whatever is left. `0` force-kills at once; anything above 600 is treated as 600. A
   second `Ctrl-c` in `dux server`, or a second press of the quit key in the flip, during the
   wait stops it, kills what is still running and exits.
-- **The connection caps** refuse a new connection when you go over, until a slot frees. A cap of
+- **The connection caps** refuse a new connection with a `503` when you go over, until a slot frees. A cap of
   `0` blocks that whole class of socket until restart. The tab pool has its own cap so
   many-tab agents cannot starve others. Leave the caps alone unless you are running an
   unusually busy instance.
 - **`file_drop_max_bytes`**: a bigger file is refused and nothing is written. `0` switches
   file drop and image paste off.
 - **`file_drop_max_concurrency`** bounds buffered upload memory, not just queued work. An
-  upload beyond the limit waits up to 30 seconds for a slot, then is refused. `0` clamps to `1`.
+  upload beyond the limit waits up to 30 seconds for a slot, then is refused with a `503`. `0` clamps to `1`.
 - **`search_index_max_files`**: `0` disables the cap. A config reload applies it.
 - **`plain_folder_line_count_max_bytes`**: files larger than this are still listed without a `+N` count; `0` skips line counting altogether. A config reload applies it to the next listing.
 - **`tree_list_max_concurrency`** and **`release_notes_max_concurrency`**: `0` disables the

@@ -496,7 +496,7 @@ Funnel publishes a service to the anonymous public internet. dux lets you Funnel
 treats what arrives that way apart from your tailnet:
 
 - **Every request through Funnel is asked for the password**, whatever `require` says.
-  Tailscale marks those requests, and dux never takes one for your tailnet or this
+  a current Tailscale marks those requests, and dux never takes one for your tailnet or this
   machine.
 - **While a Funnel or a raw TCP forward points at dux's port**, a request to `localhost`
   counts as the network too, because older Tailscale versions and raw forwards carry no
