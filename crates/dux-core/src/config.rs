@@ -1287,6 +1287,16 @@ impl From<bool> for ScrollForwarding {
     }
 }
 
+/// The word `dux providers` takes and prints: `auto` or `always`.
+impl std::fmt::Display for ScrollForwarding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+        })
+    }
+}
+
 impl From<ScrollForwarding> for bool {
     fn from(forwarding: ScrollForwarding) -> Self {
         match forwarding {

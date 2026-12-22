@@ -256,6 +256,12 @@ fn provider_json(item: &ProviderItem) -> serde_json::Value {
     if let Some(serde_json::Value::Object(settings)) = item.settings.as_ref().map(to_json) {
         object.extend(settings);
     }
+    if let Some(settings) = &item.settings {
+        object.insert(
+            "forward_scroll".into(),
+            settings.forward_scroll.to_string().into(),
+        );
+    }
     if let Some(cli) = item
         .settings
         .as_ref()
@@ -657,6 +663,32 @@ mod tests {
         );
         let wrapped = providers_show(&Source::File(&paths), "wrapped").expect("found");
         assert!(!wrapped.contains("note:"), "{wrapped}");
+    }
+
+    #[test]
+    fn providers_show_names_where_scrolling_goes_in_words() {
+        let dir = crate::client::test_server::private_dir();
+        let paths = DuxPaths {
+            root: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.toml"),
+            sessions_db_path: dir.path().join("sessions.sqlite3"),
+            worktrees_root: dir.path().join("worktrees"),
+            lock_path: dir.path().join("dux.lock"),
+            socket_path: dir.path().join("dux.sock"),
+        };
+        std::fs::write(
+            &paths.config_path,
+            "[providers.quiet]\ncommand = \"quiet\"\n\n\
+             [providers.loud]\ncommand = \"loud\"\nforward_scroll = true\n",
+        )
+        .unwrap();
+        for (name, shown) in [("quiet", "auto"), ("loud", "always")] {
+            let details = providers_show(&Source::File(&paths), name).expect("found");
+            assert!(
+                details.contains(&format!("\nforward_scroll: {shown}\n")),
+                "{details}"
+            );
+        }
     }
 
     #[test]
