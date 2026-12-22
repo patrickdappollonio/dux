@@ -410,6 +410,19 @@ pub fn folder_kept_for_agent_prose(folder_label: &str, agent: &str) -> Prose {
         .text(" also uses it.")
 }
 
+/// What the delete dialog of an agent in a worktree the person made says of
+/// it: the worktree and its branch both stay. With no branch checked out,
+/// only the worktree is named.
+pub fn persons_worktree_stays_prose(worktree_label: &str, branch: &str) -> Prose {
+    let lead = Prose::new().text("Its worktree ").name(worktree_label);
+    if branch.is_empty() {
+        return lead.text(" stays as it is: you made it, and dux never removes it.");
+    }
+    lead.text(" and its branch ")
+        .name(branch)
+        .text(" stay as they are: you made them, and dux never removes either.")
+}
+
 /// The warning under a ticked folder box: how many files go with the folder dux
 /// created, or that dux could not count them. `None` for an empty or missing folder,
 /// which loses nothing.

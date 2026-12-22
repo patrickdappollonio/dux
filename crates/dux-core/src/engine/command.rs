@@ -2147,13 +2147,7 @@ impl Engine {
             .sessions
             .iter()
             .filter(|session| removed.contains(&session.id))
-            .filter_map(|session| session.workspace.as_managed())
-            .map(|managed| crate::operations::OperationPart {
-                part: crate::operations::PartKind::Worktree,
-                subject: managed.worktree_path.clone(),
-                outcome: crate::operations::PartOutcome::Kept,
-                reason: None,
-            })
+            .filter_map(crate::engine::removal::kept_worktree_part)
             .collect();
         self.note_operation(
             None,

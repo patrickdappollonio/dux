@@ -1268,6 +1268,9 @@ fn running_key(outcome: &crate::wire::WireCommandOutcome) -> Option<String> {
         })
 }
 
+/// Why a part of a worktree the person made was kept, in an operation record.
+pub(crate) const PERSONS_OWN_WORKTREE: &str = "a worktree you made, which dux never removes";
+
 /// What an agent delete did to the worktree and its branches, from the
 /// removal the delete reports.
 pub(crate) fn agent_delete_parts(
@@ -1301,6 +1304,20 @@ pub(crate) fn agent_delete_parts(
     };
     match removal {
         WorktreeRemoval::NothingToRemove { .. } => Vec::new(),
+        WorktreeRemoval::KeptAsYours { .. } => {
+            let yours = || Some(PERSONS_OWN_WORKTREE.to_string());
+            let mut parts = vec![OperationPart {
+                reason: yours(),
+                ..worktree(PartOutcome::Kept)
+            }];
+            if !branch.is_empty() {
+                parts.push(OperationPart {
+                    reason: yours(),
+                    ..kept_branch()
+                });
+            }
+            parts
+        }
         WorktreeRemoval::PreservedShared
         | WorktreeRemoval::PreservedOrphan
         | WorktreeRemoval::SkippedForSiblings => {

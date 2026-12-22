@@ -1940,6 +1940,24 @@ pub fn delete_session_status_message(
                 ", which dux created for it, is deleted once the agent has stopped."
             ],
         },
+        // The person's own worktree and branch are named, so nobody reads the delete as
+        // having touched either.
+        WorktreeRemoval::KeptAsYours { worktree_label } if branch.is_empty() => {
+            crate::status_text![
+                opening,
+                ". Its worktree ",
+                q(worktree_label),
+                " stays as it is: you made it, and dux never removes it."
+            ]
+        }
+        WorktreeRemoval::KeptAsYours { worktree_label } => crate::status_text![
+            opening,
+            ". Its worktree ",
+            q(worktree_label),
+            " and its branch ",
+            q(branch),
+            " stay as they are: you made them, and dux never removes either."
+        ],
         // The worktree went and the branches stayed because they were not dux's to delete; name
         // each kept branch with its reason and how to remove it, since no dux surface can reach it.
         WorktreeRemoval::Performed {

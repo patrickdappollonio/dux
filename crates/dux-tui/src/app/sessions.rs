@@ -2905,11 +2905,11 @@ impl App {
             }
             // Offers no box: the person's worktree and its branch stay.
             dux_core::model::AgentWorkspace::External(external) => {
-                crate::app::DeleteAgentTarget::Folder {
-                    folder_label: dux_core::home_path::shorten_home(std::path::Path::new(
+                crate::app::DeleteAgentTarget::External {
+                    worktree_label: dux_core::home_path::shorten_home(std::path::Path::new(
                         &external.worktree_path,
                     )),
-                    created: None,
+                    branch_name: external.branch_name.clone(),
                 }
             }
             dux_core::model::AgentWorkspace::Folder(folder) => {

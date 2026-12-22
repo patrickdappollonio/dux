@@ -16,24 +16,52 @@ fn project(prose: Prose, project_name: Option<&str>) -> Prose {
     }
 }
 
-/// The "delete project?" body: the project, every agent in it and their
-/// worktrees go, and the source checkout stays.
-pub fn delete_project_confirm_prose(project_name: Option<&str>, agent_count: usize) -> Prose {
+/// The "delete project?" body: the project, every agent in it and the
+/// worktrees dux made for them go; the source checkout and the
+/// `own_worktrees` worktrees the person made, which agents ran in, stay.
+pub fn delete_project_confirm_prose(
+    project_name: Option<&str>,
+    agent_count: usize,
+    own_worktrees: usize,
+) -> Prose {
     let lead = project(Prose::new().text("This deletes "), project_name);
-    let lead = if agent_count > 0 {
-        let worktrees = if agent_count == 1 {
-            "its worktree"
-        } else {
-            "their worktrees"
-        };
-        lead.text(format!(
-            ", its {}, and {worktrees} on disk",
-            count_of(agent_count, "agent")
-        ))
-    } else {
-        lead
+    let removed = agent_count.saturating_sub(own_worktrees);
+    let lead = match (agent_count, removed) {
+        (0, _) => lead,
+        (agents, 0) => lead.text(format!(" and its {}", count_of(agents, "agent"))),
+        (agents, removed) => {
+            let worktrees = match (own_worktrees, agents) {
+                (0, 1) => "its worktree".to_string(),
+                (0, _) => "their worktrees".to_string(),
+                _ => count_of(removed, "worktree"),
+            };
+            lead.text(format!(
+                ", its {}, and {worktrees} on disk",
+                count_of(agents, "agent")
+            ))
+        }
     };
-    lead.text(" from dux. This is irreversible. The source checkout is kept.")
+    let kept = match own_worktrees {
+        0 => "The source checkout is kept.".to_string(),
+        1 => "The source checkout and the worktree you made are kept.".to_string(),
+        own => format!("The source checkout and the {own} worktrees you made are kept."),
+    };
+    lead.text(format!(" from dux. This is irreversible. {kept}"))
+}
+
+/// How many of the agents of project `project_id` run in a worktree the
+/// person made, which deleting the project keeps.
+pub fn own_worktree_count(sessions: &[crate::model::AgentSession], project_id: &str) -> usize {
+    sessions
+        .iter()
+        .filter(|session| session.project_id() == Some(project_id))
+        .filter(|session| match session.workspace.folder_removal_right() {
+            crate::model::FolderRemovalRight::ExternalWorktree { .. } => true,
+            crate::model::FolderRemovalRight::NotAFolder
+            | crate::model::FolderRemovalRight::ChosenByUser { .. }
+            | crate::model::FolderRemovalRight::CreatedByDux { .. } => false,
+        })
+        .count()
 }
 
 /// The record-only removal: the project leaves dux, any agents it still holds
@@ -130,14 +158,64 @@ mod tests {
     #[test]
     fn the_delete_body_names_the_cascade_only_when_there_is_one() {
         assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 0).plain(),
+            delete_project_confirm_prose(Some("dux"), 0, 0).plain(),
             "This deletes \"dux\" from dux. This is irreversible. The source checkout is kept."
         );
         assert_eq!(
-            delete_project_confirm_prose(Some("dux"), 2).plain(),
+            delete_project_confirm_prose(Some("dux"), 2, 0).plain(),
             "This deletes \"dux\", its 2 agents, and their worktrees on disk from dux. This is \
              irreversible. The source checkout is kept."
         );
+    }
+
+    /// With agents in worktrees the person made, the body counts only the
+    /// worktrees that go, and says the person's own stay.
+    #[test]
+    fn the_delete_body_counts_the_worktrees_that_go_and_keeps_the_persons_own() {
+        assert_eq!(
+            delete_project_confirm_prose(Some("dux"), 3, 1).plain(),
+            "This deletes \"dux\", its 3 agents, and 2 worktrees on disk from dux. This is \
+             irreversible. The source checkout and the worktree you made are kept."
+        );
+        assert_eq!(
+            delete_project_confirm_prose(Some("dux"), 2, 1).plain(),
+            "This deletes \"dux\", its 2 agents, and 1 worktree on disk from dux. This is \
+             irreversible. The source checkout and the worktree you made are kept."
+        );
+        assert_eq!(
+            delete_project_confirm_prose(Some("dux"), 2, 2).plain(),
+            "This deletes \"dux\" and its 2 agents from dux. This is irreversible. The source \
+             checkout and the 2 worktrees you made are kept."
+        );
+    }
+
+    /// Only an agent of the project in a worktree the person made is counted.
+    #[test]
+    fn the_persons_own_worktrees_of_a_project_are_counted() {
+        use crate::engine::test_support::{sample_session, sample_standalone_session};
+        let mut external = sample_session("x1", "p1", "mine");
+        external.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: None,
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: "/elsewhere/mine".to_string(),
+            });
+        let mut other_project = external.clone();
+        other_project.id = "x2".to_string();
+        if let crate::model::AgentWorkspace::External(workspace) = &mut other_project.workspace {
+            workspace.project_id = "p2".to_string();
+        }
+        let sessions = vec![
+            sample_session("s1", "p1", "feat"),
+            sample_standalone_session("sa1", "/notes"),
+            external,
+            other_project,
+        ];
+        assert_eq!(own_worktree_count(&sessions, "p1"), 1);
+        assert_eq!(own_worktree_count(&sessions, "p3"), 0);
     }
 
     #[test]

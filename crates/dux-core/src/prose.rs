@@ -753,6 +753,7 @@ mod tests {
             "delete_project_confirm" => crate::project_prose::delete_project_confirm_prose(
                 args["project_name"].as_str(),
                 crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),
+                crate::numeric::u64_to_usize(args["own_worktrees"].as_u64().unwrap_or(0)),
             ),
             "remove_project_confirm" => crate::project_prose::remove_project_confirm_prose(
                 args["project_name"].as_str(),

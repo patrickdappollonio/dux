@@ -1903,6 +1903,42 @@ pub(crate) fn folder_delete_refusal(
     }
 }
 
+/// Whether a delete request asks for any branch to be deleted: a ticked box,
+/// or the single answer of a caller that predates the boxes.
+fn asks_to_delete_a_branch(request: &crate::branch_history::BranchDeleteRequest) -> bool {
+    let asks = |answer: &crate::branch_history::BoxAnswer| match answer {
+        crate::branch_history::BoxAnswer::Delete(_) | crate::branch_history::BoxAnswer::Legacy => {
+            true
+        }
+        crate::branch_history::BoxAnswer::Unasked
+        | crate::branch_history::BoxAnswer::Keep
+        | crate::branch_history::BoxAnswer::NotChecked { .. }
+        | crate::branch_history::BoxAnswer::NotOffered => false,
+    };
+    asks(&request.current) || asks(&request.others)
+}
+
+/// The refusal for a request to delete the branch of an agent in a worktree
+/// the person made. Nothing is deleted, the agent included.
+pub(crate) fn external_branch_delete_refusal(
+    agent_name: &str,
+    worktree: &str,
+    branch: &str,
+) -> StatusText {
+    crate::status_text![
+        "dux did not delete agent ",
+        q(agent_name),
+        ": you asked for its branch ",
+        q(branch),
+        " to be deleted too, but that branch is checked out in ",
+        q(crate::home_path::shorten_home(std::path::Path::new(
+            worktree
+        ))),
+        ", a worktree you made, and dux never deletes its branch. Delete the agent without \
+         its branch; the worktree and its branch stay as they are."
+    ]
+}
+
 /// What deleting a standalone agent does with its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderOnDelete {
@@ -1969,6 +2005,12 @@ pub enum WorktreeRemoval {
         /// What became of the folder.
         folder: FolderFate,
     },
+    /// The agent ran in a worktree the person made: deleting it removed dux's
+    /// record, and the worktree and its branch stay as they are.
+    KeptAsYours {
+        /// The worktree, home-shortened.
+        worktree_label: String,
+    },
 }
 
 impl WorktreeRemoval {
@@ -1990,10 +2032,22 @@ impl WorktreeRemoval {
         sharing: WorktreeSharing,
         performed: Option<RemovedBranches>,
     ) -> Self {
-        // A standalone agent never had a worktree, so answer off the workspace
-        // rather than infer it from `performed.is_none()`, which is also true of
-        // every managed delete that declined to remove one.
-        if let crate::model::AgentWorkspace::Folder(folder) = &session.workspace {
+        // A standalone agent never had a worktree, and a worktree the person made
+        // is never removed, so answer off the workspace rather than infer it
+        // from `performed.is_none()`, which is also true of every managed
+        // delete that declined to remove one.
+        let folder = match &session.workspace {
+            crate::model::AgentWorkspace::Folder(folder) => Some(folder),
+            crate::model::AgentWorkspace::External(external) => {
+                return WorktreeRemoval::KeptAsYours {
+                    worktree_label: crate::home_path::shorten_home(std::path::Path::new(
+                        &external.worktree_path,
+                    )),
+                };
+            }
+            crate::model::AgentWorkspace::Managed(_) => None,
+        };
+        if let Some(folder) = folder {
             let fate = match (folder.origin, folder_on_delete, sharing) {
                 (crate::model::FolderOrigin::Chosen, _, _) => FolderFate::KeptChosen,
                 (
@@ -2383,10 +2437,10 @@ impl Engine {
             self.owning_session_for_tab(tab_id.as_str()),
             client.process_session(),
         ) {
-            let standalone = self
+            let never_ended_by_a_removal = self
                 .session_by_id(&session_id)
-                .is_some_and(|session| session.workspace.as_managed().is_none());
-            if standalone {
+                .is_some_and(|session| !session.workspace.removal_ends_its_processes());
+            if never_ended_by_a_removal {
                 self.process_registry
                     .register_standalone(&session_id, process, client.spawn_dir());
             } else {
@@ -3294,9 +3348,10 @@ impl Engine {
                 self.begin_close_provider(id, session.display_label(), Some(owner));
             }
             self.begin_close_session_terminals(&session.id);
-            // The record of what it started is retired, keeping its kind: a
-            // standalone agent's processes are never ended by any removal.
-            if session.workspace.as_managed().is_none() {
+            // The record of what it started is retired, keeping its kind: the
+            // processes of an agent whose folder dux never removes are never
+            // ended by any removal.
+            if !session.workspace.removal_ends_its_processes() {
                 self.process_registry.mark_standalone(&session.id);
             }
             // A startup command still running is a process dux started for this
@@ -3649,6 +3704,18 @@ impl Engine {
                 message: standalone_delete_directory_refusal(
                     &session.display_label(),
                     &session.workspace.folder_removal_right(),
+                ),
+            };
+        }
+        if let crate::model::FolderRemovalRight::ExternalWorktree { path } =
+            session.workspace.folder_removal_right()
+            && asks_to_delete_a_branch(branches)
+        {
+            return BeginDeleteSessionOutcome::Refused {
+                message: external_branch_delete_refusal(
+                    &session.display_label(),
+                    path,
+                    session.branch_name().unwrap_or_default(),
                 ),
             };
         }
@@ -10700,6 +10767,8 @@ mod tests {
             project_name: "demo".into(),
             agents: 1,
             failures: vec![(worktree.to_string_lossy().into_owned(), reason)],
+            removed: 0,
+            kept_own: Vec::new(),
             persist_failure: None,
         };
         let crate::engine::Final::Message { text, sticky, .. } =
