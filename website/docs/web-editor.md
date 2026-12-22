@@ -44,7 +44,7 @@ The standalone tab works on phones, best-effort:
 - The file explorer is shown while no file is open and hides when you open one, so the file gets the width (the header's toggle reopens it at a phone-sized width), and the editor stays above the soft keyboard. Nothing about the explorer on a phone is remembered: back in the computer layout, it comes back at the width and collapsed state you left it in there.
 - The header keeps the **‹** Back button, the explorer toggle, the name of what the editor is rooted at and **Save**.
 - The File/Diff switch (on changed files), the preview toggle, the syntax language and, when dux is opened at a local address, **Open local editor** fold into one `⋯` menu at the end of the row.
-- The status bar keeps the file's path, the unsaved-changes dot, the read-only badge where it applies, the cursor position, and an image's pixel dimensions.
+- The status bar keeps the file's path, the unsaved-changes dot, the read-only badge where it applies, an image's pixel dimensions and the file's encoding.
 
 ## Editing next to a terminal
 
@@ -355,7 +355,7 @@ The panel reads the file when it opens and again whenever you come back to the b
 
 ### When a folder is busy
 
-Deleting or moving a folder is refused while something lives in it. The refusal names which:
+Deleting, renaming or moving a folder is refused while something lives in it. The refusal names which:
 
 - an agent's worktree or a standalone agent's folder
 - a dux project's repository
@@ -391,7 +391,7 @@ These are **ordinary files**: `git status` shows them, they appear in the agent'
 
 A drop here pastes nothing into any terminal and needs no input ownership: it saves files and stops.
 
-- **Nothing on disk is overwritten.** If a name is taken the file is saved under a new one, with a timestamp and a counter, and the toast tells you what it is called now. (**Move…** instead refuses an occupied destination outright, because a move names one exact destination while a drop names only a folder. Neither overwrites.)
+- **Nothing on disk is overwritten.** If a name is taken the file is saved under a new one, with a timestamp and a counter, and the toast tells you what it is called now. If the name belongs to a symbolic link, the drop is refused instead: remove the link or rename the file. (**Move…** instead refuses an occupied destination outright, because a move names one exact destination while a drop names only a folder. Neither overwrites.)
 - **Your filenames are kept exactly as you had them**, accents and all. A name dux cannot use is refused with the reason rather than rewritten.
 
 ### What is refused
