@@ -1844,16 +1844,39 @@ pub fn projects_rm(
     let projects = projects(client)?;
     let project = find_project(&projects, query)?;
     let delete_worktrees = worktrees.deleted();
-    let question = if delete_worktrees {
-        format!(
+    let agents = if delete_worktrees {
+        agents(client)?
+    } else {
+        Vec::new()
+    };
+    let persons: Vec<String> = agents
+        .iter()
+        .filter_map(|agent| match &agent.workspace {
+            Workspace::External {
+                project_id,
+                worktree_label,
+                ..
+            } if project_id == &project.id => Some(worktree_label.clone()),
+            Workspace::Managed { .. } | Workspace::Folder { .. } | Workspace::External { .. } => {
+                None
+            }
+        })
+        .collect();
+    let question = match (delete_worktrees, persons.is_empty()) {
+        (true, true) => format!(
             "Remove project {} and delete its agents and their worktrees",
             project.name
-        )
-    } else {
-        format!(
+        ),
+        // A worktree the person made stays: the question never says it goes.
+        (true, false) => format!(
+            "Remove project {} and delete its agents and the worktrees dux made for them; {}",
+            project.name,
+            crate::project_prose::persons_worktrees_stay_prose(&persons, "the ").plain()
+        ),
+        (false, _) => format!(
             "Remove project {} (its agents' worktrees stay on disk)",
             project.name
-        )
+        ),
     };
     let mut planned = Planned::new(
         question,
@@ -1866,7 +1889,7 @@ pub fn projects_rm(
     )
     .forced(if_attached);
     if delete_worktrees {
-        let notes: Vec<String> = agents(client)?
+        let notes: Vec<String> = agents
             .iter()
             .filter(|agent| {
                 agent.workspace.is_managed() && agent.workspace.belongs_to_project(&project.id)
@@ -10434,6 +10457,11 @@ mod external_worktree_tests {
         assert_eq!(
             planned.notice.as_deref(),
             Some("3 files in feat aren't committed and will be deleted.")
+        );
+        assert_eq!(
+            planned.question,
+            "Remove project app and delete its agents and the worktrees dux made for them; the \
+             worktree you made at ~/src/app-spike stays as it is"
         );
         assert!(
             !asked.iter().any(|asked| asked.contains("a3/")),

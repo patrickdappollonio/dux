@@ -1276,6 +1276,10 @@ mod tests {
     #[test]
     fn added_project_appears_in_workspace_after_save_completes() {
         let mut app = test_app(default_bindings());
+        // The fixture's agent sits in a folder that is no worktree of its own,
+        // so a read of its changes fails and its status would replace the one
+        // awaited here.
+        app.engine.sessions.clear();
         let project_dir = app.engine.paths.root.join("second-project");
         std::fs::create_dir_all(&project_dir).expect("project dir");
         init_test_repo(&project_dir);
