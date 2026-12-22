@@ -40,7 +40,7 @@ Two things do reach the network, and both are yours to switch off:
 
 Claude Code, Codex, OpenCode, Copilot, Grok, and Antigravity are wired in out of the box, and any
 other CLI that runs an interactive session in a terminal can be added. See
-[Custom CLI Agents](/docs/custom-agents).
+[Custom CLI agents](/docs/custom-agents).
 
 ### Why was the Gemini provider removed?
 
@@ -53,7 +53,7 @@ launch: switch it to a supported provider and relaunch. If you wrote your own
 ### How do I add my own CLI as an agent?
 
 Add a `[providers.<name>]` block to your config. dux runs the command in a terminal,
-so it needs no adapter or protocol layer. See [Custom CLI Agents](/docs/custom-agents).
+so it needs no adapter or protocol layer. See [Custom CLI agents](/docs/custom-agents).
 
 ### Do I have to go fullscreen to type to an agent?
 
@@ -80,7 +80,7 @@ included. dux detects which kind you have:
 Windowed or fullscreen makes no difference. `forward_scroll = true` in a
 `[providers.<name>]` block sends the wheel and the page keys to the agent always;
 `forward_scroll = false`, or no line at all, keeps the detection. See
-[Custom CLI Agents](/docs/custom-agents).
+[Custom CLI agents](/docs/custom-agents).
 
 The mobile web client behaves the same by touch: over a full-screen agent, a one-finger
 drag and the on-screen `PgUp`/`PgDn` buttons forward to the agent. The web always
@@ -217,7 +217,7 @@ dux injects `DUX_WORKTREE_PATH` and friends into every startup command. See
 ### What's a macro?
 
 A reusable snippet of text you fire into an agent or a terminal with one
-keystroke. See [Managing Macros](/docs/macros).
+keystroke. See [Managing macros](/docs/macros).
 
 ## Keybindings & themes
 

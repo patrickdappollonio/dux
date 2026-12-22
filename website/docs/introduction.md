@@ -236,4 +236,4 @@ A `config.toml` that is a symlink (into a dotfiles repository, say) **stays a sy
 - [First run & what's new](/docs/first-run-and-whats-new): the welcome screen, the
   what's-new screen, and how to turn either automatic screen off.
 - [Managing themes](/docs/themes): switch the look, or build your own.
-- [Custom CLI Agents](/docs/custom-agents): teach dux to drive any CLI you like.
+- [Custom CLI agents](/docs/custom-agents): teach dux to drive any CLI you like.
