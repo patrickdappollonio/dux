@@ -54,7 +54,7 @@ within a few seconds of your last key press or click (about 5 in Chrome). A late
 a message with the start of the text and a **Copy** button, as long as the dux tab has
 focus: a copy that arrives while you are in another window is lost without a message. That
 message appears only in the tab driving the terminal, never in one that is only watching it. See
-[the clipboard section](/docs/web-workspace#clipboard-the-classic-terminal-model) for the
+[programs that write your clipboard](/docs/web-workspace#programs-that-write-your-clipboard) for the
 full story, and [what plain HTTP costs](/docs/tailscale#plain-http-costs-you-a-few-browser-features).
 
 > [!TIP]
