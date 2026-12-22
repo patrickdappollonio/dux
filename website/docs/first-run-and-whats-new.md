@@ -6,50 +6,45 @@ order: 3
 ---
 
 dux shows a screen on its own in two situations: when it is brand new to your machine,
-and when you start a version you have not seen yet. Both are dismissible with a button,
-and both can be reopened later. The browser shows them too, not just the terminal UI.
+and when you start a version you have not seen yet. A button closes each one, and you can
+reopen either later. The terminal UI and the browser both show them.
 
 ## The welcome screen
 
-The first launch of a fresh install opens a welcome screen instead of dropping you into
-an empty sidebar. It is a short orientation:
+The first launch of a fresh install opens a welcome screen before you ever see the
+empty sidebar. It explains:
 
-- **What a project is:** any git repo on this machine. Your checkout is left alone.
-- **What an agent is:** a session on a project that gets **its own git worktree and a
-  branch-style name**, so several agents work in parallel without tripping over each
-  other's files.
-- **What a provider is:** whatever AI CLI you point it at. If a tool runs in a
-  terminal, it can be a provider.
-- **That dux has two front ends:** a terminal UI and a web UI over the same projects,
+- What a project is: any git repo on this machine. dux leaves your checkout alone.
+- What an agent is: a session on a project with its own git worktree and a branch-style
+  name, so several agents can work in parallel without touching each other's files.
+- What a provider is: whatever AI CLI you point it at. If a tool runs in a terminal, it
+  can be a provider.
+- That dux has two front ends, a terminal UI and a web UI, over the same projects,
   agents, worktrees and config, and how to start the web one.
-- **Where your config file lives**, as the real path on *this* machine:
-  `~/.config/dux/config.toml` on Linux, `~/.dux/config.toml` on macOS. That file is
-  written fully commented, and it is the documentation.
+- Where your config file lives, as the real path on *this* machine:
+  `~/.config/dux/config.toml` on Linux, `~/.dux/config.toml` on macOS. dux writes that
+  file with a comment on every setting, and those comments are the documentation.
 
-Underneath sit the same three steps: add a project, create an agent, launch. Then:
+Below that come the three steps to get going: add a project, create an agent, launch.
+At the bottom, one button opens the project picker so you can add your first project
+right there, and the other closes the screen. Next to them is the address of
+[getdux.app](https://getdux.app); clicking it opens the site in your browser and leaves
+the screen open. The frame names the key that closes the screen.
 
-- **Two buttons** close it out. One opens the project picker so you can add your first
-  project right there; the other simply closes the screen.
-- **The address of [getdux.app](https://getdux.app)** sits alongside them so you know
-  where to find the rest. Clicking it opens the site in your browser and leaves the
-  screen open.
-- **The frame itself** tells you which key closes the screen.
-
-Here is the whole thing on a fresh install, rubber duck included:
+Here it is on a fresh install, with its rubber duck:
 
 ![The dux welcome screen in the terminal UI: a rubber duck drawn in braille dots on the left, the orientation text on the right explaining projects, agents and providers, an Add a project button beside a Close button and a link to getdux.app along the bottom, and the close key named on the frame itself.](/screens/tui-welcome-screen.png)
 
 ## What's new after an update
 
 When dux starts and you are running a version whose screen you have not seen, you get a
-**What's new** screen for the release you moved to. It renders that release's headline,
-its opening paragraphs, and the titles of its feature sections. The GitHub changelog
-and installer boilerplate are left out. One button opens the full notes on GitHub, the
+**What's new** screen for the release you moved to. It shows that release's headline,
+its opening paragraphs and the titles of its feature sections, and leaves out the GitHub
+changelog and the installer instructions. One button opens the full notes on GitHub, the
 other closes.
 
-The screen always describes **the version you actually have**, so upgrading to a
-release while a newer one is already published never shows you features you do not have
-yet.
+The screen describes the version you are running. If you upgrade to a release while a
+newer one is already published, you see the notes of the one you installed.
 
 It appears whenever the running version *differs* from the last one you saw, so going
 back to an older release shows that release's notes too.
@@ -64,29 +59,29 @@ back to an older release shows that release's notes too.
 
 ## Where the notes come from
 
-dux fetches the matching release from GitHub's public API at launch. No token, nothing
-to configure, and the result is cached next to your config (for six hours) so
-relaunching a dozen times does not mean a dozen requests.
+dux fetches the matching release from GitHub's public API at launch. It needs no token
+and no setting. The answer is cached next to your config for six hours, so relaunching
+a dozen times sends one request.
 
 If the fetch cannot get through and dux has no saved copy of those notes, it shows
 nothing and says nothing. A saved copy of the same version is shown instead, unless GitHub
 answered that there is no such release, in which case nothing is shown. What
 happens next depends on why the fetch failed:
 
-- **Something that might work later** (offline, a timeout, a rate limit, a GitHub
-  hiccup): the version is **not** recorded as seen, so the notes are waiting for you on
-  a later launch that has a network. Starting dux on a plane does not cost you a
-  release's notes.
-- **A definitive "no such release"** (normal for a locally built or unpublished
-  binary): the answer cannot change, so dux records the version and stops asking.
+- A failure that might clear up (offline, a timeout, a rate limit, a GitHub outage):
+  dux does **not** record the version as seen, and shows the notes on a later launch
+  that has a network. Starting dux on a plane does not cost you a release's notes.
+- GitHub answers that there is no such release (normal for a locally built or
+  unpublished binary): that answer cannot change, so dux records the version and stops
+  asking.
 
 ## Opening either screen on demand
 
-Neither screen is a one-shot you can lose:
+You can open both screens whenever you like:
 
-- **Terminal UI:** the command palette has `show-welcome-screen` and
+- In the terminal UI, the command palette has `show-welcome-screen` and
   `show-release-notes`. Neither has a keybinding.
-- **Browser (server mode):** the cog menu has **Welcome screen…** and **What's new…**.
+- In the browser (server mode), the cog menu has **Welcome screen…** and **What's new…**.
 
 > [!NOTE]
 > Both surfaces share one record of which version you have seen. Dismissing the
@@ -110,9 +105,9 @@ disable_release_notes            = false
 > the launch-time fetch, so nothing touches the network at startup. Opening either
 > screen yourself still works, and the release notes still fetch when you do.
 
-Turning either one off still moves your seen-version marker forward. Switch
-`disable_release_notes` back on later and you get the *next* update's notes, not a
-backlog of everything you skipped.
+Turning either one off still moves your seen-version marker forward. If you later set
+`disable_release_notes` back to `false`, you get the notes of the *next* update only,
+and none of the releases you skipped.
 
 If you would rather not hand-edit the file, both live in the web UI's cog menu under
 **Preferences…**, phrased the positive way round: *Show the welcome screen on a new
