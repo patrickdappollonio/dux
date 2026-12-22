@@ -5,7 +5,6 @@ import { LanguagePickerList } from "@/components/LanguagePickerList"
 import { UnsavedDot } from "@/components/UnsavedDot"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { StartTruncatedText } from "@/components/StartTruncatedText"
-import { DIALOG_ACTION_PURPOSE } from "@/components/modal/dialogAction"
 import { ActionButton } from "@/components/ui/action-button"
 import {
   DropdownMenu,
@@ -78,7 +77,8 @@ function useEditorCursorStatus(
 
 // Under 40px tall with a fine pointer because its neighbours (dirty dot and
 // read-only label) are inert text; coarse pointers get the 40px floor. In the
-// dialog it is an outlined button like the controls beside it.
+// dialog it is a quiet button at the dialog buttons' height, like the controls
+// beside it.
 function PathCopyButton({ path, inDialog }: { path: string; inDialog: boolean }) {
   function copy(): void {
     void copyToClipboard(path).then((ok) => {
@@ -93,7 +93,8 @@ function PathCopyButton({ path, inDialog }: { path: string; inDialog: boolean })
     return (
       <SimpleTooltip content="Copy path">
         <ActionButton
-          purpose={DIALOG_ACTION_PURPOSE}
+          purpose="quiet"
+          quietIn="controlStrip"
           size="md"
           width="shrinkStart"
           wordsAre="path"
@@ -124,12 +125,10 @@ function PathCopyButton({ path, inDialog }: { path: string; inDialog: boolean })
 
 const DESKTOP_ONLY = "max-md:hidden"
 
-// The bar's own menu buttons: quiet in the page, outlined at the dialog
-// buttons' size in the dialog.
+// The bar's own menu buttons are quiet, as a code editor's status bar is: words
+// at rest, a button on hover and focus; in the dialog at the dialog buttons' size.
 function barButtonLook(inDialog: boolean) {
-  return inDialog
-    ? ({ purpose: DIALOG_ACTION_PURPOSE, size: "md" } as const)
-    : ({ purpose: "quiet", quietIn: "controlStrip", size: "xs" } as const)
+  return { purpose: "quiet", quietIn: "controlStrip", size: inDialog ? "md" : "xs" } as const
 }
 
 export function EditorStatusBar({
@@ -143,7 +142,7 @@ export function EditorStatusBar({
 }: {
   plan: StatusBarPlan
   editor: StatusBarEditor | null
-  // The editor opened as a dialog: the bar's controls are outlined buttons.
+  // The editor opened as a dialog: the bar's controls take the dialog buttons' height.
   inDialog?: boolean
   languageLabel: string
   languagePicker: {

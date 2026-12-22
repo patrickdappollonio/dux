@@ -391,11 +391,13 @@ describe("the editor's controls by where it opens", () => {
     ]
   }
 
-  it("draws the status bar's controls as outlined dialog buttons in the dialog", () => {
+  // As a code editor's status bar: words at rest, a button on hover and focus.
+  it("draws the status bar's controls without an outline at the dialog buttons' height in the dialog", () => {
     for (const button of bar(true)) {
-      expect(classesOf(button), button.getAttribute("aria-label") ?? "").toEqual(
-        expect.arrayContaining(OUTLINED_AT_DIALOG_HEIGHT),
-      )
+      const classes = classesOf(button)
+      const name = button.getAttribute("aria-label") ?? button.textContent ?? ""
+      expect(classes, name).not.toContain("border-border")
+      expect(classes, name).toEqual(expect.arrayContaining(["h-8", "hover:bg-muted"]))
     }
   })
 
