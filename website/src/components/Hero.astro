@@ -7,6 +7,7 @@ import tourUrl from "../data/tour.json?url";
 import momentsUrl from "../figure/moments.json?url";
 import phoneMomentsUrl from "../figure/phone-moments.json?url";
 import "../styles/tour-faces.css";
+import { STAGE_MIN_WIDTH } from "../lib/heroLayout";
 import { getImage } from "astro:assets";
 import still from "../assets/hero-still.webp";
 import paletteShot from "../../public/screens/tui-palette-matches.png";
@@ -68,7 +69,7 @@ const PHONE_FRAME = {
 };
 ---
 
-<section class="hero-fold flex items-end" data-hero>
+<section class="hero-fold flex items-end" data-hero data-stage-min-width={STAGE_MIN_WIDTH}>
   {/* The copy carries the whole meaning; the windows behind it are decoration. */}
   <div class="hero-still" style={stillVars} aria-hidden="true"></div>
   <div class="hero-dots" data-hero-dots aria-hidden="true"></div>
@@ -378,16 +379,28 @@ const PHONE_FRAME = {
       pointer-events: none;
       opacity: 0.2;
       background-image: var(--still-jpeg);
-      background-image: image-set(
-        var(--still-avif) type("image/avif"),
-        var(--still-webp) type("image/webp"),
-        var(--still-jpeg) type("image/jpeg")
-      );
       background-repeat: no-repeat;
       background-position: 35% 1.5rem;
       background-size: max(150%, 34rem) auto;
       -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent 85%);
       mask-image: linear-gradient(to bottom, #000 45%, transparent 85%);
+    }
+  }
+
+  /* The picture in the formats a browser picks from, where it can. A declaration that holds
+     a var() is not checked when it is read but when it is used, and one a browser cannot use
+     gives no picture, with no earlier declaration to fall back to: so the browsers that
+     cannot read image-set() with type() are kept out by a condition that holds no var(),
+     and keep the jpeg above. */
+  @supports (background-image: image-set(url("a.webp") type("image/webp"))) {
+    @media (max-width: 1023.98px) {
+      .hero-still {
+        background-image: image-set(
+          var(--still-avif) type("image/avif"),
+          var(--still-webp) type("image/webp"),
+          var(--still-jpeg) type("image/jpeg")
+        );
+      }
     }
   }
 
@@ -510,34 +523,36 @@ const PHONE_FRAME = {
 </style>
 
 <script>
-  import { STAGE_MIN_WIDTH } from "../lib/heroLayout";
+  import { loadWhenWide } from "../lib/heroLoader";
 
-  // The windows come after the page: their code, the recording, the web UI and the
-  // pictures are fetched once it has loaded, and only where they show.
+  // On a phone this is all the hero's windows cost: one listener, on the width, so that a
+  // resize across it brings them. Their code, the recording, the web UI and the pictures
+  // are fetched by `load`, after the page, and only where the windows show.
   const hero = document.querySelector<HTMLElement>("[data-hero]");
-  const wide = matchMedia(`(min-width: ${STAGE_MIN_WIDTH}px)`);
-  let started = false;
-  const start = () => {
-    if (started || !hero || !wide.matches || document.readyState !== "complete") return;
-    started = true;
-    void Promise.all([import("../lib/heroStage"), import("../lib/heroDots")]).then(
-      ([{ mountHeroStage }, { mountHeroDots }]) => {
-        const stage = mountHeroStage(hero);
-        const dots = mountHeroDots(hero, wide);
-        // The site has no view transitions today, so this never fires; it is the
-        // cheap insurance that adding them later does not leave a stage playing.
-        document.addEventListener(
-          "astro:before-swap",
-          () => {
-            stage?.destroy();
-            dots?.destroy();
+  if (hero) {
+    loadWhenWide({
+      wide: matchMedia(`(min-width: ${hero.dataset.stageMinWidth}px)`),
+      pageLoaded: () => document.readyState === "complete",
+      onPageLoad: (fn) => addEventListener("load", fn, { once: true }),
+      load: () => {
+        void Promise.all([import("../lib/heroStage"), import("../lib/heroDots")]).then(
+          ([{ mountHeroStage }, { mountHeroDots }]) => {
+            const desktop = matchMedia(`(min-width: ${hero.dataset.stageMinWidth}px)`);
+            const stage = mountHeroStage(hero);
+            const dots = mountHeroDots(hero, desktop);
+            // The site has no view transitions today, so this never fires; it is the
+            // cheap insurance that adding them later does not leave a stage playing.
+            document.addEventListener(
+              "astro:before-swap",
+              () => {
+                stage?.destroy();
+                dots?.destroy();
+              },
+              { once: true },
+            );
           },
-          { once: true },
         );
       },
-    );
-  };
-  wide.addEventListener("change", start);
-  if (document.readyState === "complete") start();
-  else addEventListener("load", start, { once: true });
+    });
+  }
 </script>
