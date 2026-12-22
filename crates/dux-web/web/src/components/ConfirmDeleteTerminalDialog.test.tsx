@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { TerminalView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { calloutAround } from "@/test/callout"
 import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
 let mockState: DuxState
@@ -85,6 +86,16 @@ describe("ConfirmDeleteTerminalDialog", () => {
       screen.getByText(/is running in this terminal and will be killed/),
     ).toBeTruthy()
     expect(screen.getByText("vim")).toBeTruthy()
+  })
+
+  // Closing kills the app, so it is said in the shared callout, red; it is
+  // there when the dialog opens, so a note and not an alert.
+  it("says the running app will be killed in a danger callout", () => {
+    seed(term({ foreground_cmd: "vim" }))
+    render(<ConfirmDeleteTerminalDialog />)
+    const read = calloutAround(screen.getByText(/is running in this terminal and will be killed/))
+    expect(read?.tone).toBe("danger")
+    expect(read?.role).toBe("note")
   })
 
   it("opens and STAYS open for a project-owned terminal", () => {
@@ -221,6 +232,16 @@ describe("ConfirmDeleteTerminalRowDialog", () => {
     expect(screen.getByText("vim")).toBeTruthy()
     expect(screen.getByText("htop")).toBeTruthy()
     expect(screen.getAllByText(/will be killed/)).toHaveLength(2)
+  })
+
+  it("says every running app in one danger callout, not a box for each", () => {
+    seedRow("trow-1", [null, "vim", "htop"])
+    render(<ConfirmDeleteTerminalRowDialog />)
+    const [first, second] = screen.getAllByText(/will be killed/)
+    const read = calloutAround(first!)
+    expect(read?.tone).toBe("danger")
+    expect(read?.role).toBe("note")
+    expect(calloutAround(second!)?.element).toBe(read?.element)
   })
 
   it("closes the whole row with one request on confirm", () => {

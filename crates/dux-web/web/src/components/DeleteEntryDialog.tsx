@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 
@@ -53,12 +54,12 @@ export function DeleteEntryDialog({
       }}
     >
       {blockedBySave ? (
-        <p className="text-sm text-destructive">
+        <DialogCallout kind="caution">
           <InlineCode>{path}</InlineCode> is currently being
           saved. Wait for the save to finish before deleting it.
-        </p>
+        </DialogCallout>
       ) : (
-        <p className="text-sm text-destructive">
+        <DialogCallout kind="destroys">
           {isDir ? (
             <>
               <InlineCode>{path}</InlineCode> and everything
@@ -72,7 +73,7 @@ export function DeleteEntryDialog({
             </>
           )}{" "}
           There is no trash on the server.
-        </p>
+        </DialogCallout>
       )}
     </Modal>
   )

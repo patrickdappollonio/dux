@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 
@@ -32,11 +33,13 @@ export function ConfirmReloadFileDialog({
       cancelLabel="Keep my edits"
       confirm={{ label: "Discard & reload", tone: "destructive", onSelect: onConfirm }}
     >
-      <p className="text-sm text-destructive">
+      <p className="text-sm">
         <InlineCode>{path}</InlineCode> changed on disk.
+      </p>
+      <DialogCallout kind="destroys">
         Reloading replaces everything you have typed here with the file as it
         is now. Your edits are not saved anywhere and cannot be recovered.
-      </p>
+      </DialogCallout>
     </Modal>
   )
 }

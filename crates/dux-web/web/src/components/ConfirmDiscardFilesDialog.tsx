@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 
 import { ConfirmWaitRefusal } from "@/components/ConfirmRefusal"
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import {
@@ -249,19 +250,30 @@ export function ConfirmDiscardFilesDialog({
         onSelect: () => void handleConfirm(),
       }}
     >
-      <p className="text-sm text-destructive">
-        {single ? (
-          renderProse(single.body)
-        ) : plainFolder ? (
-          renderProse(plainDiscardBody(plainTarget))
-        ) : (
-          <>
-            {body}
-            {bareKept && <> {renderProse(bareKept)}</>}
-            {leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
-          </>
-        )}
-      </p>
+      {targets.length === 0 ? (
+        // Nothing can go, so nothing is lost: the statement is that every row
+        // is left out and why.
+        leftOutSentence ? (
+          <DialogCallout kind="caution">{renderProse(leftOutSentence)}</DialogCallout>
+        ) : null
+      ) : (
+        // Everything the confirm does and leaves alone is in the one callout, in
+        // the order of the terminal UI's confirm: what is lost, what is kept,
+        // what is left out, then that it cannot be undone.
+        <DialogCallout kind="destroys">
+          {single ? (
+            renderProse(single.body)
+          ) : plainFolder ? (
+            renderProse(plainDiscardBody(plainTarget))
+          ) : (
+            <>
+              {body}
+              {bareKept && <> {renderProse(bareKept)}</>}
+              {leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
+            </>
+          )}
+        </DialogCallout>
+      )}
       <ConfirmWaitRefusal refusal={refusal} tone={refusalTone} retryable={refusalRetryable} />
     </Modal>
   )

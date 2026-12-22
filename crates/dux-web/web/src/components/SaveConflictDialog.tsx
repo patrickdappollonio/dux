@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 import type { SaveEncoding } from "@/lib/editorEncoding"
@@ -68,22 +69,31 @@ export function SaveConflictDialog({
         onSelect: onOverwrite,
       }}
     >
-      <p className="text-sm text-destructive">
-        {deleted ? (
-          <>
+      {deleted ? (
+        <>
+          <p className="text-sm">
             <InlineCode>{path}</InlineCode> was deleted
-            after you opened it, so nothing was saved. You can write your
-            version back as a new file at the same path, or cancel and keep
-            the text here.
-          </>
-        ) : (
-          <>
+            after you opened it, so nothing was saved.
+          </p>
+          {/* Writing it back makes a new file and cancelling keeps the text:
+            * nothing is lost, so it is a caution. */}
+          <DialogCallout kind="caution">
+            You can write your version back as a new file at the same path,
+            or cancel and keep the text here.
+          </DialogCallout>
+        </>
+      ) : (
+        <>
+          <p className="text-sm">
             <InlineCode>{path}</InlineCode> changed after
-            you opened it, so nothing was saved. Saving anyway replaces
-            whatever is on disk now; reloading replaces what you typed.
-          </>
-        )}
-      </p>
+            you opened it, so nothing was saved.
+          </p>
+          <DialogCallout kind="destroys">
+            Saving anyway replaces whatever is on disk now; reloading
+            replaces what you typed.
+          </DialogCallout>
+        </>
+      )}
     </Modal>
   )
 }
