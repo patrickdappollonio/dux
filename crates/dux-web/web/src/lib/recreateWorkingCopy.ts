@@ -9,11 +9,13 @@ import {
 import { chip, type Prose, proseText, quotedChip } from "./prose"
 
 /** Whether the recreate action is available: only a managed working copy
- * whose worktree is missing; standalone folders are never recreated. */
+ * whose worktree is missing; standalone folders and worktrees the person
+ * made are never recreated. */
 export function canRecreateWorkingCopy(workspace: AgentWorkspaceWire): boolean {
   return matchWorkspace(workspace, {
     managed: (w) => w.worktree_missing === true,
     folder: () => false,
+    external: () => false,
   })
 }
 

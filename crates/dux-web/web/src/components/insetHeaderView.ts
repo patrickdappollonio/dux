@@ -12,7 +12,7 @@ import { matchOwner, ownerSessionId } from "@/lib/terminalOwner"
 import { terminalsForOwner, terminalTitle } from "@/lib/terminals"
 import type { AgentTabView, SessionView, TerminalView } from "@/lib/types"
 import {
-  managedWorkspace,
+  projectWorktree,
   sessionLabel,
   workspaceLocation,
 } from "@/lib/agentWorkspace"
@@ -33,14 +33,14 @@ function agentFacts(
     location.kind === "project"
       ? spine?.projects.find((p) => p.id === location.projectId)
       : undefined
-  const managed = managedWorkspace(agent.workspace)
+  const worktree = projectWorktree(agent.workspace)
   return {
     name: sessionLabel(agent),
     provider: provider ?? agent.provider,
     projectName: owningProject?.name,
     folderLabel: location.kind === "folder" ? location.label : undefined,
-    branchName: managed?.branch_name ?? null,
-    initialBranch: managed?.initial_branch ?? null,
+    branchName: worktree?.branch_name ?? null,
+    initialBranch: worktree?.initial_branch ?? null,
     terminalCount,
   }
 }

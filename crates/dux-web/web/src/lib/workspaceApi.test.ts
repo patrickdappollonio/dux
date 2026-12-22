@@ -272,6 +272,41 @@ describe("fetchWorkspace", () => {
     expect(result.sessions[0].workspace).toEqual(workspace)
   })
 
+  // Read as managed, a worktree the person made would be offered for deletion
+  // with its branch.
+  it("passes a worktree the person made through ingestion as its own kind", async () => {
+    const workspace = {
+      kind: "external",
+      project_id: "p1",
+      branch_name: "spike",
+      initial_branch: "spike",
+      source_branch: "main",
+      worktree_path: "/home/someone/src/app-spike",
+      worktree_label: "~/src/app-spike",
+      repo_status: "working_repo",
+      quiet_reason: "",
+      no_branch_checked_out: false,
+    }
+    const body = {
+      projects: [],
+      sessions: [{ id: "se1", workspace }],
+      sidebar: { groups: [], agentless_start: null },
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => "",
+        headers: { get: () => null },
+      })) as unknown as typeof fetch,
+    )
+
+    const result = await fetchWorkspace()
+    expect(result.sessions[0].workspace).toEqual(workspace)
+  })
+
   // A kind from a NEWER server. The matcher throws on an unknown kind, and it
   // runs inside render paths, so ingestion degrades it here instead: one
   // odd-looking agent rather than a blank page. Managed rather than folder,

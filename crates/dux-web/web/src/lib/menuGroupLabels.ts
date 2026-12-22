@@ -17,6 +17,7 @@ export function tabsGroupLabel(workspace: AgentWorkspaceWire): string {
   return matchWorkspace(workspace, {
     managed: () => "Tabs and project",
     folder: () => "Tabs",
+    external: () => "Tabs and project",
   })
 }
 
@@ -24,5 +25,6 @@ export function locationGroupLabel(workspace: AgentWorkspaceWire): string {
   return matchWorkspace(workspace, {
     managed: () => "Worktree",
     folder: () => "Folder",
+    external: () => "Worktree",
   })
 }

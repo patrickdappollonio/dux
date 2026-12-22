@@ -310,7 +310,7 @@ import {
   changesQuietReason,
   isPlainFolderChanges,
   sessionLabel,
-  supportsBranchGit,
+  supportsBranchRename,
   workspaceProjectId,
 } from "@/lib/agentWorkspace"
 import { lastPageControl } from "@/lib/pageControl"
@@ -5944,7 +5944,7 @@ export function closeRename(): void {
 // Treats an absent session as branch-named (the stricter validation rule).
 function renameTargetBranchNamed(): boolean {
   const session = state.spine?.sessions.find((s) => s.id === state.renameTarget)
-  return session ? supportsBranchGit(session.workspace) : true
+  return session ? supportsBranchRename(session.workspace) : true
 }
 
 export function setRenameDraft(raw: string): void {

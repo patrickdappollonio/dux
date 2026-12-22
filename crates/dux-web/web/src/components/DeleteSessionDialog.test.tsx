@@ -1221,6 +1221,35 @@ describe("DeleteSessionDialog", () => {
     expect(deleteSession).toHaveBeenCalledWith("sa1", false, null, null, null)
   })
 
+  // A worktree the person made and its branch are never dux's to delete, so
+  // neither box exists and git is not asked about the branch.
+  it("offers no box for an agent in a worktree the person made, and never asks to remove it", () => {
+    seed("se1", [
+      {
+        id: "se1",
+        title: null,
+        workspace: {
+          kind: "external",
+          project_id: "p1",
+          branch_name: "spike",
+          initial_branch: "spike",
+          source_branch: "main",
+          worktree_path: "/home/someone/src/app-spike",
+          worktree_label: "~/src/app-spike",
+          repo_status: "working_repo",
+          quiet_reason: "",
+          no_branch_checked_out: false,
+        },
+      },
+    ])
+    render(<DeleteSessionDialog />)
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(branchUnpushed).not.toHaveBeenCalled()
+    expect(folderFiles).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(deleteSession).toHaveBeenCalledWith("se1", false, null, null, null)
+  })
+
   const madeFolder = {
     id: "sa2",
     title: "talk-to-me",

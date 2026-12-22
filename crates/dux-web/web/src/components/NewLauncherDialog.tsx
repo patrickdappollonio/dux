@@ -432,5 +432,8 @@ function AgentFolder({ session }: { session: SessionView }) {
         <span className="min-w-0 truncate">{w.folder_label}</span>
       </span>
     ),
+    external: (w) => (
+      <span className="min-w-0 truncate font-mono text-[11.5px]">{w.worktree_label}</span>
+    ),
   })
 }

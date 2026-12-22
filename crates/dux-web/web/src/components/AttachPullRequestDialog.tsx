@@ -6,7 +6,7 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup, HelpLine } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
-import { sessionLabel, supportsBranchGit } from "@/lib/agentWorkspace"
+import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import { sessionPrs } from "@/lib/pr"
 import {
@@ -25,7 +25,8 @@ export function AttachPullRequestDialog() {
   const session = spine?.sessions.find((s) => s.id === attachPullRequestTarget)
 
   const name = session ? sessionLabel(session) : ""
-  const hasOwnRepo = session ? supportsBranchGit(session.workspace) : true
+  // A project agent resolves a bare number against its project's repository.
+  const hasOwnRepo = session ? workspaceProjectId(session.workspace) !== null : true
   const countId = useId()
   const count = session ? sessionPrs(session).length : 0
   const empty = attachPullRequestDraft.trim() === ""
