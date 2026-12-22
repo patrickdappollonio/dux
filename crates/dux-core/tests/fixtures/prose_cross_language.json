@@ -2449,6 +2449,26 @@
       "segments": [
         "Its last run ended about 2 minutes ago in under five seconds with status 0, which dux treats as a run that never came up."
       ]
+    },
+    {
+      "what": "closing a tab of a CLI whose conversations dux tracks",
+      "sentence": "close_tab_conversation",
+      "args": {
+        "tracked": true
+      },
+      "segments": [
+        "The conversation stays in the CLI: once the tab closes, dux shows the command that opens it again."
+      ]
+    },
+    {
+      "what": "closing a tab of a CLI whose conversations dux does not track",
+      "sentence": "close_tab_conversation",
+      "args": {
+        "tracked": false
+      },
+      "segments": [
+        "The conversation stays in the CLI's own history, and a new tab starts fresh, so use the CLI's own history command to get back to it."
+      ]
     }
   ]
 }

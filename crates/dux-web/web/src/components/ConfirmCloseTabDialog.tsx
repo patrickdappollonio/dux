@@ -6,7 +6,7 @@ import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { InlineCode } from "@/components/ui/inline-code"
 import { closeTabConsequences, sessionAsShown } from "@/lib/agentTabs"
 import { DOCS_AGENT_TABS_CLOSING } from "@/lib/docs"
-import { renderProse } from "@/lib/prose"
+import { closeTabConversationProse, renderProse } from "@/lib/prose"
 import { closeCloseTab, closeTab, useDux } from "@/lib/store"
 
 export function ConfirmCloseTabDialog() {
@@ -58,9 +58,8 @@ export function ConfirmCloseTabDialog() {
       description={
         <>
           This ends {renderProse(sessionLabel)} in this tab and deletes the
-          tab for good. A new tab always starts fresh, so use your
-          provider&rsquo;s own history command to get back to this
-          conversation.
+          tab for good.{" "}
+          {renderProse(closeTabConversationProse(tab?.conversation_tracked === true))}
           {willDetach
             ? " It's this agent's last live tab, so the agent detaches and stays in Projects, reopenable."
             : ""}

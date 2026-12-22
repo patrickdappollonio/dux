@@ -785,6 +785,9 @@ mod tests {
                     .collect::<Vec<_>>(),
             ),
             "held_back_pass_one_on" => crate::agent_environment::pass_one_on_prose(),
+            "close_tab_conversation" => crate::conversation::close_tab_conversation_prose(
+                args["tracked"].as_bool().expect("tracked"),
+            ),
             "terminal_running_confirm" => build_terminal_running(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => build_attached_entry(args),

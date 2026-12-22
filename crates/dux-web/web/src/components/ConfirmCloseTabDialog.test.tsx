@@ -72,18 +72,29 @@ describe("ConfirmCloseTabDialog", () => {
     )
   })
 
-  // The way back from a closed tab is a NEW tab, and a new tab always starts
-  // fresh, so the copy must point at the provider's own history command rather
-  // than at a resume dux will not perform.
-  it("says a new tab starts fresh and names the history command", () => {
+  // A tab of a CLI dux does not track leaves its conversation only in that
+  // CLI's history, and a new tab starts fresh.
+  it("points an untracked tab at the CLI's own history command", () => {
     seed("b2", [
       tab({ id: "s1", provider: "claude", has_live_process: true }),
       tab({ id: "b2", provider: "codex", has_live_process: true }),
     ])
     render(<ConfirmCloseTabDialog />)
-    expect(screen.getByText(/deletes the tab for good/)).toBeTruthy()
-    expect(screen.getByText(/A new tab always starts fresh/)).toBeTruthy()
-    expect(screen.getByText(/history command/)).toBeTruthy()
+    const body = screen.getByText(/deletes the tab for good/).textContent
+    expect(body).toContain("a new tab starts fresh")
+    expect(body).toContain("own history command")
+  })
+
+  // A tracked tab's close names the command that opens its conversation.
+  it("tells a tracked tab's closer that dux shows the command afterwards", () => {
+    seed("b2", [
+      tab({ id: "s1", provider: "claude", has_live_process: true }),
+      tab({ id: "b2", provider: "codex", has_live_process: true, conversation_tracked: true }),
+    ])
+    render(<ConfirmCloseTabDialog />)
+    const body = screen.getByText(/deletes the tab for good/).textContent
+    expect(body).toContain("dux shows the command that opens it again")
+    expect(body).not.toContain("history command")
   })
 
   it("shows no detach warning when a live sibling keeps the agent running", () => {

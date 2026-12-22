@@ -387,6 +387,19 @@ impl Blocked {
     }
 }
 
+/// What the close-tab confirmation says becomes of the tab's conversation: one
+/// dux tracks is named, with the command that opens it, once the tab closes;
+/// any other stays only in the CLI's own history.
+pub fn close_tab_conversation_prose(tracked: bool) -> crate::prose::Prose {
+    crate::prose::Prose::new().text(if tracked {
+        "The conversation stays in the CLI: once the tab closes, dux shows the command that \
+         opens it again."
+    } else {
+        "The conversation stays in the CLI's own history, and a new tab starts fresh, so use \
+         the CLI's own history command to get back to it."
+    })
+}
+
 /// How dux words a reopen that found nothing, chosen by what the CLI said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingWording {

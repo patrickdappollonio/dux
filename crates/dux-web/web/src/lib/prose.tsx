@@ -171,6 +171,14 @@ export function addExistingOfferProse(
   return prose`${chip(folder)} is already a checkout of ${chip(repository)}. dux will add it as a project and create the agent from pull request ${chip(`#${number}`)}.`
 }
 
+// The close-tab confirmation's conversation sentence; mirrors
+// `dux_core::conversation::close_tab_conversation_prose` (pinned by `prose_cross_language.json`).
+export function closeTabConversationProse(tracked: boolean): Prose {
+  return tracked
+    ? prose`The conversation stays in the CLI: once the tab closes, dux shows the command that opens it again.`
+    : prose`The conversation stays in the CLI's own history, and a new tab starts fresh, so use the CLI's own history command to get back to it.`
+}
+
 // Terminal close confirmations; mirrors `dux_core::terminal_prose` (pinned by `prose_cross_language.json`).
 
 export function closeTerminalProse(label: string, tabs: number): Prose {

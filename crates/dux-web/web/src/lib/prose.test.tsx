@@ -70,6 +70,7 @@ import {
   heldBackFromTabProse,
   heldBackNothingRunningProse,
   heldBackPassOneOnProse,
+  closeTabConversationProse,
   terminalRunningProse,
 } from "./prose"
 import {
@@ -315,6 +316,8 @@ describe("the sentences both surfaces print", () => {
         return heldBackFromTabProse(args.tab as string, args.held as string[])
       case "held_back_pass_one_on":
         return heldBackPassOneOnProse()
+      case "close_tab_conversation":
+        return closeTabConversationProse(args.tracked as boolean)
       case "close_terminal_confirm":
         return closeTerminalProse(args.label as string, args.tabs as number)
       case "terminal_running_confirm":
