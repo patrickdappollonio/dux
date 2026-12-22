@@ -215,6 +215,28 @@ fn secret_command(path: &str, secret: &str) -> String {
     )
 }
 
+/// How a journey ends the running dux before the restart loop starts the next run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// SIGINT: Ctrl-C in the terminal `dux server` runs in, the way a person quits it.
+    Interrupt,
+    /// SIGTERM: what `docker stop` and `systemctl stop` send.
+    Terminate,
+    /// SIGKILL: dux dies at once and runs nothing on the way out, as in a crash.
+    Kill,
+}
+
+impl Stop {
+    /// The signal's name as `kill -<name>` takes it.
+    const fn signal(self) -> &'static str {
+        match self {
+            Stop::Interrupt => "INT",
+            Stop::Terminate => "TERM",
+            Stop::Kill => "KILL",
+        }
+    }
+}
+
 /// What a command run inside the container did.
 #[derive(Debug, Clone)]
 pub struct Exec {
@@ -552,15 +574,26 @@ impl Dux {
         run.stdout.trim().parse().ok()
     }
 
-    /// Stop the dux process inside the container and wait for the restart loop
-    /// to bring up a new run that answers. Needs [`DuxOptions::with_restart_loop`].
+    /// Stop the dux process inside the container with SIGTERM and wait for the
+    /// restart loop to bring up a new run that answers. Needs
+    /// [`DuxOptions::with_restart_loop`].
     ///
     /// # Panics
     ///
     /// When dux is not running, the stop fails, or no new dux answers in time.
     pub async fn restart_process(&self) {
+        self.restart_process_by(Stop::Terminate).await;
+    }
+
+    /// [`Self::restart_process`], ending the running dux the way `stop` says.
+    ///
+    /// # Panics
+    ///
+    /// When dux is not running, the stop fails, or no new dux answers in time.
+    pub async fn restart_process_by(&self, stop: Stop) {
         let before = self.dux_pid().await.expect("dux is running");
-        self.exec_ok(&format!("kill -TERM {before}")).await;
+        self.exec_ok(&format!("kill -{} {before}", stop.signal()))
+            .await;
         eventually("a new dux process", Duration::from_secs(30), || async {
             match self.dux_pid().await {
                 Some(pid) if pid != before => Some(()),

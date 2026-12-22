@@ -35,7 +35,7 @@ const IMAGE_INPUTS: &[&str] = &[
     "journey-images.env",
 ];
 
-/// How long the one-time setup (an image build, the pulls) may take. Generous on
+/// How long the one-time setup (an image build) may take. Generous on
 /// purpose: a first build on a slow connection downloads Chromium.
 const SETUP_DEADLINE: Duration = Duration::from_mins(30);
 
@@ -235,31 +235,29 @@ fn content_tag() -> String {
 static SETUP: OnceCell<Result<(String, String), String>> = OnceCell::const_new();
 
 /// One-time setup before any journey's deadline starts: this run started, dead
-/// runs swept, the journey image built and the proxy images pulled.
+/// runs swept and the journey image built. The proxy images are pulled by the
+/// first journey that starts a proxy ([`pull_unless_present`]), so a run of
+/// journeys that start none needs no registry.
 ///
 /// # Panics
 ///
-/// When a step fails (Docker missing, a heartbeat, build or pull failing) or the setup takes
+/// When a step fails (Docker missing, a heartbeat, the build failing) or the setup takes
 /// over 30 minutes; every later call in the process then panics with the same reason.
 pub async fn setup() -> (String, String) {
     once_within(
         &SETUP,
-        "the journey setup (image build and pulls)",
+        "the journey setup (image build)",
         SETUP_DEADLINE,
         || {
             run_id();
             sweep_dead_runs();
-            let image = if let Ok(full) = std::env::var("DUX_JOURNEY_IMAGE") {
+            if let Ok(full) = std::env::var("DUX_JOURNEY_IMAGE") {
                 split_reference(&full)
             } else {
                 let tag = content_tag();
                 ensure_built(&tag);
                 (IMAGE_NAME.to_string(), tag)
-            };
-            for key in ["JOURNEY_NGINX_IMAGE", "JOURNEY_CADDY_IMAGE"] {
-                ensure_pulled(&pinned(key));
             }
-            image
         },
     )
     .await
@@ -323,15 +321,24 @@ fn image_present(reference: &str) -> bool {
         .success()
 }
 
-fn ensure_pulled(reference: &str) {
-    if image_present(reference) {
-        return;
-    }
-    let status = Command::new("docker")
-        .args(["pull", "--quiet", reference])
-        .status()
-        .expect("run docker pull");
-    assert!(status.success(), "docker pull {reference} failed");
+/// Pull `reference` unless this machine has it already.
+///
+/// # Panics
+///
+/// When the pull fails.
+pub(crate) async fn pull_unless_present(reference: String) {
+    tokio::task::spawn_blocking(move || {
+        if image_present(&reference) {
+            return;
+        }
+        let status = Command::new("docker")
+            .args(["pull", "--quiet", &reference])
+            .status()
+            .expect("run docker pull");
+        assert!(status.success(), "docker pull {reference} failed");
+    })
+    .await
+    .expect("the pull finished");
 }
 
 /// The lock that makes concurrent test processes (two worktrees, say) wait for

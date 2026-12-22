@@ -13,6 +13,10 @@
 //! cargo test -p dux-journeys --features auth -- --test-threads=2            # the login journeys too
 //! ```
 //!
+//! `DUX_JOURNEY_IMAGE=dux-preview DUX_JOURNEY_BIN=target/release/dux` runs them on
+//! the preview image instead of building one, with no registry, for the journeys
+//! that need neither Chromium, socat nor a proxy (`continuation`, for one).
+//!
 //! The journeys about the web password login run only with `--features auth`.
 //! Without it they compile and are listed as ignored with the reason. They were
 //! written before the login was built, as its definition of done.
@@ -25,4 +29,5 @@ mod auth_login;
 mod auth_network;
 mod auth_proxies;
 mod cli;
+mod continuation;
 mod smoke;

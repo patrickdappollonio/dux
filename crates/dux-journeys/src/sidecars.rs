@@ -10,7 +10,7 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 use crate::container::{identity, labelled, share_namespace_of};
 use crate::dux::Dux;
-use crate::image::{Reaper, pinned_parts};
+use crate::image::{Reaper, pinned, pinned_parts, pull_unless_present};
 use crate::util::eventually;
 
 /// One proxy container. Removed when dropped.
@@ -23,6 +23,7 @@ pub struct Sidecar {
 /// Start `image_key` (a pinned image from journey-images.env) with `config`
 /// copied to `config_path`, inside `dux`'s network namespace.
 async fn start_in(dux: &Dux, image_key: &str, kind: &str, files: &[(String, Vec<u8>)]) -> Sidecar {
+    pull_unless_present(pinned(image_key)).await;
     let (image, tag) = pinned_parts(image_key);
     let (name, reaper, logs) = identity(kind);
     let request = GenericImage::new(image, tag).with_wait_for(WaitFor::millis(200));
