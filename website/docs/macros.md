@@ -71,6 +71,8 @@ The macro bar opens with the `open_macro_bar` binding in `[keys]`; the in-app he
 overlay shows the key it is currently bound to. It works whenever the agent or terminal
 pane has your keys, windowed or fullscreen, so you can fire a macro mid-typing. With no
 macros defined for the current surface, dux says so in the status line and does nothing.
+If the pane has no running agent or terminal, it tells you to launch the tab first, and
+the bar does not open while you are scrolled back in the pane's history.
 
 The bar opens at the bottom of the pane, over the agent it will type into, listing only
 the macros that pane can take:
@@ -101,7 +103,7 @@ dux confirms with `Sent macro "<name>".` in the status line.
 ## Sending a macro in the web UI
 
 Every terminal pane, agent or companion terminal, has a **Macros…** button in the pane's
-header on a computer, and a macro icon in the action flap hanging off the top bar on a phone. A macro
+header on a computer (in a narrow window it moves into the pane's `⋯` menu), and a macro icon in the action flap hanging off the top bar on a phone. A macro
 always goes to the pane the button belongs to, even when other terminals are open on the
 page.
 
@@ -246,5 +248,8 @@ You can manage macros entirely by hand. Open `config.toml` (`dux config path` lo
 it), add entries under `[macros]`, and save. The changes take effect the next time dux
 reads its config; new sessions need no restart.
 
-- **Linux:** `~/.config/dux/config.toml`
+- **Linux:** `$XDG_CONFIG_HOME/dux/config.toml`, or `~/.config/dux/config.toml` when
+  `XDG_CONFIG_HOME` is not set
 - **macOS:** `~/.dux/config.toml`
+
+If you set `DUX_HOME`, the file is in that folder instead.

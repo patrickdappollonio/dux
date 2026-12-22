@@ -80,19 +80,10 @@ of this off for one provider, which then runs like any other command. `track_sta
 leaves that provider's status to its screen; see
 [where each CLI's status comes from](/docs/attention-indicators#where-each-clis-status-comes-from).
 
-Each tab keeps its own conversation from these versions on:
-
-| CLI | First version |
-|---|---|
-| Claude Code | 2.1.348 |
-| Codex | 0.177.4 |
-| OpenCode | 2.4.4 |
-| Copilot | 1.0.127 |
-| Grok | 2.0.21 |
-| Antigravity | 1.5.31 |
-
-An older version runs the way any other command does, and the provider carries a note
-naming the version it needs, the same place a missing command is flagged.
+Each tab keeps its own conversation once the CLI is recent enough. An older version runs
+the way any other command does, and dux tells you so: the provider carries a note naming
+the version it needs, in the browser's **Providers** dialog under **Conversations** and in
+the terminal UI on a stopped tab's card. Update the CLI and the note goes.
 
 ## What a tab of these CLIs does
 
@@ -164,7 +155,7 @@ The default provider.
 - **In the background:** a copy that `/background` or `/fork` starts keeps loading dux's
   folder, so `claude attach` and `claude respawn` keep working, in dux or outside it.
   Attaching one in a tab never changes which conversation that tab keeps.
-- **Status:** reported by Claude Code itself from 2.1.295, with nothing to set. It reads
+- **Status:** reported by Claude Code itself, with nothing to set. It reads
   Working while a command Claude left running still runs. An older Claude is judged by its
   screen; [Attention indicators](/docs/attention-indicators#a-cli-that-reports-nothing)
   says what helps.
@@ -196,7 +187,7 @@ The default provider.
   name showed in the title.
 - **Agents from before this version:** the first start of a Codex agent that ran before
   continues its folder's last conversation once, and the tab keeps that one from then on.
-- **Status:** reported by Codex itself from 0.164.0, with nothing to set. Codex says its
+- **Status:** reported by Codex itself, with nothing to set. Codex says its
   turn is done while a command or subagent it left still runs, so the agent reads Idle,
   or Needs you if you were away, until the work ends. dux has Codex notify whether or
   not it thinks its terminal has focus, which is how a question asked in the middle of a
@@ -212,7 +203,7 @@ The default provider.
 ## OpenCode
 
 > [!IMPORTANT]
-> From OpenCode 2.4.4 on, each OpenCode tab keeps its own conversation. The tab follows
+> Each OpenCode tab keeps its own conversation. The tab follows
 > `/new`, `/fork` (a fork is a conversation of its own) and a pick from the session list,
 > idle ones included. Looking at a subagent's session, however deep, keeps the tab on the
 > conversation that started it. A conversation from `/new` counts from its first message,
@@ -255,8 +246,8 @@ The default provider.
 > conversation. The tab follows `/new` and `/resume`; quitting right after `/new` reopens
 > the conversation before it.
 
-- **Not followed:** with `COPILOT_HOME` set, or a session started with `--sandbox`,
-  Copilot does not report switches, so the tab keeps the conversation it started with.
+- **Not followed:** in a session started with `--sandbox`, Copilot does not report
+  switches, so the tab keeps the conversation it started with.
   Arguments that choose the conversation themselves (`--resume`, `--continue`,
   `--session-id`, `--name`, `--connect`, `--worktree`) or run Copilot without a screen
   (`--prompt`, `--acp`) make dux run the provider as configured; the status line and a
@@ -264,7 +255,7 @@ The default provider.
 - **Agents from before this version:** the first start of a Copilot agent that ran before
   starts a new conversation, and the status line and a browser notice say the earlier ones
   are in Copilot's own `/resume` list.
-- **Status:** reported by Copilot itself from 1.0.107, with nothing to set. It reads
+- **Status:** reported by Copilot itself, with nothing to set. It reads
   Working while a command Copilot left running still runs. Copilot says it is idle while
   it asks whether you trust a folder, so that one question does not light up.
 - **Pasted paths:** go in as written. Copilot is closed source, so nobody has measured
@@ -338,7 +329,7 @@ does for Claude Code.
 Google's Antigravity CLI, started as `agy`.
 
 > [!IMPORTANT]
-> From agy 1.5.31 on, each Antigravity tab keeps its own conversation. A new tab is
+> Each Antigravity tab keeps its own conversation. A new tab is
 > recorded from its first message. The tab follows `/new`, `/clear`, `/resume` and
 > `/fork` made while agy is idle. agy's own `--continue` does not keep to the folder: it
 > can pick a conversation made in a parent or a child folder.
@@ -367,7 +358,7 @@ Google's Antigravity CLI, started as `agy`.
   from it but the title setting, never writes it, and keeps nothing else of what agy
   hands the title command. If dux cannot read the file, or your title is not a command,
   the launch goes on without your title and dux says so once, with what to change.
-- **Status:** reported by agy itself from 1.4.0, with nothing to set. It reads Working
+- **Status:** reported by agy itself, with nothing to set. It reads Working
   while a command agy left running still runs. An agy that reports nothing shows Needs
   you for an approval, a question or a plan to review that waits on you, and Working while
   it or a command it left runs.

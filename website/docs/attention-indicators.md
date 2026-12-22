@@ -107,21 +107,15 @@ request still lights up. Coming back holds the indicators for a short grace wind
 
 ## Which CLIs report their own status
 
-All six agents that come wired in tell dux what they are doing, so there is nothing for
-you to set:
+All six agents that come wired in (Claude Code, Codex, OpenCode, Copilot, Grok and
+Antigravity) tell dux what they are doing, so there is nothing for you to set. With
+OpenCode, dux's own plugin does the telling; see [OpenCode](/docs/supported-agents#opencode).
 
-| CLI | Reports from |
-|---|---|
-| Claude Code | 2.1.295 |
-| Codex | 0.164.0 |
-| OpenCode | 2.4.4 |
-| Copilot | 1.0.107 |
-| Grok | 2.0.21 |
-| Antigravity | 1.4.0 |
-
-With OpenCode, dux's own plugin does the telling; see [OpenCode](/docs/supported-agents#opencode).
-A version older than the one in the table, or a CLI the table does not list, shows what
-dux can work out from the screen (see [a CLI that reports nothing](#a-cli-that-reports-nothing)).
+A version too old to report, or a CLI that is not one of these six, shows what dux can
+work out from the screen (see [a CLI that reports nothing](#a-cli-that-reports-nothing)).
+dux does not warn you that a CLI is too old to report its status, so if an agent's state
+looks off, update its CLI first; [When nothing lights up](#when-nothing-lights-up) has the
+rest of the checks.
 Whether each CLI is judged by what it reports or by the screen is one switch per provider;
 see [Where each CLI's status comes from](#where-each-clis-status-comes-from).
 
@@ -152,9 +146,9 @@ An older version of a known CLI, and any CLI of your own that does not speak the
 protocol described in [Custom CLI agents](/docs/custom-agents#a-cli-of-your-own-and-its-status),
 is judged by its screen, its terminal bell and its desktop notifications:
 
-- **Working** means it printed something in the last second. Your own typing is echoed
-  back and scrolling makes the agent redraw, so dux ignores the output for about a second
-  after each key or scroll.
+- **Working** means it printed something in the last second, or its own progress report
+  in the terminal says it is busy. Your own typing is echoed back and scrolling makes the
+  agent redraw, so dux ignores the output for about a second after each key or scroll.
 - **Needs you** means it rang the bell or sent a desktop notification, and **Failed** is
   never shown.
 
@@ -258,8 +252,8 @@ Work down this list before concluding it is broken:
    fire, ask the agent something and then switch to a different agent or tab.
 2. **Check that `attention_indicator` is `true`.**
 3. **Run `dux agents tabs ls <agent>`.** `running` means dux sees the tab alive and
-   nothing reported. If the state is not the one you expect, the CLI may be older than the
-   table above, or its **Status** may be **From the screen**.
+   nothing reported. If the state is not the one you expect, the CLI may be too old to
+   report its status, or its **Status** may be **From the screen**.
 4. **Give it a moment.** A question that is answered within half a second never lights
    up. dux also holds fire briefly after you have just been typing at the agent, so a
    question you were clearly present for does not double-ding you.

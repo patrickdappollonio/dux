@@ -25,8 +25,9 @@ once the agent has a second tab or a second terminal, or while the setting is on
 > While you are in it, a tab that needs you, or whose last turn failed, shows up like this:
 >
 > - **Agents list and the tab's pill:** both come back when you leave theater.
-> - **Desktop notification:** only if you turned them on and the dux window is in the
->   background.
+> - **Desktop notification:** only for the agent on screen, when its CLI sends a
+>   notification of its own, you turned them on, and the dux window is in the background.
+>   A tab that needs you or a failed turn raises none by itself.
 > - **On a computer:** the browser tab's title and favicon still count it.
 > - **On a phone:** nothing says so until you leave the mode.
 
@@ -70,8 +71,8 @@ it, or when the first tab closes and its place passes on.
 A tab of a CLI whose conversations dux tracks keeps **its own** conversation: dux records
 which conversation each tab has, follows you when you switch conversations inside it, and
 reopens exactly that one, so every tab of that CLI comes back to its own conversation at
-once. [Supported agents](/docs/supported-agents) lists those CLIs and the version each one
-needs. Two tabs cannot have one conversation open at once: the second one's card names the
+once. [Supported agents](/docs/supported-agents) lists those CLIs and what happens with an
+older one. Two tabs cannot have one conversation open at once: the second one's card names the
 agent whose tab has it, and starts nothing.
 
 Every other provider resumes with its own "continue where we left off" flag, which is tied
@@ -379,9 +380,11 @@ exited cleanly says the same.
 
 You do not have to open the agent to see why a resume failed. When a resume was over in
 seconds, nobody had a chance to send it anything, and it left something readable behind,
-however short, dux raises a notice. It says the agent could not resume its previous
-session and quotes the provider's own last words, remedy and all: a toast in the browser,
-and in the terminal UI the status line when that agent is the one on screen.
+however short, dux raises a notice once the agent has no other tab running. It says the
+agent could not resume its previous session and quotes the provider's own last words,
+remedy and all: a toast in the browser, and the status line in the terminal UI, which also
+raises it when the refused tab is the agent's original tab and that agent is on screen. While another of
+its tabs still runs, you only hear that the tab exited.
 
 The card still has the full output.
 

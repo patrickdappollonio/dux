@@ -180,10 +180,11 @@ status screen.
 
 **Leaving:**
 
-- **`q` or `Esc`** drops you back into the TUI with everything still running, which stops
-  serving the web UI. You can flip again whenever you like.
-- **`Ctrl-c`** quits dux entirely, winding your agents down as `dux server` does.
-  A second `Ctrl-c` while it waits for them stops waiting and quits at once.
+- **The key that leaves the screen** drops you back into the TUI with everything still
+  running, which stops serving the web UI. You can flip again whenever you like.
+- **The quit key** quits dux entirely, winding your agents down as `dux server` does.
+  Pressing it again while it waits for them stops waiting and quits at once.
+- The in-app `?` help lists both under the web server screen, and you can rebind them.
 
 > [!NOTE]
 > The one thing the flip's viewer does not show is the warning about an unrecognized
@@ -213,8 +214,8 @@ Four palette commands run it:
 - **start-background-server** and **stop-background-server** turn it on and off while dux
   runs, and save your choice back to config.
 - **view-server-log** opens the log full-screen with the last `log_viewer_lines` lines of
-  `server.log`, then follows it live, with the same scroll keys as the flip's viewer. `q`
-  or `Esc` goes back. It is available only while the background server is serving, because
+  `server.log`, then follows it live, with the same scroll keys as the flip's viewer. The
+  keys that leave the flip's screen close it. It is available only while the background server is serving, because
   the terminal shows nothing of the server's log while it serves behind the TUI.
 - **set-tailscale-mode** changes whether the Tailscale leg exists, without stopping
   anything: see
@@ -270,8 +271,7 @@ the terminal UI and in the browser alike.
 - **Nobody is driving:** the card says **Running in the background**, because the terminal
   kept going when its driver left.
 - **Either way** the card carries one button, **Take over**, and two ways to press it:
-  click it, or, with the pane focused, use the key that focuses an agent (Enter unless you
-  have rebound it). Typing does not claim a terminal, so keys pressed under the card go
+  click it, or, with the pane focused, press the key that focuses an agent. Typing does not claim a terminal, so keys pressed under the card go
   nowhere.
 - **Taking over** also retargets the terminal's size to the device that took it. Every
   other device keeps the card over the terminal and shows none of it.
@@ -302,8 +302,10 @@ the terminal UI and in the browser alike.
   again, its info and its logs keep working under the card, and none of it starts the agent,
   even one that is stopped, and so does reading its Changes pane and its diffs. Pull
   requests, project commands and moving the agent in the list are not held back by the card
-  either, with one exception: a project is not removed or deleted while another device is
-  driving one of its agents or terminals.
+  either, with two exceptions: a project is not removed or deleted while another device is
+  driving one of its agents or terminals, and from the browser or the command line,
+  pulling a project, checking out its default branch or changing its base branch is refused
+  while another device drives an agent working in that project's own folder.
 - **The server refuses it too:** a change to an agent another device is driving that
   arrives from a browser or from the `dux` command line is refused by dux itself, with a
   sentence naming the driver, whatever the screen that sent it had enabled. That includes
@@ -490,7 +492,7 @@ Hosts the guard accepts without an `allowed_hosts` entry:
   renamed.
 
 Every other name, another machine's on the same tailnet included, needs an `allowed_hosts`
-entry or the host guard answers `403`. See
+entry or the host guard refuses it with a `403`. See
 [Your MagicDNS name just works](/docs/tailscale#your-magicdns-name-works-with-no-setup) and
 [HTTPS with `tailscale serve`](/docs/tailscale#https-with-tailscale-serve).
 
@@ -617,9 +619,9 @@ The details:
 
 - **`shutdown_timeout_seconds`**: after SIGTERM, dux waits this long before force-killing
   whatever is left. `0` force-kills at once; anything above 600 is treated as 600. A
-  second Ctrl-c during the wait stops it, kills what is still running and exits, in
-  `dux server` and in the flip alike.
-- **The connection caps** return HTTP `503` when you go over until a slot frees. A cap of
+  second `Ctrl-c` in `dux server`, or a second press of the quit key in the flip, during the
+  wait stops it, kills what is still running and exits.
+- **The connection caps** refuse a new connection with a `503` when you go over, until a slot frees. A cap of
   `0` blocks that whole class of socket until restart. The tab pool has its own cap so
   many-tab agents cannot starve others. Leave the caps alone unless you are running an
   unusually busy instance.
@@ -778,7 +780,10 @@ socket another user serves, and says so.
   flip) reads them. A reload that changes one says it applies the next time you start
   `dux server`; the terminal app stays quiet about `color`, because nothing it can start
   reads that setting.
-- The four `log_*` keys: read when any server starts. A reload that changes one says so.
+- The four `log_*` keys other than `log_viewer_lines`: read when any server starts. A
+  reload that changes one says so.
+- `log_viewer_lines`: the flip's viewer is sized when the flip starts, so a change applies
+  the next time you start it, and a reload during a running flip says so.
 
 **Apply on a reload:**
 
@@ -786,6 +791,7 @@ socket another user serves, and says so.
 - The eight browser timing settings, which an open tab picks up without a refresh.
 - `pty_send_timeout_seconds`, which applies to the next terminal you open.
 - The two `operation_*` settings, which apply to the next change dux is asked to make.
+- `presence_grace_seconds`, which applies to the next connection that is lost.
 
 `serve_while_tui` and `tailscale` are the two binding keys that are live switches: a
 config reload that flips either acts on it there and then, in both directions.

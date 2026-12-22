@@ -441,11 +441,12 @@ it, and browsers switch off a handful of APIs there:
   touch.
 - **An agent writing your clipboard (`OSC 52`) needs a recent click or key press.** dux
   falls back to the legacy copy path, which the browser allows only within about 5 seconds
-  of your last key press or click in the page. A copy that arrives later is not lost: a
-  message shows the start of the text with a **Copy** button that puts it on your
+  of your last key press or click in the page. A copy that arrives later, while the dux tab
+  has focus, is not lost: a message shows the start of the text with a **Copy** button that puts it on your
   clipboard. The same window applies over HTTPS.
-- **Desktop notifications are unavailable.** The **Enable browser notifications** row hides
-  itself when the browser exposes no notification API, and nothing fires. The **Desktop
+- **Desktop notifications are unavailable.** The **Browser permission** row, with its
+  **Enable browser notifications** button, hides itself when the browser exposes no
+  notification API, and nothing fires. The **Desktop
   notifications** preference stays visible and can still be switched on, so it can look on
   while nothing fires.
 - **Installing dux as an app is unavailable.** Browsers require a secure origin to offer
@@ -495,8 +496,8 @@ Funnel publishes a service to the anonymous public internet. dux lets you Funnel
 treats what arrives that way apart from your tailnet:
 
 - **Every request through Funnel is asked for the password**, whatever `require` says.
-  Tailscale 1.72 and later mark those requests, and dux never takes one for your tailnet
-  or this machine.
+  a current Tailscale marks those requests, and dux never takes one for your tailnet or this
+  machine.
 - **While a Funnel or a raw TCP forward points at dux's port**, a request to `localhost`
   counts as the network too, because older Tailscale versions and raw forwards carry no
   mark and arrive looking local. With a password, a browser on this machine signs in
@@ -535,8 +536,8 @@ What dux does not see:
 
 Timing and `"no"`:
 
-- A Funnel switched on while dux runs is noticed at the next look. With Tailscale 1.72 or
-  later, a request through a web Funnel is recognised at once by its mark.
+- A Funnel switched on while dux runs is noticed at the next look. With a Tailscale that
+  marks Funnel requests, a request through a web Funnel is recognised at once by its mark.
 - On `"no"` dux does not consult Tailscale at all, so it counts `localhost` as the network
   the whole time. Switching to `"no"` says so in a warning.
 

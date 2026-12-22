@@ -79,7 +79,8 @@ close it, or when dux shuts down.
 Closing a terminal works like closing a terminal window: a job you disowned or started with
 `nohup` keeps running. Deleting an agent together with its worktree is the exception: every
 job started in that agent's terminals is stopped first, because the folder it runs in is
-about to be deleted.
+about to be deleted. If a job will not stop, dux keeps the worktree as it is and tells you
+which program is still running.
 
 ## Forwarding what the agent emits
 
@@ -156,14 +157,16 @@ them, and it has no effect on the terminal UI. Two things gate them, on purpose:
    **Preferences…** from the cog menu and use **Enable browser notifications**, under
    **Attention and messages**, once. It
    sits under the **Desktop notifications** setting it unlocks, and appears only while
-   notifications are enabled in config and you have not granted permission yet.
+   notifications are enabled in config and your browser has not asked you yet. If you
+   blocked notifications for dux earlier, the button does not come back: allow them for
+   the dux page in your browser's site settings instead.
 
 Clipboard writes work here too, under the same `clipboard_passthrough` switch: at
 `"focused"` or `"always"` with the tab focused, an agent's write lands on **your**
 browser's clipboard, not the server's. The browser only accepts a write within a few seconds
 (about 5 in Chrome) of your last key press or click; otherwise dux shows a **Copy** button
 instead. The details are in
-[the workspace page](/docs/web-workspace#clipboard-the-classic-terminal-model).
+[the workspace page](/docs/web-workspace#programs-that-write-your-clipboard).
 
 ## Clickable hyperlinks
 
@@ -238,20 +241,22 @@ A change takes effect the next time the terminal UI starts. The `input-debugging
 command shows what your terminal sends for each key.
 
 > [!TIP]
-> Inside tmux, dux needs tmux 3.2 or newer and this line in your `tmux.conf`:
+> Inside tmux, dux needs a tmux that has extended keys, and this line in your `tmux.conf`:
 >
 > ```tmux
 > set -s extended-keys on
 > ```
 >
-> On tmux 3.5 and newer, whose default format dux cannot read, add this line too:
+> When your tmux also has the `extended-keys-format` option, whose default format dux
+> cannot read, add this line too:
 >
 > ```tmux
 > set -s extended-keys-format csi-u
 > ```
 >
 > After reloading tmux's config, run the `force-redraw` palette command and dux checks tmux's
-> settings again.
+> settings again. When your tmux is too old to have extended keys, or one of these lines is
+> missing, dux says so: on the status line with `"on"`, and in `dux.log` with `"auto"`.
 
 > [!IMPORTANT]
 > Agents and shells inside dux still receive classic keys, the bytes a classic terminal sends.

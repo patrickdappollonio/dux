@@ -26,12 +26,14 @@ empty sidebar. It explains:
   file with a comment on every setting, and those comments are the documentation.
 
 Below that come the three steps to get going: add a project, create an agent, launch.
-At the bottom, one button opens the project picker so you can add your first project
-right there, and the other closes the screen. Next to them is the address of
-[getdux.app](https://getdux.app); clicking it opens the site in your browser and leaves
-the screen open. The frame names the key that closes the screen.
+At the bottom of the terminal UI's screen, one button opens the project picker so you
+can add your first project right there, and the other closes the screen. Next to them is
+the address of [getdux.app](https://getdux.app); clicking it opens the site in your
+browser and leaves the screen open. The frame names the key that closes the screen. In the
+browser the buttons are **Visit the website**, which opens the site and closes the screen,
+and **Add a project**, and the close button sits in the screen's corner.
 
-Here it is on a fresh install, with its rubber duck:
+Here it is in the terminal UI, with its rubber duck:
 
 ![The dux welcome screen in the terminal UI: a rubber duck drawn in braille dots on the left, the orientation text on the right explaining projects, agents and providers, an Add a project button beside a Close button and a link to getdux.app along the bottom, and the close key named on the frame itself.](/screens/tui-welcome-screen.png)
 
@@ -40,8 +42,8 @@ Here it is on a fresh install, with its rubber duck:
 When dux starts and you are running a version whose screen you have not seen, you get a
 **What's new** screen for the release you moved to. It shows that release's headline,
 its opening paragraphs and the titles of its feature sections, and leaves out the GitHub
-changelog and the installer instructions. One button opens the full notes on GitHub, the
-other closes.
+changelog and the installer instructions. **Open full notes** opens the full notes on GitHub
+and closes the screen; **Close** just closes it.
 
 The screen describes the version you are running. If you upgrade to a release while a
 newer one is already published, you see the notes of the one you installed.

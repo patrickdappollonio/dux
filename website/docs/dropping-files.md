@@ -171,8 +171,10 @@ move anything into either. dux refuses and says so, and nothing is written.
 
 ### Odd drops
 
-- **Folders.** dux takes only **files**. Drop a folder and it is refused by name,
-  with any files you dropped alongside it still saved, and one toast says which was which.
+- **Folders.** dux takes only **files**. On the editor's file tree, a dropped folder is
+  refused by name, with any files you dropped alongside it still saved, and one toast says
+  which was which. On an agent's or a terminal's pane a folder is not recognized as one: its
+  upload fails with whatever your browser reports. Drop the files inside it instead.
 - **A folder that was deleted** since the tree last listed it: the drop is refused with that
   folder named, and dux does not recreate the folder.
 - **Unreadable destination paths.** The whole path ends up in your prompt, so dux refuses a
@@ -438,8 +440,9 @@ editor's tree that is inside such an agent's folder. When several files are drop
 together and one is refused for this reason, the rest are not sent and the one message says
 so.
 
-A watcher who pastes an image gets a toast: nothing is uploaded, and the toast says the
-image was not saved and that taking over is the way to paste it here.
+A watcher who pastes an image, or text into an agent long enough to become a file, gets a
+toast: nothing is uploaded or typed, and the toast says the paste was not saved and that
+taking over is the way to paste it here.
 
 > [!IMPORTANT]
 > If you lose input to another device between the file being saved and its path being pasted,

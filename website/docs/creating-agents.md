@@ -252,7 +252,7 @@ pull_before_creating_agent_by_default = true
 ```
 
 The pull is best-effort. It is fast-forward only, never a merge or rebase, it is skipped
-for repos with no `origin` remote, and a failed pull does not block creation: the agent
+for repos with no `origin` remote or when `origin` has no branch of that name, and a failed pull does not block creation: the agent
 starts from the local branch state and the status message says so. That includes a pull
 dux refused because it would have deleted a folder it knows about (see [Switching and pulling safely](#switching-and-pulling-safely)).
 
@@ -757,8 +757,9 @@ a time, the first in its order, with a count of how many it has.
 - **Click it:** clicking the banner opens the pull request it shows in your browser. In the
   browser the counter, the arrows and the list at its right end are separate controls; see
   [The PR banner](/docs/web-git#the-pr-banner).
-- **Step through them:** the arrows in the browser, and Ctrl-n in the terminal UI while the
-  agent pane is not taking your typing (while it is, Ctrl-n reaches the agent).
+- **Step through them:** the arrows in the browser, and in the terminal UI the
+  next-pull-request key while the agent pane is not taking your typing (while it is, that
+  key reaches the agent). The help overlay names it.
 - **From the keyboard:** in the terminal UI the `open-current-pr` command opens the one the
   banner shows. It is the way in while an agent pane is maximized, since the maximized
   surface covers the banner (the banner also steps aside while you are typing into the
@@ -858,7 +859,7 @@ A worktree a program dux started elsewhere is still working in (a terminal you `
 there, a helper another agent's CLI left behind) is not deleted on the spot. On both
 surfaces, deleting it from the manager, or deleting its agent with the worktree, asks
 instead: the question names each program and what it runs under, and offers **Stop and
-delete** or **Keep**. Stopping asks the named programs dux still finds there to exit, waits
+delete** or **Keep** (**Keep the worktree** in the browser). Stopping asks the named programs dux still finds there to exit, waits
 up to `stop_programs_wait_seconds` (5 seconds by default), force-stops what is left and
 removes the worktree. It is refused while another device drives the agent or terminal a
 program runs under, and a device that lost its connection while driving it is named so
@@ -918,7 +919,8 @@ Moving around the list:
 - **Coming back:** anything you open from the list comes back to it when it closes,
   whether you cancel it, close it or save it: the questions, Project info, the settings
   editors, the worktree manager and the startup command logs.
-- **Escape** on the list goes back to the project list, and a second Escape closes it.
+- **The close key** on the list goes back to the project list, and a second press closes
+  it. The help overlay names it.
 - **An orphaned group** offers **Remove project…** and nothing else, which clears those
   agents' records and leaves their worktrees on disk.
 - **A missing project folder:** the rows that need it (a new agent, the project terminal
@@ -1030,8 +1032,8 @@ about it (the terminal UI names the provider there in every case). See [When a p
 ### Using a folder you already have
 
 Below the name box, **Use an existing folder or project…**, a button under the field,
-opens the folder browser instead. In the browser its **Back** returns to
-the name box. Any folder is accepted: it does not have to be a git repository, and dux
+opens the folder browser instead. In the browser, the **New standalone agent**
+button at its top returns to the name box. Any folder is accepted: it does not have to be a git repository, and dux
 initializes nothing in it.
 
 ### Starting in a project's folder

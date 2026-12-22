@@ -347,7 +347,7 @@ name the address and the file it was written to.
 | Proxies and other forwards dux cannot vouch for | Per route, apart from the verified addresses, so a flood from an unverified route never slows a verified one |
 | This machine, on one of its own non-loopback addresses | In a count of its own |
 | Your tailnet devices, and this machine on `localhost` | One address at a time, with no group limit, while dux can tell who they are |
-| While dux [cannot tell](#when-dux-cannot-tell-it-asks) | `localhost` shares one count of its own, direct tailnet devices share one for direct connections dux cannot verify, `tailscale serve` visitors share the forwards' count |
+| While dux [cannot tell](#when-dux-cannot-tell-it-asks) | `localhost` shares one count of its own, tailnet devices that connect directly join the count of the addresses dux verified on your network or the internet, `tailscale serve` visitors share the forwards' count |
 
 A blocked address gets a page saying it is blocked and where the block lives, and nothing
 else: no sign-in page, no app, with or without a password.

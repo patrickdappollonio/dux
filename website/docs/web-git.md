@@ -124,7 +124,7 @@ Discarding a selection confirms first, and the dialog counts the two outcomes se
 Clicking a row still opens its diff; only the checkbox selects. On a phone the diff, and **Edit** below, open in the standalone editor in the same browser tab, and Back returns to the Changes screen. For a single file, hover a row for its `⋯` menu:
 
 - **Stage** and **Unstage** move a file between the two groups. The row jumps to its new group as soon as dux confirms.
-- **Edit** opens the file in the editor (hidden for deleted files).
+- **Edit** opens the file in the editor. It is not offered for deleted files, folders, symbolic links, or files whose names dux cannot display as text; clicking a symbolic link's row shows a notice instead of a diff, because dux does not follow links in this list.
 - **Discard…** throws away a file's uncommitted changes. It only shows up on **unstaged** rows: unstage a file first if you want to discard it.
 
 > [!CAUTION]
@@ -230,14 +230,14 @@ the branch so the title has the room.
 ![The Pull requests dialog on a phone, listing the same three pull requests with a grip and a ⋯ on each row.](/screens/phone-pull-requests-sheet.png)
 
 In the terminal UI the same list is the `pull-requests` palette command. It opens a picker
-where Enter opens the selected pull request, and the picker names the keys for everything
-else (attach, hide or detach, show the hidden ones, the branches, the order, the moves),
-each of which can be rebound like any other key. The terminal UI's banner is a band above or
-below the agent's terminal that shows one pull request with a count such as "1/3", and Ctrl-n
-steps it to the next one while the agent pane is not taking your typing; while it is,
-Ctrl-n goes to the agent, where shells and most CLIs use it for their history.
+that names the keys for everything in it (opening the selected pull request, attach, hide or
+detach, show the hidden ones, the branches, the order, the moves), each of which can be
+rebound like any other key. The terminal UI's banner is a band above or
+below the agent's terminal that shows one pull request with a count such as "1/3", and the next-pull-request key steps
+it to the next one while the agent pane is not taking your typing; while it is, that key
+goes to the agent. The help overlay names it.
 
-![The terminal UI with its pull-request band above the agent's terminal, showing pull request 123, its title, 1/3 and Ctrl-n next.](/screens/tui-pr-band.png)
+![The terminal UI with its pull-request band above the agent's terminal, showing pull request 123, its title, 1/3 and the key that steps to the next one.](/screens/tui-pr-band.png)
 
 ![The terminal UI's Pull Requests picker: the open pull request and the attached draft under Open, newest first, the merged one under Merged and closed, and the keys for each action along its top.](/screens/tui-pull-requests-modal.png)
 
