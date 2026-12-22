@@ -51,8 +51,9 @@ CLI sends it through the terminal. What each CLI does depends on the platform:
 
 Even a copy that does arrive has to be accepted by your browser, which only allows it
 within a few seconds of your last key press or click (about 5 in Chrome). A later copy shows
-a message with the start of the text and a **Copy** button. That message appears only in
-the tab driving the terminal, never in one that is only watching it. See
+a message with the start of the text and a **Copy** button, as long as the dux tab has
+focus: a copy that arrives while you are in another window is lost without a message. That
+message appears only in the tab driving the terminal, never in one that is only watching it. See
 [the clipboard section](/docs/web-workspace#clipboard-the-classic-terminal-model) for the
 full story, and [what plain HTTP costs](/docs/tailscale#plain-http-costs-you-a-few-browser-features).
 
@@ -123,7 +124,11 @@ agent, but not the folders above it, so two things can go wrong:
 
 What to do:
 
-- Rename the folder, or move the project somewhere with a shorter path.
+- For an agent dux made, the folders above the file are dux's own folder and the project's
+  name in dux, not the project's folder, so renaming or moving that folder changes nothing.
+  Give the project a name without an apostrophe or a backslash (its `name` in
+  `[[projects]]`) and create a new agent.
+- For a standalone agent, rename its folder, or move it somewhere with a shorter path.
 - Set `[ui] upload_directory` to a shorter folder.
 - If a path arrives with stray quotes or backslashes, the provider's `web_dragdrop_paste`
   setting may help.
