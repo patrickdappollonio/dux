@@ -363,7 +363,9 @@ pub enum FolderRepoStatus {
     /// exactly as it does for a managed worktree.
     WorkingRepo,
     /// The folder sits inside a repository rooted elsewhere: everything the
-    /// panel could show would belong to that other repository.
+    /// panel could show would belong to that other repository. For a worktree
+    /// the person made, also a repository's top level that is not a worktree
+    /// of its project's repository.
     InsideRepoRootedElsewhere,
     /// Git sees no repository here at all. Also the answer for a bare
     /// repository (no work tree to show) and for git's own internals.
@@ -515,6 +517,30 @@ pub fn managed_worktree_status(path: &Path) -> FolderRepoStatus {
         DirectoryPresence::Present => FolderRepoStatus::WorkingRepo,
         DirectoryPresence::Missing => FolderRepoStatus::Missing,
         DirectoryPresence::Indeterminate => FolderRepoStatus::Indeterminate,
+    }
+}
+
+/// Classify an agent's worktree that the person made: [`folder_repo_status`],
+/// and for a repository's top level also whether its git common directory is
+/// the one of the project checked out at `project`. Another repository's top
+/// level answers [`FolderRepoStatus::InsideRepoRootedElsewhere`], and a common
+/// directory git cannot name on either side answers `Indeterminate`.
+pub fn external_worktree_status(path: &Path, project: &Path) -> FolderRepoStatus {
+    let status = folder_repo_status(path);
+    if status != FolderRepoStatus::WorkingRepo {
+        return status;
+    }
+    let common_dir = |dir: &Path| {
+        git_printed_path(
+            dir,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .and_then(|printed| printed.canonicalize().ok())
+    };
+    match (common_dir(path), common_dir(project)) {
+        (Some(its), Some(projects)) if its == projects => FolderRepoStatus::WorkingRepo,
+        (Some(_), Some(_)) => FolderRepoStatus::InsideRepoRootedElsewhere,
+        _ => FolderRepoStatus::Indeterminate,
     }
 }
 
@@ -7585,6 +7611,26 @@ impl KnownCause {
         }
     }
 
+    /// `branch` tracks `tracked`, which a push that sets `origin/<branch>` as
+    /// its upstream would replace, so nothing was pushed.
+    fn foreign_upstream(branch: &str, tracked: &str) -> Self {
+        let origins = format!("origin/{branch}");
+        Self {
+            sentence: crate::prose::Prose::new()
+                .quoted(branch)
+                .text(" tracks ")
+                .name(tracked)
+                .text(", and pushing from dux would make ")
+                .name(origins.clone())
+                .text(
+                    " its upstream in its place, so nothing was pushed. Push it with git in a \
+                     terminal in this worktree, or set its upstream to ",
+                )
+                .name(origins)
+                .text(" and push from dux again."),
+        }
+    }
+
     /// `command` ran past the `[git] network_timeout_seconds` bound and was stopped.
     fn timed_out(command: &str, timeout: std::time::Duration) -> Self {
         Self {
@@ -7870,6 +7916,32 @@ pub fn push(
     push_in(worktree_path, timeout, started_by, &[])
 }
 
+/// What a push may do to the branch's upstream, which dux's push sets to
+/// `origin/<branch>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushUpstream {
+    /// Set it whatever the branch tracked before: a branch dux manages.
+    SetToOrigin,
+    /// Refuse, before anything is pushed, when the branch tracks anything but
+    /// `origin/<branch>`: the branch of a worktree the person made.
+    KeepTheirs,
+}
+
+/// [`push`] under `upstream`'s rule.
+///
+/// # Errors
+///
+/// As [`push`], and under [`PushUpstream::KeepTheirs`] when the branch tracks
+/// something other than `origin/<branch>` or its upstream cannot be read.
+pub fn push_with(
+    worktree_path: &Path,
+    timeout: Option<std::time::Duration>,
+    started_by: StartedBy,
+    upstream: PushUpstream,
+) -> Result<String> {
+    push_under(worktree_path, timeout, started_by, upstream, &[])
+}
+
 /// [`push`] with `env` set on git first.
 fn push_in(
     worktree_path: &Path,
@@ -7877,11 +7949,36 @@ fn push_in(
     started_by: StartedBy,
     env: &[(&str, &str)],
 ) -> Result<String> {
+    push_under(
+        worktree_path,
+        timeout,
+        started_by,
+        PushUpstream::SetToOrigin,
+        env,
+    )
+}
+
+/// [`push_with`] with `env` set on git first.
+fn push_under(
+    worktree_path: &Path,
+    timeout: Option<std::time::Duration>,
+    started_by: StartedBy,
+    upstream: PushUpstream,
+    env: &[(&str, &str)],
+) -> Result<String> {
     let Some(branch) = current_branch_opt(worktree_path)? else {
         return Err(anyhow!(
             "HEAD is detached; check out a branch before pushing"
         ));
     };
+    match upstream {
+        PushUpstream::SetToOrigin => {}
+        PushUpstream::KeepTheirs => {
+            if let Some(tracked) = foreign_upstream(worktree_path, &branch)? {
+                return Err(KnownCause::foreign_upstream(&branch, &tracked).into());
+            }
+        }
+    }
     // `--` so the branch is a REFSPEC and never an option: without it a HEAD at a
     // ref named `--all` pushes every branch (measured on git 2.55). Fully qualified,
     // because a refspec's leading `+` means force and a branch may be called `+feature`.
@@ -7898,6 +7995,52 @@ fn push_in(
         return Err(network_failure("git push", worktree_path, &output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// What `branch` tracks when that is anything but `origin/<branch>`, spelled as
+/// a person reads it; `None` when it tracks nothing or tracks origin's branch
+/// of its own name. Read with `for-each-ref` from the branch's configuration.
+///
+/// # Errors
+///
+/// Fails when git cannot be run or does not answer.
+fn foreign_upstream(worktree_path: &Path, branch: &str) -> Result<Option<String>> {
+    let wanted = format!("refs/heads/{branch}");
+    let listed = run_git_capture(
+        worktree_path,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)",
+            "--",
+            &wanted,
+        ],
+        "read what the branch tracks",
+    )?;
+    // The pattern also matches refs below `wanted/`, so the branch's own line
+    // is picked by its full name.
+    let Some((remote, merge)) = listed.lines().find_map(|line| {
+        let mut fields = line.split('\0');
+        (fields.next() == Some(wanted.as_str())).then(|| {
+            (
+                fields.next().unwrap_or_default().to_string(),
+                fields.next().unwrap_or_default().to_string(),
+            )
+        })
+    }) else {
+        return Ok(None);
+    };
+    if remote.is_empty() && merge.is_empty() {
+        return Ok(None);
+    }
+    if remote == "origin" && merge == wanted {
+        return Ok(None);
+    }
+    let short = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+    Ok(Some(if remote == "." {
+        short.to_string()
+    } else {
+        format!("{remote}/{short}")
+    }))
 }
 
 /// The contents of a file as raw bytes at HEAD, or `None` for a new file; the
@@ -15307,6 +15450,181 @@ mod tests {
             "refs/heads/+feature",
             "the push still sets the upstream"
         );
+    }
+
+    /// The upstream config `branch` holds in `repo`, as `remote merge`.
+    fn upstream_config(repo: &Path, branch: &str) -> String {
+        ["remote", "merge"]
+            .iter()
+            .map(|key| {
+                let out = test_support::git_command()
+                    .args(["-C", repo.to_string_lossy().as_ref(), "config", "--get"])
+                    .arg(format!("branch.{branch}.{key}"))
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The commit `name` points at in `repo`, or an empty string when there is none.
+    fn tip_in(repo: &Path, name: &str) -> String {
+        let out = test_support::git_command()
+            .args([
+                "-C",
+                repo.to_string_lossy().as_ref(),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+            ])
+            .arg(name)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The person's branch may track something other than origin's branch of
+    /// the same name, and `push -u` would replace that; so the push is refused,
+    /// says what the branch tracks, pushes nothing and leaves the upstream.
+    #[test]
+    fn push_keeping_theirs_refuses_a_branch_that_tracks_anything_but_origin_of_its_name() {
+        for (case, tracks, said) in [
+            ("origin's other branch", "origin/other", "origin/other"),
+            (
+                "another remote's branch of the same name",
+                "upstream/main",
+                "upstream/main",
+            ),
+            ("a local branch", "other", "other"),
+        ] {
+            let repo = init_test_repo();
+            let remote = bare_origin(repo.path());
+            run_git(repo.path(), &["push", "-q", "origin", "main", "main:other"]);
+            run_git(
+                repo.path(),
+                &[
+                    "remote",
+                    "add",
+                    "upstream",
+                    remote.to_string_lossy().as_ref(),
+                ],
+            );
+            run_git(repo.path(), &["fetch", "-q", "upstream"]);
+            run_git(repo.path(), &["branch", "other"]);
+            run_git(
+                repo.path(),
+                &["branch", &format!("--set-upstream-to={tracks}")],
+            );
+            let before = upstream_config(repo.path(), "main");
+            let origin_tip = tip_in(&remote, "refs/heads/main");
+            run_git(repo.path(), &["commit", "--allow-empty", "-m", "mine"]);
+
+            let result = push_with(
+                repo.path(),
+                TEST_NETWORK_TIMEOUT,
+                StartedBy::User,
+                PushUpstream::KeepTheirs,
+            );
+
+            let error = result.expect_err(case);
+            let said_text = failure_reason(&error).message().to_string();
+            assert!(said_text.contains(said), "{case}: {said_text}");
+            assert!(said_text.contains("origin/main"), "{case}: {said_text}");
+            assert_eq!(
+                tip_in(&remote, "refs/heads/main"),
+                origin_tip,
+                "{case}: pushed"
+            );
+            assert_eq!(
+                upstream_config(repo.path(), "main"),
+                before,
+                "{case}: upstream"
+            );
+        }
+    }
+
+    /// A branch that tracks nothing, or tracks origin's branch of its own
+    /// name, is pushed as dux always pushes, and then tracks origin's.
+    #[test]
+    fn push_keeping_theirs_pushes_a_branch_with_no_upstream_or_origins_own() {
+        let repo = init_test_repo();
+        let remote = bare_origin(repo.path());
+        assert_eq!(upstream_config(repo.path(), "main"), " ");
+
+        push_with(
+            repo.path(),
+            TEST_NETWORK_TIMEOUT,
+            StartedBy::User,
+            PushUpstream::KeepTheirs,
+        )
+        .unwrap();
+        assert_eq!(
+            tip_in(&remote, "refs/heads/main"),
+            head_commit(repo.path()).unwrap()
+        );
+        assert_eq!(
+            upstream_config(repo.path(), "main"),
+            "origin refs/heads/main"
+        );
+
+        run_git(repo.path(), &["commit", "--allow-empty", "-m", "more"]);
+        push_with(
+            repo.path(),
+            TEST_NETWORK_TIMEOUT,
+            StartedBy::User,
+            PushUpstream::KeepTheirs,
+        )
+        .unwrap();
+        assert_eq!(
+            tip_in(&remote, "refs/heads/main"),
+            head_commit(repo.path()).unwrap()
+        );
+    }
+
+    /// The upstream read names the branch after `--`, so a branch called
+    /// `--all` is read as a ref: its foreign upstream refuses the push, and
+    /// with none it pushes that branch alone.
+    #[test]
+    fn push_keeping_theirs_reads_an_option_looking_branch_as_a_ref() {
+        let repo = init_test_repo();
+        let remote = bare_origin(repo.path());
+        run_git(repo.path(), &["branch", "unrelated"]);
+        run_git(repo.path(), &["update-ref", "refs/heads/--all", "HEAD"]);
+        run_git(repo.path(), &["symbolic-ref", "HEAD", "refs/heads/--all"]);
+        run_git(repo.path(), &["config", "branch.--all.remote", "origin"]);
+        run_git(
+            repo.path(),
+            &["config", "branch.--all.merge", "refs/heads/elsewhere"],
+        );
+
+        let refused = push_with(
+            repo.path(),
+            TEST_NETWORK_TIMEOUT,
+            StartedBy::User,
+            PushUpstream::KeepTheirs,
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(
+            tip_in(&remote, "refs/heads/--all"),
+            "",
+            "pushed while refused"
+        );
+
+        run_git(repo.path(), &["config", "--unset", "branch.--all.remote"]);
+        run_git(repo.path(), &["config", "--unset", "branch.--all.merge"]);
+        push_with(
+            repo.path(),
+            TEST_NETWORK_TIMEOUT,
+            StartedBy::User,
+            PushUpstream::KeepTheirs,
+        )
+        .unwrap();
+        assert_eq!(
+            tip_in(&remote, "refs/heads/--all"),
+            head_commit(repo.path()).unwrap()
+        );
+        assert_eq!(tip_in(&remote, "refs/heads/unrelated"), "", "fanned out");
     }
 
     #[test]
