@@ -10,6 +10,7 @@ pub mod add_project_prose;
 pub mod agent_environment;
 pub mod agent_folders;
 pub mod agent_job;
+pub mod agent_name;
 pub mod agent_search;
 pub mod agent_tabs;
 pub mod answer;
@@ -122,6 +123,7 @@ pub mod test_provider;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_scratch;
 pub mod text;
+pub mod text_cut;
 pub mod text_encoding;
 pub mod theme;
 pub mod urls;

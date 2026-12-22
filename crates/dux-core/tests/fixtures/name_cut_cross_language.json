@@ -1,0 +1,132 @@
+{
+  "note": "The one cut rule, read by crates/dux-core/src/text_cut.rs and lib/nameCut.test.ts. `measure` names the width each test passes in: chars counts characters (code points), graphemes counts grapheme clusters, columns counts a grapheme as 2 when its first character is in the CJK or emoji ranges both tests list and as 1 otherwise. `cut` is what ellipsize_words gives for `budget`.",
+  "cases": [
+    {
+      "text": "Fix the login loop",
+      "budget": 18,
+      "measure": "chars",
+      "cut": "Fix the login loop",
+      "why": "it fits"
+    },
+    {
+      "text": "Fix the login loop",
+      "budget": 17,
+      "measure": "chars",
+      "cut": "Fix the login\u2026"
+    },
+    {
+      "text": "Fix the login loop",
+      "budget": 14,
+      "measure": "chars",
+      "cut": "Fix the login\u2026"
+    },
+    {
+      "text": "Fix the login loop",
+      "budget": 13,
+      "measure": "chars",
+      "cut": "Fix the\u2026"
+    },
+    {
+      "text": "Fix internationalization",
+      "budget": 20,
+      "measure": "chars",
+      "cut": "Fix\u2026",
+      "why": "a whole word fits, so no word is cut, however little it shows"
+    },
+    {
+      "text": "internationalization fix",
+      "budget": 10,
+      "measure": "chars",
+      "cut": "internati\u2026",
+      "why": "the first word is too long, so it is cut mid-word"
+    },
+    {
+      "text": "fix-login-redirect",
+      "budget": 12,
+      "measure": "chars",
+      "cut": "fix-login-r\u2026",
+      "why": "a dash does not split words, so the one word is cut mid-word"
+    },
+    {
+      "text": "\u65e5\u672c\u8a9e \u30c6\u30b9\u30c8",
+      "budget": 7,
+      "measure": "columns",
+      "cut": "\u65e5\u672c\u8a9e\u2026"
+    },
+    {
+      "text": "\u65e5\u672c\u8a9e\u30c6\u30b9\u30c8",
+      "budget": 6,
+      "measure": "columns",
+      "cut": "\u65e5\u672c\u2026",
+      "why": "a wide glyph is never split, so the cut is one column short"
+    },
+    {
+      "text": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+      "budget": 10,
+      "measure": "chars",
+      "cut": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\u2026",
+      "why": "the family emoji is seven characters and stays whole"
+    },
+    {
+      "text": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+      "budget": 7,
+      "measure": "chars",
+      "cut": "\u2026",
+      "why": "the emoji and the mark do not fit together, so only the mark"
+    },
+    {
+      "text": "\ud83c\uddef\ud83c\uddf5\ud83c\uddeb\ud83c\uddf7",
+      "budget": 3,
+      "measure": "graphemes",
+      "cut": "\ud83c\uddef\ud83c\uddf5\ud83c\uddeb\ud83c\uddf7",
+      "why": "two flags are two characters"
+    },
+    {
+      "text": "\ud83c\uddef\ud83c\uddf5\ud83c\uddeb\ud83c\uddf7x",
+      "budget": 2,
+      "measure": "graphemes",
+      "cut": "\ud83c\uddef\ud83c\uddf5\u2026"
+    },
+    {
+      "text": "abc",
+      "budget": 1,
+      "measure": "chars",
+      "cut": "\u2026",
+      "why": "room for the mark alone"
+    },
+    {
+      "text": "abc",
+      "budget": 0,
+      "measure": "chars",
+      "cut": "",
+      "why": "no room at all"
+    },
+    {
+      "text": "",
+      "budget": 0,
+      "measure": "chars",
+      "cut": ""
+    },
+    {
+      "text": "a\u00a0b c",
+      "budget": 4,
+      "measure": "chars",
+      "cut": "a\u00a0b\u2026",
+      "why": "a no-break space is still a space between words"
+    },
+    {
+      "text": "x\u0600 yyyy",
+      "budget": 6,
+      "measure": "chars",
+      "cut": "x\u0600 yy\u2026",
+      "why": "a prepended mark joins the space after it into one grapheme, so no word ends there"
+    },
+    {
+      "text": "x\u0600 yyyy",
+      "budget": 4,
+      "measure": "chars",
+      "cut": "x\u0600 \u2026",
+      "why": "the space inside that grapheme is not trimmed off it"
+    }
+  ]
+}
