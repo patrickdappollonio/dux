@@ -156,28 +156,26 @@ export function ConfirmDiscardFilesDialog({
     untracked > 0 ? deleted : null,
     tracked > 0 ? restored : null,
   ].filter((part): part is string => part !== null)
-  // What goes is said in the danger callout; what a delete keeps stays outside it.
-  const lost: string[] = []
-  const kept: string[] = []
-  if (outcomes.length > 0) lost.push(`${outcomes.join(", and ")}.`)
+  const sentences: string[] = []
+  if (outcomes.length > 0) sentences.push(`${outcomes.join(", and ")}.`)
   if (repositories > 0) {
-    lost.push(
+    sentences.push(
       `${countWords(repositories, "repository of its own", "repositories of their own")} will be deleted whole, including ${
         repositories === 1 ? "its" : "their"
       } history and any commits not pushed anywhere else.`,
     )
   }
   if (folders > 0) {
-    kept.push("Files the repository ignores inside the folders are kept.")
+    sentences.push("Files the repository ignores inside the folders are kept.")
     if (nestedInside > 0) {
-      kept.push(
+      sentences.push(
         `The ${countWords(nestedInside, "nested repository", "nested repositories")} inside them ${
           nestedInside === 1 ? "is" : "are"
         } kept.`,
       )
     }
     if (worktreesInside > 0) {
-      kept.push(
+      sentences.push(
         `The ${countWords(
           worktreesInside,
           "worktree of this repository",
@@ -201,18 +199,7 @@ export function ConfirmDiscardFilesDialog({
     targets.length === 1 && leftOut.length === 0
       ? singleDiscardCopy(targets[0]!, { plainFolder })
       : null
-  const keptParts: Prose[] = [
-    ...(kept.length > 0 ? [[kept.join(" ")]] : []),
-    ...(bareKept ? [bareKept] : []),
-    ...(leftOutSentence ? [leftOutSentence] : []),
-  ]
-  const keptLine: Prose | null =
-    single !== null || plainFolder
-      ? (single?.kept ?? null)
-      : keptParts.length > 0
-        ? joinProse(keptParts, " ")
-        : null
-  const body = lost.join(" ")
+  const body = sentences.join(" ")
   const dialogOpen = open && changed === null
   const vanished = targets.length + leftOut.length === 0
   const waitOpen = dialogOpen && !vanished
@@ -263,16 +250,30 @@ export function ConfirmDiscardFilesDialog({
         onSelect: () => void handleConfirm(),
       }}
     >
-      <DialogCallout kind="destroys">
-        {single
-          ? renderProse(single.body)
-          : plainFolder
-            ? renderProse(plainDiscardBody(plainTarget))
-            : `${body} ${closing}`}
-      </DialogCallout>
-      {keptLine ? (
-        <p className="text-sm text-muted-foreground">{renderProse(keptLine)}</p>
-      ) : null}
+      {targets.length === 0 ? (
+        // Nothing can go, so nothing is lost: the statement is that every row
+        // is left out and why.
+        leftOutSentence ? (
+          <DialogCallout kind="caution">{renderProse(leftOutSentence)}</DialogCallout>
+        ) : null
+      ) : (
+        // Everything the confirm does and leaves alone is in the one callout, in
+        // the order of the terminal UI's confirm: what is lost, what is kept,
+        // what is left out, then that it cannot be undone.
+        <DialogCallout kind="destroys">
+          {single ? (
+            renderProse(single.body)
+          ) : plainFolder ? (
+            renderProse(plainDiscardBody(plainTarget))
+          ) : (
+            <>
+              {body}
+              {bareKept && <> {renderProse(bareKept)}</>}
+              {leftOutSentence && <> {renderProse(leftOutSentence)}</>} {closing}
+            </>
+          )}
+        </DialogCallout>
+      )}
       <ConfirmWaitRefusal refusal={refusal} tone={refusalTone} retryable={refusalRetryable} />
     </Modal>
   )

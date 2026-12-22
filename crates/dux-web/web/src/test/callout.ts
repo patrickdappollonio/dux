@@ -25,3 +25,12 @@ export function calloutAround(el: Element): CalloutRead | null {
   }
   return null
 }
+
+/** Every callout under `root`, in document order. */
+export function calloutsIn(root: Element): CalloutRead[] {
+  return [...root.querySelectorAll<HTMLElement>("[class]")].flatMap((element) => {
+    const classes = (element.getAttribute("class") ?? "").split(/\s+/)
+    const found = FRAMES.find(({ frame }) => classes.includes(frame))
+    return found ? [{ tone: found.tone, role: element.getAttribute("role"), element }] : []
+  })
+}

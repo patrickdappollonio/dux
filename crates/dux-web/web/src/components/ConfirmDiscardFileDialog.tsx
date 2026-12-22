@@ -80,9 +80,6 @@ export function ConfirmDiscardFileDialog() {
       }}
     >
       {copy ? <DialogCallout kind="destroys">{renderProse(copy.body)}</DialogCallout> : null}
-      {copy?.kept ? (
-        <p className="text-sm text-muted-foreground">{renderProse(copy.kept)}</p>
-      ) : null}
       <ConfirmWaitRefusal refusal={refusal} tone={refusalTone} retryable={refusalRetryable} />
     </Modal>
   )

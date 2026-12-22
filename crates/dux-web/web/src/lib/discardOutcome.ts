@@ -150,13 +150,11 @@ export function plainDiscardDone(target: PlainDiscardTarget): Prose {
   return prose`Deleted ${plainTargetsWords(target.files, target.folders)} from disk.`
 }
 
-/** Title, confirm button label and words for discarding a single entry by
- * name: `body` is what is lost, for the danger callout, and `kept` is what the
- * act leaves alone, or null, which stays outside it. */
+/** Title, body prose, and confirm button label for discarding a single entry by name. */
 export function singleDiscardCopy(
   row: ChangedFileView,
   options: { plainFolder: boolean; untracked?: boolean },
-): { title: Prose; body: Prose; kept: Prose | null; confirmLabel: "Delete" | "Discard" } {
+): { title: Prose; body: Prose; confirmLabel: "Delete" | "Discard" } {
   const path = row.path
   const kind = row.kind
   if (options.plainFolder) {
@@ -164,22 +162,23 @@ export function singleDiscardCopy(
     return {
       title: plainDiscardTitle({ kind: "one", name }),
       body: plainDiscardBody({ kind: "one", name }),
-      kept: null,
       confirmLabel: "Discard",
     }
   }
   const untracked = options.untracked ?? fileStatusMeta(row.status).kind === "untracked"
   const confirmLabel = kind ? "Delete" : "Discard"
   if (kind === "directory") {
-    const kept: Prose[] = [prose`Files the repository ignores inside it are kept.`]
+    const parts: Prose[] = [
+      prose`The ${countWords(deletableFileCount(row), "file", "files")} inside ${chip(`${path}/`)} will be permanently DELETED from disk. Files the repository ignores inside it are kept.`,
+    ]
     const bareKept = bareRepositoriesKept(
       row.bare_repositories ?? [],
       row.files_in_bare_repositories ?? 0,
       "it",
     )
-    if (bareKept) kept.push(bareKept)
+    if (bareKept) parts.push(bareKept)
     if ((row.nested_repositories ?? 0) > 0) {
-      kept.push(
+      parts.push(
         prose`The ${countWords(
           row.nested_repositories ?? 0,
           "nested repository",
@@ -188,7 +187,7 @@ export function singleDiscardCopy(
       )
     }
     if ((row.linked_worktrees ?? 0) > 0) {
-      kept.push(
+      parts.push(
         prose`The ${countWords(
           row.linked_worktrees ?? 0,
           "worktree of this repository",
@@ -196,10 +195,10 @@ export function singleDiscardCopy(
         )} inside it ${row.linked_worktrees === 1 ? "is" : "are"} kept.`,
       )
     }
+    parts.push(prose`This action cannot be undone.`)
     return {
       title: prose`Delete the untracked folder ${chip(`${path}/`)}?`,
-      body: prose`The ${countWords(deletableFileCount(row), "file", "files")} inside ${chip(`${path}/`)} will be permanently DELETED from disk. This action cannot be undone.`,
-      kept: joinProse(kept, " "),
+      body: joinProse(parts, " "),
       confirmLabel,
     }
   }
@@ -207,7 +206,6 @@ export function singleDiscardCopy(
     return {
       title: prose`Delete ${chip(`${path}/`)}?`,
       body: prose`${chip(`${path}/`)} is a repository of its own. Deleting it removes the whole repository, including its history and any commits not pushed anywhere else. This action cannot be undone.`,
-      kept: null,
       confirmLabel,
     }
   }
@@ -215,14 +213,12 @@ export function singleDiscardCopy(
     return {
       title: prose`Discard changes to ${chip(path)}?`,
       body: prose`${chip(path)} is untracked and will be permanently DELETED from disk. This action cannot be undone.`,
-      kept: null,
       confirmLabel,
     }
   }
   return {
     title: prose`Discard changes to ${chip(path)}?`,
     body: prose`All changes to ${chip(path)} will be restored to its last committed state. This action cannot be undone.`,
-    kept: null,
     confirmLabel,
   }
 }
