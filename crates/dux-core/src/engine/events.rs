@@ -4611,6 +4611,11 @@ impl Engine {
         let mut unsaved: Vec<StatusUpdate> = Vec::new();
         let mut identified = false;
         for update in updates {
+            // Read before the verdict on its folder changed to one git may not run
+            // under: whatever it saw is not this agent's worktree any more.
+            if self.worktree_out_of_reach(&update.session_id) {
+                continue;
+            }
             self.record_branch_sync_history(&update);
             identified |= update.birth_identity.is_some();
             let crate::worker::BranchSyncUpdate {

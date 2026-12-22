@@ -169,7 +169,8 @@ impl Engine {
     /// # Errors
     ///
     /// Refuses an unknown agent, one with a pull request attach resolving, one
-    /// with nothing to refresh, one whose working copy is missing, and any agent
+    /// with nothing to refresh, one with no pull request whose worktree is
+    /// missing or not its project's, and any agent
     /// while the GitHub integration is off or `gh` cannot be used.
     pub fn refresh_pull_requests(&mut self, session_id: &str) -> anyhow::Result<StatusUpdate> {
         let Some(session) = self.session_by_id(session_id) else {
@@ -201,7 +202,13 @@ impl Engine {
                 ]
             }));
         }
-        if self.working_copy_missing(session_id) {
+        // The pull requests an agent has are asked about by repository and number,
+        // whatever its folder; only finding them by branch needs the worktree.
+        let has_prs = self
+            .agent_prs
+            .get(session_id)
+            .is_some_and(|rows| !rows.is_empty());
+        if !has_prs && self.working_copy_missing(session_id) {
             return Err(refusal(crate::status_text![
                 "The working copy of ",
                 q(agent),
@@ -209,7 +216,7 @@ impl Engine {
                  working copy, then try again."
             ]));
         }
-        if session.supports_branch_git() {
+        if !has_prs && session.supports_branch_git() {
             // A worktree the person made is refused in its own words while it is
             // not a worktree of its project; a managed one always passes here.
             self.branch_git_workspace(
@@ -336,6 +343,7 @@ impl Engine {
                 })),
             },
             move |tx| {
+                let entry = super::confirmed_pr_entry(entry);
                 // A person asked, so a host the poll is backing off from is
                 // asked too: one call, whose answer still feeds the backoff.
                 let (result, signals) = crate::gh::check_pr_for_entry(

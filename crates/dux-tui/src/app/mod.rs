@@ -8518,16 +8518,24 @@ impl App {
                 );
                 return;
             }
-            // Reachable only for a standalone agent whose folder is not a working repository;
-            // the reason comes from the one engine verdict every other refusal reads.
-            let reason = self.engine.folder_repo_status(&session_id).quiet_reason();
+            // Reachable for an agent whose folder git may not be asked about; the reason is
+            // the one the engine gives every other refusal, in the agent kind's own words.
+            let reason = self
+                .engine
+                .session_git_access(&session_id)
+                .and_then(|access| access.quiet_reason_prose())
+                .unwrap_or_else(|| {
+                    dux_core::prose::Prose::new()
+                        .text(self.engine.folder_repo_status(&session_id).quiet_reason())
+                });
             self.set_status_text(
                 StatusTone::Warning,
-                dux_core::status_text![
-                    "Could not refresh the changed files for ",
-                    q(&name),
-                    format!(": {reason}")
-                ],
+                dux_core::prose::Prose::new()
+                    .text("Could not refresh the changed files for ")
+                    .quoted(&name)
+                    .text(": ")
+                    .then(reason)
+                    .into(),
             );
             return;
         };
@@ -8870,7 +8878,7 @@ impl App {
                 );
                 return;
             }
-            let branch_named = session.supports_branch_git();
+            let branch_named = session.workspace.supports_branch_rename();
             self.input_target = InputTarget::None;
             self.fullscreen_overlay = FullscreenOverlay::None;
             // The field holds the custom name, empty when there is none, with what an empty name
@@ -13570,6 +13578,13 @@ leading_branch = "main"
     #[test]
     fn refresh_changes_command_is_listed_and_resolves_its_busy() {
         let mut app = test_app(default_bindings());
+        // The working copy a read is made in is a repository's top level.
+        let made = dux_core::test_git::fixture_git()
+            .args(["init", "-q"])
+            .arg(app.engine.sessions[0].directory())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
         assert!(
             app.filtered_palette_commands("refresh-changes")
                 .iter()
@@ -14179,6 +14194,38 @@ mod pinned_warning_tests {
         let mut app = test_support::test_app(test_support::default_bindings());
         app.set_ui_hint_warning(dux_core::status_text!["Project ", q("demo"), " is gone."]);
         assert_eq!(status_chip_names(&app, "hint that warns"), ["demo"]);
+    }
+
+    /// A refresh of an agent in a worktree the person made, while its folder
+    /// is not a worktree, says so in that kind's words: never "run git init",
+    /// which would make it another repository.
+    #[test]
+    fn a_refused_refresh_of_a_persons_worktree_speaks_of_their_worktree() {
+        let mut app = test_support::test_app(test_support::default_bindings());
+        let id = app.engine.sessions[0].id.clone();
+        let managed = app.engine.sessions[0]
+            .workspace
+            .as_managed()
+            .unwrap()
+            .clone();
+        app.engine.sessions[0].workspace =
+            dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+                project_id: managed.project_id,
+                project_path: managed.project_path,
+                source_branch: managed.source_branch,
+                branch_name: managed.branch_name,
+                initial_branch: managed.initial_branch,
+                worktree_path: managed.worktree_path,
+            });
+        app.engine
+            .folder_repo_statuses
+            .insert(id, dux_core::git::FolderRepoStatus::NoRepo);
+
+        app.refresh_changed_files_now();
+
+        let said = app.status.text();
+        assert!(said.contains("no longer a git worktree"), "{said}");
+        assert!(!said.contains("git init"), "{said}");
     }
 
     /// A changed-files read names its agent, and the palette's unknown command

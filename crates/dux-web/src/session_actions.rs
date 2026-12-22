@@ -2663,6 +2663,13 @@ mod tests {
     #[tokio::test]
     async fn a_stop_or_rerun_still_running_answers_its_record() {
         fn running_agent(engine: &mut dux_core::engine::Engine, dir: &std::path::Path) {
+            // The working copy a startup command reruns in is a repository's top level.
+            let made = dux_core::test_git::fixture_git()
+                .args(["init", "-q"])
+                .arg(dir)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
             let running = dux_core::pty::PtyClient::spawn(
                 "/bin/sh",
                 &["-c".to_string(), "trap '' TERM; sleep 30".to_string()],

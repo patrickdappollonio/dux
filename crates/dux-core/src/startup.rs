@@ -482,6 +482,21 @@ pub fn run_claimed_startup_command(
             log_path: log_dir.join("not-run.log"),
         };
     };
+    // A re-run is asked for long after dux last looked at the worktree: one the
+    // person removed may have a plain folder or another checkout in its place,
+    // which the command would then run in.
+    let check = crate::engine::FolderCheck::new(
+        &run.session,
+        Some(std::path::PathBuf::from(&run.project.path)),
+    );
+    if let Err(refused) = check.confirm("run the startup command") {
+        return StartupCommandResult {
+            status: Err(refused.into()),
+            session_id: run.session.id,
+            project_name: run.project.name,
+            log_path: log_dir.join("not-run.log"),
+        };
+    }
     // The folders above the run's own are dux's too: the project's folder and
     // the root of these logs. The config root was tightened at startup.
     for folder in log_dir.ancestors().skip(1).take(2) {
@@ -1154,7 +1169,15 @@ mod tests {
         }
     }
 
+    /// An agent whose working copy is `worktree`, made a repository's top level
+    /// so a run finds it the working copy dux made.
     pub(super) fn test_session(worktree: &Path) -> AgentSession {
+        let made = crate::git::test_support::git_command()
+            .args(["init", "-q"])
+            .arg(worktree)
+            .output()
+            .expect("git init runs");
+        assert!(made.status.success(), "{made:?}");
         let now = Utc::now();
         AgentSession {
             id: "session-1".to_string(),

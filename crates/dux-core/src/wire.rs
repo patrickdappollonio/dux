@@ -7606,6 +7606,12 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         // A real worktree directory the command can `cd` into.
         let worktree = tempfile::tempdir().expect("worktree dir");
+        let made = crate::git::test_support::git_command()
+            .args(["init", "-q"])
+            .arg(worktree.path())
+            .output()
+            .expect("git init runs");
+        assert!(made.status.success(), "{made:?}");
         let mut project = sample_project("p1", "/repo");
         project.startup_command = Some("printf hi".to_string());
         engine.projects.push(project);

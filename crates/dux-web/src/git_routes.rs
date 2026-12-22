@@ -239,16 +239,41 @@ pub(crate) async fn resolve_changes_directory(
 }
 
 /// The directory a git-mutation route writes in, gated on the engine's mutation
-/// predicate: a read-only or plain-folder view refuses git mutations with `422 refused`.
+/// predicate, with what git must find there before the write: a read-only or
+/// plain-folder view refuses git mutations with `422 refused`.
 pub(crate) async fn resolve_mutation_worktree(
     state: &AppState,
     session_id: String,
-) -> Result<PathBuf, RouteRejection> {
+) -> Result<(PathBuf, dux_core::engine::FolderCheck), RouteRejection> {
     let access = resolve_session_git_access(state, session_id).await?;
-    if access.mutations_allowed() {
-        return Ok(access.directory().to_path_buf());
+    if access.mutations_allowed()
+        && let Some(check) = access.folder_check()
+    {
+        return Ok((access.directory().to_path_buf(), check.clone()));
     }
     Err(quiet_changes_refusal(&access))
+}
+
+/// `op` behind `check`: git confirms, in the same work and before `op` runs,
+/// that the folder is still what the agent's verdict says; when it is not,
+/// nothing runs and the refusal is `422 refused` in the agent kind's words.
+fn checked<T>(
+    check: dux_core::engine::FolderCheck,
+    doing: &'static str,
+    op: impl FnOnce() -> anyhow::Result<T>,
+) -> impl FnOnce() -> anyhow::Result<T> {
+    move || {
+        confirm(&check, doing)?;
+        op()
+    }
+}
+
+/// [`dux_core::engine::FolderCheck::confirm`], its refusal `422 refused` through
+/// [`git_error_response`].
+fn confirm(check: &dux_core::engine::FolderCheck, doing: &str) -> anyhow::Result<()> {
+    check
+        .confirm(doing)
+        .map_err(|refused| anyhow::Error::new(dux_core::git::Refusal::from(refused)))
 }
 
 pub(crate) use crate::rest_common::Landing;
@@ -342,15 +367,16 @@ async fn begin_git_change(
         dux_core::changes_lane::Turn,
         dux_core::worktree_ops::WorktreeOpGuard,
         dux_core::engine::DrivenFolders,
+        dux_core::engine::FolderCheck,
     ),
     RouteRejection,
 > {
     let row = RowChange::Agent(session_id.clone());
-    let worktree = resolve_mutation_worktree(state, session_id).await?;
+    let (worktree, check) = resolve_mutation_worktree(state, session_id).await?;
     let turn = lane_turn(&worktree).await?;
     let (hold, folders) =
         crate::rest_common::hold_root_answered(state, &row, &worktree, kind, what).await?;
-    Ok((worktree, turn, hold, folders))
+    Ok((worktree, turn, hold, folders, check))
 }
 
 /// [`begin_git_change`] for a change to a session's files.
@@ -363,6 +389,7 @@ async fn begin_files_change(
         dux_core::changes_lane::Turn,
         dux_core::worktree_ops::WorktreeOpGuard,
         dux_core::engine::DrivenFolders,
+        dux_core::engine::FolderCheck,
     ),
     RouteRejection,
 > {
@@ -549,7 +576,7 @@ async fn stage(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold, _folders) = match begin_files_change(&state, id).await {
+    let (worktree, turn, hold, _folders, check) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -571,9 +598,15 @@ async fn stage(
     // A folder is staged without the repositories inside it; the answer says how many it left out.
     let wt = worktree.clone();
     let paths = vec![op.path];
-    let report = match run_git(STAGE_ACTION, &worktree, hold, turn, move || {
-        dux_core::git::stage_with_report(&wt, &paths)
-    })
+    let report = match run_git(
+        STAGE_ACTION,
+        &worktree,
+        hold,
+        turn,
+        checked(check, STAGE_ACTION, move || {
+            dux_core::git::stage_with_report(&wt, &paths)
+        }),
+    )
     .await
     {
         Ok(report) => report,
@@ -709,7 +742,7 @@ async fn discard(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold, folders) = match begin_files_change(&state, id).await {
+    let (worktree, turn, hold, folders, folder_check) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -773,6 +806,7 @@ async fn discard(
         "discard the file's changes",
         &worktree,
         move |refused_prose| {
+            confirm(&folder_check, "discard the file's changes")?;
             let guarded = check.clone();
             let bounded =
                 guarded.unless_silent(dux_core::folder_wait::Doing::Discarding, None, move || {
@@ -948,27 +982,36 @@ async fn apply_batch(
     section: Section,
     worktree: &Path,
     batch: Vec<String>,
-    hold: dux_core::worktree_ops::WorktreeOpGuard,
-    turn: dux_core::changes_lane::Turn,
+    (hold, turn, check): (
+        dux_core::worktree_ops::WorktreeOpGuard,
+        dux_core::changes_lane::Turn,
+        dux_core::engine::FolderCheck,
+    ),
 ) -> Result<dux_core::git::StagePartition, RouteRejection> {
     let wt = worktree.to_path_buf();
-    let (partition, canonical) = run_git(section.action(), worktree, hold, turn, move || {
-        let partition = match section {
-            Section::Staged => {
-                dux_core::git::unstage_files(&wt, &batch).map(|()| dux_core::git::StagePartition {
-                    staged: batch,
-                    ..Default::default()
-                })
-            }
-            Section::Unstaged => dux_core::git::stage_partitioned(&wt, &batch),
-        }?;
-        let canonical = if partition.staged.is_empty() {
-            std::fs::canonicalize(&wt).ok()
-        } else {
-            None
-        };
-        Ok((partition, canonical))
-    })
+    let (partition, canonical) = run_git(
+        section.action(),
+        worktree,
+        hold,
+        turn,
+        checked(check, section.action(), move || {
+            let partition = match section {
+                Section::Staged => dux_core::git::unstage_files(&wt, &batch).map(|()| {
+                    dux_core::git::StagePartition {
+                        staged: batch,
+                        ..Default::default()
+                    }
+                }),
+                Section::Unstaged => dux_core::git::stage_partitioned(&wt, &batch),
+            }?;
+            let canonical = if partition.staged.is_empty() {
+                std::fs::canonicalize(&wt).ok()
+            } else {
+                None
+            };
+            Ok((partition, canonical))
+        }),
+    )
     .await?;
     if partition.staged.is_empty() {
         // Every path left was refused for a reason of its own: say the first.
@@ -1015,7 +1058,7 @@ async fn files_op(
         .field("paths")
         .into_response();
     }
-    let (worktree, turn, hold, _folders) =
+    let (worktree, turn, hold, _folders, check) =
         match begin_files_change(&state, session_id.clone()).await {
             Ok(begun) => begun,
             Err(r) => return r.into_response(),
@@ -1038,7 +1081,7 @@ async fn files_op(
         .into_response();
     }
 
-    let partition = match apply_batch(section, &worktree, done.clone(), hold, turn).await {
+    let partition = match apply_batch(section, &worktree, done.clone(), (hold, turn, check)).await {
         Ok(partition) => partition,
         Err(refusal) => return refusal.into_response(),
     };
@@ -1113,7 +1156,7 @@ async fn file_op<F>(
 where
     F: FnOnce(PathBuf, String) -> anyhow::Result<()> + Send + 'static,
 {
-    let (worktree, turn, hold, _folders) =
+    let (worktree, turn, hold, _folders, check) =
         match begin_files_change(&state, session_id.clone()).await {
             Ok(begun) => begun,
             Err(r) => return r.into_response(),
@@ -1122,7 +1165,15 @@ where
         return r.into_response();
     }
     let wt = worktree.clone();
-    if let Err(r) = run_git(action, &worktree, hold, turn, move || op(wt, path)).await {
+    if let Err(r) = run_git(
+        action,
+        &worktree,
+        hold,
+        turn,
+        checked(check, action, move || op(wt, path)),
+    )
+    .await
+    {
         return r.into_response();
     }
     refresh_changed_files_now(&state, session_id, &worktree);
@@ -1153,7 +1204,7 @@ async fn commit(
         .into_response();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold, _folders) = match begin_git_change(
+    let (worktree, turn, hold, _folders, check) = match begin_git_change(
         &state,
         id,
         dux_core::worktree_ops::WorktreeOpKind::Commit,
@@ -1199,7 +1250,9 @@ async fn commit(
         &worktree,
         hold,
         turn,
-        move || dux_core::git::commit(&wt, &message).map(|_| ()),
+        checked(check, "commit the staged changes", move || {
+            dux_core::git::commit(&wt, &message).map(|_| ())
+        }),
     )
     .await
     {
@@ -1224,9 +1277,8 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
         return quiet_changes_refusal(&access).into_response();
     }
     let worktree = access.directory().to_path_buf();
-    // Re-probe a standalone folder, or a worktree the person made whose pane is quiet,
-    // before invalidating so a `git init`, a deleted `.git` or a worktree put back switches
-    // the pane on this refresh rather than waiting for the next poll.
+    // Re-probe a standalone folder before invalidating so a `git init` or deleted
+    // `.git` switches the pane on this refresh rather than waiting for the next poll.
     if !access.supports_branch_git() {
         let dir = worktree.clone();
         if let Ok(observed) =
@@ -2261,6 +2313,62 @@ mod tests {
         assert!(
             worktree.join("second.txt").exists(),
             "the staged file was deleted"
+        );
+    }
+
+    /// A working copy whose repository went away while a checkout around it
+    /// remains: git asked there would answer for that checkout. The engine has
+    /// not looked again, so its verdict still says the working copy is there;
+    /// the routes ask git in the same work, refuse, and touch nothing.
+    #[tokio::test]
+    async fn web_changes_refuse_a_working_copy_that_became_a_folder_inside_another_checkout() {
+        let (tmp, app, _state) = router_with_session_and_state().await;
+        let worktree = tmp.path().join("wt");
+        std::fs::remove_dir_all(worktree.join(".git")).unwrap();
+        run_git(tmp.path(), &["init", "-q", "-b", "main"]);
+        run_git(tmp.path(), &["config", "user.email", "t@example.com"]);
+        run_git(tmp.path(), &["config", "user.name", "t"]);
+        std::fs::write(tmp.path().join("staged.txt"), "staged\n").unwrap();
+        run_git(tmp.path(), &["add", "staged.txt"]);
+        std::fs::write(tmp.path().join("loose.txt"), "loose\n").unwrap();
+        let index = || {
+            let out = dux_core::test_git::fixture_git()
+                .args(["ls-files", "--stage"])
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let before = index();
+
+        for (route, body) in [
+            ("stage", r#"{"path":"loose.txt"}"#),
+            ("stage-files", r#"{"paths":["loose.txt"]}"#),
+            ("commit", r#"{"message":"into the checkout around it"}"#),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "POST",
+                    &format!("/api/v1/sessions/s1/git/{route}"),
+                    body,
+                ))
+                .await
+                .unwrap();
+            let status = resp.status();
+            let text = body_text(resp).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {text}");
+            assert!(text.contains("no longer a git worktree"), "{route}: {text}");
+            assert_eq!(index(), before, "{route}");
+        }
+        let out = dux_core::test_git::fixture_git()
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "a commit landed in the checkout around it"
         );
     }
 

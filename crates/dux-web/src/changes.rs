@@ -839,12 +839,19 @@ impl ChangesService {
             return;
         }
         let worktree = access.directory().to_path_buf();
+        let check = access.folder_check().cloned();
 
         // The git work, off the reactor, in the worktree's lane: a poll that finds the lane
         // busy reads and stores nothing, and a failure's text has the worktree path redacted.
         let wt = worktree;
         let request_wait = self.request_turn_wait();
         let computed = tokio::task::spawn_blocking(move || {
+            // git walks up from a folder that is no longer what the verdict says, and
+            // would list the changes of whatever checkout holds it: a failed read, while
+            // the check reports the verdict it found.
+            if let Some(Err(refused)) = check.map(|check| check.confirm("list the changes")) {
+                return Some(Err(anyhow::Error::new(refused)));
+            }
             let listed = match read {
                 Read::Poll => dux_core::changes_lane::poll_changed_files(&wt),
                 Read::Request | Read::Invalidate => Some(
@@ -2279,7 +2286,7 @@ mod tests {
         let failed_lines = |lines: &[String]| {
             lines
                 .iter()
-                .filter(|line| line.contains("not a git repository"))
+                .filter(|line| line.contains("changed-files compute failed"))
                 .count()
         };
 

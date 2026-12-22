@@ -4334,6 +4334,10 @@ mod tests {
             session_id: "s0".to_string(),
             discovery: Some(PrSyncDiscovery {
                 worktree_path: "/nonexistent/worktree".to_string(),
+                check: crate::engine::FolderCheck::top_level_for_test(
+                    "s0",
+                    Path::new("/nonexistent/worktree"),
+                ),
                 current: sync_branch("feat/x"),
                 history: Vec::new(),
                 history_per_cycle: 8,

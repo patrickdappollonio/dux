@@ -15630,6 +15630,36 @@ mod tests {
         }
     }
 
+    /// An agent in a worktree the person made is renamed by name alone: the
+    /// dialog offers no box to rename its branch, which is the person's.
+    #[test]
+    fn the_rename_dialog_offers_no_branch_box_for_a_persons_worktree() {
+        let mut app = test_app(default_bindings());
+        let managed = app.engine.sessions[0]
+            .workspace
+            .as_managed()
+            .unwrap()
+            .clone();
+        app.engine.sessions[0].workspace =
+            dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+                project_id: managed.project_id,
+                project_path: managed.project_path,
+                source_branch: managed.source_branch,
+                branch_name: managed.branch_name,
+                initial_branch: managed.initial_branch,
+                worktree_path: managed.worktree_path,
+            });
+
+        app.open_rename_session();
+
+        match &app.prompt {
+            PromptState::RenameSession { branch_named, .. } => {
+                assert!(!*branch_named, "the branch box is offered");
+            }
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+    }
+
     /// An empty name confirms as a reset: the custom name is cleared and the
     /// label is the branch name again.
     #[test]

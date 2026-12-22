@@ -1029,12 +1029,14 @@ impl App {
             dux_core::engine::DrivenFolders::default()
         };
         let confirmed = confirmed_entry(folder);
+        let folder_check = self.folder_check_of(&session_id);
         // In line with every other git change to this worktree, from either
         // surface: it runs after the ones asked for before it.
         let ticket = dux_core::changes_lane::ticket(&worktree);
         let (watch, late_key) = (destructive.clone(), status_key.clone());
         let work = move |turn| {
             let (_hold, _turn) = (hold, turn);
+            confirm_folder(folder_check.as_ref(), what)?;
             run_folder_op(
                 op,
                 &worktree,
@@ -1758,6 +1760,13 @@ impl App {
         Some(access.directory().to_path_buf())
     }
 
+    /// What git must find at `session_id`'s folder before a git change runs there.
+    fn folder_check_of(&self, session_id: &str) -> Option<dux_core::engine::FolderCheck> {
+        self.engine
+            .session_git_access(session_id)
+            .and_then(|access| access.folder_check().cloned())
+    }
+
     fn push_to_remote(&mut self) -> Result<()> {
         let Some(session) = self.selected_session() else {
             self.set_error("Select a session first.");
@@ -1996,6 +2005,21 @@ fn spawn_folder_op(
             };
             let _ = tx.send(done);
         });
+}
+
+/// Ask git, on the worker, whether the agent's folder is still what its
+/// verdict says: git walks up from one that is not, and would act on the
+/// checkout around it.
+fn confirm_folder(
+    check: Option<&dux_core::engine::FolderCheck>,
+    doing: &str,
+) -> anyhow::Result<()> {
+    match check.map(|check| check.confirm(doing)) {
+        Some(Err(refused)) => Err(anyhow::Error::new(dux_core::answer::Refused::prose(
+            refused.into_prose(),
+        ))),
+        Some(Ok(())) | None => Ok(()),
+    }
 }
 
 /// The worker's half of a folder operation: stage, unstage or delete `path`

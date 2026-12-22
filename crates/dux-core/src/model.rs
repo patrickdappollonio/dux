@@ -1055,12 +1055,13 @@ impl AgentWorkspace {
         }
     }
 
-    /// What a push from this agent may do to its branch's upstream: set it to
-    /// origin's branch for a branch dux manages, keep the person's otherwise.
-    pub fn push_upstream(&self) -> crate::git::PushUpstream {
+    /// Whose say a push or a pull from this agent follows about where its
+    /// branch goes on origin: dux's for a branch dux manages, the person's
+    /// otherwise.
+    pub fn remote_rule(&self) -> crate::git::RemoteRule {
         match self {
-            Self::Managed(_) => crate::git::PushUpstream::SetToOrigin,
-            Self::Folder(_) | Self::External(_) => crate::git::PushUpstream::KeepTheirs,
+            Self::Managed(_) => crate::git::RemoteRule::Dux,
+            Self::Folder(_) | Self::External(_) => crate::git::RemoteRule::Persons,
         }
     }
 
