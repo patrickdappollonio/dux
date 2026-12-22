@@ -413,7 +413,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         action: Action::NewStandaloneAgent,
         name: "new-standalone-agent",
-        description: "Start an agent in a new folder dux creates, or in a folder you have",
+        description: "Start an agent right in a folder: a new one dux makes, or one you have",
         // Global and parameter-free: also a row in the web's creation menu,
         // beside new-standalone-terminal.
     },

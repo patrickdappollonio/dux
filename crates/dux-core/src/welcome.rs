@@ -420,14 +420,14 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
     },
     WelcomeTip {
         web: Some(
-            "Just want to talk to an agent? `New standalone agent…` in the launcher's `▾` menu asks for a name and dux creates a folder for it: no project, no branch, no worktree. Rather use a folder you already have? One click away, and dux never moves or removes it.",
+            "Who needs a repository? `New standalone agent…` in the launcher's `▾` menu drops an agent right into a folder to edit the files in place: no branch, no copy, no git. Name it and dux makes a fresh folder, or hand it one you already have, which dux never moves or removes.",
         ),
         tui: Some(|cx| {
             crate::prose::Prose::new()
-                .text("Just want to talk to an agent? ")
+                .text("Who needs a repository? ")
                 .name("new-standalone-agent")
                 .text(format!(
-                    " in the palette (`{}`) asks for a name and dux creates a folder for it, worktree not included. Rather use a folder you already have? One key away, and dux never moves or removes it.",
+                    " in the palette (`{}`) drops an agent right into a folder to edit the files in place: no branch, no copy, no git. Name it and dux makes a fresh folder, or hand it one you already have, which dux never moves or removes.",
                     cx.key(Action::OpenPalette)
                 ))
         }),

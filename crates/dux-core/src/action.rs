@@ -684,7 +684,7 @@ impl Action {
                 "Close every tab of the selected project or standalone terminal, after one confirmation."
             }
             Action::NewStandaloneAgent => {
-                "Start an agent that belongs to no project: give it a name and dux creates a folder for it, or run it in a folder you already have. It gets no branch and no worktree."
+                "Start an agent that works right in a folder and edits the files there, with no branch, no copy and no git needed: a new folder dux makes from its name, or one you already have."
             }
             Action::OpenMacroBar => {
                 "Open the macro command bar to send text macros. Works over the windowed agent pane and in fullscreen."
