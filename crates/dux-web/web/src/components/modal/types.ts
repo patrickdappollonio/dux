@@ -70,6 +70,8 @@ export interface ModalLeadingAction extends ActionBase {
 /** A picker's way out to somewhere else, drawn quieter than a row. */
 export interface ModalDoor {
   label: string
+  /** What the door leads to, a line under its label, as a launcher entry says it. */
+  description?: string
   icon: LucideIcon
   onSelect: () => void
   disabledReason?: string | null

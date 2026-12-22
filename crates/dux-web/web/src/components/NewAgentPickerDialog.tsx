@@ -22,7 +22,7 @@ import {
   orderProjectsByRecency,
   projectAgentCounts,
 } from "@/lib/projectOrder"
-import { STANDALONE_AGENT_CREATION } from "@/lib/creationMenus"
+import { STANDALONE_AGENT_CREATION, creationDescription } from "@/lib/creationMenus"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 
 // Project picker for creating an agent (plain, from PR, or from worktree);
@@ -121,12 +121,14 @@ function Picker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const unavailableReason = workspaceUnreachable ? WORKSPACE_UNREACHABLE_REASON : null
   const addProject: ModalDoor = {
     label: "Add a new project…",
+    description: creationDescription("add-project-picker"),
     icon: FolderPlus,
     onSelect: openAddProject,
     disabledReason: unavailableReason,
   }
   const addStandalone: ModalDoor = {
     label: "Add standalone agent…",
+    description: creationDescription("new-standalone-agent"),
     icon: STANDALONE_AGENT_CREATION.icon,
     onSelect: () => {
       closeNewAgentPicker()

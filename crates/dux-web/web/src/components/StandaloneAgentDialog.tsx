@@ -182,7 +182,7 @@ function useNewFolderStep(
     draft: JSON.stringify([name, randomize, provider]),
     title: "New standalone agent",
     description:
-      "Give the agent a name and dux creates a folder for it to run in: no project, no branch, no worktree.",
+      "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed. Name it and dux makes a new folder for it, or use a folder you already have.",
     submit: {
       label: "Create agent",
       tone: "primary",

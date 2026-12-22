@@ -382,6 +382,19 @@ describe("StandaloneAgentDialog name step", () => {
     expect(createStandaloneAgent).toHaveBeenCalledWith("/home/u/code/site", "", "claude")
   })
 
+  // The launcher's dropdown and the New agent picker's door say the first two
+  // sentences; the dialog goes on to its two ways of picking the folder.
+  it("opens by saying what a standalone agent is, as the menus do", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    expect(
+      screen.getByText(
+        "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed. Name it and dux makes a new folder for it, or use a folder you already have.",
+      ),
+    ).toBeTruthy()
+  })
+
   it("asks for a name, pre-filled with a generated one, and names the folder dux creates", async () => {
     seed(SHORTCUTS)
     render(<StandaloneAgentDialog />)

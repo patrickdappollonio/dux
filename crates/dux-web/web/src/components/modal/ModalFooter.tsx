@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef } from "react"
+import { useId, useLayoutEffect, useRef } from "react"
 import type { MouseEvent, ReactNode, Ref, RefObject } from "react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
-import { ActionButton as FamilyButton, type ButtonPurpose } from "@/components/ui/action-button"
+import { ActionButton as FamilyButton, purposeLook, type ButtonPurpose } from "@/components/ui/action-button"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 import { DIALOG_ACTION_PURPOSE } from "./dialogAction"
@@ -308,6 +309,9 @@ export function ModalDoors({
 // action of the dialog: its icon and words at the left edge of the cell.
 function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
   const reason = door.disabledReason ?? null
+  if (door.description !== undefined) {
+    return <DescribedDoorButton door={door} description={door.description} reason={reason} />
+  }
   return (
     <ExplainedWhenDisabled disabled={reason !== null} hint={reason} className="min-w-0">
       <FamilyButton
@@ -321,6 +325,48 @@ function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
       >
         {door.label}
       </FamilyButton>
+    </ExplainedWhenDisabled>
+  )
+}
+
+// The look of a launcher dropdown entry, drawn as the dialog's outlined button:
+// the title, and the line under it that wraps. The title alone names the
+// button, and the line is what a screen reader hears as its description.
+function DescribedDoorButton({
+  door,
+  description,
+  reason,
+}: {
+  door: ModalDoor
+  description: string
+  reason: string | null
+}) {
+  const titleId = useId()
+  const descriptionId = useId()
+  const look = purposeLook(DIALOG_ACTION_PURPOSE, "lg", false)
+  const Icon = door.icon
+  return (
+    <ExplainedWhenDisabled disabled={reason !== null} hint={reason} className="min-w-0">
+      <Button
+        variant={look.variant}
+        size={look.size}
+        className={cn(
+          look.className,
+          "h-auto min-h-10 w-full min-w-0 items-start justify-start gap-2.5 py-2 text-left whitespace-normal",
+        )}
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        disabled={reason !== null}
+        onClick={door.onSelect}
+      >
+        <Icon data-icon="inline-start" className="mt-0.5" />
+        <span className="flex min-w-0 flex-col gap-px">
+          <span id={titleId}>{door.label}</span>
+          <span id={descriptionId} className="text-xs leading-snug font-normal text-muted-foreground">
+            {description}
+          </span>
+        </span>
+      </Button>
     </ExplainedWhenDisabled>
   )
 }

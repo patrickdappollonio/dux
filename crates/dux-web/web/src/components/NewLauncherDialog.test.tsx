@@ -104,6 +104,16 @@ describe("NewLauncherDialog", () => {
     expect(calls).toEqual(["closeNewLauncher", action])
   })
 
+  // The dropdown beside the New agent button leaves this row out, so the
+  // dialog is the one place its sentence shows.
+  it("says under New agent where the agent works and that your checkout is safe", () => {
+    render(<NewLauncherDialog />)
+    expect(row("New agent").textContent).toBe(
+      "New agent" +
+        "Start an AI coding tool on one of your projects, on a new branch in its own copy of the code. Your own checkout stays untouched.",
+    )
+  })
+
   it("puts Projects first on a confirmed-empty workspace and disables what needs one", () => {
     seed({ projects: [], sessions: [] })
     render(<NewLauncherDialog />)

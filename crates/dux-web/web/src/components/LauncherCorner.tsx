@@ -124,7 +124,7 @@ function LauncherMenuEntry({
         <span data-entry-title="" className="font-medium">
           {row.menuTitle}
         </span>
-        <span className="text-xs text-muted-foreground">{row.summary}</span>
+        <span className="text-xs text-muted-foreground">{row.description}</span>
       </span>
     </DropdownMenuItem>
   )

@@ -110,14 +110,14 @@ describe("LauncherCorner", () => {
   })
 
   it.each([
-    ["New agent from PR…", "Start an agent on a GitHub pull request's branch.", "openCreateAgentFromPr(null)"],
-    ["New agent from existing worktree…", "Use a copy of a project already on disk, on its branch.", "openNewAgentPicker(from_worktree)"],
-    ["New standalone agent…", "Pick a name. dux creates a folder for it.", "openStandaloneAgentPicker"],
-    ["New terminal for an agent…", "Open a command line in an agent's copy of the code.", "openAgentTerminalPicker"],
-    ["New standalone terminal", "Opens right away, in your home folder.", "createStandaloneTerminal"],
-    ["Add project…", "Point dux at a git repository on this computer.", "openAddProject"],
-    ["Clone a repository…", "Download a repository, then add it as a project.", "openCloneProject"],
-    ["Initialize a repository…", "Turn a folder into a new git repository and project.", "openAddProjectForInit"],
+    ["New agent from PR…", "Start an agent on a GitHub pull request's branch, in its own copy of the project.", "openCreateAgentFromPr(null)"],
+    ["New agent from existing worktree…", "Start an agent in a copy of a project you already have on disk, on the branch it's already on.", "openNewAgentPicker(from_worktree)"],
+    ["New standalone agent…", "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.", "openStandaloneAgentPicker"],
+    ["New terminal for an agent…", "Open a command line in an agent's copy of the code, to run its tests or look around beside it.", "openAgentTerminalPicker"],
+    ["New standalone terminal", "A shell in your home folder, with no agent. Opens right away.", "createStandaloneTerminal"],
+    ["Add project…", "Add a git repository that is already on this computer. Nothing is copied.", "openAddProject"],
+    ["Clone a repository…", "Download a repository and add it as a project.", "openCloneProject"],
+    ["Initialize a repository…", "Turn a folder into a brand-new git repository and add it as a project.", "openAddProjectForInit"],
   ])("lists %s with its sentence and runs the shared action", async (title, sentence, action) => {
     render(<LauncherCorner />)
     await openMenu()

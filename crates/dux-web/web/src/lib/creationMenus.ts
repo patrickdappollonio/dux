@@ -154,12 +154,10 @@ type NewLauncherAction =
 export interface NewLauncherRow {
   id: string
   title: string
-  /** Full sentence shown in the New dialog. */
-  excerpt: string
+  /** What the entry does, under its title in the New dialog and the launcher's dropdown. */
+  description: string
   /** The title as a menu entry: a trailing "…" iff a dialog follows. */
   menuTitle: string
-  /** Short sentence for the launcher corner menu; null for the corner's primary row. */
-  summary: string | null
   icon: LucideIcon
   opensStep: boolean
   disabled: boolean
@@ -180,56 +178,54 @@ export interface NewLauncherGroup {
 }
 
 // Titles omit trailing "…" because dialog rows show a chevron; `menuTitle` re-adds it.
-const LAUNCHER_COPY: Record<
-  string,
-  { title: string; excerpt: string; summary?: string }
-> = {
+// One sentence per entry, said alike by the New dialog and the launcher's dropdown.
+const LAUNCHER_COPY: Record<string, { title: string; description: string }> = {
   [NEW_AGENT_PLAIN_ID]: {
     title: "New agent",
-    excerpt:
-      "Start an AI coding tool on one of your projects. It gets its own copy of the code on a new branch, so your work stays untouched.",
+    description:
+      "Start an AI coding tool on one of your projects, on a new branch in its own copy of the code. Your own checkout stays untouched.",
   },
   "new-agent-from-pr": {
     title: "New agent from PR",
-    excerpt:
-      "Pick up a GitHub pull request. dux fetches its branch and starts an agent on it, ready to review or carry on.",
-    summary: "Start an agent on a GitHub pull request's branch.",
+    description:
+      "Start an agent on a GitHub pull request's branch, in its own copy of the project.",
   },
   "new-agent-from-worktree": {
     title: "New agent from existing worktree",
-    excerpt:
+    description:
       "Start an agent in a copy of a project you already have on disk, on the branch it's already on.",
-    summary: "Use a copy of a project already on disk, on its branch.",
   },
   "new-standalone-agent": {
     title: "New standalone agent",
-    excerpt:
-      "Pick a name and start talking. dux creates a folder for the agent, and no project or git is needed.",
-    summary: "Pick a name. dux creates a folder for it.",
+    description:
+      "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.",
   },
   "new-standalone-terminal": {
     title: "New standalone terminal",
-    excerpt:
-      "Open a command line in your home folder, not tied to any project. Opens right away.",
-    summary: "Opens right away, in your home folder.",
+    description: "A shell in your home folder, with no agent. Opens right away.",
   },
   "add-project-picker": {
     title: "Add project",
-    excerpt: "Point dux at a git repository that's already on this computer.",
-    summary: "Point dux at a git repository on this computer.",
+    description:
+      "Add a git repository that is already on this computer. Nothing is copied.",
   },
   "clone-repository": {
     title: "Clone a repository",
-    excerpt:
-      "Download a repository from GitHub or any git address, then add it as a project.",
-    summary: "Download a repository, then add it as a project.",
+    description: "Download a repository and add it as a project.",
   },
   "init-repository": {
     title: "Initialize a repository",
-    excerpt:
+    description:
       "Turn a folder into a brand-new git repository and add it as a project.",
-    summary: "Turn a folder into a new git repository and project.",
   },
+}
+
+/** The sentence the New dialog and the launcher's dropdown say under an entry,
+ * for a control elsewhere that starts the same thing. */
+export function creationDescription(
+  id: "add-project-picker" | "new-standalone-agent",
+): string {
+  return LAUNCHER_COPY[id].description
 }
 
 const NEEDS_A_PROJECT = new Set([
@@ -258,7 +254,6 @@ export function newLauncherModel(ctx: {
     return {
       id: entry.id,
       ...copy,
-      summary: copy.summary ?? null,
       menuTitle: opensStep ? `${copy.title}…` : copy.title,
       icon: entry.icon,
       opensStep,
@@ -291,10 +286,9 @@ export function newLauncherModel(ctx: {
       {
         id: NEW_AGENT_TERMINAL_ID,
         title: "New terminal for an agent",
-        excerpt:
+        description:
           "Open a command line in an agent's copy of the code, to run its tests or look around beside it.",
         menuTitle: "New terminal for an agent…",
-        summary: "Open a command line in an agent's copy of the code.",
         icon: SquareTerminal,
         opensStep: true,
         disabled: unreachable || noAgents,

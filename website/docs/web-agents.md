@@ -95,7 +95,8 @@ below. The small **▾** beside it opens a menu of every other way to start, eac
 with a sentence saying what it does:
 
 - **Agents:** an agent from a pull request (when `gh` is available), one from an existing worktree, or a
-  standalone agent in a folder you already have.
+  standalone agent, which works right in a folder and edits the files there, with no branch
+  and no copy.
 - **Terminals:** a terminal in an agent's copy of the code, or a standalone one in your
   home folder (that one opens right away).
 - **Projects:** add one that is already on the server, clone one, or initialize one.
@@ -120,13 +121,15 @@ new**: the same choices, **New agent** included, as one dialog.
 ![The Start something new dialog: Agents, Terminals and Projects groups, each row an icon, a title and a sentence saying what it makes.](/screens/new-dialog.png)
 
 A plain new agent starts by asking which project it belongs to. If the answer is "none",
-the bottom of that project list has two ways out: **Add a new project…**, and **Add
-standalone agent…**, which swaps the list for the name box a
+the bottom of that project list has two ways out, each with the same sentence the
+launcher's menu gives it: **Add a new project…**, for a git repository already on this
+computer, and **Add standalone agent…**, an agent that works right in a folder and edits
+the files there. That one swaps the list for the name box a
 [standalone agent](/docs/creating-agents#running-a-standalone-agent)
 starts from: give it a name, or tick its pet-name checkbox for a generated one, and dux
-creates a folder for it, or go on from there to a folder you already have.
+makes a new folder for it, or go on from there to a folder you already have.
 
-![The New agent project picker: a search field over the projects, each with its agent count, and Add a new project and Add standalone agent side by side at the bottom.](/screens/new-agent-picker.png)
+![The New agent project picker: a search field over the projects, each with its agent count, and Add a new project and Add standalone agent side by side at the bottom, each with a sentence under its title saying what it does.](/screens/new-agent-picker.png)
 
 **New agent from existing worktree…**, also in the launcher's menu, picks a project and then
 opens that project's worktree manager, described below, so you can bring an orphaned worktree

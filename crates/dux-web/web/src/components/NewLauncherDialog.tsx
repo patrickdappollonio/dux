@@ -226,7 +226,7 @@ function LauncherRowButton({
             phone ? "text-[13px]" : "text-[12.5px]",
           )}
         >
-          {row.excerpt}
+          {row.description}
         </span>
         {row.disabledReason ? (
           <span className="text-xs leading-snug text-foreground/85">

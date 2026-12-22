@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { computeAccessibleDescription, computeAccessibleName } from "dom-accessibility-api"
 
 import type { DuxState } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
@@ -469,12 +470,33 @@ describe("NewAgentPickerDialog", () => {
     const footer = () => document.querySelector<HTMLElement>('[data-slot="modal-footer"]')!
     const footerButtons = () => [...footer().querySelectorAll("button")]
 
+    const named = (button: HTMLElement) => computeAccessibleName(button)
+
     it("offers Add a new project and Add standalone agent in the new intent", () => {
       seed("new")
       render(<NewAgentPickerDialog />)
-      expect(footerButtons().map((b) => b.textContent)).toEqual([
+      expect(footerButtons().map(named)).toEqual([
         "Add a new project…",
         "Add standalone agent…",
+      ])
+    })
+
+    // The launcher's dropdown says these same sentences under its Add project
+    // and New standalone agent entries.
+    it("says under each action's title what it does, heard as its description", () => {
+      seed("new")
+      render(<NewAgentPickerDialog />)
+      expect(
+        footerButtons().map((b) => [b.textContent, computeAccessibleDescription(b)]),
+      ).toEqual([
+        [
+          "Add a new project…Add a git repository that is already on this computer. Nothing is copied.",
+          "Add a git repository that is already on this computer. Nothing is copied.",
+        ],
+        [
+          "Add standalone agent…An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.",
+          "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.",
+        ],
       ])
     })
 
@@ -486,7 +508,7 @@ describe("NewAgentPickerDialog", () => {
         expect(
           screen.queryByRole("button", { name: "Add standalone agent…" }),
         ).toBeNull()
-        expect(footerButtons().map((b) => b.textContent)).toEqual([
+        expect(footerButtons().map(named)).toEqual([
           "Add a new project…",
         ])
       },

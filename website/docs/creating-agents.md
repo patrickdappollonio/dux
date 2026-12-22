@@ -15,9 +15,9 @@ filesystem. Repository not on the machine yet? Skip the shell trip:
 [Cloning a repository](#cloning-a-repository) clones it, adds it as a project and starts
 its first agent in one go.
 
-One path skips all of that. A **standalone agent** has no branch and no worktree and no
-project at all: give it a name and dux creates a folder for it, or point it at a folder
-you already have. See [Running a standalone agent](#running-a-standalone-agent).
+One path skips all of that. A **standalone agent** works right in a folder and edits the
+files there: no branch, no copy, no project, no git needed. Give it a name and dux makes a
+new folder for it, or point it at a folder you already have. See [Running a standalone agent](#running-a-standalone-agent).
 
 Every path below exists on both front ends and does the same thing on each. Only the way
 you reach it differs, so each section names both: a button or a row's `⋯` menu in the
@@ -948,9 +948,10 @@ right now. Fork at a decision point to explore two approaches to the same proble
 ## Running a standalone agent
 
 Everything above creates a branch and a working copy. A **standalone agent** does not:
-the AI runs in a plain folder. Just want to talk to an agent? Give it a name and dux
-creates a folder for it. Or pick a folder you already have: a scratch directory, a notes
-folder, a pile of downloads to sort, or a repository you want worked on in place.
+the AI works right in a folder and edits the files there, no git needed. Just want to talk
+to an agent? Give it a name and dux makes a new folder for it. Or pick a folder you already
+have: a scratch directory, a notes folder, a pile of downloads to sort, or a repository you
+want worked on in place.
 
 This is the browser, with a standalone agent in a folder you chose that has no git repository.
 

@@ -1,7 +1,8 @@
 // The New agent picker's footer actions, which leave the list for another
 // place, are outlined buttons with an icon (never underlined links or plain
 // words), a gap apart, at the height a finger needs on a phone, each wholly
-// inside the footer.
+// inside the footer, with the sentence saying what it does on a line under its
+// title inside the button, as the launcher's dropdown entries have.
 const DOORS = ["Add a new project…", "Add standalone agent…"]
 
 async function doorsOf(page) {
@@ -15,6 +16,14 @@ async function doorsOf(page) {
       if (!el) return { name, found: false }
       const r = el.getBoundingClientRect()
       const style = getComputedStyle(el)
+      const byId = (attr) => {
+        const id = el.getAttribute(attr)
+        return id ? document.getElementById(id) : null
+      }
+      const title = byId("aria-labelledby")
+      const line = byId("aria-describedby")
+      const t = title && title.getBoundingClientRect()
+      const l = line && line.getBoundingClientRect()
       return {
         name,
         found: true,
@@ -27,6 +36,9 @@ async function doorsOf(page) {
         bottom: r.bottom,
         left: r.left,
         right: r.right,
+        line: line ? line.textContent.trim() : "",
+        lineUnderTitle: Boolean(t && l && l.width > 0 && l.top >= t.bottom - 0.5),
+        lineInButton: Boolean(l && l.top >= r.top - 0.5 && l.bottom <= r.bottom + 0.5 && l.left >= r.left - 0.5 && l.right <= r.right + 0.5),
         inside: r.top >= f.top - 0.5 && r.bottom <= f.bottom + 0.5 && r.left >= f.left - 0.5 && r.right <= f.right + 0.5,
       }
     })
@@ -47,6 +59,9 @@ async function check(H, dev, what, minHeight) {
     H.expect(d.icon, `on ${what} the button "${d.name}" should carry an icon; it has none`)
     H.expect(d.height >= minHeight, `on ${what} the button "${d.name}" should be at least ${minHeight}px tall; it is ${Math.round(d.height)}px`)
     H.expect(d.inside, `on ${what} the button "${d.name}" should lie inside the picker's footer; it sticks out`)
+    H.expect(d.line !== "", `on ${what} the button "${d.name}" should say what it does in a line it is described by; it has none`)
+    H.expect(d.lineUnderTitle, `on ${what} the line of "${d.name}" should sit under its title; it does not`)
+    H.expect(d.lineInButton, `on ${what} the line of "${d.name}" should lie inside the button; it sticks out`)
   }
   const [a, b] = doors
   const gap = Math.max(b.top - a.bottom, b.left - a.right)
@@ -57,7 +72,7 @@ async function check(H, dev, what, minHeight) {
 
 module.exports = {
   protects:
-    "The New agent picker's footer actions, Add a new project… and Add standalone agent…, are outlined buttons with an icon, a gap apart, never underlined links or plain words, at least 32px tall on a computer and 40px on a phone, and lie inside the footer.",
+    "The New agent picker's footer actions, Add a new project… and Add standalone agent…, are outlined buttons with an icon, a gap apart, never underlined links or plain words, at least 32px tall on a computer and 40px on a phone, lie inside the footer, and each says what it does on a line under its title inside the button.",
   async run(ctx, H) {
     await check(H, await H.device(ctx, "computer"), "a computer", 32)
     await check(H, await H.device(ctx, "phone"), "a phone", 40)
