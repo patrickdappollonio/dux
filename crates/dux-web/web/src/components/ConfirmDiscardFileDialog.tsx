@@ -1,4 +1,5 @@
 import { ConfirmWaitRefusal } from "@/components/ConfirmRefusal"
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useEffect } from "react"
@@ -78,7 +79,10 @@ export function ConfirmDiscardFileDialog() {
         onSelect: () => void handleConfirm(),
       }}
     >
-      <p className="text-sm text-destructive">{copy ? renderProse(copy.body) : null}</p>
+      {copy ? <DialogCallout kind="destroys">{renderProse(copy.body)}</DialogCallout> : null}
+      {copy?.kept ? (
+        <p className="text-sm text-muted-foreground">{renderProse(copy.kept)}</p>
+      ) : null}
       <ConfirmWaitRefusal refusal={refusal} tone={refusalTone} retryable={refusalRetryable} />
     </Modal>
   )

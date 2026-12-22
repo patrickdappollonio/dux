@@ -38,6 +38,7 @@ import { chip, proseText, type Prose } from "@/lib/prose"
 import { expansionsFor, resetExpansionsForTests, toggleFolder } from "@/lib/changesExpansion"
 import { folderKey } from "@/lib/changesTree"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
+import { calloutAround } from "@/test/callout"
 import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 import { stubRoutedFetch } from "@/test/routedFetch"
 
@@ -121,6 +122,35 @@ describe("the single discard dialog", () => {
     expect(
       screen.getAllByText("node_modules/").some((el) => el.closest("code") !== null),
     ).toBe(true)
+  })
+
+  // What goes is said in the shared callout, red, and it is there when the
+  // dialog opens (a note, not an alert). What a delete keeps loses nothing, so
+  // it is plain text beside the callout and not in the red.
+  it("says what is lost in a danger callout and what is kept outside it", () => {
+    openOn("node_modules")
+    const lost = calloutAround(screen.getByText(/will be permanently DELETED from disk/))
+    expect(lost?.tone).toBe("danger")
+    expect(lost?.role).toBe("note")
+    expect(lost?.element.textContent).toContain("28,747 files")
+    expect(lost?.element.textContent).toContain("This action cannot be undone.")
+    expect(lost?.element.textContent).not.toContain("are kept")
+    expect(lost?.element.textContent).not.toContain("is kept")
+    for (const kept of [
+      /Files the repository ignores inside it are kept/,
+      /nested repository inside it is kept/,
+      /worktree of this repository inside it is kept/,
+    ]) {
+      expect(calloutAround(screen.getByText(kept))).toBeNull()
+    }
+  })
+
+  it("says an untracked file's loss and a repository's in a danger callout", () => {
+    for (const path of ["notes.md", "vendor/lib"]) {
+      openOn(path)
+      expect(calloutAround(screen.getByText(/cannot be undone/))?.tone).toBe("danger")
+      cleanup()
+    }
   })
 
   it("warns that a repository of its own goes with its history", () => {
@@ -708,6 +738,59 @@ describe("the bulk discard dialog", () => {
     expect(text).toContain("Files the repository ignores inside the folders are kept")
     expect(text).toContain("The 1 nested repository inside them is kept")
     expect(text).not.toContain("2 untracked files")
+  })
+
+  it("says what is lost in a danger callout and what is kept outside it", () => {
+    openBulk(["node_modules", "notes.md"])
+    const lost = calloutAround(screen.getByText(/will be permanently DELETED from disk/))
+    expect(lost?.tone).toBe("danger")
+    expect(lost?.role).toBe("note")
+    expect(lost?.element.textContent).toContain("28,748 untracked files")
+    expect(lost?.element.textContent).toContain("This action cannot be undone.")
+    expect(lost?.element.textContent).not.toContain("are kept")
+    for (const kept of [
+      /Files the repository ignores inside the folders are kept/,
+      /nested repository inside them is kept/,
+    ]) {
+      expect(calloutAround(screen.getByText(kept))).toBeNull()
+    }
+  })
+
+  it("keeps what it leaves out outside the danger callout", () => {
+    const linked: ChangedFileView = {
+      path: "inner-wt",
+      status: "??",
+      additions: 0,
+      deletions: 0,
+      binary: false,
+      diff_excluded: false,
+      kind: "linked_worktree",
+    }
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        paths={["node_modules", "inner-wt"]}
+        unstaged={[folder, linked]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    expect(calloutAround(screen.getByText(/is left out/))).toBeNull()
+    expect(calloutAround(screen.getByText(/will be permanently DELETED/))?.tone).toBe("danger")
+  })
+
+  it("says a plain folder's delete in a danger callout", () => {
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        plainFolder
+        paths={["notes.md"]}
+        unstaged={[plain]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    expect(calloutAround(screen.getByText(/cannot be undone/))?.tone).toBe("danger")
   })
 
   it("warns about the history of a repository of its own", () => {
