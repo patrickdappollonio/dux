@@ -8,3 +8,11 @@ export const FIGURE_LAYOUT = resolveShellLayout({
   coarse: false,
   choice: null,
 })
+
+/** The phone figure's layout: the resolver's answer for a phone held upright. */
+export const PHONE_LAYOUT = resolveShellLayout({
+  width: 390,
+  screenShortSide: 390,
+  coarse: true,
+  choice: null,
+})

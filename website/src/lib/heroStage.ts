@@ -1,6 +1,6 @@
 /**
  * The hero's windows: the terminal UI recording the demo below plays, drawn whole and in
- * cuts (the agents list, the changes list, the agent's output on a phone), the web UI over
+ * cuts (the agents list, the changes list), the web UI on a computer and on a phone over
  * the same workspace in step with it, and a screenshot of the command palette, floating
  * in 3D beside the headline. Loaded only where the windows show (`STAGE_MIN_WIDTH`), after
  * the page; under reduced motion every window rests in its place and nothing moves.
@@ -8,6 +8,8 @@
 import { createTourPlayer } from "./tourPlayer";
 import { gridCss, rowHtml, type Cursor, type Runs, type Tour } from "./tour";
 import { applyEdits, momentAt, type WebMoments } from "./webMoments";
+import { buildFlapShape } from "@/lib/flapShape";
+import { FLAP_FILL_VAR } from "@/lib/theaterFlight";
 import { paneFrame, PANE_ORDER, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
 
 /** A rectangle of the recording's screen: columns c0..c1-1 and rows r0..r1-1. */
@@ -18,8 +20,11 @@ interface Cut {
   r1: number;
 }
 
-/** The agent's output, inside the recording's centre pane, as both of dux's other surfaces show it. */
+/** The agent's output, inside the recording's centre pane, as the web UI shows it. */
 const OUTPUT: Cut = { c0: 30, c1: 110, r0: 2, r1: 31 };
+
+/** The part of the agent's output a phone's width holds. */
+const PHONE_OUTPUT: Cut = { c0: 30, c1: 77, r0: 2, r1: 31 };
 
 /**
  * The windows that show the recording, with the width of a cell in whole pixels, so a
@@ -29,12 +34,11 @@ const GRIDS: Partial<Record<PaneKey, { cut: Cut; cell: number }>> = {
   tui: { cut: { c0: 0, c1: 144, r0: 0, r1: 36 }, cell: 4 },
   roster: { cut: { c0: 0, c1: 29, r0: 1, r1: 15 }, cell: 6 },
   changes: { cut: { c0: 111, c1: 144, r0: 1, r1: 8 }, cell: 6 },
-  phone: { cut: { c0: 30, c1: 70, r0: 2, r1: 31 }, cell: 3 },
 };
 
 /**
- * When the recording turns its centre pane into a diff. The web UI and the phone open a
- * diff elsewhere, so their terminals keep the agent's output from before it.
+ * When the recording turns its centre pane into a diff. The web UI on a computer and on a
+ * phone opens a diff elsewhere, so its terminals keep the agent's output from before it.
  */
 const DIFF_AT = 19620;
 
@@ -73,6 +77,90 @@ function gridView(el: HTMLElement, cut: Cut, cell: number | null, until = Infini
 
 const allRows = (tour: Tour) => Array.from({ length: tour.rows }, (_, row) => row);
 
+/**
+ * Draws the outline of the phone's action flap, which the app measures on screen and so
+ * a page rendered at build time lacks; the markup is the app's (`MobileActionFlap.tsx`).
+ */
+function outlineFlap(doc: Document): void {
+  const flap = doc.querySelector<HTMLElement>('[data-testid="mobile-action-flap"]');
+  const box = flap?.getBoundingClientRect();
+  const shape = box && buildFlapShape({ width: box.width, height: box.height });
+  if (!flap || !shape) return;
+  flap.insertAdjacentHTML(
+    "afterbegin",
+    `<svg aria-hidden="true" class="pointer-events-none absolute -z-10" width="${shape.width}" height="${shape.height}" viewBox="${shape.viewBox}" style="left:${shape.left}px;top:${shape.top}px">` +
+      `<path d="${shape.fill}" fill="var(${FLAP_FILL_VAR})"></path>` +
+      `<path d="${shape.stroke}" fill="none" stroke="var(--border)" stroke-width="1"></path></svg>`,
+  );
+}
+
+interface MomentFrame {
+  /** Fetches the frame's moments and waits for its page. */
+  load(): Promise<void>;
+  /** Puts the recording's terminal into the page, or hides the window when `load` failed. */
+  start(tour: Tour): void;
+  draw(rows: Iterable<number>, screen: Runs[], cursor: Cursor | null, at: number): void;
+}
+
+/**
+ * A window whose page shows the web UI at each moment of the recording (`webMoments.ts`),
+ * with `cut` of the recording drawn into its `data-hero-term` until the recording opens a diff.
+ */
+function momentFrame(
+  frame: HTMLIFrameElement,
+  src: string,
+  cut: Cut,
+  termCss: string,
+  shown?: (doc: Document) => void,
+): MomentFrame {
+  let moments: WebMoments | null = null;
+  let doc: Document | null = null;
+  let term: HTMLElement | null = null;
+  let view: GridView | null = null;
+  let showing = -1;
+  const pageReady = new Promise<Document | null>((resolve) => {
+    const ready = () => resolve(frame.contentDocument?.getElementById("root") ? frame.contentDocument : null);
+    if (frame.contentDocument?.readyState === "complete" && frame.contentDocument.getElementById("root")) ready();
+    else frame.addEventListener("load", ready, { once: true });
+  });
+  const show = (at: number) => {
+    if (!moments || !doc || !term) return;
+    const index = momentAt(moments.moments, at);
+    if (index === showing) return;
+    showing = index;
+    doc.getElementById("root")!.innerHTML = applyEdits(moments.base, moments.moments[index].edits);
+    doc.querySelector("[data-hero-term]")?.appendChild(term);
+    shown?.(doc);
+  };
+  return {
+    async load() {
+      const [loaded, page] = await Promise.all([
+        fetch(src)
+          .then((response) => (response.ok ? (response.json() as Promise<WebMoments>) : null))
+          .catch(() => null),
+        pageReady,
+      ]);
+      moments = loaded;
+      doc = page;
+    },
+    start(tour) {
+      if (!moments || !doc) {
+        frame.closest<HTMLElement>("[data-pane]")!.hidden = true;
+        return;
+      }
+      const style = doc.createElement("style");
+      style.textContent = `${gridCss(tour, SCOPE, APP_FACES)}${SCOPE}{font-size:13px;${termCss}}`;
+      doc.head.appendChild(style);
+      term = doc.createElement("div");
+      view = gridView(term, cut, null, DIFF_AT);
+    },
+    draw(rows, screen, cursor, at) {
+      show(at);
+      view?.draw(rows, screen, cursor, at);
+    },
+  };
+}
+
 export interface HeroStage {
   destroy(): void;
 }
@@ -97,7 +185,7 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
 
   for (const [key, grid] of Object.entries(GRIDS) as Array<[PaneKey, { cut: Cut; cell: number }]>) {
     const el = stage.querySelector<HTMLElement>(`[data-grid="${key}"]`)!;
-    views.push(gridView(el, grid.cut, grid.cell, key === "phone" ? DIFF_AT : Infinity));
+    views.push(gridView(el, grid.cut, grid.cell));
   }
 
   // The stage's measurements, read once per resize rather than once per frame.
@@ -161,28 +249,13 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   }) as EventListener);
   listen(hero, "pointerleave", () => (pointer = { x: 0, y: 0 }));
 
-  // The web UI is the demo's figure page, filled with the workspace at each moment of the
-  // recording; it holds no script, so this page writes into it.
-  const frame = stage.querySelector<HTMLIFrameElement>("iframe[data-web]")!;
-  let moments: WebMoments | null = null;
-  let shownMoment = -1;
-  let webView: GridView | null = null;
-  let webTerm: HTMLElement | null = null;
+  // The web UI on a computer and on a phone are figure pages filled with the workspace at
+  // each moment of the recording; they hold no script, so this page writes into them.
+  const frames = [
+    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-web]")!, stage.dataset.momentsSrc!, OUTPUT, "margin:12px 16px"),
+    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-phone]")!, stage.dataset.phoneMomentsSrc!, PHONE_OUTPUT, "margin:8px", outlineFlap),
+  ];
   let lastScreen: { screen: Runs[]; cursor: Cursor | null; at: number } | null = null;
-  const frameReady = new Promise<Document | null>((resolve) => {
-    const ready = () => resolve(frame.contentDocument?.getElementById("root") ? frame.contentDocument : null);
-    if (frame.contentDocument?.readyState === "complete" && frame.contentDocument.getElementById("root")) ready();
-    else frame.addEventListener("load", ready, { once: true });
-  });
-  const showMoment = (at: number) => {
-    const doc = frame.contentDocument;
-    if (!moments || !doc || !webTerm) return;
-    const index = momentAt(moments.moments, at);
-    if (index === shownMoment) return;
-    shownMoment = index;
-    doc.getElementById("root")!.innerHTML = applyEdits(moments.base, moments.moments[index].edits);
-    doc.querySelector("[data-hero-term]")?.appendChild(webTerm);
-  };
 
   const player = createTourPlayer({
     fetchTour: async (signal) => {
@@ -197,8 +270,7 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
       lastScreen = { screen, cursor, at };
       const changed = [...rows];
       for (const view of views) view.draw(changed, screen, cursor, at);
-      showMoment(at);
-      webView?.draw(changed, screen, cursor, at);
+      for (const frame of frames) frame.draw(changed, screen, cursor, at);
     },
     playingChanged: run,
     // The headline carries the meaning; with no recording there are no windows.
@@ -210,37 +282,20 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   });
 
   void (async () => {
-    const [snapshot, loaded, doc] = await Promise.all([
-      player.prepare(),
-      fetch(stage.dataset.momentsSrc!)
-        .then((response) => (response.ok ? (response.json() as Promise<WebMoments>) : null))
-        .catch(() => null),
-      frameReady,
-    ]);
+    const [snapshot] = await Promise.all([player.prepare(), ...frames.map((frame) => frame.load())]);
     if (!snapshot) return;
     const css = gridCss(snapshot.tour, SCOPE);
     const style = document.createElement("style");
     style.textContent = css;
     document.head.appendChild(style);
     cleanups.push(() => style.remove());
-
-    if (loaded && doc) {
-      moments = loaded;
-      const webStyle = doc.createElement("style");
-      webStyle.textContent = `${gridCss(snapshot.tour, SCOPE, APP_FACES)}${SCOPE}{font-size:13px;padding:12px 16px}`;
-      doc.head.appendChild(webStyle);
-      webTerm = doc.createElement("div");
-      webView = gridView(webTerm, OUTPUT, null, DIFF_AT);
-    } else {
-      frame.closest<HTMLElement>("[data-pane]")!.hidden = true;
-    }
+    for (const frame of frames) frame.start(snapshot.tour);
 
     const all = allRows(snapshot.tour);
     lastScreen ??= snapshot;
     const { screen, cursor, at } = lastScreen;
     for (const view of views) view.draw(all, screen, cursor, at);
-    showMoment(at);
-    webView?.draw(all, screen, cursor, at);
+    for (const frame of frames) frame.draw(all, screen, cursor, at);
 
     // The windows fly in once their text can be drawn in its own faces.
     await document.fonts.load('4px "Dux Tour Mono"', "a").catch(() => null);

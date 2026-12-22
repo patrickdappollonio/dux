@@ -40,6 +40,17 @@ export function webUiAlias() {
 }
 
 /**
+ * The aliases for rendering the figures: the app's own, with its lazily loaded terminal
+ * module replaced by the figures' stand-in, since xterm cannot run in a build-time render.
+ */
+export function figureAlias() {
+  return [
+    { find: "@/components/LazyTerminalPane", replacement: here("../figure/FigureTerminalStack.tsx") },
+    ...webUiAlias(),
+  ]
+}
+
+/**
  * The Vite plugin that turns the site-owned bridge modules into SSR-safe ESM
  * facades around the app's CommonJS React entry points.
  */

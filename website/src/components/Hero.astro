@@ -5,6 +5,7 @@ import { getReleaseDownloads, getNpmTotal, formatCount, installTotal, type Count
 import { getLatestVersion } from "../lib/version";
 import tourUrl from "../data/tour.json?url";
 import momentsUrl from "../figure/moments.json?url";
+import phoneMomentsUrl from "../figure/phone-moments.json?url";
 import "../styles/tour-faces.css";
 import { getImage } from "astro:assets";
 import still from "../assets/hero-still.webp";
@@ -54,6 +55,17 @@ const WEB_FRAME = {
   inert: true,
   title: "The dux web UI",
 };
+
+// The phone window's page, laid out at a phone's width and scaled down to the window.
+const PHONE_FRAME = {
+  src: "/figure/phone-moments",
+  width: 390,
+  height: 844,
+  sandbox: "allow-same-origin",
+  tabindex: -1,
+  inert: true,
+  title: "The dux web UI on a phone",
+};
 ---
 
 <section class="hero-fold flex items-end" data-hero>
@@ -65,6 +77,7 @@ const WEB_FRAME = {
     data-hero-stage
     data-tour-src={tourUrl}
     data-moments-src={momentsUrl}
+    data-phone-moments-src={phoneMomentsUrl}
     aria-hidden="true"
   >
   </div>
@@ -84,8 +97,7 @@ const WEB_FRAME = {
       <div class="hero-pane" data-pane="tui"><div data-grid="tui"></div></div>
       <div class="hero-pane" data-pane="changes"><div data-grid="changes"></div></div>
       <div class="hero-pane hero-phone" data-pane="phone">
-        <div data-grid="phone"></div>
-        <div class="hero-phone-keys"></div>
+        <div class="hero-phone-screen"><iframe data-phone {...PHONE_FRAME}></iframe></div>
       </div>
     </div>
   </template>
@@ -296,18 +308,31 @@ const WEB_FRAME = {
     pointer-events: none;
   }
 
-  /* The phone: the agent's output above the keys dux puts over a phone's keyboard,
-     cut from a screenshot of dux on a phone. */
+  /* The phone: a thin bezel around the web UI as a phone lays it out. */
   .hero-stage :global(.hero-phone) {
+    width: 158px;
     border-radius: 14px;
-    padding: 10px 6px 0;
+    padding: 4px;
     background: #000;
   }
 
-  .hero-stage :global(.hero-phone-keys) {
-    margin: 8px -6px 0;
-    aspect-ratio: 780 / 288;
-    background: url("/screens/phone-terminal-view.webp") bottom / 100% auto no-repeat;
+  .hero-stage :global(.hero-phone-screen) {
+    position: relative;
+    aspect-ratio: 390 / 844;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+
+  .hero-stage :global(.hero-phone-screen iframe) {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 390px;
+    height: 844px;
+    border: 0;
+    transform-origin: 0 0;
+    transform: scale(calc(150 / 390));
+    pointer-events: none;
   }
 
   /* Keeps the words the first thing read: the windows that drift under the text

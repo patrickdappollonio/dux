@@ -9,11 +9,12 @@ import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-import { webUiAlias, webUiReactBridge } from "../src/lib/web-ui-alias.mjs";
+import { figureAlias, webUiReactBridge } from "../src/lib/web-ui-alias.mjs";
 
 const APP = fileURLToPath(new URL("../../crates/dux-web/web/", import.meta.url));
 const OUT = fileURLToPath(new URL("../src/figure/figure.html", import.meta.url));
 const MOMENTS_OUT = fileURLToPath(new URL("../src/figure/moments.json", import.meta.url));
+const PHONE_OUT = fileURLToPath(new URL("../src/figure/phone-moments.json", import.meta.url));
 
 // A fresh clone lacks the sibling app's dependencies; `npm ci` is idempotent, so
 // install here. Install only, never `npm run build`: the figure renders from source.
@@ -48,7 +49,7 @@ const server = await createServer({
   appType: "custom",
   server: { middlewareMode: true, hmr: false },
   plugins: [webUiReactBridge()],
-  resolve: { alias: webUiAlias() },
+  resolve: { alias: figureAlias() },
   oxc: { jsx: { runtime: "automatic" } },
 });
 
@@ -59,6 +60,7 @@ try {
   const { MOMENTS, STILL_AT } = await server.ssrLoadModule("/src/figure/workspace.ts");
   const { WebUIFigure } = await server.ssrLoadModule("/src/figure/WebUIFigure.tsx");
   const { TourTerminal, terminalCss } = await server.ssrLoadModule("/src/figure/TourTerminal.tsx");
+  const { PhoneFigure } = await server.ssrLoadModule("/src/figure/PhoneFigure.tsx");
   const { editsFrom } = await server.ssrLoadModule("/src/lib/webMoments.ts");
   const h = react.createElement;
 
@@ -75,10 +77,18 @@ try {
     seedFigureWorkspace(moment);
     return renderToStaticMarkup(h(WebUIFigure, { terminal: slot }));
   });
-  const moments = {
-    base: rendered[0],
-    moments: MOMENTS.map((moment, i) => ({ at: moment.at, edits: editsFrom(rendered[0], rendered[i]) })),
-  };
+  const asMoments = (pages) => ({
+    base: pages[0],
+    moments: MOMENTS.map((moment, i) => ({ at: moment.at, edits: editsFrom(pages[0], pages[i]) })),
+  });
+  const moments = asMoments(rendered);
+  // The phone in the hero: the app's phone screen for the agent selected at each moment.
+  const phone = asMoments(
+    MOMENTS.map((moment) => {
+      seedFigureWorkspace(moment);
+      return renderToStaticMarkup(h(PhoneFigure));
+    }),
+  );
 
   // A render far smaller than a real one means the tree collapsed or the seed
   // did not land. Refuse to overwrite a good artifact with that.
@@ -96,6 +106,9 @@ try {
   const json = JSON.stringify(moments);
   await writeFile(MOMENTS_OUT, json);
   console.log(`render-figure: wrote src/figure/moments.json (${MOMENTS.length} moments, ${json.length} bytes).`);
+  const phoneJson = JSON.stringify(phone);
+  await writeFile(PHONE_OUT, phoneJson);
+  console.log(`render-figure: wrote src/figure/phone-moments.json (${phoneJson.length} bytes).`);
 } finally {
   await server.close();
 }

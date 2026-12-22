@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest"
 
 import { AgentTabsStrip } from "@/components/AgentTabsStrip"
 import { ChangedFiles } from "@/components/ChangedFiles"
+import { AGENT_PLACEHOLDER } from "@/components/ComposeBar"
 import { InsetHeader } from "@/components/InsetHeader"
 import { AppSidebar } from "@/components/Sidebar"
 import { SidebarProvider } from "@/components/ui/sidebar"
 
+import { PhoneFigure } from "./PhoneFigure"
 import { TourTerminal } from "./TourTerminal"
 import { WebUIFigure } from "./WebUIFigure"
 import { seedFigureWorkspace } from "./seed"
@@ -114,5 +116,35 @@ describe("web UI figure", () => {
     expect(typeof window).toBe("undefined")
     expect(typeof document).toBe("undefined")
     expect(() => renderToStaticMarkup(<WebUIFigure terminal={<TourTerminal at={STILL_AT} />} />)).not.toThrow()
+  })
+})
+
+// The hero's phone is the app's own phone screen; the agent it names has to be the one
+// whose output the recording shows at that moment, and the phone's input rows sit under it.
+describe("phone figure", () => {
+  const at = (moment: (typeof MOMENTS)[number]) => {
+    seedFigureWorkspace(moment)
+    try {
+      return renderToStaticMarkup(<PhoneFigure />)
+    } finally {
+      seedFigureWorkspace()
+    }
+  }
+
+  it("names the selected agent and its project in the top bar, over the terminal and its keys", () => {
+    const first = at(MOMENTS[0])
+    const header = first.slice(first.indexOf("<header"), first.indexOf("</header>"))
+    expect(header).toContain("retry-budget")
+    expect(header).toContain("demo-api")
+    for (const needle of ["data-hero-term", "PgUp", AGENT_PLACEHOLDER]) expect(first).toContain(needle)
+    expect(first.indexOf("<header")).toBeLessThan(first.indexOf("data-hero-term"))
+    expect(first.indexOf("data-hero-term")).toBeLessThan(first.indexOf("PgUp"))
+  })
+
+  it("follows the selection to the agent the recording moves to", () => {
+    const moved = at(MOMENTS.find((moment) => moment.focused === "login-redirect")!)
+    const header = moved.slice(moved.indexOf("<header"), moved.indexOf("</header>"))
+    expect(header).toContain("login-redirect")
+    expect(header).toContain("demo-web")
   })
 })
