@@ -8997,3 +8997,144 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod persons_worktree_rollback_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = crate::git::test_support::git_command()
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A repository with a worktree the person added by hand inside dux's own
+    /// worktree folder, on a branch of its own, with work not committed.
+    fn persons_worktree(root: &Path) -> (PathBuf, PathBuf, String) {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.name", "test"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "init"]);
+        let worktree = root.join("worktrees").join("repo").join("mine");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "mine", &worktree.to_string_lossy()],
+        );
+        std::fs::write(worktree.join("notes.txt"), "my own work\n").unwrap();
+        let tip = git(&repo, &["rev-parse", "--verify", "refs/heads/mine"]);
+        (repo, std::fs::canonicalize(&worktree).unwrap(), tip)
+    }
+
+    fn assert_untouched(repo: &Path, worktree: &Path, tip: &str) {
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("notes.txt"))
+                .ok()
+                .as_deref(),
+            Some("my own work\n")
+        );
+        assert!(worktree.join("README.md").is_file());
+        let listed = git(repo, &["worktree", "list", "--porcelain"]);
+        assert!(
+            listed
+                .lines()
+                .any(|line| line == format!("worktree {}", worktree.display())),
+            "{listed}"
+        );
+        assert_eq!(
+            git(repo, &["rev-parse", "--verify", "refs/heads/mine"]),
+            tip
+        );
+    }
+
+    /// A create that fails after planning takes back only what it made: an
+    /// agent in a worktree the person made leaves the worktree, its files, its
+    /// registration and its branch as they were, even when the failed launch
+    /// claims the create made the worktree.
+    #[test]
+    fn a_failed_create_leaves_the_persons_worktree_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, worktree, tip) = persons_worktree(root.path());
+        let session = new_agent_session(
+            crate::model::ProviderKind::new("ghost"),
+            AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: Some(repo.to_string_lossy().into_owned()),
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: worktree.to_string_lossy().into_owned(),
+            }),
+            Some("otter".to_string()),
+            Vec::new(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db_path = root.path().join("sessions.sqlite3");
+        drop(crate::storage::SessionStore::open(&db_path).expect("session store"));
+        let rollback = Rollback {
+            moved_forward: None,
+            registries: CreateJobRegistries {
+                processes: crate::process_sessions::AgentProcessRegistry::default(),
+                worktrees: crate::worktree_ops::WorktreeOps::default(),
+                moves: crate::checkout_move::CheckoutMoveGuard::default(),
+            },
+            create_key: "create-1".to_string(),
+            grace: std::time::Duration::ZERO,
+            wait: std::time::Duration::from_secs(1),
+            worker_tx: tx,
+            db_path,
+        };
+
+        rollback_managed_create(
+            &repo,
+            &session,
+            WorktreeOwnership::CreatedByThisJob,
+            &rollback,
+        );
+        let request = AgentLaunchRequest {
+            tab_id: session.slot_tab_id().to_owned(),
+            provider: session.provider.clone(),
+            replaced_missing_provider: None,
+            resume: false,
+            plan: crate::worker::LaunchPlan::as_today(crate::model::ConversationStart::Fresh),
+            session,
+            provider_config: crate::config::ProviderCommandConfig::default(),
+            env: Vec::new(),
+            identity: crate::term_identity::TerminalIdentity::default(),
+            agent_environment: crate::agent_environment::AgentEnvironment::default(),
+            pty_size: (24, 80),
+            scrollback_lines: 100,
+            kind: AgentLaunchKind::Create {
+                status_message: "made".into(),
+                status_warns: false,
+                status_notes: None,
+                pull_request_pin: None,
+                repo_path: repo.to_string_lossy().into_owned(),
+                owns_worktree: true,
+                startup_result: None,
+                status_op_id: "op".to_string(),
+                birth_identity: None,
+            },
+            wants_fullscreen: false,
+            status_quiet: crate::statusline::QuietSurfaces::LOUD,
+        };
+        roll_back_failed_create(&request, Some(&rollback));
+
+        let reported: Vec<String> = rx.try_iter().map(|event| format!("{event:?}")).collect();
+        assert!(reported.is_empty(), "{reported:?}");
+        assert_untouched(&repo, &worktree, &tip);
+    }
+}

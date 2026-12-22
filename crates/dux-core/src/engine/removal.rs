@@ -1135,7 +1135,13 @@ impl Engine {
                 self.begin_close_provider(tab_id, label.clone(), Some(owner));
             }
         }
-        if owns_worktree {
+        let persons_own = match session.workspace.folder_removal_right() {
+            crate::model::FolderRemovalRight::ExternalWorktree { .. } => true,
+            crate::model::FolderRemovalRight::NotAFolder
+            | crate::model::FolderRemovalRight::ChosenByUser { .. }
+            | crate::model::FolderRemovalRight::CreatedByDux { .. } => false,
+        };
+        if taken_back.is_some() {
             crate::status_text![
                 "Agent ",
                 q(label),
@@ -1144,6 +1150,15 @@ impl Engine {
                 n(folder),
                 branch_note,
                 "."
+            ]
+        } else if persons_own {
+            crate::status_text![
+                "Agent ",
+                q(label),
+                " finished starting after its project was deleted, so dux stopped it. Its \
+                 worktree at ",
+                n(folder),
+                " is one you made, so it was left as it is."
             ]
         } else {
             crate::status_text![
@@ -2853,6 +2868,87 @@ mod tests {
         ));
         assert!(!worktrees[0].exists());
         assert!(!branch_exists(&repo, "late"));
+    }
+
+    /// An agent in a worktree the person made, inside dux's own worktree
+    /// folder, that finishes launching after its project was deleted is
+    /// stopped, and the worktree, its files, its registration and its branch
+    /// stay, even when the launch claims the create made the worktree.
+    #[test]
+    fn a_launch_for_a_deleted_project_leaves_the_persons_worktree_untouched() {
+        for owns_worktree in [true, false] {
+            let (mut engine, tmp) = test_engine();
+            let (repo, _) = world(&mut engine, tmp.path(), &[]);
+            let mine = tmp.path().join("worktrees").join("p1-name").join("mine");
+            persons_worktree(&mut engine, &repo, &mine, "mine", "x1");
+            let session = engine.sessions.pop().unwrap();
+            engine.projects.clear();
+            let client =
+                crate::pty::PtyClient::spawn_with_env("cat", &[], &mine, 24, 80, 100, &[]).unwrap();
+            let (outcome, _) =
+                engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
+                    spawn_ticket: None,
+                    request: crate::worker::AgentLaunchRequest {
+                        tab_id: session.slot_tab_id().to_owned(),
+                        provider: session.provider.clone(),
+                        replaced_missing_provider: None,
+                        session,
+                        provider_config: crate::config::ProviderCommandConfig::default(),
+                        env: Vec::new(),
+                        identity: crate::term_identity::TerminalIdentity::default(),
+                        agent_environment: crate::agent_environment::AgentEnvironment::default(),
+                        resume: false,
+                        plan: crate::worker::LaunchPlan::as_today(
+                            crate::model::ConversationStart::Fresh,
+                        ),
+                        pty_size: (24, 80),
+                        scrollback_lines: 100,
+                        kind: crate::worker::AgentLaunchKind::Create {
+                            birth_identity: None,
+                            status_message: StatusText::default(),
+                            status_warns: false,
+                            status_notes: None,
+                            pull_request_pin: None,
+                            repo_path: repo.to_string_lossy().into_owned(),
+                            owns_worktree,
+                            startup_result: None,
+                            status_op_id: "op-late".into(),
+                        },
+                        wants_fullscreen: false,
+                        status_quiet: crate::statusline::QuietSurfaces::LOUD,
+                    },
+                    client,
+                });
+            let crate::engine::AgentLaunchReadyView::CreatePersistFailed { error } = outcome.view
+            else {
+                panic!("the create is not committed");
+            };
+            assert_eq!(
+                error,
+                format!(
+                    "Agent \"x1-title\" finished starting after its project was deleted, so dux \
+                     stopped it. Its worktree at {} is one you made, so it was left as it is.",
+                    crate::home_path::shorten_home(&mine)
+                ),
+                "owns_worktree={owns_worktree}"
+            );
+            assert_eq!(
+                engine.terminating_ptys.len(),
+                1,
+                "the agent was asked to stop"
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while !engine.terminating_ptys.is_empty() && std::time::Instant::now() < deadline {
+                let reaped = engine.reap_terminating_ptys();
+                assert!(reaped.removals.is_empty(), "owns_worktree={owns_worktree}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            while let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(300)) {
+                assert!(!is_completion(&event), "owns_worktree={owns_worktree}");
+                let _ = engine.process_worker_event(event);
+            }
+            assert_persons_worktree_untouched(&repo, &mine, "mine");
+        }
     }
 
     /// A worktree whose agent was just deleted is listed as being removed and
