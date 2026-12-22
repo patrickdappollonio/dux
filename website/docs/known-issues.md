@@ -185,7 +185,8 @@ anything that matters aside first. See
 ### The startup command does not run in a worktree of your own
 
 When you start an agent in a worktree you made yourself, dux leaves that worktree as it
-is, so the project's startup command does not run there. If the worktree needs it, open a
+is, so the project's startup command does not run there. If the worktree needs it, run
+*rerun startup command on agent* from the terminal UI's command palette, or open a
 terminal in the worktree and run the command yourself. See
 [creating an agent from an existing worktree](/docs/creating-agents#creating-an-agent-from-an-existing-worktree).
 

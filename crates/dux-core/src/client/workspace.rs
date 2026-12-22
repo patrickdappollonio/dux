@@ -3436,7 +3436,8 @@ pub fn agents_startup_rerun(
 ) -> Result<Planned, CliError> {
     let agent = find_agent(client, query)?;
     let name = agent.name();
-    // The dux decides whether a worktree the person made runs the command again.
+    // A worktree the person made runs it again too; the dux refuses while its
+    // folder is not a worktree of the project's repository.
     let (project_id, worktree_path) = match &agent.workspace {
         Workspace::Managed {
             project_id,

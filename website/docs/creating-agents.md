@@ -803,18 +803,34 @@ The picker has two groups:
   are.
 
 dux never creates, moves or removes your own worktree, and never deletes its branch:
-deleting the agent leaves both exactly where they are. The agent always starts a new
-conversation, never one you had in that folder outside dux. It gets none of the project's
-environment variables, and it has no Changes pane, push, pull, fork or pull request
-detection; you can still attach a pull request to it by hand.
+deleting the agent leaves both exactly where they are, and renaming the agent never
+renames the branch. The agent always starts a new conversation, never one you had in that
+folder outside dux. It follows whatever branch you check out in the worktree, gets the
+project's environment variables, and has the Changes pane and pull request detection like
+any agent of the project. In the terminal UI it also has push, pull, fork and *rerun
+startup command on agent*; the browser does not offer those four for it. Push and pull
+treat your git setup with care:
+
+- Push sends the branch only to `origin`, under the same name, and changes nothing in
+  git's configuration: it never sets the branch's upstream.
+- Push and pull refuse when the branch is set up to go somewhere else, such as another
+  remote or another branch name, and pull refuses a branch with no upstream. Push or pull
+  with git in a terminal instead.
+
+All of this works only while the folder is still that worktree of the project's
+repository. If you remove the worktree, or something else takes its place, dux stops
+running git there and its Changes pane says what it found; pull requests already attached
+keep refreshing. dux never recreates your worktree: bring it back with git, or delete the
+agent.
 
 > [!WARNING]
 > The agent works in your files as they are. Anything else working in that worktree at the
 > same time, such as an editor, another tool or an agent you run outside dux, can clash
 > with it. dux says so in a note when the agent starts.
 
-The project's [startup command](/docs/startup-commands) does not run in your own
-worktree. If the worktree needs it, open a terminal in the worktree and run the command
+The project's [startup command](/docs/startup-commands) does not run when the agent starts
+in your own worktree. If the worktree needs it, run *rerun startup command on agent* from
+the terminal UI's command palette, or open a terminal in the worktree and run the command
 yourself.
 
 Sometimes dux cannot tell whether it made a worktree: one inside its `worktrees/`

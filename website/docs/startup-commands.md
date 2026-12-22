@@ -63,7 +63,9 @@ env  = { LOG_LEVEL = "debug" }   # overrides the global LOG_LEVEL for this proje
 `startup_command` is a string, or a multiline TOML string, that runs inside the agent's
 worktree right after that worktree is created and **before** the provider launches. Use
 it for anything the agent needs already done: installing packages, symlinking config
-files, running code generators.
+files, running code generators. An agent started in a worktree you made yourself skips it,
+because dux leaves that worktree as it is; rerun it from the agent if the worktree needs it
+(see [creating an agent from an existing worktree](/docs/creating-agents#creating-an-agent-from-an-existing-worktree)).
 
 ```toml
 [[projects]]
