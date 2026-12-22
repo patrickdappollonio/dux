@@ -3780,13 +3780,13 @@ pub(crate) fn project_worktree_visual_rows(
     let project_checkout = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.is_project_checkout)
+        .filter(|(_, entry)| entry.is_project_checkout())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
     let disabled = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| !entry.is_selectable() && !entry.is_project_checkout)
+        .filter(|(_, entry)| !entry.is_selectable() && !entry.is_project_checkout())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
 
@@ -12190,17 +12190,23 @@ leading_branch = "main"
                 path: PathBuf::from("/repo/managed"),
                 branch_name: "feature".to_string(),
                 branch: Some("feature".to_string()),
-                is_managed_by_dux: true,
-                existing_session_id: None,
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Dux,
+                checkout: None,
+                holder: None,
+                in_project_folder: true,
+                folder_gone: false,
+                locked: false,
             },
             ProjectWorktreeEntry {
                 path: PathBuf::from("/repo/main"),
                 branch_name: "main".to_string(),
                 branch: Some("main".to_string()),
-                is_managed_by_dux: false,
-                existing_session_id: None,
-                is_project_checkout: true,
+                made_by: dux_core::worker::WorktreeMaker::Person,
+                checkout: Some(dux_core::worker::WorktreeCheckout::ThisProject),
+                holder: None,
+                in_project_folder: false,
+                folder_gone: false,
+                locked: false,
             },
         ];
 
@@ -12225,9 +12231,12 @@ leading_branch = "main"
             path: PathBuf::from("/repo/main"),
             branch_name: "main".to_string(),
             branch: Some("main".to_string()),
-            is_managed_by_dux: false,
-            existing_session_id: None,
-            is_project_checkout: true,
+            made_by: dux_core::worker::WorktreeMaker::Person,
+            checkout: Some(dux_core::worker::WorktreeCheckout::ThisProject),
+            holder: None,
+            in_project_folder: false,
+            folder_gone: false,
+            locked: false,
         }];
 
         let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);
@@ -12261,9 +12270,15 @@ leading_branch = "main"
             path: PathBuf::from("/repo/managed"),
             branch_name: "feature".to_string(),
             branch: Some("feature".to_string()),
-            is_managed_by_dux: true,
-            existing_session_id: Some("s1".to_string()),
-            is_project_checkout: false,
+            made_by: dux_core::worker::WorktreeMaker::Dux,
+            checkout: None,
+            holder: Some(dux_core::worker::WorktreeHolder {
+                session_id: "s1".to_string(),
+                name: "s1".to_string(),
+            }),
+            in_project_folder: true,
+            folder_gone: false,
+            locked: false,
         }];
 
         let rows = project_worktree_visual_rows(&entries, Listing::Loaded, None);

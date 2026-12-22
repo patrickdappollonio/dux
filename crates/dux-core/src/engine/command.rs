@@ -1066,7 +1066,7 @@ impl Engine {
             Request::NewProject { project, .. }
             | Request::PullRequest { project, .. }
             | Request::ExistingManagedWorktree { project, .. }
-            | Request::ForkExternalWorktree { project, .. } => {
+            | Request::ExternalWorktree { project, .. } => {
                 self.refresh_project(project);
             }
             Request::ForkSession {
@@ -1086,6 +1086,19 @@ impl Engine {
     fn refresh_project(&self, project: &mut crate::model::Project) {
         if let Some(current) = self.projects.iter().find(|p| p.id == project.id) {
             *project = current.clone();
+        }
+    }
+
+    /// A create in the person's own worktree refuses one an agent works in or
+    /// that is another project's checkout, so it is handed every agent and
+    /// project as they are now.
+    fn fill_external_worktree_neighbours(&self, request: &mut CreateAgentRequest) {
+        if let crate::worker::CreateAgentRequest::ExternalWorktree {
+            agents, projects, ..
+        } = request
+        {
+            agents.clone_from(&self.sessions);
+            projects.clone_from(&self.projects);
         }
     }
 
@@ -1110,23 +1123,30 @@ impl Engine {
         }
     }
 
-    /// The resume start a create asks for: adopting an existing worktree must
+    /// The resume start a create asks for: adopting a worktree dux made must
     /// continue the conversation already in that folder, so it asks the engine's
-    /// one resume decision for a resume; every other create starts fresh.
+    /// one resume decision for a resume. Every other create starts fresh, an
+    /// agent in the person's own worktree included: a conversation there is the
+    /// person's, which they may still have open outside dux.
     pub(crate) fn create_resume_start(
         &self,
         request: &CreateAgentRequest,
     ) -> crate::model::ConversationStart {
         use crate::model::ConversationStart;
         use crate::worker::CreateAgentRequest as Request;
-        let Request::ExistingManagedWorktree {
-            project,
-            worktree_path,
-            branch_name,
-            ..
-        } = request
-        else {
-            return ConversationStart::Fresh;
+        let (project, worktree_path, branch_name) = match request {
+            Request::ExistingManagedWorktree {
+                project,
+                worktree_path,
+                branch_name,
+                ..
+            } => (project, worktree_path, branch_name),
+            Request::ExternalWorktree { .. }
+            | Request::NewProject { .. }
+            | Request::PullRequest { .. }
+            | Request::ForkSession { .. }
+            | Request::Standalone { .. }
+            | Request::StandaloneInNewFolder { .. } => return ConversationStart::Fresh,
         };
         let resolved = crate::config::resolve_provider(&self.config, &project.default_provider);
         // A provider dux had to replace has no conversation in that folder, and
@@ -1168,7 +1188,10 @@ impl Engine {
         let existing_worktree = match request.as_ref() {
             crate::worker::CreateAgentRequest::ExistingManagedWorktree {
                 worktree_path, ..
-            } => Some(worktree_path.clone()),
+            }
+            | crate::worker::CreateAgentRequest::ExternalWorktree { worktree_path, .. } => {
+                Some(worktree_path.clone())
+            }
             crate::worker::CreateAgentRequest::Standalone { folder, .. } => Some(folder.clone()),
             // `StandaloneInNewFolder`: the folder does not exist yet; the job
             // creates it and refuses one that is already there.
@@ -1178,6 +1201,7 @@ impl Engine {
         // else holds, so it needs the project's agents as they are now.
         self.refresh_create_request(&mut request);
         self.fill_pull_request_agents(&mut request);
+        self.fill_external_worktree_neighbours(&mut request);
         // Mint the shared create-agent `HandlerStatusOp`: its opaque id
         // correlates the dispatch busy, every progress re-emit and the final.
         // A clone's first agent: a failure also says what the clone did.
@@ -6026,5 +6050,54 @@ mod tests {
     fn saved_macros_message_counts_the_macros() {
         assert_eq!(saved_macros_message(1), "Saved 1 macro.");
         assert_eq!(saved_macros_message(3), "Saved 3 macros.");
+    }
+
+    /// An agent started in the person's own worktree starts a new conversation,
+    /// for a CLI dux tracks and for one it does not, where adopting a worktree
+    /// dux made in the same folder would continue the conversation there.
+    #[test]
+    fn an_agent_in_the_persons_worktree_starts_a_new_conversation() {
+        use crate::model::{ConversationStart, ProviderKind};
+        let (mut engine, _tmp) = crate::engine::test_support::test_engine();
+        engine.config.providers.commands.insert(
+            "untracked".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "untracked".to_string(),
+                resume_args: Some(vec!["--continue".to_string()]),
+                ..Default::default()
+            },
+        );
+        let worktree = tempfile::tempdir().expect("worktree dir");
+        for provider in ["claude", "untracked"] {
+            let mut project = crate::engine::test_support::sample_project(
+                "p1",
+                worktree.path().to_string_lossy().as_ref(),
+            );
+            project.default_provider = ProviderKind::new(provider);
+            let adopted = CreateAgentRequest::ExistingManagedWorktree {
+                project: project.clone(),
+                worktree_path: worktree.path().to_path_buf(),
+                branch_name: "main".to_string(),
+                custom_name: None,
+            };
+            assert_eq!(
+                engine.create_resume_start(&adopted),
+                ConversationStart::Resume,
+                "{provider}: adopting the same folder continues"
+            );
+            let persons = CreateAgentRequest::ExternalWorktree {
+                project,
+                worktree_path: worktree.path().to_path_buf(),
+                branch_name: "main".to_string(),
+                custom_name: None,
+                agents: Vec::new(),
+                projects: Vec::new(),
+            };
+            assert_eq!(
+                engine.create_resume_start(&persons),
+                ConversationStart::Fresh,
+                "{provider}"
+            );
+        }
     }
 }

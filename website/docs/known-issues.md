@@ -182,6 +182,13 @@ it knows about, such as an agent's worktree, and lets git have its way otherwise
 anything that matters aside first. See
 [switching and pulling safely](/docs/creating-agents#switching-and-pulling-safely).
 
+### The startup command does not run in a worktree of your own
+
+When you start an agent in a worktree you made yourself, dux leaves that worktree as it
+is, so the project's startup command does not run there. If the worktree needs it, open a
+terminal in the worktree and run the command yourself. See
+[creating an agent from an existing worktree](/docs/creating-agents#creating-an-agent-from-an-existing-worktree).
+
 ### Submodules are not updated by dux's pulls and switches
 
 dux's pulls and branch switches move the submodule pointer but leave the submodule's files

@@ -73,18 +73,31 @@ impl ManagedWorktree {
     }
 }
 
-/// Project a full worktree classification down to the manager's rows: the managed
-/// worktrees that are not the project checkout.
+/// Whether the manager lists `entry` and may remove it: a worktree in dux's
+/// folder for the project that dux made, or that it may have made under a name
+/// an older dux gave its folders, that is no checkout and whose folder is there.
+fn is_manageable(entry: &ProjectWorktreeEntry) -> bool {
+    use crate::worker::{MakerDoubt, WorktreeMaker};
+    let maybe_duxs = match entry.made_by {
+        WorktreeMaker::Dux | WorktreeMaker::Unknown(MakerDoubt::InDuxFolder) => true,
+        WorktreeMaker::Person
+        | WorktreeMaker::Unknown(MakerDoubt::ThroughLink | MakerDoubt::RecordsUnread) => false,
+    };
+    maybe_duxs && entry.in_project_folder && entry.checkout.is_none() && !entry.folder_gone
+}
+
+/// Project a full worktree classification down to the manager's rows: the
+/// worktrees dux made, that are no checkout and whose folder is there.
 pub(crate) fn manageable_worktrees(entries: Vec<ProjectWorktreeEntry>) -> Vec<ManagedWorktree> {
     entries
         .into_iter()
-        .filter(|entry| entry.is_managed_by_dux && !entry.is_project_checkout)
+        .filter(is_manageable)
         .map(|entry| ManagedWorktree {
+            attached_session_id: entry.existing_session_id().map(str::to_string),
             path: entry.path,
             label: entry.branch_name,
             branch: entry.branch,
             dirty: DirtyState::Clean,
-            attached_session_id: entry.existing_session_id,
             being_removed: false,
             busy: None,
         })
@@ -174,8 +187,13 @@ fn list_manageable_worktrees_told(
     tell: impl FnOnce(&anyhow::Error) -> String,
 ) -> Result<Vec<ManagedWorktree>, String> {
     let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|e| tell(&e))?;
-    let classified =
-        crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees);
+    let classified = crate::project_browser::classify_project_worktrees(
+        project,
+        paths,
+        sessions,
+        &[],
+        worktrees,
+    );
     Ok(manageable_worktrees(classified)
         .into_iter()
         .map(|mut entry| {
@@ -335,8 +353,13 @@ fn remove_managed_worktree_once(
 ) -> anyhow::Result<RemovalOutcome> {
     let repo_path = PathBuf::from(&project.path);
     let worktrees = git::list_worktrees(&repo_path)?;
-    let classified =
-        crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees);
+    let classified = crate::project_browser::classify_project_worktrees(
+        project,
+        paths,
+        sessions,
+        &[],
+        worktrees,
+    );
     match resolve_removal(classified, requested) {
         RemovalResolution::NotManaged => Ok(RemovalOutcome::NotManaged),
         RemovalResolution::Attached => Ok(RemovalOutcome::Attached),
@@ -372,7 +395,13 @@ fn classify_requested_removal(
         .map_err(|e| format!("{e:#}"))
         .map(|worktrees| {
             resolve_removal(
-                crate::project_browser::classify_project_worktrees(project, paths, &[], worktrees),
+                crate::project_browser::classify_project_worktrees(
+                    project,
+                    paths,
+                    &[],
+                    &[],
+                    worktrees,
+                ),
                 requested,
             )
         })
@@ -1090,29 +1119,33 @@ mod tests {
                 path: repo.clone(),
                 head: Some("0000000".to_string()),
                 branch_name: Some("main".to_string()),
-                detached: false,
+                ..git::GitWorktree::default()
             },
             git::GitWorktree {
                 path: free.clone(),
                 head: Some("1111111".to_string()),
                 branch_name: Some("free".to_string()),
-                detached: false,
+                ..git::GitWorktree::default()
             },
             git::GitWorktree {
                 path: held.clone(),
                 head: Some("2222222".to_string()),
                 branch_name: Some("held".to_string()),
-                detached: false,
+                ..git::GitWorktree::default()
             },
             git::GitWorktree {
                 path: external.clone(),
                 head: Some("3333333".to_string()),
                 branch_name: Some("feature".to_string()),
-                detached: false,
+                ..git::GitWorktree::default()
             },
         ];
         let entries = crate::project_browser::classify_project_worktrees(
-            &project, &paths, &sessions, worktrees,
+            &project,
+            &paths,
+            &sessions,
+            &[],
+            worktrees,
         );
         (
             free.canonicalize().unwrap(),
@@ -1191,11 +1224,13 @@ mod tests {
             &project,
             &paths,
             &[],
+            &[],
             vec![git::GitWorktree {
                 path: detached.clone(),
                 head: Some("abcdef0".to_string()),
                 branch_name: None,
                 detached: true,
+                ..git::GitWorktree::default()
             }],
         );
         assert_eq!(
@@ -1275,6 +1310,83 @@ mod tests {
             .status()
             .unwrap()
             .success()
+    }
+
+    /// A worktree the person made inside one of dux's worktrees lies under dux's
+    /// folder but is theirs: the manager does not list it, and a request to
+    /// remove it removes nothing, neither its folder nor its branch.
+    #[test]
+    fn a_worktree_nested_inside_a_dux_worktree_is_never_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, outer) = real_repo(root.path());
+        let nested = outer.join(".worktrees").join("mine");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        git_in(
+            Path::new(&project.path),
+            &["worktree", "add", "-b", "mine", nested.to_str().unwrap()],
+        );
+        fs::write(nested.join("work.txt"), "mine\n").unwrap();
+        let nested = nested.canonicalize().unwrap();
+
+        let rows = list_manageable_worktrees(&project, &paths, &[], &WorktreeOps::new()).unwrap();
+        assert!(
+            rows.iter().all(|row| row.path != nested),
+            "the person's worktree is not the manager's: {rows:?}"
+        );
+        let outcome =
+            remove_managed_worktree(&project, &paths, &[], &nested, BranchRemoval::Delete).unwrap();
+        assert_eq!(outcome, RemovalOutcome::NotManaged);
+        assert!(nested.join("work.txt").exists());
+        assert!(branch_exists(Path::new(&project.path), "mine"));
+    }
+
+    /// An older dux named a worktree's folder after its branch, slashes kept, so
+    /// one of its worktrees can lie inside another. The manager lists it, held
+    /// by its agent while dux records one, and removes it on request once no
+    /// agent holds it, even with no record left of who made it.
+    #[test]
+    fn a_legacy_nested_dux_worktree_is_listed_and_removable() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, outer) = real_repo(root.path());
+        let legacy = outer.join("login");
+        git_in(
+            Path::new(&project.path),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "free-login/x",
+                legacy.to_str().unwrap(),
+            ],
+        );
+        let legacy = legacy.canonicalize().unwrap();
+        let mut agent = crate::engine::test_support::sample_session("s1", "p1", "free-login/x");
+        if let Some(managed) = agent.workspace.as_managed_mut() {
+            managed.worktree_path = legacy.to_string_lossy().into_owned();
+        }
+
+        let rows = list_manageable_worktrees(
+            &project,
+            &paths,
+            std::slice::from_ref(&agent),
+            &WorktreeOps::new(),
+        )
+        .unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.path == legacy)
+            .unwrap_or_else(|| panic!("the legacy worktree is listed: {rows:?}"));
+        assert_eq!(row.attached_session_id.as_deref(), Some("s1"));
+
+        let rows = list_manageable_worktrees(&project, &paths, &[], &WorktreeOps::new()).unwrap();
+        assert!(rows.iter().any(|row| row.path == legacy), "{rows:?}");
+        let outcome =
+            remove_managed_worktree(&project, &paths, &[], &legacy, BranchRemoval::Keep).unwrap();
+        assert!(
+            matches!(outcome, RemovalOutcome::Removed { .. }),
+            "{outcome:?}"
+        );
+        assert!(!legacy.exists());
     }
 
     /// A worktree whose uncommitted state git cannot read is never listed as

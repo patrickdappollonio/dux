@@ -10,7 +10,82 @@ use crate::ids::TabId;
 use crate::model::{AgentSession, ChangedFile, Project, ProjectBranchStatus, ProviderKind};
 use crate::pty::PtyClient;
 
-/// One worktree of a project, as the adopt picker lists it.
+/// Who made one of a project's worktrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeMaker {
+    /// dux made it: dux has a record of it, or it lies in dux's worktree folder
+    /// for the project, inside no other worktree there.
+    Dux,
+    /// The person made it: outside dux's worktree folder, or inside another
+    /// worktree there under a name dux never gave a folder.
+    Person,
+    /// dux cannot tell who made it.
+    Unknown(MakerDoubt),
+}
+
+/// Why dux cannot tell who made a worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MakerDoubt {
+    /// It lies in dux's worktree folder, where dux may have made it, and dux
+    /// has no record of it: outside the project's folder there, or inside
+    /// another worktree under a name an older dux gave its folders.
+    InDuxFolder,
+    /// The path git records for it leads through a link into or out of dux's
+    /// worktree folder.
+    ThroughLink,
+    /// dux could not read its records of the worktrees it made.
+    RecordsUnread,
+}
+
+/// What a worktree's folder is besides a worktree an agent could work in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeCheckout {
+    /// The project's own checkout.
+    ThisProject,
+    /// The checkout of another dux project.
+    OtherProject {
+        /// That project's name.
+        name: String,
+    },
+    /// The repository's main working tree, the project being at a linked one.
+    MainWorkingTree,
+}
+
+/// The agent that works in a worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeHolder {
+    /// The agent's id.
+    pub session_id: String,
+    /// The agent's name.
+    pub name: String,
+}
+
+/// Why no agent may be started in a worktree, the first that applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeUnavailable {
+    /// It is the project's own checkout.
+    ProjectCheckout,
+    /// It is the checkout of another dux project.
+    OtherProjectCheckout {
+        /// That project's name.
+        name: String,
+    },
+    /// It is the repository's main working tree.
+    MainWorkingTree,
+    /// An agent works in it already.
+    HeldByAgent(WorktreeHolder),
+    /// dux made it, but not in its worktree folder for this project.
+    OutsideProjectFolder,
+    /// dux cannot tell who made it, so it is neither dux's to adopt nor the
+    /// person's to run in.
+    MakerUnknown(MakerDoubt),
+    /// Its folder is gone.
+    FolderGone,
+    /// It has no branch checked out.
+    NoBranch,
+}
+
+/// One worktree of a project, as the picker and the worktree manager list it.
 #[derive(Clone, Debug)]
 pub struct ProjectWorktreeEntry {
     /// Where the worktree is on disk.
@@ -20,24 +95,73 @@ pub struct ProjectWorktreeEntry {
     pub branch_name: String,
     /// The real branch, `None` for a detached worktree.
     pub branch: Option<String>,
-    /// Whether the worktree lives in dux's managed folder for its project.
-    pub is_managed_by_dux: bool,
-    /// The agent already working in this worktree, if any.
-    pub existing_session_id: Option<String>,
-    /// Whether this is the project's own checkout.
-    pub is_project_checkout: bool,
+    /// Who made the worktree.
+    pub made_by: WorktreeMaker,
+    /// The checkout it is, when it is one.
+    pub checkout: Option<WorktreeCheckout>,
+    /// The agent already working in it, if any.
+    pub holder: Option<WorktreeHolder>,
+    /// It lies in dux's worktree folder for this project.
+    pub in_project_folder: bool,
+    /// Its folder is gone, or git would prune it.
+    pub folder_gone: bool,
+    /// `git worktree lock` holds it; dux never moves or removes it anyway.
+    pub locked: bool,
 }
 
 impl ProjectWorktreeEntry {
-    /// Whether the worktree lives outside dux's managed folder for its project.
+    /// Whether the person made the worktree.
     pub fn is_external(&self) -> bool {
-        !self.is_managed_by_dux
+        match self.made_by {
+            WorktreeMaker::Person => true,
+            WorktreeMaker::Dux | WorktreeMaker::Unknown(_) => false,
+        }
     }
 
-    /// Whether an agent can be started on it: no agent holds it already, and
-    /// it is not the project's own checkout.
+    /// Whether this is the project's own checkout.
+    pub fn is_project_checkout(&self) -> bool {
+        self.checkout == Some(WorktreeCheckout::ThisProject)
+    }
+
+    /// The agent already working in this worktree, if any.
+    pub fn existing_session_id(&self) -> Option<&str> {
+        self.holder
+            .as_ref()
+            .map(|holder| holder.session_id.as_str())
+    }
+
+    /// Why no agent may be started in it, or `None` when one may.
+    pub fn unavailable(&self) -> Option<WorktreeUnavailable> {
+        if let Some(checkout) = &self.checkout {
+            return Some(match checkout {
+                WorktreeCheckout::ThisProject => WorktreeUnavailable::ProjectCheckout,
+                WorktreeCheckout::OtherProject { name } => {
+                    WorktreeUnavailable::OtherProjectCheckout { name: name.clone() }
+                }
+                WorktreeCheckout::MainWorkingTree => WorktreeUnavailable::MainWorkingTree,
+            });
+        }
+        if let Some(holder) = &self.holder {
+            return Some(WorktreeUnavailable::HeldByAgent(holder.clone()));
+        }
+        match self.made_by {
+            WorktreeMaker::Unknown(doubt) => return Some(WorktreeUnavailable::MakerUnknown(doubt)),
+            WorktreeMaker::Dux if !self.in_project_folder => {
+                return Some(WorktreeUnavailable::OutsideProjectFolder);
+            }
+            WorktreeMaker::Dux | WorktreeMaker::Person => {}
+        }
+        if self.folder_gone {
+            return Some(WorktreeUnavailable::FolderGone);
+        }
+        self.branch
+            .is_none()
+            .then_some(WorktreeUnavailable::NoBranch)
+    }
+
+    /// Whether an agent can be started on it.
     pub fn is_selectable(&self) -> bool {
-        self.existing_session_id.is_none() && !self.is_project_checkout
+        self.unavailable().is_none()
     }
 
     /// The worktree's folder name, or its whole path when it has none.
@@ -773,18 +897,23 @@ pub enum CreateAgentRequest {
         /// The agent's name, or `None` for one named after the branch.
         custom_name: Option<String>,
     },
-    /// A new worktree branched from a worktree dux does not manage.
-    ForkExternalWorktree {
+    /// An agent in a worktree of the project that the person made, run in
+    /// place: nothing is created, copied or run in it first.
+    ExternalWorktree {
         /// The project the worktree belongs to.
         project: Project,
-        /// The worktree forked from.
-        source_worktree_path: PathBuf,
-        /// The forked worktree's display name.
-        source_label: String,
-        /// The branch the forked worktree is on.
-        source_branch: String,
-        /// The new agent's name, or `None` for a generated one.
+        /// The worktree.
+        worktree_path: PathBuf,
+        /// The branch the listing saw it on; the create reads it again.
+        branch_name: String,
+        /// The agent's name, or `None` for one named after the branch.
         custom_name: Option<String>,
+        /// Every agent when the create is dispatched, filled in by the engine,
+        /// so the create refuses a worktree one of them works in.
+        agents: Vec<AgentSession>,
+        /// Every project when the create is dispatched, filled in by the
+        /// engine, so the create refuses another project's checkout.
+        projects: Vec<Project>,
     },
     /// A standalone agent: run the provider in a folder the user already has. It
     /// carries no project and provisions nothing, so a failure rolls back nothing.
@@ -824,7 +953,7 @@ impl CreateAgentRequest {
             | Self::PullRequest { project, .. }
             | Self::ForkSession { project, .. }
             | Self::ExistingManagedWorktree { project, .. }
-            | Self::ForkExternalWorktree { project, .. } => Some(&project.id),
+            | Self::ExternalWorktree { project, .. } => Some(&project.id),
             Self::Standalone { .. } | Self::StandaloneInNewFolder { .. } => None,
         }
     }
@@ -838,7 +967,7 @@ impl CreateAgentRequest {
             Self::NewProject { project, .. }
             | Self::PullRequest { project, .. }
             | Self::ExistingManagedWorktree { project, .. }
-            | Self::ForkExternalWorktree { project, .. } => &project.default_provider,
+            | Self::ExternalWorktree { project, .. } => &project.default_provider,
             Self::ForkSession { source_session, .. } => &source_session.provider,
             Self::Standalone { provider, .. } | Self::StandaloneInNewFolder { provider, .. } => {
                 provider

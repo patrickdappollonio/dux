@@ -5962,16 +5962,26 @@ impl Engine {
             // The route listed the worktrees on the blocking pool; what can have changed is an
             // agent taking the worktree, which the sessions in memory say by their real location.
             Some(checked) => {
-                if self.sessions.iter().any(|session| {
+                if let Some(holder) = self.sessions.iter().find(|session| {
                     crate::engine::real_folders::same_known_folder(
                         session.directory(),
                         &checked.path.to_string_lossy(),
                     )
                 }) {
-                    return Err(crate::route_checks::not_adoptable(
-                        worktree_path,
-                        &project.name,
-                    ));
+                    let held = crate::worker::WorktreeUnavailable::HeldByAgent(
+                        crate::worker::WorktreeHolder {
+                            session_id: holder.id.clone(),
+                            name: holder.display_label(),
+                        },
+                    );
+                    return Err(crate::answer::Refused::prose(
+                        crate::project_browser::worktree_unavailable_prose(
+                            &held,
+                            &checked.path,
+                            &project.name,
+                        ),
+                    )
+                    .into());
                 }
                 checked
             }
@@ -5979,6 +5989,7 @@ impl Engine {
                 &project,
                 &self.paths,
                 &self.sessions,
+                &self.projects,
                 worktree_path,
             )?,
         };
@@ -5993,21 +6004,47 @@ impl Engine {
             );
         }
         let display_name = trimmed.to_string();
+        let (whose, request) = match entry.made_by {
+            crate::worker::WorktreeMaker::Dux => (
+                " in existing worktree ",
+                CreateAgentRequest::ExistingManagedWorktree {
+                    project: project.clone(),
+                    worktree_path: entry.path.clone(),
+                    branch_name: entry.branch_name.clone(),
+                    custom_name: Some(display_name.clone()),
+                },
+            ),
+            crate::worker::WorktreeMaker::Person => (
+                " in your worktree ",
+                CreateAgentRequest::ExternalWorktree {
+                    project: project.clone(),
+                    worktree_path: entry.path.clone(),
+                    branch_name: entry.branch_name.clone(),
+                    custom_name: Some(display_name.clone()),
+                    agents: Vec::new(),
+                    projects: Vec::new(),
+                },
+            ),
+            crate::worker::WorktreeMaker::Unknown(doubt) => {
+                return Err(crate::answer::Refused::prose(
+                    crate::project_browser::worktree_unavailable_prose(
+                        &crate::worker::WorktreeUnavailable::MakerUnknown(doubt),
+                        &entry.path,
+                        &project.name,
+                    ),
+                )
+                .into());
+            }
+        };
         let busy_message = crate::status_text![
             "Starting agent ",
             q(display_name),
-            " in existing worktree ",
+            whose,
             n(entry.path.display()),
             " for project ",
             q(project.name),
             "..."
         ];
-        let request = CreateAgentRequest::ExistingManagedWorktree {
-            project,
-            worktree_path: entry.path.clone(),
-            branch_name: entry.branch_name.clone(),
-            custom_name: Some(display_name),
-        };
         Ok(Command::DispatchCreateAgentRequest {
             request: Box::new(request),
             busy_message,
@@ -17394,6 +17431,7 @@ mod tests {
                 checked: Some(crate::route_checks::AdoptChecked {
                     path: listed.clone(),
                     branch_name: "from-the-check".to_string(),
+                    made_by: crate::worker::WorktreeMaker::Dux,
                 }),
             })
             .expect("the route's check is taken");
@@ -17437,12 +17475,15 @@ mod tests {
                 checked: Some(crate::route_checks::AdoptChecked {
                     path: listed,
                     branch_name: "b".to_string(),
+                    made_by: crate::worker::WorktreeMaker::Dux,
                 }),
             })
             .map(|_| ())
             .expect_err("an agent holds it now");
         assert!(
-            refused.to_string().contains("not an adoptable"),
+            refused
+                .to_string()
+                .starts_with("Agent \"s9-title\" already works in worktree"),
             "{refused}"
         );
     }
@@ -17483,9 +17524,59 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("not an adoptable managed worktree"),
+                .contains("is the checkout of project \"p1-name\" itself"),
             "err: {err}"
         );
+    }
+
+    /// A worktree the person made outside dux's folder starts an agent in
+    /// place, as their own.
+    #[test]
+    fn wire_to_command_create_agent_from_a_persons_worktree_runs_it_in_place() {
+        let (mut engine, _tmp) = test_engine();
+        let (project, _managed) = engine_with_managed_worktree(&engine, "orphan");
+        let mine = engine.paths.root.join("mine");
+        let out = crate::git::test_support::git_command()
+            .args(["worktree", "add", "-q", "-b", "mine"])
+            .arg(&mine)
+            .current_dir(&project.path)
+            .output()
+            .expect("spawn git");
+        assert!(out.status.success(), "{out:?}");
+        engine.projects.push(project);
+
+        let cmd = engine
+            .wire_to_command(WireCommand::CreateAgentFromWorktree {
+                project_id: "p1".to_string(),
+                worktree_path: mine.to_string_lossy().into_owned(),
+                name: "mine-agent".to_string(),
+                checked: None,
+            })
+            .expect("the person's worktree is accepted");
+        let Command::DispatchCreateAgentRequest {
+            request,
+            busy_message,
+            ..
+        } = cmd
+        else {
+            panic!("expected a create");
+        };
+        assert!(
+            busy_message.contains("in your worktree"),
+            "busy: {busy_message}"
+        );
+        let CreateAgentRequest::ExternalWorktree {
+            worktree_path,
+            branch_name,
+            custom_name,
+            ..
+        } = *request
+        else {
+            panic!("expected an agent in the person's worktree, got {request:?}");
+        };
+        assert_eq!(worktree_path, mine.canonicalize().unwrap());
+        assert_eq!(branch_name, "mine");
+        assert_eq!(custom_name.as_deref(), Some("mine-agent"));
     }
 
     #[test]
@@ -17516,7 +17607,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("not an adoptable managed worktree"),
+                .starts_with("Agent \"s1-title\" already works in worktree"),
             "err: {err}"
         );
     }

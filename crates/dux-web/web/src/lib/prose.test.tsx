@@ -72,6 +72,7 @@ import {
   heldBackPassOneOnProse,
   closeTabConversationProse,
   copyUncommittedLabelProse,
+  externalWorktreeNoteProse,
   terminalRunningProse,
 } from "./prose"
 import {
@@ -388,6 +389,12 @@ describe("the sentences both surfaces print", () => {
         return plainDiscardDone(plainDiscardTarget(args))
       case "plain_discard_refusal":
         return plainDiscardRefusal()
+      case "external_worktree_note":
+        return externalWorktreeNoteProse(
+          args.path as string,
+          args.branch as string,
+          args.startup_command as string | null,
+        )
       case "use_existing_branch_body":
         return attachBodyProse(
           args.branch as string,

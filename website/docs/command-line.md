@@ -179,7 +179,10 @@ alone or with `--existing-branch`).
 - `--project <project>` creates it on a new branch of that project.
 - `--project <project> --existing-branch` uses a branch that already exists.
 - `--project <project> --from-pr <number or URL>` creates it from a pull request.
-- `--project <project> --from-worktree <path>` takes over a worktree the project already has.
+- `--project <project> --from-worktree <path>` starts it in a worktree the project already
+  has: one dux made is taken over, and one of your own is used in place, as
+  [creating an agent from an existing worktree](/docs/creating-agents#creating-an-agent-from-an-existing-worktree)
+  describes.
 - `--fork <agent>` forks another agent into a new worktree from its branch.
 - `--standalone <folder>` runs it in a folder of your own with no project, with an optional
   `--provider`.

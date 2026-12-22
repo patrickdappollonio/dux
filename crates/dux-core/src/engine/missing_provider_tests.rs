@@ -676,20 +676,21 @@ fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_s
         "existing-worktree status must name codex, not echo: {existing_text}"
     );
 
-    // 3. ForkExternalWorktree with missing project.default_provider
+    // 3. ExternalWorktree with missing project.default_provider
     let (_, external_text) = run_case(
-        CreateAgentRequest::ForkExternalWorktree {
+        CreateAgentRequest::ExternalWorktree {
             project: project.clone(),
-            source_worktree_path: external_wt,
-            source_label: "external-branch".to_string(),
-            source_branch: "external-branch".to_string(),
+            worktree_path: external_wt,
+            branch_name: "external-branch".to_string(),
             custom_name: Some("from-external".to_string()),
+            agents: Vec::new(),
+            projects: Vec::new(),
         },
         "op-external",
     );
     assert!(
-        external_text.contains("Created codex agent")
-            && !external_text.contains("Created echo agent"),
+        external_text.contains("Started codex agent")
+            && !external_text.contains("Started echo agent"),
         "external-worktree status must name codex, not echo: {external_text}"
     );
 }

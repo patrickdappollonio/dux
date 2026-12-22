@@ -2509,6 +2509,50 @@
       "segments": [
         "Copy uncommitted changes from the project checkout"
       ]
+    },
+    {
+      "what": "the note on an agent in the person's own worktree, in a project with a startup command",
+      "sentence": "external_worktree_note",
+      "args": {
+        "path": "/srv/code/api-hotfix",
+        "branch": "hotfix/login",
+        "startup_command": "make setup"
+      },
+      "segments": [
+        "Worktree ",
+        {
+          "name": "/srv/code/api-hotfix",
+          "quoted": false
+        },
+        " and its branch ",
+        {
+          "name": "hotfix/login",
+          "quoted": true
+        },
+        " are your own: dux did not create them and will not remove them. The agent works in the folder as it is, so anything else working there, such as another tool, an editor or an agent outside dux, would conflict with it. dux does not run the project's startup command in it; run the command yourself if the worktree needs it."
+      ]
+    },
+    {
+      "what": "the note on an agent in the person's own worktree, in a project with no startup command",
+      "sentence": "external_worktree_note",
+      "args": {
+        "path": "/srv/code/api-hotfix",
+        "branch": "hotfix/login",
+        "startup_command": null
+      },
+      "segments": [
+        "Worktree ",
+        {
+          "name": "/srv/code/api-hotfix",
+          "quoted": false
+        },
+        " and its branch ",
+        {
+          "name": "hotfix/login",
+          "quoted": true
+        },
+        " are your own: dux did not create them and will not remove them. The agent works in the folder as it is, so anything else working there, such as another tool, an editor or an agent outside dux, would conflict with it."
+      ]
     }
   ]
 }

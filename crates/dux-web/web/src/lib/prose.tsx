@@ -230,6 +230,20 @@ export function attachBodyProse(
   return prose`A branch named ${chip(branch)} already exists ${where}. Creating this agent will attach to that branch and adopt its history, not start a fresh branch. Continue, or cancel and pick a different name.`
 }
 
+// The note on an agent in the person's own worktree; mirrors
+// `dux_core::project_browser::external_worktree_note_prose` (pinned by `prose_cross_language.json`).
+
+export function externalWorktreeNoteProse(
+  path: string,
+  branch: string,
+  startupCommand: string | null,
+): Prose {
+  const note = prose`Worktree ${chip(path)} and its branch ${quotedChip(branch)} are your own: dux did not create them and will not remove them. The agent works in the folder as it is, so anything else working there, such as another tool, an editor or an agent outside dux, would conflict with it.`
+  return startupCommand !== null && startupCommand.trim() !== ""
+    ? prose`${note} dux does not run the project's startup command in it; run the command yourself if the worktree needs it.`
+    : note
+}
+
 // The held-back variables dialog; mirrors `dux_core::agent_environment`
 // (pinned by `prose_cross_language.json`).
 

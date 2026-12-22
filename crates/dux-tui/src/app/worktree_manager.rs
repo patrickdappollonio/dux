@@ -625,8 +625,12 @@ impl App {
                     self.set_error("No available worktree is selected.");
                     return;
                 };
-                if !entry.is_selectable() {
-                    self.set_error("That worktree already has an agent.");
+                if let Some(reason) = entry.unavailable() {
+                    self.set_error(dux_core::project_browser::worktree_unavailable_prose(
+                        &reason,
+                        &entry.path,
+                        &prompt.project.name,
+                    ));
                     return;
                 }
                 (prompt.project.clone(), entry)
@@ -635,24 +639,15 @@ impl App {
         };
 
         let request = if entry.is_external() {
-            CreateAgentRequest::ForkExternalWorktree {
+            CreateAgentRequest::ExternalWorktree {
                 project,
-                source_worktree_path: entry.path.clone(),
-                source_label: entry.display_name(),
-                source_branch: entry.branch_name.clone(),
+                worktree_path: entry.path.clone(),
+                branch_name: entry.branch_name.clone(),
                 custom_name: Some(entry.display_name()),
+                agents: Vec::new(),
+                projects: Vec::new(),
             }
         } else {
-            // A detached managed worktree has no branch to name the agent
-            // after: the list's "detached <sha>" stand-in is a row label, not a
-            // branch. Refuse with the engine's sentence, which its own create
-            // step would otherwise only say after the name is typed.
-            if entry.branch.is_none() {
-                self.set_error(dux_core::route_checks::no_branch_checked_out_prose(
-                    &entry.path.to_string_lossy(),
-                ));
-                return;
-            }
             let managed_root = self.engine.paths.worktrees_root.join(&project.name);
             let default_name = entry
                 .path
@@ -2403,9 +2398,12 @@ mod tests {
                 path: worktree_path,
                 branch_name: "feature".to_string(),
                 branch: Some("feature".to_string()),
-                is_managed_by_dux: false,
-                existing_session_id: None,
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Person,
+                checkout: None,
+                holder: None,
+                in_project_folder: false,
+                folder_gone: false,
+                locked: false,
             }],
             loading: false,
             selected: Some(0),
@@ -2449,9 +2447,12 @@ mod tests {
                 path: worktree_path,
                 branch_name: "feature/other-name".to_string(),
                 branch: Some("feature/other-name".to_string()),
-                is_managed_by_dux: true,
-                existing_session_id: None,
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Dux,
+                checkout: None,
+                holder: None,
+                in_project_folder: true,
+                folder_gone: false,
+                locked: false,
             }],
             loading: false,
             selected: Some(0),
@@ -2529,9 +2530,12 @@ mod tests {
                 path: worktree_path.clone(),
                 branch_name: "detached 1234abc".to_string(),
                 branch: None,
-                is_managed_by_dux: true,
-                existing_session_id: None,
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Dux,
+                checkout: None,
+                holder: None,
+                in_project_folder: true,
+                folder_gone: false,
+                locked: false,
             }],
             loading: false,
             selected: Some(0),
@@ -2567,7 +2571,7 @@ mod tests {
     }
 
     #[test]
-    fn selecting_external_worktree_opens_name_prompt_with_fork_request() {
+    fn selecting_external_worktree_opens_name_prompt_to_run_in_it() {
         let mut app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
         let worktree_path = PathBuf::from("/tmp/external-checkout");
@@ -2577,9 +2581,12 @@ mod tests {
                 path: worktree_path.clone(),
                 branch_name: "feature".to_string(),
                 branch: Some("feature".to_string()),
-                is_managed_by_dux: false,
-                existing_session_id: None,
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Person,
+                checkout: None,
+                holder: None,
+                in_project_folder: false,
+                folder_gone: false,
+                locked: false,
             }],
             loading: false,
             selected: Some(0),
@@ -2590,16 +2597,16 @@ mod tests {
 
         match &app.prompt {
             PromptState::NameNewAgent { request, input, .. } => match request {
-                CreateAgentRequest::ForkExternalWorktree {
-                    source_worktree_path,
-                    source_branch,
+                CreateAgentRequest::ExternalWorktree {
+                    worktree_path: requested,
+                    branch_name,
                     ..
                 } => {
-                    assert_eq!(source_worktree_path, &worktree_path);
-                    assert_eq!(source_branch, "feature");
+                    assert_eq!(requested, &worktree_path);
+                    assert_eq!(branch_name, "feature");
                     assert_eq!(input.text, "external-checkout");
                 }
-                other => panic!("expected ForkExternalWorktree request, got {other:?}"),
+                other => panic!("expected ExternalWorktree request, got {other:?}"),
             },
             other => panic!("expected NameNewAgent prompt, got {other:?}"),
         }
@@ -2616,9 +2623,12 @@ mod tests {
                 path: worktree_path.clone(),
                 branch_name: "orphan".to_string(),
                 branch: Some("orphan".to_string()),
-                is_managed_by_dux: true,
-                existing_session_id: None,
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Dux,
+                checkout: None,
+                holder: None,
+                in_project_folder: true,
+                folder_gone: false,
+                locked: false,
             }],
             loading: false,
             selected: Some(0),
@@ -2655,9 +2665,15 @@ mod tests {
                 path: PathBuf::from("/tmp/has-agent"),
                 branch_name: "main".to_string(),
                 branch: Some("main".to_string()),
-                is_managed_by_dux: true,
-                existing_session_id: Some("session-1".to_string()),
-                is_project_checkout: false,
+                made_by: dux_core::worker::WorktreeMaker::Dux,
+                checkout: None,
+                holder: Some(dux_core::worker::WorktreeHolder {
+                    session_id: "session-1".to_string(),
+                    name: "session-1".to_string(),
+                }),
+                in_project_folder: true,
+                folder_gone: false,
+                locked: false,
             }],
             loading: false,
             selected: None,

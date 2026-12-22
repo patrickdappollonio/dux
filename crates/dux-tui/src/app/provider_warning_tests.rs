@@ -156,12 +156,13 @@ fn requests_that_name_a_new_agent(
         ),
         (
             "new agent from an external worktree",
-            CreateAgentRequest::ForkExternalWorktree {
+            CreateAgentRequest::ExternalWorktree {
                 project,
-                source_worktree_path: std::path::PathBuf::from("/tmp/dux-wt/external"),
-                source_label: "external".to_string(),
-                source_branch: "feature".to_string(),
+                worktree_path: std::path::PathBuf::from("/tmp/dux-wt/external"),
+                branch_name: "feature".to_string(),
                 custom_name: None,
+                agents: Vec::new(),
+                projects: Vec::new(),
             },
         ),
     ]
