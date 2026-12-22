@@ -113,6 +113,20 @@
       "measure": "chars",
       "cut": "a\u00a0b\u2026",
       "why": "a no-break space is still a space between words"
+    },
+    {
+      "text": "x\u0600 yyyy",
+      "budget": 6,
+      "measure": "chars",
+      "cut": "x\u0600 yy\u2026",
+      "why": "a prepended mark joins the space after it into one grapheme, so no word ends there"
+    },
+    {
+      "text": "x\u0600 yyyy",
+      "budget": 4,
+      "measure": "chars",
+      "cut": "x\u0600 \u2026",
+      "why": "the space inside that grapheme is not trimmed off it"
     }
   ]
 }
