@@ -1771,7 +1771,7 @@ impl App {
             "push",
             dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
         ) {
-            Ok(managed) => PathBuf::from(managed.worktree_path.clone()),
+            Ok(worktree) => PathBuf::from(worktree.worktree_path),
             Err(err) => {
                 self.set_engine_error(&err);
                 return Ok(());
@@ -1792,12 +1792,12 @@ impl App {
         // The same workspace gate the wire's git routes use: pulling publishes into a
         // managed branch, and a standalone agent has none.
         let session_id = session.id.clone();
-        let managed = match self.engine.branch_git_workspace(
+        let worktree = match self.engine.branch_git_workspace(
             &session_id,
             "pull into",
             dux_core::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
         ) {
-            Ok(managed) => managed.clone(),
+            Ok(worktree) => PathBuf::from(worktree.worktree_path),
             Err(err) => {
                 self.set_engine_error(&err);
                 return Ok(());
@@ -1806,7 +1806,7 @@ impl App {
         let Some(reaction) = self
             .row_pull(
                 &session_id,
-                PathBuf::from(managed.worktree_path.clone()),
+                worktree,
                 "Pulling latest changes from remote\u{2026}"
                     .to_string()
                     .into(),

@@ -46,6 +46,9 @@ enum PrRefreshEnd {
     NothingLeft,
     /// The agent's working copy went missing while the refresh waited.
     WorkingCopyMissing,
+    /// The worktree the person made stopped being one of its project's
+    /// repository while the refresh waited.
+    WorktreeOutOfReach,
     /// The agent was removed before the answer came back.
     Removed,
     /// GitHub's answer is missing.
@@ -82,6 +85,10 @@ fn pr_refresh_final(outcome: &PrRefreshOutcome) -> Final {
         PrRefreshEnd::WorkingCopyMissing => cannot(crate::status_text![
             ": its working copy is missing, so dux cannot tell which pull requests are its. \
              Recreate the working copy, then try again."
+        ]),
+        PrRefreshEnd::WorktreeOutOfReach => cannot(crate::status_text![
+            ": its worktree is gone or is no longer a worktree of its project, so dux cannot \
+             tell which pull requests are its. Bring the worktree back with git, then try again."
         ]),
         PrRefreshEnd::Removed => Final::info(crate::status_text![
             "Stopped refreshing pull requests: agent ",
@@ -201,6 +208,15 @@ impl Engine {
                 " is missing, so dux cannot tell which pull requests are its; recreate the \
                  working copy, then try again."
             ]));
+        }
+        if session.supports_branch_git() {
+            // A worktree the person made is refused in its own words while it is
+            // not a worktree of its project; a managed one always passes here.
+            self.branch_git_workspace(
+                session_id,
+                "refresh the pull requests of",
+                super::STANDALONE_ADD_AS_PROJECT_REMEDY,
+            )?;
         }
         if self.pending_pr_refreshes.contains_key(session_id) {
             return Ok(StatusUpdate::info(crate::status_text![
@@ -410,6 +426,8 @@ impl Engine {
             PrRefreshEnd::Failed(failure)
         } else if !ran && self.working_copy_missing(session_id) {
             PrRefreshEnd::WorkingCopyMissing
+        } else if !ran && self.worktree_out_of_reach(session_id) {
+            PrRefreshEnd::WorktreeOutOfReach
         } else if !ran {
             PrRefreshEnd::NothingLeft
         } else if applied.changed {

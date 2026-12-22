@@ -57,6 +57,8 @@ mod dormant_worktree_removal_tests;
 #[cfg(test)]
 mod external_worktree_delete_tests;
 #[cfg(test)]
+mod external_worktree_features_tests;
+#[cfg(test)]
 mod folder_removal_tests;
 #[cfg(test)]
 mod grok_conversation_tests;
@@ -2202,7 +2204,8 @@ pub(crate) fn unknown_project(project_id: &str) -> anyhow::Error {
 /// features are agent driven and never exist for a standalone agent; the changes panel is folder driven.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionGitAccess {
-    /// A managed working copy: the whole git surface, as always.
+    /// A managed working copy, or a worktree the person made while it is a
+    /// worktree of its project's repository: the whole git surface.
     Full {
         /// The working copy.
         worktree: PathBuf,
@@ -4380,6 +4383,20 @@ impl Engine {
             && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
     }
 
+    /// Whether an agent's project worktree is somewhere background git must not run: a
+    /// managed working copy that is gone, or a worktree the person made that was not last
+    /// found a worktree of its project's repository. False for a standalone folder, whose
+    /// enumerators ask their own questions.
+    pub(crate) fn worktree_out_of_reach(&self, session_id: &str) -> bool {
+        self.session_by_id(session_id).is_some_and(|session| {
+            session.workspace.project_worktree().is_some()
+                && !session
+                    .workspace
+                    .probe()
+                    .git_may_run(self.folder_repo_status(session_id))
+        })
+    }
+
     /// Managed working-copy paths and current repository verdicts for `session_ids`.
     /// Standalone folders and unknown ids are skipped.
     pub fn managed_working_copies(
@@ -4441,18 +4458,27 @@ impl Engine {
         true
     }
 
-    /// Apply a live repository verdict for a standalone folder, returning whether
-    /// its effective status changed.
+    /// Apply a live repository verdict a surface read with [`crate::git::folder_repo_status`]
+    /// for a standalone folder or a worktree the person made, returning whether its effective
+    /// status changed. That read cannot tell whose repository a worktree's top level is, so
+    /// for a worktree the person made it starts the engine's own probe instead.
     pub fn record_folder_repo_status(
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> bool {
-        if self
-            .session_by_id(session_id)
-            .is_none_or(|session| session.workspace.folder_path().is_none())
-        {
+        let Some(session) = self.session_by_id(session_id) else {
             return false;
+        };
+        match session.workspace.probe() {
+            crate::model::WorkspaceProbe::Presence => return false,
+            crate::model::WorkspaceProbe::Folder => {}
+            crate::model::WorkspaceProbe::ProjectRepository => {
+                if status == crate::git::FolderRepoStatus::WorkingRepo {
+                    self.spawn_folder_repo_probe(session_id);
+                    return false;
+                }
+            }
         }
         self.apply_folder_repo_status(session_id, status)
     }
@@ -4479,7 +4505,16 @@ impl Engine {
         let Some(session) = self.session_by_id(session_id) else {
             return;
         };
-        let managed = session.workspace.as_managed().is_some();
+        let probe = session.workspace.probe();
+        // The checkout the project was added at, whose git common directory a
+        // worktree the person made must share.
+        let project = session.project_id().and_then(|id| {
+            self.projects
+                .iter()
+                .find(|project| project.id == id)
+                .map(|project| PathBuf::from(&project.path))
+                .or_else(|| session.project_path().map(PathBuf::from))
+        });
         let written = session.directory().to_string();
         let folder = PathBuf::from(&written);
         let session_id = session_id.to_string();
@@ -4516,10 +4551,15 @@ impl Engine {
                     written: written.clone(),
                     lead,
                 });
-                let status = if managed {
-                    crate::git::managed_worktree_status(&folder)
-                } else {
-                    crate::git::folder_repo_status(&folder)
+                let status = match probe {
+                    crate::model::WorkspaceProbe::Presence => {
+                        crate::git::managed_worktree_status(&folder)
+                    }
+                    crate::model::WorkspaceProbe::Folder => crate::git::folder_repo_status(&folder),
+                    crate::model::WorkspaceProbe::ProjectRepository => match &project {
+                        Some(project) => crate::git::external_worktree_status(&folder, project),
+                        None => crate::git::FolderRepoStatus::Indeterminate,
+                    },
                 };
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
@@ -5779,12 +5819,12 @@ impl Engine {
             .clone();
         // The database is read outside the plan's lock, so the branch-sync worker
         // never waits on a rebuild for a plan to read; the plan is swapped in below.
-        // A standalone agent has no branch to keep in step with, and a managed agent
-        // whose working copy is gone has no directory to run in, so neither is enrolled.
+        // A standalone agent has no branch to keep in step with, and a worktree that is
+        // gone or not its project's has no directory git may run in, so none is enrolled.
         let plan: Vec<BranchSyncEntry> = self
             .sessions
             .iter()
-            .filter(|s| !self.working_copy_missing(&s.id))
+            .filter(|s| !self.worktree_out_of_reach(&s.id))
             .filter_map(|s| self.branch_sync_entry(s, &previous))
             .collect();
         *self
@@ -5800,7 +5840,7 @@ impl Engine {
         session: &crate::model::AgentSession,
         previous: &[BranchSyncEntry],
     ) -> Option<BranchSyncEntry> {
-        let managed = session.workspace.as_managed()?;
+        let worktree = session.workspace.project_worktree()?;
         let history = match self.session_store.load_branch_history(&session.id) {
             Ok(history) => history,
             Err(error) => {
@@ -5812,23 +5852,23 @@ impl Engine {
                 let known = previous.iter().find(|entry| entry.session_id == session.id);
                 return Some(BranchSyncEntry {
                     session_id: session.id.clone(),
-                    worktree_path: managed.worktree_path.clone(),
-                    branch_name: managed.branch_name.clone(),
+                    worktree_path: worktree.worktree_path.to_string(),
+                    branch_name: worktree.branch_name.to_string(),
                     created_at: session.created_at,
                     unidentified_birth: known.and_then(|entry| entry.unidentified_birth.clone()),
                     recorded_tips: known.map_or_default(|entry| entry.recorded_tips.clone()),
                 });
             }
         };
-        let unidentified_birth = (managed.branch_provenance
-            == crate::model::BranchProvenance::CreatedByDux)
-            .then(|| {
-                history
-                    .iter()
-                    .find(|entry| entry.born_here && entry.identity.is_none())
-                    .map(|entry| entry.name.clone())
-            })
-            .flatten();
+        let unidentified_birth = (session.workspace.branch_provenance()
+            == Some(crate::model::BranchProvenance::CreatedByDux))
+        .then(|| {
+            history
+                .iter()
+                .find(|entry| entry.born_here && entry.identity.is_none())
+                .map(|entry| entry.name.clone())
+        })
+        .flatten();
         let recorded_tips = history
             .iter()
             .filter(|entry| entry.identity.is_none())
@@ -5836,8 +5876,8 @@ impl Engine {
             .collect();
         Some(BranchSyncEntry {
             session_id: session.id.clone(),
-            worktree_path: managed.worktree_path.clone(),
-            branch_name: managed.branch_name.clone(),
+            worktree_path: worktree.worktree_path.to_string(),
+            branch_name: worktree.branch_name.to_string(),
             created_at: session.created_at,
             unidentified_birth,
             recorded_tips,
@@ -6085,9 +6125,9 @@ impl Engine {
         let plan: Vec<PrSyncEntry> = self
             .sessions
             .iter()
-            // A working copy that is gone is not polled: every question the
-            // sync asks runs git in that directory.
-            .filter(|s| !self.working_copy_missing(&s.id))
+            // A worktree that is gone or not its project's is not polled: every
+            // question the sync asks runs git in that directory.
+            .filter(|s| !self.worktree_out_of_reach(&s.id))
             .filter_map(|s| self.pr_sync_entry(s, minted_renames.get(&s.id).map(String::as_str)))
             .collect();
         *self
@@ -6101,7 +6141,7 @@ impl Engine {
     /// with at least one attached pull request.
     fn session_enrols_in_pr_sync(&self, session: &crate::model::AgentSession) -> bool {
         if session.supports_branch_git() {
-            !self.working_copy_missing(&session.id)
+            !self.worktree_out_of_reach(&session.id)
         } else {
             self.agent_prs
                 .get(&session.id)
@@ -6122,9 +6162,9 @@ impl Engine {
         if !session.supports_branch_git() && known.is_empty() {
             return None;
         }
-        let discovery = match &session.workspace {
-            crate::model::AgentWorkspace::Managed(managed) => {
-                if self.working_copy_missing(&session.id) {
+        let discovery = match session.workspace.project_worktree() {
+            Some(managed) => {
+                if self.worktree_out_of_reach(&session.id) {
                     return None;
                 }
                 let history = self
@@ -6144,11 +6184,11 @@ impl Engine {
                     .iter()
                     .find(|entry| entry.name == managed.branch_name);
                 let current = crate::worker::PrSyncBranch {
-                    name: managed.branch_name.clone(),
+                    name: managed.branch_name.to_string(),
                     former_names: current_entry.map_or_else(Vec::new, |e| e.former_names.clone()),
                     identity_at: session.branch_minted_at(minted_rename),
                     tip: None,
-                    last_ask: last_ask(&managed.branch_name),
+                    last_ask: last_ask(managed.branch_name),
                 };
                 let history = history
                     .iter()
@@ -6165,7 +6205,7 @@ impl Engine {
                     })
                     .collect();
                 Some(crate::worker::PrSyncDiscovery {
-                    worktree_path: managed.worktree_path.clone(),
+                    worktree_path: managed.worktree_path.to_string(),
                     current,
                     history,
                     history_per_cycle: usize::from(
@@ -6175,9 +6215,7 @@ impl Engine {
                     ),
                 })
             }
-            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
-                None
-            }
+            None => None,
         };
         Some(PrSyncEntry {
             session_id: session.id.clone(),
@@ -6728,43 +6766,61 @@ impl Engine {
             }
             crate::model::AgentWorkspace::External(external) => {
                 let directory = PathBuf::from(&external.worktree_path);
-                let quiet_prose = crate::working_copy::quiet_reason_prose(
+                // Never `WorkingCopyMissing`: dux did not make this worktree and
+                // does not recreate it.
+                match crate::working_copy::quiet_reason_prose(
                     status,
                     &directory,
                     crate::model::AgentWorkspaceKind::External,
-                )
-                .unwrap_or_else(|| {
-                    crate::working_copy::external_worktree_changes_prose(&directory)
-                });
-                SessionGitAccess::NoRepository {
-                    quiet_reason: quiet_prose.plain(),
-                    quiet_prose: Some(quiet_prose),
-                    directory,
+                ) {
+                    None => SessionGitAccess::Full {
+                        worktree: directory,
+                    },
+                    Some(quiet_prose) => SessionGitAccess::NoRepository {
+                        quiet_reason: quiet_prose.plain(),
+                        quiet_prose: Some(quiet_prose),
+                        directory,
+                    },
                 }
             }
         })
     }
 
-    /// The chokepoint: resolve a session id to the managed working copy a branch-identity git
+    /// The chokepoint: resolve a session id to the project worktree a branch-identity git
     /// feature may run in, or an error saying why. Every branch git action goes through here.
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown session, and the refusal sentence for an agent
-    /// with no managed working copy.
+    /// Returns an error for an unknown session, the refusal sentence for a standalone
+    /// agent, and for a worktree the person made, one that says why it is not a
+    /// worktree of its project's repository as last probed.
     pub fn branch_git_workspace(
         &self,
         session_id: &str,
         feature: &str,
         remedy: &str,
-    ) -> anyhow::Result<&crate::model::ManagedWorkspace> {
+    ) -> anyhow::Result<crate::model::ProjectWorktree<'_>> {
         let Some(session) = self.session_by_id(session_id) else {
             return Err(unknown_session(session_id));
         };
-        match session.workspace.as_managed() {
-            Some(managed) => Ok(managed),
-            None => anyhow::bail!(crate::answer::Refused::prose(
-                standalone_agent_refusal_in_folder(
+        match &session.workspace {
+            crate::model::AgentWorkspace::Managed(_) => {}
+            crate::model::AgentWorkspace::External(external) => {
+                if let Some(state) = crate::working_copy::external_worktree_state_prose(
+                    Path::new(&external.worktree_path),
+                    self.folder_repo_status(session_id),
+                ) {
+                    anyhow::bail!(crate::answer::Refused::prose(
+                        crate::working_copy::external_worktree_refusal(
+                            &session.display_label(),
+                            feature,
+                            state,
+                        )
+                    ));
+                }
+            }
+            crate::model::AgentWorkspace::Folder(_) => anyhow::bail!(
+                crate::answer::Refused::prose(standalone_agent_refusal_in_folder(
                     &session.display_label(),
                     if session.workspace.folder_created_by_dux() {
                         FolderMadeBy::Dux
@@ -6773,9 +6829,13 @@ impl Engine {
                     },
                     feature,
                     remedy
-                )
-            )),
+                ))
+            ),
         }
+        session
+            .workspace
+            .project_worktree()
+            .ok_or_else(|| unknown_session(session_id))
     }
 
     /// The resolved environment an agent's processes run with: global plus its project's
@@ -6790,18 +6850,26 @@ impl Engine {
         crate::config::resolve_agent_env(&self.config.env, &project_env).unwrap_or_default()
     }
 
+    /// What a push from `worktree` may do to its branch's upstream, asked of the agent
+    /// that lives there; with no agent there, nothing says the upstream is dux's to set.
+    pub(crate) fn push_upstream_at(&self, worktree: &Path) -> crate::git::PushUpstream {
+        self.sessions
+            .iter()
+            .find(|session| Path::new(session.directory()) == worktree)
+            .map_or(crate::git::PushUpstream::KeepTheirs, |session| {
+                session.workspace.push_upstream()
+            })
+    }
+
     /// Whose variables an agent's processes run with: its project's overlaid on the global
-    /// ones for a managed agent whose project is known, the global ones alone otherwise.
+    /// ones for an agent in a project worktree whose project is known, the global ones alone
+    /// otherwise.
     pub(crate) fn session_env_overlay<'a>(&'a self, session: &AgentSession) -> EnvOverlay<'a> {
-        let project = match &session.workspace {
-            crate::model::AgentWorkspace::Managed(managed) => self
-                .projects
+        let project = session.workspace.project_worktree().and_then(|worktree| {
+            self.projects
                 .iter()
-                .find(|project| project.id == managed.project_id),
-            crate::model::AgentWorkspace::Folder(_) | crate::model::AgentWorkspace::External(_) => {
-                None
-            }
-        };
+                .find(|project| project.id == worktree.project_id)
+        });
         match project {
             Some(project) => EnvOverlay::Project {
                 name: &project.name,

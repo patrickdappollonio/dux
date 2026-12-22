@@ -865,6 +865,33 @@ pub enum FolderRemovalRight<'a> {
     },
 }
 
+/// How dux looks at an agent's directory, and which verdict lets git run there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceProbe {
+    /// One stat: dux created the working copy, so only its presence can change.
+    Presence,
+    /// Whether the folder is a repository's top level.
+    Folder,
+    /// Whether the folder is a repository's top level whose git common
+    /// directory is its project's: the person can remove the worktree, or put
+    /// a plain folder or another repository in its place.
+    ProjectRepository,
+}
+
+impl WorkspaceProbe {
+    /// Whether background git reads may run in the directory under `status`: a
+    /// managed working copy that is not known gone, any other folder only while
+    /// it was last found a repository's top level of the right repository.
+    pub fn git_may_run(self, status: crate::git::FolderRepoStatus) -> bool {
+        match self {
+            Self::Presence => status != crate::git::FolderRepoStatus::Missing,
+            Self::Folder | Self::ProjectRepository => {
+                status == crate::git::FolderRepoStatus::WorkingRepo
+            }
+        }
+    }
+}
+
 /// Where an agent lives, and therefore what dux may do there: a working copy dux
 /// created and owns, a project's worktree the person made, or a folder the user
 /// already had. The shapes are exclusive by
@@ -1007,13 +1034,33 @@ impl AgentWorkspace {
     }
 
     /// Whether the branch-identity git features exist for this agent: push, pull,
-    /// fork, pull-request branch detection, rename, provenance, the worktree manager.
-    /// NOT the changes panel (folder-driven and answered live) and NOT manually
-    /// attached pull requests.
+    /// fork, pull-request branch detection, the project's startup command. True
+    /// for a managed and an external worktree, whose folder the engine's
+    /// chokepoint still checks before git runs there. NOT the changes panel
+    /// (folder-driven and answered live), NOT renaming the branch
+    /// ([`Self::supports_branch_rename`]) and NOT manually attached pull requests.
     pub fn supports_branch_git(&self) -> bool {
         match self {
-            Self::Managed(_) => true,
-            Self::Folder(_) | Self::External(_) => false,
+            Self::Managed(_) | Self::External(_) => true,
+            Self::Folder(_) => false,
+        }
+    }
+
+    /// How dux looks at this agent's directory before it lets git run there.
+    pub fn probe(&self) -> WorkspaceProbe {
+        match self {
+            Self::Managed(_) => WorkspaceProbe::Presence,
+            Self::Folder(_) => WorkspaceProbe::Folder,
+            Self::External(_) => WorkspaceProbe::ProjectRepository,
+        }
+    }
+
+    /// What a push from this agent may do to its branch's upstream: set it to
+    /// origin's branch for a branch dux manages, keep the person's otherwise.
+    pub fn push_upstream(&self) -> crate::git::PushUpstream {
+        match self {
+            Self::Managed(_) => crate::git::PushUpstream::SetToOrigin,
+            Self::Folder(_) | Self::External(_) => crate::git::PushUpstream::KeepTheirs,
         }
     }
 
@@ -2501,7 +2548,7 @@ mod tests {
         assert_eq!(external.initial_branch(), Some("mine-at-attach"));
         assert_eq!(external.branch_provenance(), None);
 
-        assert!(!external.supports_branch_git());
+        assert!(external.supports_branch_git());
         assert!(!external.takes_other_agents());
 
         assert!(managed.deletion_may_remove_directory());

@@ -4021,17 +4021,17 @@ impl Engine {
         let session = self.session_or_unknown(session_id)?.clone();
         // A startup command is a project's worktree-provisioning step, so a standalone agent has
         // neither; refused with that shape rather than "could not find the project".
-        let managed = self
-            .branch_git_workspace(
-                session_id,
-                "run a startup command for",
-                "A startup command provisions a new worktree, and this agent runs in a folder that already exists. Add its folder as a project if you want dux to provision worktrees for it.",
-            )?
-            .clone();
+        let worktree = self.branch_git_workspace(
+            session_id,
+            "run a startup command for",
+            "A startup command provisions a new worktree, and this agent runs in a folder that already exists. Add its folder as a project if you want dux to provision worktrees for it.",
+        )?;
+        let project_id = worktree.project_id.to_string();
+        let managed = crate::startup::StartupWorktree::from(worktree);
         let project = self
             .projects
             .iter()
-            .find(|p| p.id == managed.project_id)
+            .find(|p| p.id == project_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Could not find the selected agent's project."))?;
         let command = project
@@ -4092,7 +4092,7 @@ impl Engine {
         let run = crate::startup::StartupCommandRun {
             project,
             session,
-            managed,
+            worktree: managed,
             command,
             terminal,
             env,
@@ -5903,20 +5903,21 @@ impl Engine {
     }
 
     fn fork_session_command(&self, session_id: &str, name: &str) -> anyhow::Result<Command> {
-        let managed = self
+        let project_id = self
             .branch_git_workspace(
                 session_id,
                 "fork",
                 crate::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
             )?
-            .clone();
+            .project_id
+            .to_string();
         let source_session = self.session_or_unknown(session_id)?.clone();
         let project = self
             .projects
             .iter()
-            .find(|p| p.id == managed.project_id)
+            .find(|p| p.id == project_id)
             .cloned()
-            .ok_or_else(|| crate::engine::unknown_project(&managed.project_id))?;
+            .ok_or_else(|| crate::engine::unknown_project(&project_id))?;
         let source_label = source_session.display_label();
         let trimmed = name.trim();
         if trimmed.is_empty() {

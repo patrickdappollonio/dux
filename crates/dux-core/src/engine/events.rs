@@ -4629,11 +4629,13 @@ impl Engine {
                 && session.branch_name() != Some(actual_branch.as_str())
             {
                 let label = session.display_label();
-                let Some(managed) = session.workspace.as_managed_mut() else {
+                let Some((previous, original)) = session
+                    .workspace
+                    .project_worktree()
+                    .map(|w| (w.branch_name.to_string(), w.initial_branch.to_string()))
+                else {
                     continue;
                 };
-                let previous = managed.branch_name.clone();
-                let original = managed.initial_branch.clone();
                 // A drift dux could not save is met on every branch check; log and
                 // report it once, until it saves or moves on.
                 let reported = self.unsaved_branch_drifts.get(&session_id) == Some(&actual_branch);
@@ -4647,14 +4649,12 @@ impl Engine {
                     ));
                 }
                 let previous_updated_at = session.updated_at;
-                managed.branch_name.clone_from(&actual_branch);
+                session.workspace.set_branch_name(&actual_branch);
                 session.updated_at = Utc::now();
                 if let Err(err) = self.session_store.upsert_session(session) {
                     // Memory keeps what the database holds, so the next check sees
                     // the drift again and saves it once writes work.
-                    if let Some(managed) = session.workspace.as_managed_mut() {
-                        managed.branch_name = previous;
-                    }
+                    session.workspace.set_branch_name(&previous);
                     session.updated_at = previous_updated_at;
                     if !reported {
                         logger::error(&format!(

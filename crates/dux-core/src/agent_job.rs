@@ -2429,10 +2429,14 @@ impl CreatePlanContext<'_> {
             };
             // Forking copies a managed worktree onto a new branch, so a standalone agent has
             // nothing to fork; this keeps a folder path out of the branch machinery below.
-            let (Some(source_worktree), Some(source_branch_name)) = (
-                source_session.managed_worktree().map(PathBuf::from),
-                source_session.branch_name().map(str::to_string),
-            ) else {
+            let Some((source_worktree, source_branch_name)) =
+                source_session.workspace.project_worktree().map(|worktree| {
+                    (
+                        PathBuf::from(worktree.worktree_path),
+                        worktree.branch_name.to_string(),
+                    )
+                })
+            else {
                 self.send_unnamed_failure(crate::status_text!["Agent ", q(source_label), " is a standalone agent, so there is no branch or managed worktree to fork. \
                                  Add its folder as a project if you want several agents working on it, and fork one of those instead."]);
                 return None;
@@ -3614,7 +3618,7 @@ impl ProvisionedCreate {
                 let run = StartupCommandRun {
                     project: project.clone(),
                     session: session.clone(),
-                    managed: managed.clone(),
+                    worktree: crate::startup::StartupWorktree::from(&managed),
                     command: command.to_string(),
                     terminal: config.startup_command_terminal.clone(),
                     env: env.clone(),

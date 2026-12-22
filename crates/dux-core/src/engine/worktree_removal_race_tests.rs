@@ -557,11 +557,11 @@ fn removal_ends_a_startup_command_still_running_in_the_worktree() {
     let session = fx.engine.sessions[0].clone();
     let run = crate::startup::StartupCommandRun {
         project: fx.engine.projects[0].clone(),
-        managed: session
+        worktree: session
             .workspace
-            .as_managed()
+            .project_worktree()
             .expect("managed test session")
-            .clone(),
+            .into(),
         session,
         command: format!("sh '{}'", script.display()),
         terminal: crate::config::StartupCommandTerminalConfig {
@@ -621,11 +621,11 @@ fn a_removal_waits_for_a_startup_command_spawned_before_it_registered() {
     let session = fx.engine.sessions[0].clone();
     let run = crate::startup::StartupCommandRun {
         project: fx.engine.projects[0].clone(),
-        managed: session
+        worktree: session
             .workspace
-            .as_managed()
+            .project_worktree()
             .expect("managed test session")
-            .clone(),
+            .into(),
         session,
         command: format!("sh '{}'", script.display()),
         terminal: crate::config::StartupCommandTerminalConfig {
@@ -683,11 +683,11 @@ fn a_removal_finds_a_job_whose_command_exited_before_it_was_recorded() {
     let session = fx.engine.sessions[0].clone();
     let run = crate::startup::StartupCommandRun {
         project: fx.engine.projects[0].clone(),
-        managed: session
+        worktree: session
             .workspace
-            .as_managed()
+            .project_worktree()
             .expect("managed test session")
-            .clone(),
+            .into(),
         session,
         // The trailing `:` keeps the shell from exec'ing into the job, so
         // the job is a child of the command rather than the command itself.
@@ -1163,11 +1163,11 @@ fn a_startup_job_holding_the_commands_output_is_ended_before_removal() {
     let session = fx.engine.sessions[0].clone();
     let run = crate::startup::StartupCommandRun {
         project: fx.engine.projects[0].clone(),
-        managed: session
+        worktree: session
             .workspace
-            .as_managed()
+            .project_worktree()
             .expect("managed test session")
-            .clone(),
+            .into(),
         session,
         // The job inherits the command's stdout and stderr; the command itself
         // exits right away.

@@ -1616,9 +1616,10 @@ impl Engine {
         };
         let wt = worktree_path.to_path_buf();
         let timeout = self.config.git.network_timeout();
+        let upstream = self.push_upstream_at(worktree_path);
         self.spawn_status_op(op, move || {
             let _hold = hold;
-            crate::git::push(&wt, timeout, crate::git::StartedBy::User)
+            crate::git::push_with(&wt, timeout, crate::git::StartedBy::User, upstream)
                 .map(|_| ())
                 .map_err(|e| crate::git::failure_status("Push to remote failed", &e))
         })

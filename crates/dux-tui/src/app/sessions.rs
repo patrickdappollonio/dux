@@ -4352,12 +4352,15 @@ impl App {
         };
         // A startup command provisions a project worktree, so a standalone agent
         // has neither one to run nor a place to run it.
-        let managed = match self.engine.branch_git_workspace(
+        let (project_id, managed) = match self.engine.branch_git_workspace(
             &session.id,
             "run a startup command for",
             "A startup command provisions a new worktree, and this agent runs in a folder that already exists.",
         ) {
-            Ok(managed) => managed.clone(),
+            Ok(worktree) => (
+                worktree.project_id.to_string(),
+                crate::startup::StartupWorktree::from(worktree),
+            ),
             Err(err) => {
                 self.set_engine_error(&err);
                 return;
@@ -4367,7 +4370,7 @@ impl App {
             project,
             command,
             env,
-        } = match self.startup_rerun_inputs(&managed.project_id) {
+        } = match self.startup_rerun_inputs(&project_id) {
             Ok(inputs) => inputs,
             Err(refusal) => {
                 self.set_error(refusal);
@@ -4413,7 +4416,7 @@ impl App {
                     crate::startup::StartupCommandRun {
                         project,
                         session,
-                        managed,
+                        worktree: managed,
                         command,
                         terminal,
                         env,

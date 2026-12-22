@@ -593,6 +593,7 @@ pub enum AgentWorkspaceView {
         /// The live repository verdict for the worktree, spelled as for a folder.
         repo_status: String,
         /// The sentence explaining why the changes region is quiet, when it is.
+        /// Empty while the worktree is one of its project's repository.
         quiet_reason: String,
         /// Whether the worktree has no branch checked out; `branch_name` then
         /// still names the last branch.
@@ -675,9 +676,7 @@ impl AgentWorkspaceView {
                         worktree,
                         crate::model::AgentWorkspaceKind::External,
                     )
-                    .unwrap_or_else(|| {
-                        crate::working_copy::external_worktree_changes_prose(worktree).plain()
-                    }),
+                    .unwrap_or_default(),
                     no_branch_checked_out: checkout == crate::worker::BranchCheckout::NoBranch,
                 }
             }

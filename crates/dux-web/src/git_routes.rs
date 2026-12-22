@@ -1224,8 +1224,9 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
         return quiet_changes_refusal(&access).into_response();
     }
     let worktree = access.directory().to_path_buf();
-    // Re-probe a standalone folder before invalidating so a `git init` or deleted
-    // `.git` switches the pane on this refresh rather than waiting for the next poll.
+    // Re-probe a standalone folder, or a worktree the person made whose pane is quiet,
+    // before invalidating so a `git init`, a deleted `.git` or a worktree put back switches
+    // the pane on this refresh rather than waiting for the next poll.
     if !access.supports_branch_git() {
         let dir = worktree.clone();
         if let Ok(observed) =

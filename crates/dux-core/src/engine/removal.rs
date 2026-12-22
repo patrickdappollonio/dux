@@ -2120,7 +2120,7 @@ mod tests {
             let session = engine.sessions[0].clone();
             let startup = crate::startup::StartupCommandRun {
                 project: engine.projects[0].clone(),
-                managed: session.workspace.as_managed().unwrap().clone(),
+                worktree: session.workspace.project_worktree().unwrap().into(),
                 session,
                 command: "sleep 30".to_string(),
                 terminal: crate::config::StartupCommandTerminalConfig {
