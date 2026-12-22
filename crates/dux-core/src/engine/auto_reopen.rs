@@ -138,6 +138,9 @@ impl Engine {
             crate::model::AgentWorkspace::Managed(managed) => {
                 self.project_allows_auto_reopen(&managed.project_id)
             }
+            crate::model::AgentWorkspace::External(external) => {
+                self.project_allows_auto_reopen(&external.project_id)
+            }
             // No project, so nothing to consult and nobody to veto.
             crate::model::AgentWorkspace::Folder(_) => true,
         };

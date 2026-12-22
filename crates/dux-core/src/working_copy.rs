@@ -142,6 +142,28 @@ pub(crate) fn missing_folder_prose(folder: &Path) -> Prose {
         )
 }
 
+/// The same fact for an agent in a worktree the person made, which dux does
+/// not recreate, with its path as a name chip.
+pub(crate) fn missing_external_worktree_prose(worktree: &Path) -> Prose {
+    Prose::new()
+        .text("The worktree ")
+        .name(shorten_home(worktree))
+        .text(
+            " no longer exists on disk, so dux cannot show this agent's changes. Anything still \
+             running in it keeps running in a directory that is gone. You made this worktree, \
+             so dux does not recreate it: bring it back with git, or delete this agent.",
+        )
+}
+
+/// Why the changes region is quiet for an agent in a worktree the person made
+/// while it is there, with its path as a name chip.
+pub(crate) fn external_worktree_changes_prose(worktree: &Path) -> Prose {
+    Prose::new()
+        .text("dux does not show changes for the worktree ")
+        .name(shorten_home(worktree))
+        .text(", which you made. Use git in a terminal to see and commit them.")
+}
+
 /// The short label the agent row and the info panel show, where there is room
 /// for a marker rather than a sentence.
 pub const MISSING_WORKING_COPY_LABEL: &str = "working copy missing";
@@ -165,14 +187,21 @@ pub fn quiet_reason_prose(
     if status.changes_panel_works() {
         return None;
     }
-    let managed = kind == crate::model::AgentWorkspaceKind::Managed;
-    Some(match status {
-        crate::git::FolderRepoStatus::Missing if managed => missing_working_copy_prose(directory),
-        crate::git::FolderRepoStatus::Missing => missing_folder_prose(directory),
-        crate::git::FolderRepoStatus::Indeterminate if managed => {
-            unreachable_working_copy_prose(directory)
+    Some(match (kind, status) {
+        (crate::model::AgentWorkspaceKind::Managed, crate::git::FolderRepoStatus::Missing) => {
+            missing_working_copy_prose(directory)
         }
-        other => Prose::new().text(other.quiet_reason()),
+        (
+            crate::model::AgentWorkspaceKind::Managed,
+            crate::git::FolderRepoStatus::Indeterminate,
+        ) => unreachable_working_copy_prose(directory),
+        (crate::model::AgentWorkspaceKind::Folder, crate::git::FolderRepoStatus::Missing) => {
+            missing_folder_prose(directory)
+        }
+        (crate::model::AgentWorkspaceKind::External, crate::git::FolderRepoStatus::Missing) => {
+            missing_external_worktree_prose(directory)
+        }
+        (_, other) => Prose::new().text(other.quiet_reason()),
     })
 }
 

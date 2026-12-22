@@ -121,6 +121,7 @@ impl Engine {
                 Some((PathBuf::from(path), identity.mark))
             }
             crate::model::FolderRemovalRight::ChosenByUser { .. }
+            | crate::model::FolderRemovalRight::ExternalWorktree { .. }
             | crate::model::FolderRemovalRight::NotAFolder => None,
         }
     }

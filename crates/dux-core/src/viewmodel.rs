@@ -575,6 +575,29 @@ pub enum AgentWorkspaceView {
         /// surfaces say the same thing.
         quiet_reason: String,
     },
+    /// A project's git worktree that the person made, which dux never removes,
+    /// nor its branch.
+    External {
+        /// The project the worktree belongs to.
+        project_id: String,
+        /// The branch the worktree is on now.
+        branch_name: String,
+        /// The branch the worktree was on when the agent was created.
+        initial_branch: String,
+        /// The branch the project's agents start from.
+        source_branch: String,
+        /// The worktree's path on the server.
+        worktree_path: String,
+        /// The path shortened against the server's home directory.
+        worktree_label: String,
+        /// The live repository verdict for the worktree, spelled as for a folder.
+        repo_status: String,
+        /// The sentence explaining why the changes region is quiet, when it is.
+        quiet_reason: String,
+        /// Whether the worktree has no branch checked out; `branch_name` then
+        /// still names the last branch.
+        no_branch_checked_out: bool,
+    },
 }
 
 /// The recreate confirmation's view of an agent whose working copy is gone.
@@ -637,6 +660,27 @@ impl AgentWorkspaceView {
                 )
                 .unwrap_or_else(|| repo_status.quiet_reason().to_string()),
             },
+            crate::model::AgentWorkspace::External(external) => {
+                let worktree = std::path::Path::new(&external.worktree_path);
+                Self::External {
+                    project_id: external.project_id.clone(),
+                    branch_name: external.branch_name.clone(),
+                    initial_branch: external.initial_branch.clone(),
+                    source_branch: external.source_branch.clone(),
+                    worktree_path: external.worktree_path.clone(),
+                    worktree_label: crate::home_path::shorten_home(worktree),
+                    repo_status: folder_repo_status_wire(repo_status).to_string(),
+                    quiet_reason: crate::working_copy::quiet_reason(
+                        repo_status,
+                        worktree,
+                        crate::model::AgentWorkspaceKind::External,
+                    )
+                    .unwrap_or_else(|| {
+                        crate::working_copy::external_worktree_changes_prose(worktree).plain()
+                    }),
+                    no_branch_checked_out: checkout == crate::worker::BranchCheckout::NoBranch,
+                }
+            }
         }
     }
 }

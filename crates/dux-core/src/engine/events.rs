@@ -1844,6 +1844,15 @@ pub(crate) fn standalone_delete_directory_refusal(
              and dux never removes it. Delete the agent on its own to remove dux's \
              record of it, and remove the folder yourself if you no longer want it."
         ],
+        crate::model::FolderRemovalRight::ExternalWorktree { path } => crate::status_text![
+            "Agent ",
+            q(agent_name),
+            " runs in ",
+            q(crate::home_path::shorten_home(std::path::Path::new(path))),
+            ", a worktree you made, and dux never removes it or its branch. Delete the agent \
+             on its own to remove dux's record of it, and remove the worktree yourself with \
+             git if you no longer want it."
+        ],
         crate::model::FolderRemovalRight::NotAFolder => crate::status_text![
             "Agent ",
             q(agent_name),
@@ -1866,6 +1875,15 @@ pub(crate) fn folder_delete_refusal(
             q(crate::home_path::shorten_home(std::path::Path::new(path))),
             " to be deleted too, but that is a folder you chose, and dux only deletes \
              folders it created. Delete the agent without its folder; the folder stays as it is."
+        ],
+        crate::model::FolderRemovalRight::ExternalWorktree { path } => crate::status_text![
+            "dux did not delete agent ",
+            q(agent_name),
+            ": you asked for its folder ",
+            q(crate::home_path::shorten_home(std::path::Path::new(path))),
+            " to be deleted too, but that is a worktree you made, and dux only deletes \
+             folders it created. Delete the agent without its folder; the worktree and its \
+             branch stay as they are."
         ],
         crate::model::FolderRemovalRight::NotAFolder => crate::status_text![
             "dux did not delete agent ",
@@ -3801,11 +3819,13 @@ impl Engine {
                 FolderOnDelete::Keep,
                 crate::model::FolderRemovalRight::CreatedByDux { .. }
                 | crate::model::FolderRemovalRight::ChosenByUser { .. }
+                | crate::model::FolderRemovalRight::ExternalWorktree { .. }
                 | crate::model::FolderRemovalRight::NotAFolder,
             )
             | (
                 FolderOnDelete::Unasked,
                 crate::model::FolderRemovalRight::ChosenByUser { .. }
+                | crate::model::FolderRemovalRight::ExternalWorktree { .. }
                 | crate::model::FolderRemovalRight::NotAFolder,
             ) => Ok(None),
             (
@@ -3820,6 +3840,7 @@ impl Engine {
             (
                 FolderOnDelete::Remove,
                 right @ (crate::model::FolderRemovalRight::ChosenByUser { .. }
+                | crate::model::FolderRemovalRight::ExternalWorktree { .. }
                 | crate::model::FolderRemovalRight::NotAFolder),
             ) => Err(folder_delete_refusal(&session.display_label(), &right)),
         }

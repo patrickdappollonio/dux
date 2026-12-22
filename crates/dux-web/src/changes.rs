@@ -2442,7 +2442,8 @@ mod tests {
                 dux_core::viewmodel::AgentWorkspaceView::Managed {
                     worktree_missing, ..
                 } => worktree_missing,
-                dux_core::viewmodel::AgentWorkspaceView::Folder { .. } => false,
+                dux_core::viewmodel::AgentWorkspaceView::Folder { .. }
+                | dux_core::viewmodel::AgentWorkspaceView::External { .. } => false,
             },
             _ => false,
         }
@@ -2454,7 +2455,8 @@ mod tests {
                 dux_core::viewmodel::AgentWorkspaceView::Folder { repo_status, .. } => {
                     Some(repo_status)
                 }
-                dux_core::viewmodel::AgentWorkspaceView::Managed { .. } => None,
+                dux_core::viewmodel::AgentWorkspaceView::Managed { .. }
+                | dux_core::viewmodel::AgentWorkspaceView::External { .. } => None,
             },
             _ => None,
         }

@@ -26,7 +26,8 @@ When a change conflicts with a rule here, the rule wins.
 
 - Worktrees are user data: never remove or change one without the user's explicit confirmation.
 - A standalone agent's folder that the user chose is never created, moved or removed by dux, and a request to remove it is refused. A folder dux created for a standalone agent is removed with the agent unless the delete says to keep it, and only while the folder still holds dux's mark. Several standalone agents may share a folder; it is removed only when no other agent uses it.
-- dux deletes only branches it created, unless the delete dialog's branch checkbox answers otherwise; with no dialog (project removal, create rollback, factory reset) the branch's recorded provenance decides.
+- A project's git worktree that the person made and an agent runs in (external) is never created, moved or removed by dux, a request to remove it is refused, and dux never deletes its branch.
+- dux deletes only branches it created, unless the delete dialog's branch checkbox answers otherwise, and never the branch of an external worktree; with no dialog (project removal, create rollback, factory reset) the branch's recorded provenance decides.
 - Every destructive action asks first, in a dialog with Cancel focused and a destructive-styled confirm; a dialog keyed to a target closes when the target disappears.
 - Git operations are explicit and conservative; refreshing a source checkout uses `--ff-only`.
 - Every git call that takes a refname puts `--` before it; a new agent branch is created by `git update-ref` at a resolved object id, `git worktree add` then takes the branch's name, and `git pull` and revision slots such as `rev-list` take `refs/heads/<name>`. Each case gets a test in the option-looking-name tests in `crates/dux-core/src/git.rs`.
@@ -67,9 +68,10 @@ When a change conflicts with a rule here, the rule wins.
 
 ## Agents, tabs and terminals
 
-- An agent's workspace is a managed working copy or a folder (standalone) that the user chose or dux created; every question about it is a named method with an exhaustive match, never a `matches!` at a call site.
+- An agent's workspace is a managed working copy, an external worktree, or a folder (standalone) that the user chose or dux created; every question about it is a named method with an exhaustive match, never a `matches!` at a call site.
 - Every git action resolves the workspace through the engine's chokepoint, which refuses with a sentence; an unclassified folder refuses every write.
 - A standalone agent has no branch features (push, pull, fork, pull-request detection, creating an agent from a pull request, worktree manager, startup command, project environment): they are absent, not disabled. A pull request is attached to it only by hand, named by its link or by repository and number.
+- An agent in an external worktree belongs to its project and shows its branch; it has no push, pull, fork, pull-request detection, Changes pane, project environment, startup command or working-copy recreate, renaming it never renames its branch, and a pull request is attached to it only by hand.
 - Every background enumerator (branch sync, pull-request sync, the changes watcher) checks the workspace before enrolling an agent. A plain folder is read only when dux created it, and only while a surface shows its agent's Changes pane.
 - A tab is a provider session inside its agent's one worktree, never a list row of its own; every tab, the first included, has a stable id for its whole life.
 - Whether a tab is the first is answered only by the session's pointer through the shared resolvers; never compare a tab id with a session id.

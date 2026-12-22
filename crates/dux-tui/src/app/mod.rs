@@ -1823,10 +1823,17 @@ pub(crate) fn agent_search_location(
     session: &AgentSession,
 ) -> Option<String> {
     match &session.workspace {
-        dux_core::model::AgentWorkspace::Managed(managed) => engine
+        dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
+            project_id,
+            ..
+        })
+        | dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+            project_id,
+            ..
+        }) => engine
             .projects
             .iter()
-            .find(|p| p.id == managed.project_id)
+            .find(|p| p.id == *project_id)
             .map(|p| p.name.clone()),
         dux_core::model::AgentWorkspace::Folder(folder) => Some(dux_core::home_path::shorten_home(
             std::path::Path::new(&folder.folder_path),
@@ -1854,31 +1861,15 @@ pub(crate) fn held_back_paragraphs(running: &[(String, &[String])]) -> Vec<dux_c
         .collect()
 }
 
-/// Build the body lines of the Agent Info modal from a session, each with its
-/// semantic tone so the renderer never substring-matches prose.
-pub(crate) fn agent_info_lines(
-    session: &AgentSession,
-    project_default: Option<ProviderKind>,
-    prs: &[(String, &crate::model::AgentPr)],
+/// The Agent Info modal's lines about where the agent works. Branch rows exist
+/// only for an agent in a worktree; a standalone agent gets its kind and
+/// folder instead of a "Current:" row with an empty value.
+fn push_workspace_info_lines(
+    lines: &mut Vec<(String, AgentInfoTone)>,
+    workspace: &dux_core::model::AgentWorkspace,
     working_copy: WorkingCopy,
-) -> Vec<(String, AgentInfoTone)> {
-    let name = session.display_label();
-    // Mirror the header's "current provider" note by spelling out the divergence.
-    let provider_line = match project_default {
-        Some(default) if default != session.provider => format!(
-            "Provider:     {} (project default: {})",
-            session.provider.as_str(),
-            default.as_str()
-        ),
-        _ => format!("Provider:     {}", session.provider.as_str()),
-    };
-    let mut lines = vec![
-        (format!("Name:         {name}"), AgentInfoTone::Neutral),
-        (provider_line, AgentInfoTone::Neutral),
-    ];
-    // Branch rows exist only for a managed agent; a standalone agent gets its
-    // kind and folder instead of a "Current:" row with an empty value.
-    match &session.workspace {
+) {
+    match workspace {
         dux_core::model::AgentWorkspace::Managed(managed) => {
             lines.push((
                 format!("Current:      {}", managed.branch_name),
@@ -1933,7 +1924,46 @@ pub(crate) fn agent_info_lines(
                 ));
             }
         }
+        dux_core::model::AgentWorkspace::External(external) => {
+            lines.push((
+                "Kind:         Your own worktree".to_string(),
+                AgentInfoTone::Neutral,
+            ));
+            lines.push((
+                format!("Current:      {}", external.branch_name),
+                AgentInfoTone::Neutral,
+            ));
+            lines.push((
+                format!("Worktree:     {}", external.worktree_path),
+                AgentInfoTone::Neutral,
+            ));
+        }
     }
+}
+
+/// Build the body lines of the Agent Info modal from a session, each with its
+/// semantic tone so the renderer never substring-matches prose.
+pub(crate) fn agent_info_lines(
+    session: &AgentSession,
+    project_default: Option<ProviderKind>,
+    prs: &[(String, &crate::model::AgentPr)],
+    working_copy: WorkingCopy,
+) -> Vec<(String, AgentInfoTone)> {
+    let name = session.display_label();
+    // Mirror the header's "current provider" note by spelling out the divergence.
+    let provider_line = match project_default {
+        Some(default) if default != session.provider => format!(
+            "Provider:     {} (project default: {})",
+            session.provider.as_str(),
+            default.as_str()
+        ),
+        _ => format!("Provider:     {}", session.provider.as_str()),
+    };
+    let mut lines = vec![
+        (format!("Name:         {name}"), AgentInfoTone::Neutral),
+        (provider_line, AgentInfoTone::Neutral),
+    ];
+    push_workspace_info_lines(&mut lines, &session.workspace, working_copy);
     lines.push((
         format!(
             "Created:      {}",

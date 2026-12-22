@@ -1274,6 +1274,7 @@ fn created_folders_reset_removes(
                     Some((session.id.as_str(), PathBuf::from(path), identity))
                 }
                 dux_core::model::FolderRemovalRight::ChosenByUser { .. }
+                | dux_core::model::FolderRemovalRight::ExternalWorktree { .. }
                 | dux_core::model::FolderRemovalRight::NotAFolder => None,
             });
     let deleted = pending.iter().map(|row| {
