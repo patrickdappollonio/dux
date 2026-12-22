@@ -27,7 +27,7 @@ const topology = `digraph server_mode {
 
     proxy [class="d-tls",  label=<reverse proxy<br/><font point-size="9">terminates TLS</font>>];
     gate  [class="d-gate", label=<the dux password<br/><font point-size="9">or oauth2&#45;proxy in front</font>>];
-    dux   [class="d-app",  label=<dux server<br/><font point-size="9">claude &#183; codex &#183; git &#183; gh</font>>];
+    dux   [class="d-app",  label=<dux server<br/><font point-size="9">claude, codex, git, gh</font>>];
 
     proxy -> gate [label="  http"];
     gate  -> dux  [label="  signed in"];
@@ -41,8 +41,7 @@ const topology = `digraph server_mode {
   <div id="server-mode" class="anchor-offset container-app">
     {/* Full width: nothing sits to the right of this intro, so a cap would just leave a hole there. */}
     <div>
-      <span class="pill">▸ server mode</span>
-      <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+      <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
         Server mode. Host it <span class="text-[color:var(--color-accent)]">anywhere</span>.
       </h2>
       <p class="mt-4 text-[color:var(--color-muted)] leading-relaxed">
@@ -80,7 +79,7 @@ const topology = `digraph server_mode {
       <div class="mt-6 grid items-stretch gap-4 md:grid-cols-3">
         <div class="card p-4">
           <div class="flex items-center gap-2">
-            <span class="shrink-0 text-[color:var(--color-warning)]">▲</span>
+            <svg class="h-4 w-4 shrink-0 text-[color:var(--color-warning)]" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z" /></svg>
             <strong class="text-sm text-[color:var(--color-text)]">
               The two built-in guards are not a login
             </strong>
@@ -95,12 +94,9 @@ const topology = `digraph server_mode {
         </div>
 
         <div class="card p-4">
-          <div class="flex items-center gap-2">
-            <span class="shrink-0 text-[color:var(--color-accent)]">✦</span>
-            <strong class="text-sm text-[color:var(--color-text)]">
-              One workspace, shared by everyone who reaches it
-            </strong>
-          </div>
+          <strong class="block text-sm text-[color:var(--color-text)]">
+            One workspace, shared by everyone who reaches it
+          </strong>
           <p class="mt-2 text-sm text-[color:var(--color-muted)]">
             One password, one owner, no user accounts, so there is nothing to
             scope anything to. Whoever gets in can attach to any agent or
@@ -112,12 +108,9 @@ const topology = `digraph server_mode {
         </div>
 
         <div class="card p-4">
-          <div class="flex items-center gap-2">
-            <span class="shrink-0 text-[color:var(--color-pink)]">✦</span>
-            <strong class="text-sm text-[color:var(--color-text)]">
-              Three things any proxy in front must get right
-            </strong>
-          </div>
+          <strong class="block text-sm text-[color:var(--color-text)]">
+            Three things any proxy in front must get right
+          </strong>
           <p class="mt-2 text-sm text-[color:var(--color-muted)]">
             It has to pass <strong class="text-[color:var(--color-text)]">WebSockets</strong>{" "}
             through, because every terminal rides one and so does the change
@@ -140,8 +133,7 @@ const topology = `digraph server_mode {
       </div>
 
     <div class="mt-6 grid items-stretch gap-2.5 md:grid-cols-2">
-      <div class="flex items-start gap-2.5 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 px-3.5 py-2.5 text-sm text-[color:var(--color-muted)]">
-        <span class="mt-0.5 shrink-0 text-[color:var(--color-success)]">✓</span>
+      <div class="rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 px-3.5 py-2.5 text-sm text-[color:var(--color-muted)]">
         <p>
           <strong class="text-[color:var(--color-text)]">Your phone is a real client, not a consolation prize.</strong>{" "}
           Below tablet width dux draws a purpose-built shell: a hub of projects
@@ -151,8 +143,7 @@ const topology = `digraph server_mode {
           a buffer to work on instead of firing straight into a PTY.
         </p>
       </div>
-      <div class="flex items-start gap-2.5 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 px-3.5 py-2.5 text-sm text-[color:var(--color-muted)]">
-        <span class="mt-0.5 shrink-0 text-[color:var(--color-success)]">✓</span>
+      <div class="rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 px-3.5 py-2.5 text-sm text-[color:var(--color-muted)]">
         <p>
           <strong class="text-[color:var(--color-text)]">Staying on your own network is easier still.</strong>{" "}
           If you do not need the open internet, do not take it. dux binds your

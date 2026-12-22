@@ -9,12 +9,11 @@
   <div id="features" class="anchor-offset container-app">
     {/* Full width: nothing sits to the right of this intro, so a cap would just leave a hole there. */}
     <div class="mb-14">
-      <span class="pill">▸ what's in the box</span>
-      <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+      <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
         The stuff that makes you wonder how you tolerated <span class="text-[color:var(--color-pink)]">one</span> agent at a time.
       </h2>
       <p class="mt-3 text-[color:var(--color-muted)]">
-        Every dux feature exists because someone (read: me) got tired of doing it the dumb way. Hover over any tile for a closer look.
+        Every dux feature exists because someone (read: me) got tired of doing it the dumb way.
       </p>
       {/* At most one chip active, or none: a radio cannot be un-picked without a
           fourth "All" chip, a checkbox un-picks itself but allows two at once, and CSS
@@ -25,22 +24,22 @@
             laid out specially and does not behave as a flex child in every browser. */}
         <legend class="sr-only">Filter tiles by which front end they run on</legend>
         <span>dux has two front ends over one workspace, so each tile says where it lives:</span>
-        <label class="tile-filter__chip pill pill-xs">
+        <label class="tile-filter__chip">
           <input class="tile-filter__box" type="checkbox" value="terminal" />
           Terminal
         </label>
-        <label class="tile-filter__chip pill pill-xs">
+        <label class="tile-filter__chip">
           <input class="tile-filter__box" type="checkbox" value="web" />
           Web
         </label>
-        <label class="tile-filter__chip pill pill-xs">
+        <label class="tile-filter__chip">
           <input class="tile-filter__box" type="checkbox" value="both" />
           Both
         </label>
       </fieldset>
     </div>
 
-    <div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+    <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">[providers.my-agent]</div>
@@ -50,7 +49,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Bring any CLI</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Claude, Codex, Copilot, Grok, OpenCode, Antigravity ship as defaults. Anything else is a TOML block away. No adapters, no JSON-RPC, no protocol layer.
@@ -58,27 +57,27 @@
       </article>
 
       <article data-surface="terminal" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
-        <div class="mb-4 flex gap-1.5">
-          <div class="flex-1 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#101018;color:#f4f7ff">
+        <div class="mb-4 grid grid-cols-2 gap-1.5 xl:grid-cols-4">
+          <div class="min-w-0 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#101018;color:#f4f7ff">
             <div style="color:#00d4ff">●</div>
             <div class="mt-0.5">dux_dark</div>
           </div>
-          <div class="flex-1 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#1e1e2e;color:#cdd6f4">
+          <div class="min-w-0 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#1e1e2e;color:#cdd6f4">
             <div style="color:#f5c2e7">●</div>
             <div class="mt-0.5">catppuccin</div>
           </div>
-          <div class="flex-1 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#2e3440;color:#eceff4">
+          <div class="min-w-0 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#2e3440;color:#eceff4">
             <div style="color:#88c0d0">●</div>
             <div class="mt-0.5">nord</div>
           </div>
-          <div class="flex-1 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#282a36;color:#f8f8f2">
+          <div class="min-w-0 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#282a36;color:#f8f8f2">
             <div style="color:#ff79c6">●</div>
             <div class="mt-0.5">dracula</div>
           </div>
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Themes that actually theme</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Terminal</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Terminal</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Opaline TOML format. Bundled <span class="mono text-[color:var(--color-accent)]">dux_dark</span>, catppuccin, nord, dracula, gruvbox, tokyo night, and more, or define your own with eight colors. <span class="mono text-[color:var(--color-accent)]">change-theme</span> live-previews before you commit.
@@ -104,7 +103,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Macros, but make them fun</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Stop typing the same prompt over and over. Save it as a macro, fuzzy-find it from a quick-select bar, fire it into the agent or the companion terminal. Multi-line prompts land as one piece, not confetti.
@@ -115,7 +114,7 @@
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
             <span class="text-[color:var(--color-accent)]">›</span>
-            <span class="text-[color:var(--color-text)]">change-th<span class="blink"></span></span>
+            <span class="text-[color:var(--color-text)]">change-th<span aria-hidden="true" class="text-[color:var(--color-accent)]">▌</span></span>
           </div>
           <div class="mt-2 space-y-0.5 text-[color:var(--color-muted)]">
             <div class="rounded bg-[color:var(--color-accent)]/15 px-1.5 text-[color:var(--color-accent)]">change-theme</div>
@@ -125,7 +124,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">A palette that knows your tricks</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Terminal</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Terminal</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Searchable access to every action in the terminal UI, including ones with no keybinding. Type the words in any order, and only part of each: the exact phrase wins the top of the list, and looser hits follow right behind it. Forget a shortcut? Just open the palette. The web UI answers the same question a different way: its cog menu and per-row menus list what the browser can do.
@@ -142,7 +141,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Companion terminals</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Every agent gets its own shell sessions, docked right under it in the same pane. Build, test, grep, poke around while the agent works, then give either one the whole screen. Spawn as many as you want.
@@ -158,7 +157,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Startup ceremonies, automated</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Some repos demand a ritual before they're useful: install deps, warm caches, link env files, whatever goblin dance your project needs. dux runs your startup script in the new worktree before the agent even boots.
@@ -177,7 +176,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Spin up an agent from a PR</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Paste a PR number or URL. dux resolves it, fetches the head branch, and drops you into a fresh worktree with an agent ready to review or push back. GitHub Enterprise remotes are invited too. No sitting outside with the weird remotes.
@@ -186,14 +185,14 @@
 
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
-          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">refactor-pty</span><span class="rounded-full px-1.5 text-[10px]" style="background:rgba(74,222,128,.15);color:#4ade80">● open #243</span></div>
-          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">preview-host</span><span class="rounded-full px-1.5 text-[10px]" style="background:rgba(148,163,184,.15);color:#94a3b8">◌ draft #77</span></div>
-          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">add-themes</span><span class="rounded-full px-1.5 text-[10px]" style="background:rgba(139,92,246,.18);color:#a78bfa">✦ merged #238</span></div>
-          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">bench-startup</span><span class="rounded-full px-1.5 text-[10px]" style="background:rgba(251,113,133,.15);color:#fb7185">✕ closed #210</span></div>
+          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">refactor-pty</span><span class="text-[10px] text-[color:var(--color-success)]">● open #243</span></div>
+          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">preview-host</span><span class="text-[10px] text-[color:var(--color-dim)]">◌ draft #77</span></div>
+          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">add-themes</span><span class="text-[10px] text-[#a78bfa]">✦ merged #238</span></div>
+          <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">bench-startup</span><span class="text-[10px] text-[color:var(--color-error)]">✕ closed #210</span></div>
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Befriend the <span class="mono">gh</span> CLI</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Authenticate <span class="mono text-[color:var(--color-accent)]">gh</span> and dux rounds up the PRs from every branch an agent has touched, plus any you attach from other repos, with open / draft / merged / closed pills right in the pane. Flip through them, put them in your own order, and let your agents cut commits and pull requests without leaving the worktree.
@@ -209,7 +208,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Featherweight footprint</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           It's Rust. Idle, dux sits{" "}
@@ -227,7 +226,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Yes, the mouse works</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Terminal</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Terminal</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           A TUI that doesn't punish you for reaching for the mouse. Click a pane to focus it, click a file to open its diff, drag the borders to resize, wheel through scrollback, and drag across the terminal to select text. Keyboard-first, mouse-friendly.
@@ -243,7 +242,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Crash recovery, opt-in</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Closed your laptop mid-thought? Flip on auto-reopen and the tabs still running when dux exited or crashed come back on next launch, resumed where they left off. Tabs you stopped yourself stay closed. Not every zombie deserves resurrection.
@@ -262,7 +261,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Hot-reload your config</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Edit <span class="mono text-[color:var(--color-text)]">config.toml</span>, run <span class="mono text-[color:var(--color-accent)]">reload-config</span>, keep working. dux validates first and applies changes live; fat-finger the TOML and it keeps the last good config and shows you the error. No restart pilgrimage.
@@ -280,7 +279,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">One worktree, any provider</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Point a worktree at a different CLI, Claude to Codex and back. The current session ends and the next launch runs the new one, on the same branch and the same files. Used that provider here before? It picks up where IT left off rather than starting cold.
@@ -299,7 +298,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Adopt an existing worktree</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Already have a worktree lying around? dux adopts it. Managed ones reconnect as continuable sessions from either front end. Adopting an outside worktree, which gets copied in with dirty and untracked files intact so your original checkout is left alone, is a terminal move for now. Bring that "temporary" worktree in without admitting how long it's been temporary.
@@ -317,7 +316,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Jump straight to your editor</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           The agent's worktree opens in your editor (Cursor, VS Code, Zed, VSCodium, Sublime Text), auto-detected on your <span class="mono text-[color:var(--color-accent)]">PATH</span>. <span class="mono text-[color:var(--color-accent)]">open-worktree-with</span> lets you pick which one, per open. The browser can open a file this way too, with one honest limit: the editor launches on the machine running dux, so dux offers it only when that machine is the one you are sitting at.
@@ -333,7 +332,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">A real git staging area</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           The changes pane is the full git dance: stage and unstage files, read syntax-highlighted diffs, discard the ones you regret, write a commit, push, and pull, all without leaving dux. A freshly installed{" "}
@@ -352,7 +351,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Conservative git, on purpose</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Your worktrees are user data, so dux handles git with care: source refresh is <span class="mono text-[color:var(--color-accent)]">--ff-only</span> (never a surprise merge or rebase), new agents branch from the project's leading branch, and destructive actions always ask first.
@@ -368,7 +367,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Environment, per project</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Inject env vars into agent terminals, companion shells, and startup commands, globally or per-project, with <span class="mono text-[color:var(--color-accent)]">{'${VAR}'}</span> expansion so secrets come from the parent environment, not the config file. Project values win over global.
@@ -391,7 +390,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">A real editor, in the page</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Web</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Web</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           The browser opens Monaco (the engine behind VS Code) straight onto the agent's worktree: file tree, tabs, path search, create, rename, delete, save. Your edit hits disk, so the agent working in there sees it immediately. The same overlay edits <span class="mono text-[color:var(--color-text)]">config.toml</span> too. It wants a keyboard, so it stays on desktop, and dux ships no terminal-side twin of it: anyone sitting at a terminal already has vim.
@@ -409,7 +408,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">One writer, many watchers</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Web</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Web</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Point as many browsers at the workspace as you like. They all share the same terminals, and only one of them at a time holds the keyboard and sees the screen. You join as a watcher unless nobody is driving, so opening your phone never yanks the keys out from under your desktop mid-sentence. Want them? Hit{" "}
@@ -429,13 +428,13 @@
             <span class="rounded border border-[color:var(--color-border-soft)] px-1.5">↓</span>
           </div>
           <div class="mt-2 flex items-center gap-2 rounded-md border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)] px-2 py-1">
-            <span class="flex-1 truncate text-[color:var(--color-text)]">rerun the flaky test and tell me<span class="blink"></span></span>
+            <span class="flex-1 truncate text-[color:var(--color-text)]">rerun the flaky test and tell me<span aria-hidden="true" class="text-[color:var(--color-accent)]">▌</span></span>
             <span class="rounded bg-[color:var(--color-accent)]/15 px-1.5 text-[color:var(--color-accent)]">Send</span>
           </div>
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Built for one thumb, not shrunk to fit</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Web</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Web</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Below tablet width the web UI is a different shell, not a squished desktop: a hub of projects and agents, a full-screen terminal, and a changes screen. Above the soft keyboard sits a bar of the keys phones don't have, and a compose box where autocorrect, swipe typing, and dictation finally work, because typing raw into a terminal gives your keyboard nothing to fix. Send delivers the whole message and presses Enter for you. And you can grab the output back: press and hold to select the word under your finger, drag to grow it, lift to copy. It works even when a full-screen agent has taken the mouse.
@@ -455,7 +454,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">The tab tells you who needs you</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Web</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Web</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           When agents want an answer, or a turn failed, and you're looking at something else, the browser tab starts counting them and the favicon grows a blinking dot, cyan for a question and red for a failure, so a glance at your tab strip is the whole status check. Opt in and you get real desktop notifications too, strictly on request: dux never ambushes you with a permission prompt. Tint the favicon per instance and three dux tabs stop looking identical.
@@ -479,7 +478,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Put them in your own order</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Both</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Both</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Let the sidebar sort itself by activity, or drag the agents into the order you actually think in. Drag them in the browser or in the terminal, whichever you are in front of, and the order is not a preference of either one: it is stored with the workspace, so both open to the same arrangement.
@@ -497,7 +496,7 @@
         </div>
         <div class="flex items-start justify-between gap-3">
           <h3 class="heading text-base font-semibold text-[color:var(--color-text)]">Change surfaces without stopping</h3>
-          <span class="pill pill-xs mt-0.5 shrink-0"><span class="sr-only">Available in: </span>Terminal</span>
+          <span class="mt-1 shrink-0 text-xs text-[color:var(--color-dim)]"><span class="sr-only">Available in: </span>Terminal</span>
         </div>
         <p class="mt-1 text-sm text-[color:var(--color-muted)]">
           Hand a running terminal session to the browser and take it back again, as many times as you like. Nothing relaunches and no agent notices, because the dux you already have starts serving in place rather than starting over. Or keep the terminal: <span class="mono text-[color:var(--color-text)]">start-background-server</span> serves the browser behind it, and both faces drive the same live agents. One catch worth knowing: either way this starts from the terminal. Launch straight into <span class="mono text-[color:var(--color-text)]">dux server</span> and there is no terminal session to come back to.
@@ -556,8 +555,24 @@
   }
 
   .tile-filter__chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.75rem;
+    padding: 0 0.6rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.375rem;
+    background: var(--color-panel);
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--color-muted);
     cursor: pointer;
     user-select: none;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .tile-filter__chip:hover {
+    border-color: color-mix(in oklab, var(--color-accent) 50%, transparent);
+    color: var(--color-text);
   }
 
   /* Selected state is a filled chip, not just a colour swap, so it survives a

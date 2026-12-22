@@ -48,8 +48,7 @@ const configHTML = [
   <div class="container-app">
     <div class="grid items-start gap-10 lg:grid-cols-[0.95fr_1.05fr] lg:gap-14">
       <div>
-        <span class="pill">▸ configuration</span>
-        <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+        <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
           The config file <span class="text-[color:var(--color-pink)]">is</span> the documentation.
         </h2>
         <p class="mt-4 text-[color:var(--color-muted)] leading-relaxed">
@@ -58,11 +57,11 @@ const configHTML = [
 
         <div class="mt-6 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
           <div class="card p-3">
-            <div class="mono text-[10px] uppercase tracking-wider text-[color:var(--color-dim)]">linux</div>
+            <div class="text-xs text-[color:var(--color-dim)]">Linux</div>
             <div class="mt-1 mono text-[color:var(--color-text)] text-[12px]">~/.config/dux/config.toml</div>
           </div>
           <div class="card p-3">
-            <div class="mono text-[10px] uppercase tracking-wider text-[color:var(--color-dim)]">macOS</div>
+            <div class="text-xs text-[color:var(--color-dim)]">macOS</div>
             <div class="mt-1 mono text-[color:var(--color-text)] text-[12px]">~/.dux/config.toml</div>
           </div>
         </div>
@@ -83,11 +82,7 @@ const configHTML = [
 
       <div class="term">
         <div class="term-bar">
-          <span class="term-dot" style="background:#ff5f56"></span>
-          <span class="term-dot" style="background:#febc2e"></span>
-          <span class="term-dot" style="background:#28c840"></span>
-          <span class="ml-3 mono text-[11px] text-[color:var(--color-dim)]">config.toml</span>
-          <span class="ml-auto mono text-[10px] text-[color:var(--color-success)]">syntax: ok</span>
+          <span class="mono text-[11px] text-[color:var(--color-dim)]">config.toml</span>
         </div>
         <pre class="mono text-[12px] leading-relaxed p-5 overflow-x-auto bg-[color:var(--color-ink)]"><code set:html={configHTML} /></pre>
       </div>

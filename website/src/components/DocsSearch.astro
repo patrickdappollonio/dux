@@ -431,8 +431,7 @@
   .search-backdrop {
     position: absolute;
     inset: 0;
-    background: color-mix(in oklab, var(--color-ink) 78%, transparent);
-    backdrop-filter: blur(4px);
+    background: color-mix(in oklab, var(--color-ink) 85%, transparent);
   }
 
   .search-dialog {
@@ -443,12 +442,10 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border-radius: 0.85rem;
+    border-radius: 0.75rem;
     border: 1px solid var(--color-border);
-    background: color-mix(in oklab, var(--color-panel) 96%, transparent);
-    box-shadow:
-      0 0 0 1px color-mix(in oklab, var(--color-accent) 8%, transparent),
-      0 24px 70px -20px color-mix(in oklab, var(--color-ink) 90%, transparent);
+    background: var(--color-panel);
+    box-shadow: 0 24px 70px -20px color-mix(in oklab, var(--color-ink) 90%, transparent);
     animation: search-pop 0.14s ease-out;
   }
 

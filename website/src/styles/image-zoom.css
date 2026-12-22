@@ -175,8 +175,7 @@
   padding: 0.3rem;
   border-radius: 0.6rem;
   border: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--color-panel) 92%, transparent);
-  backdrop-filter: blur(6px);
+  background: var(--color-panel);
 }
 
 .izoom-btn {

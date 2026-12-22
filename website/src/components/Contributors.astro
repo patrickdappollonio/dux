@@ -14,8 +14,7 @@ const list = Array.isArray(contributors) ? contributors : [];
       <div class="container-app">
         {/* Full width: nothing sits to the right of this intro, so a cap would just leave a hole there. */}
         <div>
-          <span class="pill">▸ contributors</span>
-          <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+          <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
             We couldn't have made it happen without our{" "}
             <span class="text-[color:var(--color-accent)]">contributors</span>
           </h2>
@@ -43,7 +42,7 @@ const list = Array.isArray(contributors) ? contributors : [];
                   height="40"
                   loading="lazy"
                   decoding="async"
-                  class="h-10 w-10 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-panel)] object-cover transition duration-200 group-hover:-translate-y-0.5 group-hover:border-[color:var(--color-accent)]"
+                  class="h-10 w-10 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-panel)] object-cover transition duration-200 group-hover:-translate-y-0.5 group-hover:border-[color:var(--color-accent)] motion-reduce:transition-none motion-reduce:group-hover:translate-y-0"
                 />
               </a>
             </li>

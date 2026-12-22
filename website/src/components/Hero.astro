@@ -9,8 +9,8 @@ import {
 import { getReleaseDownloads, getNpmTotal, formatCount } from "../lib/stats";
 import { getLatestVersion } from "../lib/version";
 
-// Read at build time from the repository's latest published release, so the pill
-// cannot go stale; `null` on any lookup failure, and then it does not render.
+// Read at build time from the repository's latest published release, so the version
+// beside the logo cannot go stale; `null` on any lookup failure, and then it does not render.
 const version = await getLatestVersion("patrickdappollonio/dux");
 
 // Either half may fail, so each segment renders only when its own lookup resolved
@@ -52,16 +52,7 @@ const fallback = [
           height="56"
           class="h-14 w-14 object-contain drop-shadow-[0_0_24px_rgba(0,212,255,0.25)]"
         />
-        {/* Platforms moved down to the line under the button, so the pill is
-            the version and nothing else. */}
-        {
-          version && (
-            <span class="pill">
-              <span class="h-1.5 w-1.5 rounded-full bg-[color:var(--color-success)] animate-pulse" />
-              {version}
-            </span>
-          )
-        }
+        {version && <span class="hero-version">{version}</span>}
         <WhatsNewBadge />
       </div>
 
@@ -285,6 +276,12 @@ const fallback = [
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
+  }
+
+  .hero-version {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--color-muted);
   }
 
   .hero-plat {

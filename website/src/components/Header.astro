@@ -8,7 +8,7 @@ const nav = [
 ];
 ---
 
-<header class="sticky top-0 z-50 border-b border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)]/70 backdrop-blur-xl">
+<header class="sticky top-0 z-50 border-b border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)]">
   <div class="container-app flex h-14 items-center gap-3">
     <a href="/" class="flex items-center gap-2.5 group min-w-0">
       <img
@@ -16,10 +16,11 @@ const nav = [
         alt="dux"
         width="28"
         height="28"
-        class="h-7 w-7 shrink-0 object-contain transition-transform group-hover:-rotate-6"
+        class="h-7 w-7 shrink-0 object-contain transition-transform group-hover:-rotate-6 motion-reduce:transition-none motion-reduce:group-hover:rotate-0"
       />
-      <span class="heading truncate text-[15px] font-semibold tracking-tight">
-        dux<span class="text-[color:var(--color-dim)]"> · getdux.app</span>
+      <span class="heading flex min-w-0 items-baseline gap-2.5 text-[15px] font-semibold tracking-tight">
+        <span>dux</span>
+        <span class="truncate font-normal text-[color:var(--color-dim)]">getdux.app</span>
       </span>
     </a>
 
@@ -73,7 +74,7 @@ const nav = [
           href="/#install"
           class="ml-2 inline-flex items-center gap-1.5 rounded-md border border-[color:var(--color-accent)]/50 bg-[color:var(--color-accent)]/10 px-3 py-1.5 text-sm font-medium text-[color:var(--color-accent)] hover:bg-[color:var(--color-accent)]/20 transition-colors"
         >
-          <span class="mono">$</span> install
+          Install
         </a>
       </nav>
 
@@ -125,7 +126,7 @@ const nav = [
     id="mobile-nav"
     aria-label="Site navigation"
     hidden
-    class="lg:hidden border-t border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)]/95 backdrop-blur-xl"
+    class="lg:hidden border-t border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)]"
   >
     <div class="container-app flex flex-col gap-1 py-3">
       {
@@ -143,7 +144,7 @@ const nav = [
         href="/#install"
         class="mt-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-[color:var(--color-accent)]/50 bg-[color:var(--color-accent)]/10 px-3 py-2.5 text-sm font-medium text-[color:var(--color-accent)] hover:bg-[color:var(--color-accent)]/20 transition-colors"
       >
-        <span class="mono">$</span> install
+        Install
       </a>
     </div>
   </nav>

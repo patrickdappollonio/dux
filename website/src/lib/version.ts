@@ -15,7 +15,7 @@ const TAG_SHAPE = /^v\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/;
 export async function getLatestVersion(repo: string): Promise<string | null> {
   const url = `https://api.github.com/repos/${repo}/releases/latest`;
   const label = `the latest release tag for ${repo}`;
-  const effect = "The hero pill renders without a version";
+  const effect = "The hero shows no version";
   const data = await fetchJson<{ tag_name?: string }>(url, {
     label,
     effect,
