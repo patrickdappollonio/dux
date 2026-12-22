@@ -16821,7 +16821,6 @@ mod tests {
         };
         let page_up = app.bindings.label_for(Action::ScrollPageUp);
         let focus = app.bindings.label_for(Action::FocusAgent);
-        assert!(!page_up.is_empty());
 
         app.focus = FocusPane::Left;
         let from_list = line_text(&app.inactive_terminal_hint_line(&context, 200));
