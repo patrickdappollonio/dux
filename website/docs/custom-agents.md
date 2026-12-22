@@ -158,6 +158,10 @@ what makes each go away.
 provider, and a change applies to a tab at its next start. See
 [where each CLI's status comes from](/docs/attention-indicators#where-each-clis-status-comes-from).
 
+In the browser it is the **Status** choice in the Providers dialog.
+
+![The Status choice in the Providers dialog, with As the CLI reports it and From the screen as the two options and the sentence under it saying what the selection does.](/screens/providers-dialog-status.png)
+
 ## What a custom command inherits
 
 A command dux does not recognise gets the basics, the connection and desktop groups and

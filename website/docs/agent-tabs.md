@@ -127,6 +127,10 @@ On the web, click a pill. Tabs are deep-linkable, so the URL points right at one
 reload brings you back to it. Each tab you switch to is a step in the browser's history,
 like a browser tab, so Back takes you to the tab you were on before.
 
+A tab that needs you wears a cyan dot on its pill, and one whose last turn failed wears a red one.
+
+![The tab strip with three tabs: claude active, then two stand-in tabs, the first with a cyan dot for Needs you and the second with a red dot for Failed.](/screens/agent-tabs-strip-attention.png)
+
 ### Reordering tabs
 
 Tabs sit in the order you give them, like tabs in a browser. Drag a tab along the strip and

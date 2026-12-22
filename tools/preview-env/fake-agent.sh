@@ -42,6 +42,30 @@ case "$fixture" in
     printf '\033]9;Review requested for the retry policy\007'
     while :; do sleep 60; done
     ;;
+  blocked)
+    # A CLI that reports through the status protocol (OSC 7501) that it waits on
+    # the person: the tab reads Needs you until it is answered.
+    printf '%s\n' 'Allow this command to run? rm -rf build/'
+    printf '\033]7501;state=blocked:kind=permission\007'
+    while :; do sleep 60; done
+    ;;
+  failed)
+    # The same protocol saying the last turn failed and stopped: the tab reads
+    # Failed until the CLI reports anything else.
+    printf '%s\n' 'Error: the fixture dependency could not be resolved.'
+    printf '\033]7501;state=error\007'
+    while :; do sleep 60; done
+    ;;
+  failed-delayed)
+    # The failure reported late, for the terminal UI, whose selected pane is
+    # always in view: a failure reported at spawn is seen at once, and a seen
+    # failure sorts under the working agents instead of beside the one that
+    # needs you. Long enough for a journey to create the agent and move away.
+    printf '%s\n' 'Error: the fixture dependency could not be resolved.'
+    sleep 20
+    printf '\033]7501;state=error\007'
+    while :; do sleep 60; done
+    ;;
   quit-on-command)
     # A clean exit on demand, for measuring what dux does when a provider ends
     # the way a user quitting one ends it: status 0, after real typed input.

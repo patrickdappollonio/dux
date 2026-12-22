@@ -532,6 +532,14 @@ const STAGINGS = {
     "polish-onboarding": { fixture: "steady" },
   },
   standalone: { ...BUSY, "design-notes": { fixture: "working", provider: "claude" } },
+  // One agent waiting on you, one whose last turn failed, two working and two
+  // idle: the attention page's picture of every state the sidebar words.
+  failed: {
+    ...BUSY,
+    "design-notes": { fixture: "steady", provider: "fake" },
+    "polish-onboarding": { fixture: "failed" },
+    "fix-login-redirect": { fixture: "steady" },
+  },
 }
 
 // The fixtures that leave an agent busy. "steady" is the quiet one; the rest
