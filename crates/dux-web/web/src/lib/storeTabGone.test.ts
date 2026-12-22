@@ -111,12 +111,22 @@ function dropSecondTab(mod: StoreModule) {
   })
 }
 
-function launchFailed(mod: StoreModule) {
+function launchFailed(mod: StoreModule, tabId = "b2") {
+  mod.eventsSocket.onEvent({
+    event: "status",
+    key: `tab-launch-${tabId}`,
+    tone: "warning",
+    message: "Tab launch failed for feat-x: CLI tool codex not found on PATH.",
+  })
+}
+
+// dux keys more than failures by the tab: a reconnect that worked, a start it refused.
+function launchStatusThatIsNotAFailure(mod: StoreModule, message: string) {
   mod.eventsSocket.onEvent({
     event: "status",
     key: "tab-launch-b2",
-    tone: "warning",
-    message: "Tab launch failed for feat-x: CLI tool codex not found on PATH.",
+    tone: "info",
+    message,
   })
 }
 
@@ -155,5 +165,33 @@ describe("a tab's socket finding its tab gone", () => {
     expect(toast).toContain("<code")
     expect(toast).toMatch(/Codex<\/code>/)
     expect(toast).toMatch(/feat-x<\/code>/)
+  })
+
+  it("says what to do next when another device closed the tab", async () => {
+    const mod = await loadStoreWithBothTabs()
+    dropSecondTab(mod)
+    mod.handleTabGone("s1", "b2")
+    const [toast] = await goneToasts()
+    expect(toast).toContain("Carry on in one of the agent")
+    expect(toast).toContain("other tabs, or open a new one.")
+  })
+
+  it.each([
+    ["a reconnect that worked", "Reconnected to feat-x."],
+    ["a refusal to start the tab", "The tab is being restarted after its working copy was recreated."],
+  ])("still tells a tab closed elsewhere after %s under its key", async (_what, message) => {
+    const mod = await loadStoreWithBothTabs()
+    dropSecondTab(mod)
+    launchStatusThatIsNotAFailure(mod, message)
+    mod.handleTabGone("s1", "b2")
+    expect(await goneToasts()).toHaveLength(1)
+  })
+
+  it("forgets the oldest failed launches rather than keeping every one", async () => {
+    const mod = await loadStoreWithBothTabs()
+    for (let n = 0; n < 200; n += 1) launchFailed(mod, `gone-${n}`)
+    mod.handleTabGone("s1", "gone-0")
+    mod.handleTabGone("s1", "gone-199")
+    expect(await goneToasts()).toHaveLength(1)
   })
 })

@@ -84,6 +84,9 @@ const SONNER_TEST_IMPORTERS = [
   "lib/restActionsStore.test.ts",
   "lib/storeMacros.test.ts",
   "lib/storeStatusToasts.test.ts",
+  // The notice for a tab closed elsewhere: it reads the raised toast's content and
+  // the dismissal of one already raised.
+  "lib/storeTabGone.test.ts",
 ]
 
 function sourceFiles(dir: string): string[] {

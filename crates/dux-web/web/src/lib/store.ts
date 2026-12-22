@@ -1165,7 +1165,7 @@ registerPageRevisit(refreshChangesOnRevisit)
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (event.key && event.tone !== "busy") stopProgramsEnded(event.key)
-  if (event.key?.startsWith(TAB_LAUNCH_KEY_PREFIX) && event.tone !== "busy") {
+  if (event.key?.startsWith(TAB_LAUNCH_KEY_PREFIX) && isFailureTone(event.tone)) {
     noteTabLaunchFailed(event.key)
   }
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
@@ -5305,10 +5305,18 @@ function dropTabStarted(tabId: string): void {
   })
 }
 
-// The key dux reports a tab's failed launch under, `tab-launch-<tab id>`; the
-// failed launch removes a new tab, which its socket would otherwise read as a close.
+// The key dux reports a tab's launch under, `tab-launch-<tab id>`: a failure, but also a
+// reconnect that worked or a start it refused. A failed launch removes a new tab, which
+// its socket would otherwise read as a close.
 const TAB_LAUNCH_KEY_PREFIX = "tab-launch-"
+// Ids of tabs whose launch failed, kept so a socket that gives up afterwards stays quiet.
+// Oldest dropped past the cap.
+const FAILED_LAUNCHES_KEPT = 50
 const failedTabLaunches = new Set<string>()
+
+function isFailureTone(tone: string | undefined): boolean {
+  return tone === "warning" || tone === "error"
+}
 
 function tabGoneToastId(tabId: string): string {
   return `tab-gone-${tabId}`
@@ -5319,6 +5327,10 @@ function tabGoneToastId(tabId: string): string {
 function noteTabLaunchFailed(key: string): void {
   const tabId = key.slice(TAB_LAUNCH_KEY_PREFIX.length)
   failedTabLaunches.add(tabId)
+  for (const oldest of failedTabLaunches) {
+    if (failedTabLaunches.size <= FAILED_LAUNCHES_KEPT) break
+    failedTabLaunches.delete(oldest)
+  }
   dismissNotification(tabGoneToastId(tabId))
 }
 
