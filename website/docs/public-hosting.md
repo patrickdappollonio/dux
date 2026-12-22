@@ -25,7 +25,7 @@ There are two gates to choose from, and you can stack them:
   for, and the proxy's log says who did what.
 
 > [!TIP]
-> If you do not actually need the public internet, you do not need any of this.
+> If you do not need the public internet, you do not need any of this.
 > [Tailscale](/docs/tailscale) puts the same workspace on a private network with
 > nothing to publish and nothing to configure.
 
@@ -93,7 +93,7 @@ docker compose exec dux dux config set server.auth.password
 > - Left at its default, five wrong guesses by anyone would block Caddy itself, and with
 >   it everyone.
 > - `max_failed_logins = 0` turns the automatic block off. The slow-down still applies to
->   everyone together, so a long, generated password is what actually stops guessing.
+>   everyone together, so a long, generated password is what stops guessing.
 >
 > If you would rather have per-person limits and an audit trail, put `oauth2-proxy` in
 > front as below.
@@ -103,7 +103,7 @@ docker compose exec dux dux config set server.auth.password
 The rest of this page builds the second gate: a TLS terminator, `oauth2-proxy` doing GitHub
 sign-in restricted to your org or to accounts you name, and dux behind it.
 
-A dux password behind the proxy is not free:
+A dux password behind the proxy has three costs:
 
 - **Everyone signs in twice**, once to GitHub and once to dux.
 - **dux sees one address for every visitor**, the proxy's, so five wrong guesses by anyone
@@ -271,7 +271,7 @@ volumes:
   dux_config:
 ```
 
-Two flags are deliberately **not** in that list:
+The list leaves out two flags on purpose:
 
 - **No `--scope`.** The GitHub provider's default is already `user:email read:org`, and
   `read:org` is what makes the org and team lookups work. Setting `--scope` replaces that
@@ -332,12 +332,12 @@ The rules for each entry:
 > [!WARNING]
 > **The Host allowlist and the same-origin check are *not* access control.** They stop a
 > hostile web page tricking **your** browser into driving your server, which is a real
-> attack worth defending. They do nothing at all about a person who simply visits the URL.
+> attack worth defending. They do nothing about a person who visits the URL.
 
 ### Building the dux image
 
-dux ships no image, so this part is yours. The container is not really "dux": it is your
-whole development environment, the agent CLIs and their credentials, `git`, your git
+dux ships no image, so this part is yours. The container holds your
+whole development environment: dux, the agent CLIs and their credentials, `git`, your git
 identity, and whatever your projects need to build. A sketch:
 
 ```dockerfile
@@ -408,9 +408,9 @@ shell to the internet, unless a dux password is set behind it.
   complete allowlist, and an unlisted account is rejected outright.
 
 > [!CAUTION]
-> **The absent `ports:` entry on the `dux` service** is doing more work than any flag here.
-> It makes "you cannot get to dux without passing the proxy" a property of the network
-> rather than a promise.
+> **The absent `ports:` entry on the `dux` service** matters more than any flag here. With
+> no published port, the network itself keeps anyone from reaching dux without passing the
+> proxy.
 >
 > Add a published port for a quick test and you have removed the GitHub sign-in for as
 > long as it is there. The dux password, if you set one, is then the only gate.
@@ -434,7 +434,7 @@ trail lives in the proxy's logs, not in dux's.
 > [!CAUTION]
 > A tunnel that publishes the port to the anonymous internet (Tailscale Funnel, `ngrok`,
 > `cloudflared` in its no-authentication mode) is only as safe as the gate behind it.
-> Without a dux password, a tunnel has not made this easier, it has made your shell public.
+> Without a dux password, a tunnel makes your shell public.
 > What a Funnel does with and without a password is in
 > [The web password](/docs/web-login#tailscale-serve-and-funnel).
 
@@ -500,10 +500,9 @@ digraph headers {
 }
 ```
 
-The symptom is worse than a straight failure: **the page loads, reads fine, and every
-single action fails.**
+**The page loads and reads fine, and every action fails.**
 
-The fix is to forward the original `Host`. Adding the rewritten one to `allowed_hosts` only
+Forward the original `Host` to fix it. Adding the rewritten one to `allowed_hosts` only
 silences the first check. Both hops above forward it unchanged out of the box
 (`oauth2-proxy`'s `--pass-host-header` defaults to `true`). The two known ways to lose it:
 
@@ -544,7 +543,7 @@ Use the proxy's logs to know who did something.
 
 - [Server mode overview](/docs/server-mode): who can get in, every `[server]` key with
   its default, the startup banner, and graceful shutdown.
-- [The web password](/docs/web-login): `require`, bans, the cookie, and the honest limits.
+- [The web password](/docs/web-login): `require`, bans, the cookie, and its limits.
 - [Reaching dux over Tailscale](/docs/tailscale): the private-network answer, which
   needs none of this page.
 - [The workspace in the browser](/docs/web-workspace): what you get once you are in,
