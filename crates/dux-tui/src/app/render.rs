@@ -23567,33 +23567,57 @@ mod tests {
     /// tone rather than the full-strength chip a dialog draws.
     #[test]
     fn a_name_in_a_welcome_tip_is_a_chip_as_quiet_as_the_tip() {
+        use crate::app::test_support::chips_drawn_in;
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
-        let tips = dux_core::welcome::WELCOME_TIPS
-            .iter()
-            .filter(|tip| tip.tui.is_some())
-            .count();
-        let full = app.theme.name_style().bg.expect("chip bg");
-        let quiet = app.theme.tip_text_fg;
-        let mut quiet_chip_cells = 0;
-        for index in 0..tips {
+        let tip_names: Vec<Vec<String>> = {
+            let resolve = |action: Action| app.bindings.label_for(action);
+            let context = dux_core::welcome::TuiTipContext::new(&resolve, app.glyphs().standalone);
+            dux_core::welcome::WELCOME_TIPS
+                .iter()
+                .filter_map(|tip| tip.tui)
+                .map(|tip| {
+                    tip(&context)
+                        .segments()
+                        .iter()
+                        .filter_map(|segment| match segment {
+                            dux_core::prose::ProseSegment::Name { name, .. } => Some(name.clone()),
+                            dux_core::prose::ProseSegment::Text(_) => None,
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let full = app.theme.name_style();
+        let quiet = Style::default()
+            .fg(app.theme.overlay_bg)
+            .bg(app.theme.tip_text_fg);
+        let area = Rect::new(0, 0, 80, 30);
+        let mut names_checked = 0;
+        for (index, names) in tip_names.iter().enumerate() {
             app.welcome_logo.visible = true;
             app.welcome_tip_selection = app.selected_left;
             app.welcome_tip_index = index;
             let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
             terminal
-                .draw(|frame| app.render_ascii_logo(frame, Rect::new(0, 0, 80, 30)))
+                .draw(|frame| app.render_ascii_logo(frame, area))
                 .expect("render frame");
-            for cell in terminal.backend().buffer().content() {
-                assert_ne!(cell.bg, full, "tip {index} draws a full-strength chip");
-                if cell.bg == quiet && cell.fg == app.theme.overlay_bg {
-                    quiet_chip_cells += 1;
-                }
-            }
+            let buf = terminal.backend().buffer();
+            assert_eq!(
+                &chips_drawn_in(buf, area, quiet),
+                names,
+                "tip {index} draws its names as the tip's quiet chip"
+            );
+            assert_eq!(
+                chips_drawn_in(buf, area, full),
+                Vec::<String>::new(),
+                "tip {index} draws a full-strength chip"
+            );
+            names_checked += names.len();
         }
-        assert!(quiet_chip_cells > 0, "no tip drew a name as a quiet chip");
+        assert!(names_checked > 0, "no tip names anything");
     }
 
     #[test]
