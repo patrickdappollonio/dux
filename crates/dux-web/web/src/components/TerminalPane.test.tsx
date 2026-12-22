@@ -37,6 +37,7 @@ import {
   usePaneCoverKnown,
 } from "@/lib/paneCover"
 import { installTerminalStubs } from "@/test/bootStubs"
+import { forgetHintsAskedThisPage } from "@/lib/teachingHints"
 
 const { Terminal: RealTerminal } =
   await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm")
@@ -466,6 +467,8 @@ class FakePtySocket {
 
 vi.mock("@xterm/xterm", () => ({ Terminal: TermStub }))
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: FitStub }))
+// dux would let every hint show; a hint reaches `toastCalls` once the page has asked.
+vi.mock("@/lib/hintsApi", () => ({ hintsApi: { claim: async () => true } }))
 // Spy on sonner so the compose bar's refused-send tests can assert the user
 // was told WHY the message stayed in the buffer (owner/offline/oversized).
 const toastError = vi.fn()
@@ -643,6 +646,7 @@ beforeEach(() => {
   disposeAgentNotifications.mockClear()
   toastError.mockClear()
   toastCalls.length = 0
+  forgetHintsAskedThisPage()
   copied.length = 0
   mockState = makeState()
   installTerminalStubs()
@@ -4339,19 +4343,23 @@ describe("TerminalPane long-press text selection", () => {
   // the pane has to be the thing that ignores it. Pressing on BLANK space is
   // what reaches that answer; with real text the copy branch wins first, which
   // is why asserting it there proved nothing.
-  it("never shows the mouse-capture hint, whatever the long press lands on", () => {
+  it("never shows the mouse-capture hint, whatever the long press lands on", async () => {
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
     const t = term()
     // Real SPACES, not the unwritten cells past the end of a line: the hint
     // branch needs a selection that is non-empty and yet blank, and unwritten
-    // cells carry no characters at all so they never reach it. (The pane's
-    // `mouseCaptureHintShown` latch is module-global and never reset; nothing
-    // else in this file trips it, so it is still false here.)
+    // cells carry no characters at all so they never reach it. (The page's
+    // once-per-load latch is cleared before each test, and the mocked `hintsApi`
+    // lets every hint show once the page has asked dux.)
     t.lines = ["a    b"]
     t.modes.mouseTrackingMode = "vt200"
     press(at(2, 0))
     move(at(3, 0))
     lift(at(3, 0))
+    // A hint shows only after dux answers, so let that answer land first.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
     // The one toast is the blank-spot notice, never the mouse hint.
     expect(toastCalls).toEqual(["Nothing to copy there: that spot is blank."])
     expect(copied).toEqual([])
