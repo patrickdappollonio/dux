@@ -70,7 +70,7 @@ And this is the same moment in the terminal UI, where the accent dot and the wor
 
 ![The terminal UI sidebar with one agent carrying a cyan dot and the words Needs you, the two agents below it idle.](/screens/tui-attention-sidebar.png)
 
-A turn that failed reads **Failed**, in red, just under the agent that needs you. This is the web sidebar with both, beside agents that are working and agents that are idle.
+A turn that failed reads **Failed**, in red. This is the web sidebar with one, beside an agent that needs you, agents that are working and agents that are idle.
 
 ![The sidebar with one agent lit cyan and marked Needs you, the agent below it lit red and marked Failed, two agents working and two idle.](/screens/attention-sidebar-failed.png)
 

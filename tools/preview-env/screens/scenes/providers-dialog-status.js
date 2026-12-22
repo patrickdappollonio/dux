@@ -62,7 +62,7 @@ module.exports = {
     if (!box) throw new Error("providers-dialog-status: the Status choice is not in the dialog")
     return {
       x: Math.max(0, Math.round(box.x - 24)),
-      y: Math.max(0, Math.round(box.y - 24)),
+      y: Math.max(0, Math.round(box.y - 21)),
       width: Math.round(box.width + 48),
       height: Math.round(box.height + 48),
     }
