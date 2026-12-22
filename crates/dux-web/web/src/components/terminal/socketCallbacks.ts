@@ -115,7 +115,7 @@ export function registerTerminalSocketCallbacks(
   if (kind === "agent" && sessionId !== null) {
     pty.shouldRetry = () =>
       !agentTabSocketGone(live.current.sessionTabs, sessionId, id)
-    pty.onGone = () => handleTabGone(id)
+    pty.onGone = () => handleTabGone(sessionId, id)
   }
 
   // Deliberately leaves pty.onGone unset (unlike agent tabs above): removing a

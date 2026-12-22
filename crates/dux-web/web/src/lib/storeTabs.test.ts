@@ -995,7 +995,7 @@ describe("store agent-tab lifecycle", () => {
     await vi.waitFor(() => {
       expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
     })
-    mod.handleTabGone("b2")
+    mod.handleTabGone("s1", "b2")
     expect(mod.getSnapshot().startedDormantTabs).not.toContain("b2")
   })
 

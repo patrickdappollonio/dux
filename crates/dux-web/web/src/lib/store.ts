@@ -1162,6 +1162,9 @@ registerPageRevisit(refreshChangesOnRevisit)
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (event.key && event.tone !== "busy") stopProgramsEnded(event.key)
+  if (event.key?.startsWith(TAB_LAUNCH_KEY_PREFIX) && event.tone !== "busy") {
+    noteTabLaunchFailed(event.key)
+  }
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
   // A worktree kept for the programs in it asks; the toast still says why.
   const stopPrograms = readStopProgramsAsk(event.ask)
@@ -2076,7 +2079,11 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   noteTerminalRows(spine.terminals)
   for (const terminal of spine.terminals) createdTerminalsNotYetListed.delete(terminal.id)
   for (const session of spine.sessions) {
-    for (const tab of session.tabs) addedAgentTabsNotYetListed.delete(tab.id)
+    for (const tab of session.tabs) {
+      addedAgentTabsNotYetListed.delete(tab.id)
+      // A kept tab whose launch failed and that runs since can be closed for real.
+      if (tab.has_live_process) failedTabLaunches.delete(tab.id)
+    }
   }
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
@@ -5294,10 +5301,29 @@ function dropTabStarted(tabId: string): void {
   })
 }
 
-/** Clears the dormant-start latch and notifies when a retrying PTY socket hits 404 (tab closed). */
-export function handleTabGone(tabId: string): void {
+// The key dux reports a tab's failed launch under, `tab-launch-<tab id>`; the
+// failed launch removes a new tab, which its socket would otherwise read as a close.
+const TAB_LAUNCH_KEY_PREFIX = "tab-launch-"
+const failedTabLaunches = new Set<string>()
+
+function tabGoneToastId(tabId: string): string {
+  return `tab-gone-${tabId}`
+}
+
+// The launch failure can arrive after the socket gave up, so it also takes back a
+// notice already raised for the tab.
+function noteTabLaunchFailed(key: string): void {
+  const tabId = key.slice(TAB_LAUNCH_KEY_PREFIX.length)
+  failedTabLaunches.add(tabId)
+  dismissNotification(tabGoneToastId(tabId))
+}
+
+/** Clears the dormant-start latch and notifies when a retrying PTY socket hits 404 (tab closed),
+ *  unless the tab went because its launch failed, which dux reports on its own. */
+export function handleTabGone(_sessionId: string, tabId: string): void {
   dropTabStarted(tabId)
-  notifyError("This tab was closed elsewhere.")
+  if (failedTabLaunches.has(tabId)) return
+  notifyError("This tab was closed elsewhere.", { id: tabGoneToastId(tabId) })
 }
 
 export function openDiscard(target: DiscardTarget): void {
