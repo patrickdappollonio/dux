@@ -1211,7 +1211,9 @@ fn busy_leftover_message(
         crate::engine::strip_trailing_period(reason.prose())
     ];
     match reason {
-        crate::engine::KeptReason::AlreadyInstructs(_) | crate::engine::KeptReason::Programs(_) => {
+        crate::engine::KeptReason::AlreadyInstructs(_)
+        | crate::engine::KeptReason::Programs(_)
+        | crate::engine::KeptReason::WorktreeInside(_) => {
             text.push(".");
         }
         crate::engine::KeptReason::NeedsInstruction(_) => {

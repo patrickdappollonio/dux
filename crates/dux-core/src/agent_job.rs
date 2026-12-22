@@ -3639,23 +3639,22 @@ impl ProvisionedCreate {
             worker_tx,
             create_key,
         };
-        let env =
-            match crate::config::resolve_agent_env(&config.env, &project.env) {
-                Ok(env) => env,
-                Err(err) => {
-                    // The worktree exists by now, so a failed create removes it like every other
-                    // failure past this point; left behind, it would push the next attempt onto a name.
-                    failed.report(
-                        &session,
-                        crate::status_text![
-                            "Invalid environment variables for project ",
-                            q(project.name),
-                            format!(": {:#}", err)
-                        ],
-                    );
-                    return;
-                }
-            };
+        let env = match crate::config::resolve_agent_env(&config.env, &project.env) {
+            Ok(env) => env,
+            Err(err) => {
+                // The worktree exists by now, so a failed create removes it like every other
+                // failure past this point; left behind, it would push the next attempt onto a name.
+                failed.report(
+                    &session,
+                    crate::status_text![
+                        "Invalid environment variables for project ",
+                        q(project.name),
+                        format!(": {:#}", err)
+                    ],
+                );
+                return;
+            }
+        };
         let startup_result = startup_command_run(&project, &session, config, &env).map(|run| {
             Box::new(run_create_startup_command(
                 paths, run, &registry, worker_tx, create_key,

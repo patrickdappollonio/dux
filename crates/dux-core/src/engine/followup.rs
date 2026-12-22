@@ -209,6 +209,7 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             // web-started delete; the TUI arm updates its own selection and message.
             | EventReaction::WorktreeRemoveSucceeded { .. }
             | EventReaction::WorktreeRemoveFailed { .. }
+            | EventReaction::WorktreeRemoveKept { .. }
             // A waiting removal re-titles the delete op's spinner, which each
             // surface holds in its own pending map (absent on the other).
             | EventReaction::WorktreeRemoveWaiting { .. }

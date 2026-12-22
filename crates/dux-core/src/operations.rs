@@ -1377,10 +1377,31 @@ pub(crate) fn agent_delete_failure_parts(
     branch: &str,
     reason: &str,
 ) -> Vec<OperationPart> {
+    agent_delete_kept_worktree_parts(directory, branch, PartOutcome::Failed, reason)
+}
+
+/// The parts of an agent delete whose worktree at `directory` was kept for
+/// `reason`, another worktree inside it, with the branch it was on.
+pub(crate) fn agent_delete_kept_parts(
+    directory: &str,
+    branch: &str,
+    reason: &str,
+) -> Vec<OperationPart> {
+    agent_delete_kept_worktree_parts(directory, branch, PartOutcome::Kept, reason)
+}
+
+/// The parts of an agent delete that left its worktree at `directory`, with
+/// `outcome` and `reason`, and the branch it was on.
+fn agent_delete_kept_worktree_parts(
+    directory: &str,
+    branch: &str,
+    outcome: PartOutcome,
+    reason: &str,
+) -> Vec<OperationPart> {
     let mut parts = vec![OperationPart {
         part: PartKind::Worktree,
         subject: directory.to_string(),
-        outcome: PartOutcome::Failed,
+        outcome,
         reason: Some(reason.to_string()),
     }];
     if !branch.is_empty() {

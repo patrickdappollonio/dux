@@ -2076,6 +2076,36 @@ pub fn delete_session_failure_message(
     }
 }
 
+/// User-facing message for a delete whose worktree was kept because another
+/// worktree is registered inside it, `reason` saying which: the agent went,
+/// and nothing failed.
+pub fn delete_session_kept_message(
+    facts: Option<&DeleteReportFacts>,
+    reason: &StatusText,
+) -> StatusText {
+    let reason = match reason.prose() {
+        Some(prose) => StatusText::from(crate::engine::strip_trailing_period(prose)),
+        None => StatusText::plain(reason.message().trim_end_matches('.')),
+    };
+    match facts {
+        Some(facts) if !facts.label.is_empty() => crate::status_text![
+            facts.agent_phrase(),
+            ". Its worktree ",
+            n(crate::home_path::shorten_home(Path::new(&facts.directory))),
+            " was kept: ",
+            reason,
+            "."
+        ],
+        _ => crate::status_text!["The agent's worktree was kept: ", reason, "."],
+    }
+}
+
+/// The final of a delete whose worktree was kept for a worktree inside it:
+/// a warning that waits, because the agent's row was its last mention.
+pub fn delete_kept_final(text: StatusText) -> crate::engine::Final {
+    crate::engine::Final::warning(text).sticky()
+}
+
 /// The final of a delete whose worktree was kept: a warning that asks, when
 /// the sentence carries a question, else a failure.
 pub fn delete_failure_final(text: StatusText) -> crate::engine::Final {
@@ -2516,6 +2546,7 @@ fn delete_final(o: &crate::engine::WebDeleteOutcome) -> crate::engine::Final {
         // STICKY: the agent row is gone but its worktree is still on disk, leaving an orphaned
         // directory only `git worktree remove` clears; the sentence is authored at the call site.
         WebDeleteOutcome::Failed { message } => delete_failure_final(message.clone()).sticky(),
+        WebDeleteOutcome::Kept { message } => delete_kept_final(message.clone()),
         // STICKY: same half-done delete from the other side, the worktree went but the records
         // did not, so the agent can come back on restart.
         WebDeleteOutcome::CleanupFailed { message } => {
@@ -5283,6 +5314,25 @@ impl Engine {
                     session_id,
                     &crate::engine::WebDeleteOutcome::Failed {
                         message: delete_session_failure_message(facts.as_ref(), message),
+                    },
+                )
+            }
+            EventReaction::WorktreeRemoveKept { session_id, reason } => {
+                let facts = self.pending_delete_reports_web.get(session_id).cloned();
+                if let Some(facts) = &facts {
+                    self.note_delete_parts(
+                        session_id,
+                        crate::operations::agent_delete_kept_parts(
+                            &facts.directory,
+                            &facts.branch_name,
+                            reason.message(),
+                        ),
+                    );
+                }
+                self.resolve_web_delete_op(
+                    session_id,
+                    &crate::engine::WebDeleteOutcome::Kept {
+                        message: delete_session_kept_message(facts.as_ref(), reason),
                     },
                 )
             }
@@ -16472,6 +16522,53 @@ mod tests {
             ),
             "the browser opens the question from it: {:?}",
             statuses[0].ask
+        );
+    }
+
+    /// A delete whose worktree was kept because another worktree is inside it
+    /// says the agent was deleted and the worktree kept, with why, as a
+    /// warning that waits for the person: nothing failed.
+    #[test]
+    fn drive_delete_followup_reports_a_worktree_kept_for_one_inside_it_as_kept() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        engine.sessions.push(sample_session("s1", "p1", "feat"));
+        let directory = crate::home_path::shorten_home(Path::new(engine.sessions[0].directory()));
+        let begin = EventReaction::BeginDeleteSessionView(Box::new(
+            crate::engine::BeginDeleteSessionView {
+                session_id: "s1".to_string(),
+                outcome: BeginDeleteSessionOutcome::AsyncStarted {
+                    busy_message: "Removing worktree for agent \"feat\"\u{2026}"
+                        .to_string()
+                        .into(),
+                },
+                asked_by: crate::engine::DeleteAskedBy::Browser,
+                scope: crate::statusline::StatusScope::All,
+            },
+        ));
+        let busy_key = engine.drive_delete_followup(&begin)[0]
+            .key
+            .clone()
+            .expect("busy key");
+
+        let reaction = EventReaction::WorktreeRemoveKept {
+            session_id: "s1".to_string(),
+            reason: "the worktree at /tmp/w/inner, which git lists, is inside it".into(),
+        };
+        let statuses = engine.drive_delete_followup(&reaction);
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].key.as_deref(), Some(busy_key.as_str()));
+        assert_eq!(statuses[0].tone, "warning");
+        assert_eq!(
+            statuses[0].message,
+            format!(
+                "Deleted claude agent \"s1-title\" from project \"p1-name\". Its worktree \
+                 {directory} was kept: the worktree at /tmp/w/inner, which git lists, is inside it."
+            ),
+        );
+        assert!(
+            statuses[0].sticky,
+            "the agent's row, its last mention, is gone"
         );
     }
 

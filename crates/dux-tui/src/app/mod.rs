@@ -1228,6 +1228,10 @@ pub(crate) enum TuiDeleteOutcome {
     FailedBare {
         message: dux_core::status_text::StatusText,
     },
+    /// The worktree was kept because another worktree is registered inside it.
+    Kept {
+        reason: dux_core::status_text::StatusText,
+    },
 }
 
 /// Handler-resolved outcome for a PR-lookup op; both arms only dismiss the keyed

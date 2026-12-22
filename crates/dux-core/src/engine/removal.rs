@@ -150,12 +150,14 @@ pub(crate) fn worktree_inside_keeps(
                     .name(branch),
                 None => stays.text(", so this one stays"),
             };
-            stays
-                .text("; move that worktree out with ")
-                .name("git worktree move")
-                .text(" or remove it with ")
-                .name("git worktree remove")
-                .text(format!(", then {then}"))
+            return Some(crate::engine::KeptReason::WorktreeInside(
+                stays
+                    .text("; move that worktree out with ")
+                    .name("git worktree move")
+                    .text(" or remove it with ")
+                    .name("git worktree remove")
+                    .text(format!(", then {then}")),
+            ));
         }
         Err(error) => crate::prose::Prose::new().text(format!(
             "git could not list the project's worktrees to tell whether one is inside it \
@@ -209,7 +211,7 @@ fn persons_worktree_inside_reason(inner: &str, branch: &str) -> crate::engine::K
             .text(", so this one stays with its branch ")
             .name(branch)
     };
-    crate::engine::KeptReason::AlreadyInstructs(
+    crate::engine::KeptReason::WorktreeInside(
         reason
             .text("; move that worktree out with ")
             .name("git worktree move")
@@ -1114,6 +1116,9 @@ impl Engine {
                             part: crate::operations::PartKind::Worktree,
                             subject: deletion.paths.get(session_id).cloned().unwrap_or_default(),
                             outcome: match failure {
+                                Some(crate::engine::KeptReason::WorktreeInside(_)) => {
+                                    crate::operations::PartOutcome::Kept
+                                }
                                 Some(_) => crate::operations::PartOutcome::Failed,
                                 None => crate::operations::PartOutcome::Removed,
                             },
@@ -1128,7 +1133,18 @@ impl Engine {
                     || session_id.to_string(),
                     |path| crate::home_path::shorten_home(Path::new(path)),
                 );
-                deletion.failures.push((path, reason.clone()));
+                // A worktree kept for one inside it is kept, not one that
+                // could not be removed.
+                match reason {
+                    crate::engine::KeptReason::WorktreeInside(_) => {
+                        deletion.kept_holding.push((path, reason.clone()));
+                    }
+                    crate::engine::KeptReason::NeedsInstruction(_)
+                    | crate::engine::KeptReason::AlreadyInstructs(_)
+                    | crate::engine::KeptReason::Programs(_) => {
+                        deletion.failures.push((path, reason.clone()));
+                    }
+                }
             } else {
                 deletion.removed += 1;
             }
@@ -3639,17 +3655,12 @@ mod tests {
             BeginDeleteSessionOutcome::AsyncStarted { .. }
         ));
         engine.finish_delete_session_memory("s-one");
-        let EventReaction::WorktreeRemoveFailed { message, .. } =
+        let EventReaction::WorktreeRemoveKept { reason, .. } =
             pump_until(&mut engine, is_completion)
         else {
-            panic!("the worktree is kept");
+            panic!("the worktree is kept, not failed");
         };
-        let said = message.message();
-        let outer = crate::home_path::shorten_home(&worktrees[0]);
-        assert!(
-            said.contains(&format!("the worktree at {outer} was kept: ")),
-            "{said}"
-        );
+        let said = reason.message();
         assert!(said.contains(&kept_for_inner(&nested)), "{said}");
         assert!(said.contains("git worktree move"), "{said}");
         assert!(worktrees[0].join("f.txt").is_file());
@@ -3683,13 +3694,13 @@ mod tests {
         assert!(engine.sessions.is_empty());
 
         let done = reap_until(&mut engine, is_completion);
-        let Some(EventReaction::WorktreeRemoveFailed { message, .. }) = done.last() else {
-            panic!("the worktree is kept: {done:?}");
+        let Some(EventReaction::WorktreeRemoveKept { reason, .. }) = done.last() else {
+            panic!("the worktree is kept, not failed: {done:?}");
         };
         assert!(
-            message.message().contains(&kept_for_inner(&nested)),
+            reason.message().contains(&kept_for_inner(&nested)),
             "{}",
-            message.message()
+            reason.message()
         );
         assert!(worktrees[0].join("f.txt").is_file());
         assert_persons_worktree_untouched(&repo, &nested, "nested");
@@ -3730,9 +3741,20 @@ mod tests {
             .collect();
         assert_eq!(finals.len(), 1, "{finals:?}");
         let outer = crate::home_path::shorten_home(&worktrees[0]);
-        assert!(finals[0].message.contains(&outer), "{}", finals[0].message);
+        assert!(
+            finals[0]
+                .message
+                .contains(&format!("The worktree at {outer} was kept: ")),
+            "{}",
+            finals[0].message
+        );
         assert!(
             finals[0].message.contains(&kept_for_inner(&nested)),
+            "{}",
+            finals[0].message
+        );
+        assert!(
+            !finals[0].message.contains("could not be removed"),
             "{}",
             finals[0].message
         );

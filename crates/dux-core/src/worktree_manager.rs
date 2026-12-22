@@ -495,7 +495,8 @@ pub fn outcome_refusal_prose_listing(
                 .then(crate::engine::strip_trailing_period(reason.prose()));
             Some(match reason {
                 crate::engine::KeptReason::AlreadyInstructs(_)
-                | crate::engine::KeptReason::Programs(_) => prose.text("."),
+                | crate::engine::KeptReason::Programs(_)
+                | crate::engine::KeptReason::WorktreeInside(_) => prose.text("."),
                 crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
                     ". Try again once it has stopped (close that terminal, or wait for the \
                      deleted agent to finish stopping).",
@@ -525,9 +526,9 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
         .text(" was kept: ")
         .then(crate::engine::strip_trailing_period(reason.prose()));
     match reason {
-        crate::engine::KeptReason::AlreadyInstructs(_) | crate::engine::KeptReason::Programs(_) => {
-            prose.text(".")
-        }
+        crate::engine::KeptReason::AlreadyInstructs(_)
+        | crate::engine::KeptReason::Programs(_)
+        | crate::engine::KeptReason::WorktreeInside(_) => prose.text("."),
         crate::engine::KeptReason::NeedsInstruction(_) => {
             prose.text(". Remove it from the worktree manager once that has finished.")
         }

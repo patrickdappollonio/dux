@@ -284,6 +284,14 @@ pub enum EventReaction {
         /// Why the removal failed.
         message: StatusText,
     },
+    /// A deleted agent's worktree was kept because another git worktree is
+    /// registered inside it; nothing failed.
+    WorktreeRemoveKept {
+        /// The agent deleted.
+        session_id: String,
+        /// Why the worktree stays, naming the worktree inside it.
+        reason: StatusText,
+    },
     /// A deleted agent's worktree removal is waiting for operations still
     /// running in it; each surface re-emits its delete busy with `message`.
     WorktreeRemoveWaiting {
@@ -1106,6 +1114,10 @@ fn deferred_removal_result(
             )),
             None,
         ),
+        // Kept for a worktree inside it, which every surface reports as kept.
+        Err(reason @ KeptReason::WorktreeInside(_)) => {
+            (Err(StatusText::from(reason.prose().clone())), Some(reason))
+        }
         Err(reason) => (
             Err(StatusText::from(reason.prose().clone())),
             (place == RemovalPlace::CreatedFolder).then_some(reason),
@@ -1275,6 +1287,10 @@ pub enum KeptReason {
     /// their current folder. Its prose already tells the user what to do; a
     /// removal that can ask turns the programs into a question instead.
     Programs(Box<ProgramsKept>),
+    /// Another git worktree is registered inside the folder, so removing it
+    /// would delete that worktree too: the folder is kept, which is no
+    /// failure. Its prose names that worktree and tells the user what to do.
+    WorktreeInside(crate::prose::Prose),
 }
 
 /// The programs that kept a folder, and the sentence for a surface that
@@ -1290,7 +1306,9 @@ impl KeptReason {
     /// The structured prose carrying any occupant and path chips.
     pub fn prose(&self) -> &crate::prose::Prose {
         match self {
-            Self::NeedsInstruction(prose) | Self::AlreadyInstructs(prose) => prose,
+            Self::NeedsInstruction(prose)
+            | Self::AlreadyInstructs(prose)
+            | Self::WorktreeInside(prose) => prose,
             Self::Programs(kept) => &kept.prose,
         }
     }
@@ -1298,7 +1316,9 @@ impl KeptReason {
     /// The structured prose, by value.
     pub fn into_prose(self) -> crate::prose::Prose {
         match self {
-            Self::NeedsInstruction(prose) | Self::AlreadyInstructs(prose) => prose,
+            Self::NeedsInstruction(prose)
+            | Self::AlreadyInstructs(prose)
+            | Self::WorktreeInside(prose) => prose,
             Self::Programs(kept) => kept.prose,
         }
     }
@@ -1333,6 +1353,7 @@ impl KeptReason {
                 Self::Programs(kept)
             }
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
+            Self::WorktreeInside(_) => Self::WorktreeInside(prose),
         }
     }
 
@@ -1601,11 +1622,13 @@ pub(crate) fn wait_then_last_look_in(
 /// [`occupied_after_wait_message`] for a worktree; the occupant alone for a
 /// folder dux created.
 fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
-    match place {
-        RemovalPlace::Worktree => {
+    match (place, occupant) {
+        // The delete's final names the worktree it kept for one inside it.
+        (RemovalPlace::Worktree, kept @ KeptReason::WorktreeInside(_)) => kept,
+        (RemovalPlace::Worktree, occupant) => {
             occupant.reworded(|occupant| occupied_after_wait_message(folder, occupant))
         }
-        RemovalPlace::CreatedFolder => occupant,
+        (RemovalPlace::CreatedFolder, occupant) => occupant,
     }
 }
 
@@ -1702,7 +1725,9 @@ pub(crate) fn occupied_after_wait_message(
         .text(" was kept: ")
         .then(strip_trailing_period(occupant.prose()));
     match occupant {
-        KeptReason::AlreadyInstructs(_) | KeptReason::Programs(_) => prose.text("."),
+        KeptReason::AlreadyInstructs(_)
+        | KeptReason::Programs(_)
+        | KeptReason::WorktreeInside(_) => prose.text("."),
         KeptReason::NeedsInstruction(_) => prose.text(
             ". Remove it from the worktree manager once that has finished, if you still want it \
              gone.",
@@ -4845,13 +4870,16 @@ impl Engine {
         {
             return reaction;
         }
-        match result {
-            Ok(branches) => EventReaction::WorktreeRemoveSucceeded {
+        match (result, kept_reason) {
+            (Ok(branches), _) => EventReaction::WorktreeRemoveSucceeded {
                 session_id,
                 branches,
                 our_busy_message,
             },
-            Err(message) => EventReaction::WorktreeRemoveFailed {
+            (Err(reason), Some(KeptReason::WorktreeInside(_))) => {
+                EventReaction::WorktreeRemoveKept { session_id, reason }
+            }
+            (Err(message), _) => EventReaction::WorktreeRemoveFailed {
                 session_id,
                 message,
             },
@@ -7781,6 +7809,7 @@ mod tests {
             EventReaction::OpenNewAgentPromptForPr { .. } => "OpenNewAgentPromptForPr",
             EventReaction::WorktreeRemoveSucceeded { .. } => "WorktreeRemoveSucceeded",
             EventReaction::WorktreeRemoveFailed { .. } => "WorktreeRemoveFailed",
+            EventReaction::WorktreeRemoveKept { .. } => "WorktreeRemoveKept",
             EventReaction::WorktreeRemoveWaiting { .. } => "WorktreeRemoveWaiting",
             EventReaction::ResourceStatsArrived(_, _) => "ResourceStatsArrived",
             EventReaction::AddProjectAfterBranchCheckout { .. } => "AddProjectAfterBranchCheckout",

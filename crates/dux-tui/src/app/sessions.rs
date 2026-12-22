@@ -3154,6 +3154,9 @@ impl App {
                 TuiDeleteOutcome::FailedBare { message } => dux_core::wire::delete_failure_final(
                     dux_core::wire::delete_session_failure_message(None, message),
                 ),
+                TuiDeleteOutcome::Kept { reason } => dux_core::wire::delete_kept_final(
+                    dux_core::wire::delete_session_kept_message(Some(&facts), reason),
+                ),
             }
         })
     }
