@@ -14,8 +14,8 @@ directions.
 
 Agents decide whether to send desktop notifications by sniffing environment variables to
 work out which terminal they are in. Hand one a bare, unrecognized terminal and several
-agents, Claude Code among them, quietly send nothing. So dux tells the agent what
-terminal it is really sitting in.
+agents, Claude Code among them, send nothing and say nothing about it. So dux tells the
+agent what terminal it is in.
 
 The status dux shows for a CLI that reports it does not depend on the identity. The
 identity matters to the notifications you forward to your terminal or browser, and to the
@@ -29,7 +29,7 @@ terminal_identity = "auto"
 
 The modes:
 
-- **`auto`** (the default) does the right thing per surface. In the terminal UI it
+- **`auto`** (the default) picks per surface. In the terminal UI it
   **mirrors your real terminal**, seeing through tmux. On the headless web server, where
   there is no host terminal to mirror, it presents **ghostty**, an identity the browser
   terminal renders well.
@@ -56,8 +56,8 @@ sequences and dux re-wraps them when forwarding.
 
 ### Plain shells get an identity too
 
-Identity is not an agent privilege. Every shell dux opens gets it, so a terminal you open
-for yourself sees the same terminal an agent would. There are three kinds:
+Every shell dux opens gets the identity, agent or not, so a terminal you open for yourself
+sees the same terminal an agent would. There are three kinds:
 
 - A **companion terminal** belongs to an agent and opens in that agent's worktree.
 - A **project terminal** belongs to a project and opens at its repo root.
@@ -67,7 +67,7 @@ for yourself sees the same terminal an agent would. There are three kinds:
   submenu.
 
 > [!NOTE]
-> Environment is where the standalone kind differs: the two owned kinds merge your global
+> The standalone kind differs in its environment: the two owned kinds merge your global
 > `[env]` with their project's, and a standalone terminal has no project, so it gets the
 > global half and nothing else. None of the three runs a project's `startup_command` (see
 > [Startup commands](/docs/startup-commands)).
@@ -135,7 +135,7 @@ sends.
 > set -g allow-passthrough on
 > ```
 >
-> Without it tmux swallows the forwarded sequences and the notifications simply never
+> Without it tmux swallows the forwarded sequences and the notifications never
 > arrive.
 
 ## Browser notifications (web UI)
@@ -189,7 +189,7 @@ dux, and the agent never sees that click.
   select-text modifier and never opens anything.
 - **Send the click to the agent:** hold `Ctrl` to give that click to an agent that is
   tracking the mouse. With no such agent there is nothing to send it to, so `Ctrl` and a
-  click just opens the link like any other.
+  click opens the link like any other.
 - **Your own terminal's link gesture** still works as it always did. dux holds the mouse, so
   in kitty that is `Shift` and a click.
 
