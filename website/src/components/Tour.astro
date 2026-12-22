@@ -117,7 +117,8 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
   </style>
 
   <script>
-    import { applyFrame, frameTimes, screenAt, rowHtml, tourProblem, type Cursor, type Runs, type Tour } from "../lib/tour";
+    import { rowHtml } from "../lib/tour";
+    import { createTourPlayer } from "../lib/tourPlayer";
 
     for (const root of document.querySelectorAll<HTMLElement>("[data-tour]")) setUpTour(root);
 
@@ -129,134 +130,39 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       const pauseIcon = button.querySelector<SVGElement>('[data-icon="pause"]')!;
       const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-      let loading: Promise<Tour | null> | null = null;
-      let tour: Tour | null = null;
-      let times: number[] = [];
-      let screen: Runs[] = [];
-      let cursor: Cursor | null = null;
-      let index = 0;
-      // Where in the tour playback stood at `startedAt`, in milliseconds.
-      let position = 0;
-      let startedAt = 0;
-      let frameRequest = 0;
-      let playing = false;
-      let inView = false;
-      // A press of pause holds the tour until a press of play, whatever scrolls by.
-      let heldByPerson = false;
-
-      const load = () =>
-        (loading ??= fetch(root.dataset.src!)
-          .then((response) => {
-            if (!response.ok) throw new Error(`the recording answered ${response.status}`);
-            return response.json() as Promise<Tour>;
-          })
-          .then((data) => {
-            const problem = tourProblem(data);
-            if (problem) throw new Error(`the recording cannot be played: ${problem}`);
-            tour = data;
-            times = frameTimes(data);
-            index = data.poster;
-            screen = screenAt(data, index);
-            cursor = data.frames[index][2];
-            position = times[index];
-            return data;
-          })
-          .catch((error) => {
-            // The still stays up and the control goes: there is nothing to play.
-            console.warn(`dux tour: ${error instanceof Error ? error.message : String(error)}`);
-            button.hidden = true;
-            return null;
-          }));
-
-      const draw = (changed: Iterable<number>) => {
-        for (const row of changed) {
-          rows[row].innerHTML = rowHtml(screen[row], cursor && cursor[1] === row ? cursor[0] : null);
-        }
-      };
-
-      const tick = (now: number) => {
-        if (!tour) return;
-        const changed = new Set<number>();
-        if (position + (now - startedAt) >= tour.duration + tour.endHold) {
-          index = 0;
-          screen = Array.from({ length: tour.rows }, () => []);
-          applyFrame(screen, tour.frames[0]);
-          cursor = tour.frames[0][2];
-          for (let row = 0; row < tour.rows; row++) changed.add(row);
-          position = 0;
-          startedAt = now;
-        }
-        const at = position + (now - startedAt);
-        while (index + 1 < tour.frames.length && times[index + 1] <= at) {
-          index += 1;
-          for (const row of applyFrame(screen, tour.frames[index])) changed.add(row);
-          const next = tour.frames[index][2];
-          if (String(next) !== String(cursor)) {
-            if (cursor) changed.add(cursor[1]);
-            if (next) changed.add(next[1]);
-            cursor = next;
+      const player = createTourPlayer({
+        fetchTour: async () => {
+          const response = await fetch(root.dataset.src!);
+          if (!response.ok) throw new Error(`the recording answered ${response.status}`);
+          return response.json();
+        },
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (id) => cancelAnimationFrame(id),
+        now: () => performance.now(),
+        draw: (changed, screen, cursor) => {
+          for (const row of changed) {
+            rows[row].innerHTML = rowHtml(screen[row], cursor && cursor[1] === row ? cursor[0] : null);
           }
-        }
-        draw(changed);
-        frameRequest = requestAnimationFrame(tick);
-      };
-
-      const showState = () => {
-        label.textContent = playing ? "Pause" : "Play";
-        playIcon.toggleAttribute("hidden", playing);
-        pauseIcon.toggleAttribute("hidden", !playing);
-        button.setAttribute("aria-label", playing ? "Pause the recording" : "Play the recording");
-      };
-
-      const play = async () => {
-        if (playing) return;
-        playing = true;
-        showState();
-        const data = await load();
-        if (!data) {
-          playing = false;
-          showState();
-          return;
-        }
-        if (!playing) return;
-        startedAt = performance.now();
-        frameRequest = requestAnimationFrame(tick);
-      };
-
-      const pause = () => {
-        if (!playing) return;
-        playing = false;
-        cancelAnimationFrame(frameRequest);
-        if (tour && startedAt) position += performance.now() - startedAt;
-        startedAt = 0;
-        showState();
-      };
-
-      const shouldAutoplay = () =>
-        inView && !heldByPerson && !reducedMotion.matches && document.visibilityState === "visible";
-
-      const follow = () => (shouldAutoplay() ? play() : !heldByPerson && pause());
-
-      button.addEventListener("click", () => {
-        if (playing) {
-          heldByPerson = true;
-          pause();
-        } else {
-          heldByPerson = false;
-          play();
-        }
+        },
+        playingChanged: (playing) => {
+          label.textContent = playing ? "Pause" : "Play";
+          playIcon.toggleAttribute("hidden", playing);
+          pauseIcon.toggleAttribute("hidden", !playing);
+          button.setAttribute("aria-label", playing ? "Pause the recording" : "Play the recording");
+        },
+        // The still stays up and the control goes: there is nothing to play.
+        unavailable: (reason) => {
+          console.warn(`dux tour: ${reason}`);
+          button.hidden = true;
+        },
       });
 
-      new IntersectionObserver(
-        ([entry]) => {
-          inView = entry.isIntersecting;
-          if (!inView) pause();
-          else follow();
-        },
-        { threshold: 0.35 },
-      ).observe(root);
-      document.addEventListener("visibilitychange", () => (document.hidden ? pause() : follow()));
-      reducedMotion.addEventListener("change", () => (reducedMotion.matches ? pause() : follow()));
+      button.addEventListener("click", () => void player.press());
+      void player.setReducedMotion(reducedMotion.matches);
+      void player.setTabVisible(!document.hidden);
+      reducedMotion.addEventListener("change", () => void player.setReducedMotion(reducedMotion.matches));
+      document.addEventListener("visibilitychange", () => void player.setTabVisible(!document.hidden));
+      new IntersectionObserver(([entry]) => void player.setInView(entry.isIntersecting), { threshold: 0.35 }).observe(root);
     }
   </script>
 </section>

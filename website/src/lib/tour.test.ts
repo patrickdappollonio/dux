@@ -22,8 +22,13 @@ describe("the home page's tour", () => {
 
   it("is the recording the page plays", () => {
     const component = readFileSync(COMPONENT, "utf8");
-    expect(component).toContain('from "../data/tour.json"');
-    expect(component).toContain('from "../data/tour.json?url"');
+    // The still comes from the recording, and the figure the player reads its address
+    // from names the same file, by the build's own URL for it and nothing else.
+    expect(component).toContain('import tourData from "../data/tour.json";');
+    expect(component).toContain('import tourUrl from "../data/tour.json?url";');
+    expect([...component.matchAll(/\bdata-src=(\{[^}]*\}|"[^"]*")/g)].map((match) => match[1])).toEqual(["{tourUrl}"]);
+    // The player fetches that address and no other.
+    expect([...component.matchAll(/\bfetch\(([^)]*)\)/g)].map((match) => match[1])).toEqual(["root.dataset.src!"]);
     expect(readFileSync(at("../pages/index.astro"), "utf8")).toContain("<Tour />");
   });
 

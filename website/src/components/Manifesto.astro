@@ -12,7 +12,15 @@ const phone = publicPng("dux-web-phone");
 
 // The terminal UI's still is the home page tour's poster frame, drawn as an SVG by
 // `tools/preview-env/tour/record.sh`; its size is read from the file it wrote.
-const stillSize = (name: string) => Number(new RegExp(`<svg[^>]* ${name}="(\\d+)"`).exec(stillSvg)?.[1]);
+const stillSize = (name: "width" | "height") => {
+  const size = Number(new RegExp(`<svg[^>]* ${name}="(\\d+)"`).exec(stillSvg)?.[1]);
+  if (!(size > 0)) {
+    throw new Error(
+      `Manifesto.astro cannot read the ${name} of assets/dux-screenshot.svg from its <svg> tag; run tools/preview-env/tour/record.sh to draw the still again.`,
+    );
+  }
+  return size;
+};
 const STILL_W = stillSize("width");
 const STILL_H = stillSize("height");
 
