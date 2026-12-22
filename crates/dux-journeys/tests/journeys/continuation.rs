@@ -1,7 +1,8 @@
 //! What dux keeps when it stops and starts again on the same data, and what it
 //! lets go of: a workspace set up the way a person sets one up, then dux quit
-//! with Ctrl-C and, later, killed outright, each time started again behind the
-//! same port and the same files, and looked at thing by thing.
+//! with Ctrl-C twice (auto-reopen off, then on) and, later, killed outright,
+//! each time started again behind the same port and the same files, and looked
+//! at thing by thing.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use dux_journeys::api::{add_demo_project, create_agent, session_id};
+use dux_journeys::api::{DEMO_REPO, create_agent, session_id};
 use dux_journeys::dux::Stop;
 use dux_journeys::{Client, Dux, DuxOptions, Response, eventually, journey};
 
@@ -22,12 +23,19 @@ const NOTES_FOLDER: &str = "/root/notes";
 /// Where dux puts the working copies of the demo-api project's agents.
 const DEMO_API_WORKTREES: &str = "/data/dux/worktrees/demo-api";
 
+/// The program every provider the journey uses runs.
+const FAKE_AGENT: &str = "/usr/local/bin/fake-agent";
+
 /// The argument the fake provider resumes with, so a reopened tab's command
 /// line shows it was given the resume slot.
 const RESUME_ARG: &str = "continue-here";
 
 /// What a tab reads as on its last run when nothing went wrong.
 const CLEAN_LAST_RUN: &str = "failed=false, verdict=unset";
+
+/// The providers the journey's hook sets up: the seeded `fake` given a resume
+/// argument and the `quiet` one added beside it.
+const PROVIDERS: [&str; 2] = ["fake", "quiet"];
 
 /// Everything dux should keep, by name: what a person would point at, and what
 /// it read as.
@@ -315,6 +323,13 @@ async fn observe(dux: &Dux, client: &Client) -> Kept {
     for agent in &agents {
         observe_agent(dux, client, agent, &projects, &mut kept).await;
     }
+    observe_settings(client, &mut kept).await;
+    observe_providers(dux, &mut kept).await;
+    kept
+}
+
+/// The settings the journey changes, and the ones it leaves, into `kept`.
+async fn observe_settings(client: &Client, kept: &mut Kept) {
     let settings = bootstrap(client).await;
     for key in [
         "auto_reopen_agents",
@@ -333,7 +348,26 @@ async fn observe(dux: &Dux, client: &Client) -> Kept {
     ] {
         kept.insert(format!("setting {key}"), plain(&settings[key]));
     }
-    kept
+}
+
+/// The providers the journey adds or edits, as `dux providers show` prints
+/// them, into `kept`.
+async fn observe_providers(dux: &Dux, kept: &mut Kept) {
+    for name in PROVIDERS {
+        let shown = dux.exec_ok(&format!("dux providers show {name}")).await;
+        let field = |label: &str| {
+            shown
+                .lines()
+                .find_map(|line| line.strip_prefix(label))
+                .map_or("none", str::trim)
+                .to_string()
+        };
+        kept.insert(format!("provider {name}: command"), field("command:"));
+        kept.insert(
+            format!("provider {name}: resume arguments"),
+            field("resume_args:"),
+        );
+    }
 }
 
 /// Fail naming every entry of `expected` that `kept` does not hold, so a setup
@@ -470,18 +504,33 @@ async fn stop_and_start_again(dux: &Dux, client: &Client, stop: Stop) {
     .await;
 }
 
-/// Two projects, demo-web first and kept from reopening its agents, demo-api
-/// with the fake provider; returns their ids.
-async fn add_projects(client: &Client) -> (String, String) {
-    let demo_api = add_demo_project(client).await;
+/// Add the repository at `path` as the project `name`; returns its id.
+async fn add_project(client: &Client, path: &str, name: &str) -> String {
     let added = post(
         client,
         "/api/v1/projects",
-        &json!({ "path": DEMO_WEB_REPO, "name": "demo-web" }),
-        "adding demo-web",
+        &json!({ "path": path, "name": name }),
+        &format!("adding {name}"),
     )
     .await;
-    let demo_web = text(&added["id"]).to_string();
+    text(&added["id"]).to_string()
+}
+
+/// Two projects, both on the fake provider and demo-web first and kept from
+/// reopening its agents; returns their ids. What the projects read as before
+/// the journey sets them up goes into `baseline`.
+async fn add_projects(client: &Client, baseline: &mut Kept) -> (String, String) {
+    let demo_api = add_project(client, DEMO_REPO, "demo-api").await;
+    let demo_web = add_project(client, DEMO_WEB_REPO, "demo-web").await;
+    observe_projects(client, baseline).await;
+    send(
+        client,
+        Method::PATCH,
+        &format!("/api/v1/projects/{demo_api}"),
+        &json!({ "provider": "fake" }),
+        "pointing demo-api at the fake provider",
+    )
+    .await;
     send(
         client,
         Method::PATCH,
@@ -501,8 +550,8 @@ async fn add_projects(client: &Client) -> (String, String) {
 }
 
 /// The five agents, each set up the way the journey describes.
-async fn add_agents(dux: &Dux, client: &Client) -> Workspace {
-    let (demo_api, demo_web) = add_projects(client).await;
+async fn add_agents(dux: &Dux, client: &Client, baseline: &mut Kept) -> Workspace {
+    let (demo_api, demo_web) = add_projects(client, baseline).await;
     let alpha = session_id(&create_agent(client, &demo_api, "alpha").await);
     let bravo = session_id(&create_agent(client, &demo_api, "bravo").await);
     let charlie = session_id(&create_agent(client, &demo_web, "charlie").await);
@@ -619,18 +668,18 @@ async fn change_files(dux: &Dux) {
     .await;
 }
 
-/// Settings, a macro, a global variable, this dux's name and favicon, and the
-/// link hint's one showing spent.
+/// Settings, each moved off its default, a macro, a global variable, this dux's
+/// name and favicon, and the link hint's one showing spent.
 async fn change_settings(client: &Client) {
     let settings = json!({
         "ui": {
-            "auto_reopen_agents": false,
-            "copy_on_select": true,
+            "auto_reopen_agents": true,
+            "copy_on_select": false,
             "terminal_font_size": 17,
             "always_show_tab_strip": true,
             "hint_toast_limit": 1
         },
-        "defaults": { "enable_randomized_pet_name_by_default": false }
+        "defaults": { "enable_randomized_pet_name_by_default": true }
     });
     let path = "/api/v1/config/settings";
     send(client, Method::PATCH, path, &settings, "changing settings").await;
@@ -687,47 +736,38 @@ async fn open_terminals(client: &Client, ws: &Workspace) {
     );
 }
 
-/// What the setup must have made, by name.
-fn expected(ws: &Workspace) -> Vec<(&'static str, String)> {
+/// What the setup steps after the agents exist must have changed, by name: each
+/// is read back before the restart and must differ from what it read as before
+/// its step, so a step that did nothing cannot pass.
+fn expected_from_steps(ws: &Workspace) -> Vec<(&'static str, String)> {
     let [third, first, second] = ws.alpha_order();
     let alpha_order = format!("{third} on quiet, {first} on fake, {second} on fake");
-    let bravo_copy = format!("of demo-api, branch bravo, at {DEMO_API_WORKTREES}/bravo");
     [
         ("projects, in order", "demo-web, demo-api"),
+        ("project demo-api: default provider", "fake"),
         ("project demo-api: startup command", "true"),
         ("project demo-api: environment", "PROJECT_FLAVOR=mint"),
+        ("project demo-web: default provider", "fake"),
         ("project demo-web: auto-reopen", "false"),
         (
             "agents, in order",
             "charlie, scratch, alpha, notes, bravo-renamed",
         ),
         ("agent alpha: tabs, in order", &alpha_order),
-        ("agent alpha: first tab", &ws.alpha_tabs[0]),
         ("agent alpha: focused tab", &ws.alpha_tabs[1]),
         (
             "agent alpha: changes",
             "staged: A docs; unstaged: M README.md, ? notes.txt",
         ),
-        ("agent bravo-renamed: working copy", &bravo_copy),
         ("agent bravo-renamed: commits of its own", "Add the plan"),
-        (
-            "agent notes: folder",
-            &format!("folder at {NOTES_FOLDER}, chosen by the person"),
-        ),
-        ("agent notes: files in its folder", "NOTES.md"),
         ("agent notes: auto-reopen", "false"),
-        (
-            "agent scratch: folder",
-            &format!("folder at {}, made by dux", ws.scratch_folder),
-        ),
-        // dux's mark, which lets it remove the folder with the agent, and the person's file.
-        (
-            "agent scratch: files in its folder",
-            ".dux-agent-folder, draft.txt",
-        ),
         ("setting agent_sort", "manual"),
-        ("setting copy_on_select", "true"),
+        ("setting auto_reopen_agents", "true"),
+        ("setting copy_on_select", "false"),
         ("setting terminal_font_size", "17"),
+        ("setting always_show_tab_strip", "true"),
+        ("setting hint_toast_limit", "1"),
+        ("setting randomize_agent_names_by_default", "true"),
         ("setting title", "Continuation box"),
         ("setting favicon", "green"),
         (
@@ -742,8 +782,116 @@ fn expected(ws: &Workspace) -> Vec<(&'static str, String)> {
     .collect()
 }
 
+/// What creating the agents and the hook's provider changes must have made, by
+/// name: read back before the restart like the rest, but not compared with a
+/// state before, since creating them is the step (or, for the first tab, a later
+/// step must leave it where it was).
+fn expected_from_creation(ws: &Workspace) -> Vec<(&'static str, String)> {
+    let bravo_copy = format!("of demo-api, branch bravo, at {DEMO_API_WORKTREES}/bravo");
+    [
+        ("agent alpha: first tab", ws.alpha_tabs[0].as_str()),
+        ("agent bravo-renamed: working copy", &bravo_copy),
+        (
+            "agent notes: folder",
+            &format!("folder at {NOTES_FOLDER}, chosen by the person"),
+        ),
+        ("agent notes: files in its folder", "NOTES.md"),
+        (
+            "agent scratch: folder",
+            &format!("folder at {}, made by dux", ws.scratch_folder),
+        ),
+        // dux's mark, which lets it remove the folder with the agent, and the person's file.
+        (
+            "agent scratch: files in its folder",
+            ".dux-agent-folder, draft.txt",
+        ),
+        ("provider fake: command", FAKE_AGENT),
+        (
+            "provider fake: resume arguments",
+            &format!("[\"{RESUME_ARG}\"]"),
+        ),
+        ("provider quiet: command", FAKE_AGENT),
+        ("provider quiet: resume arguments", "none"),
+    ]
+    .into_iter()
+    .map(|(what, value)| (what, value.to_string()))
+    .collect()
+}
+
+/// Fail naming every entry of `expected` that `baseline` already held: a setup
+/// step that changed nothing.
+fn assert_moved(baseline: &Kept, expected: &[(&str, String)]) {
+    let unmoved: Vec<String> = expected
+        .iter()
+        .filter(|(what, value)| baseline.get(*what) == Some(value))
+        .map(|(what, value)| format!("{what} was already {value}"))
+        .collect();
+    assert!(
+        unmoved.is_empty(),
+        "setup steps that changed nothing, so they prove nothing:\n  {}",
+        unmoved.join("\n  ")
+    );
+}
+
+/// Whether dux reopens the tabs that were running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoReopen {
+    On,
+    Off,
+}
+
+/// Set auto-reopen to `mode`, and read it back.
+async fn set_auto_reopen(client: &Client, mode: AutoReopen) {
+    let on = mode == AutoReopen::On;
+    let settings = json!({ "ui": { "auto_reopen_agents": on } });
+    let path = "/api/v1/config/settings";
+    send(
+        client,
+        Method::PATCH,
+        path,
+        &settings,
+        "setting auto-reopen",
+    )
+    .await;
+    assert_eq!(
+        bootstrap(client).await["auto_reopen_agents"],
+        json!(on),
+        "auto-reopen did not take the setting {mode:?}"
+    );
+}
+
+/// What a restart must leave as it was, however dux stopped: the workspace,
+/// no terminal listed, no program of the old run left, the spent hint quiet,
+/// and no tab marked as having failed.
+async fn assert_nothing_lost(
+    dux: &Dux,
+    client: &Client,
+    before: &Kept,
+    old_programs: &[(String, String)],
+    how: &str,
+) {
+    assert_kept(before, &observe(dux, client).await, how);
+    let failed: Vec<_> = tab_states(client)
+        .await
+        .into_iter()
+        .filter(|(_, _, _, last)| last != CLEAN_LAST_RUN)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "after {how} no tab should read as failed; these do: {failed:?}"
+    );
+    assert_no_terminals(client, how).await;
+    assert_ended(dux, old_programs, how).await;
+    assert_eq!(
+        claim_hint(client, "showing the spent hint after the restart").await,
+        json!(false),
+        "a hint that used up its showings stays quiet after a restart"
+    );
+}
+
 /// A person quits with Ctrl-C, with auto-reopen off, and starts dux again.
-async fn quit_and_start_again(dux: &Dux, client: &Client) {
+async fn quit_with_auto_reopen_off(dux: &Dux, client: &Client) {
+    set_auto_reopen(client, AutoReopen::Off).await;
     let before = observe(dux, client).await;
     let old_programs = programs(dux).await;
     assert_eq!(
@@ -752,41 +900,24 @@ async fn quit_and_start_again(dux: &Dux, client: &Client) {
         "each of the seven tabs and four terminals runs a program of its own: {old_programs:?}"
     );
     stop_and_start_again(dux, client, Stop::Interrupt).await;
-    let how = "a Ctrl-C";
-    assert_kept(&before, &observe(dux, client).await, how);
-    let not_dormant: Vec<_> = tab_states(client)
+    let how = "a Ctrl-C with auto-reopen off";
+    let running: Vec<_> = tab_states(client)
         .await
         .into_iter()
-        .filter(|(_, _, running, last)| *running || last != CLEAN_LAST_RUN)
+        .filter(|(_, _, running, _)| *running)
         .collect();
     assert!(
-        not_dormant.is_empty(),
-        "with auto-reopen off every tab comes back dormant and none as failed; these did not: \
-         {not_dormant:?}"
+        running.is_empty(),
+        "with auto-reopen off every tab comes back dormant; these are running: {running:?}"
     );
-    assert_no_terminals(client, how).await;
-    assert_ended(dux, &old_programs, how).await;
-    assert_eq!(
-        claim_hint(client, "showing the spent hint after the restart").await,
-        json!(false),
-        "a hint that used up its showings stays quiet after a restart"
-    );
+    assert_nothing_lost(dux, client, &before, &old_programs, how).await;
 }
 
 /// Auto-reopen on, a tab of every agent started and bravo's stopped again, and
-/// a terminal open; then dux is killed and started again.
-async fn crash_and_start_again(dux: &Dux, client: &Client, ws: &Workspace) {
-    let settings = json!({ "ui": { "auto_reopen_agents": true } });
-    let path = "/api/v1/config/settings";
-    send(
-        client,
-        Method::PATCH,
-        path,
-        &settings,
-        "turning auto-reopen on",
-    )
-    .await;
-    let mut started = vec![
+/// a terminal open; then dux is stopped with `stop` and started again.
+async fn stop_with_auto_reopen_on(dux: &Dux, client: &Client, ws: &Workspace, stop: Stop) {
+    set_auto_reopen(client, AutoReopen::On).await;
+    let mut wanted = vec![
         ("alpha", &ws.alpha, ws.alpha_tabs[0].clone()),
         ("alpha", &ws.alpha, ws.alpha_tabs[2].clone()),
     ];
@@ -796,9 +927,15 @@ async fn crash_and_start_again(dux: &Dux, client: &Client, ws: &Workspace) {
         ("notes", &ws.notes),
         ("scratch", &ws.scratch),
     ] {
-        started.push((title, agent, first_tab(client, title).await));
+        wanted.push((title, agent, first_tab(client, title).await));
     }
-    for (title, agent, tab) in &started {
+    let already: Vec<String> = tab_states(client)
+        .await
+        .into_iter()
+        .filter(|(_, _, running, _)| *running)
+        .map(|(_, tab, _, _)| tab)
+        .collect();
+    for (title, agent, tab) in wanted.iter().filter(|(_, _, tab)| !already.contains(tab)) {
         let path = format!("/api/v1/sessions/{agent}/tabs/{tab}/start");
         ok(
             &client.post_empty(&path).await,
@@ -820,8 +957,12 @@ async fn crash_and_start_again(dux: &Dux, client: &Client, ws: &Workspace) {
     let before = observe(dux, client).await;
     let old_programs = programs(dux).await;
 
-    stop_and_start_again(dux, client, Stop::Kill).await;
-    let how = "dux was killed";
+    stop_and_start_again(dux, client, stop).await;
+    let how = match stop {
+        Stop::Interrupt => "a Ctrl-C with auto-reopen on",
+        Stop::Terminate => "a SIGTERM with auto-reopen on",
+        Stop::Kill => "dux was killed with auto-reopen on",
+    };
     let (alpha_first, scratch_first) = (&ws.alpha_tabs[0], first_tab(client, "scratch").await);
     wait_for_tab(client, "alpha", alpha_first, Process::Running).await;
     wait_for_tab(client, "scratch", &scratch_first, Process::Running).await;
@@ -837,13 +978,11 @@ async fn crash_and_start_again(dux: &Dux, client: &Client, ws: &Workspace) {
             format!("scratch {scratch_first}"),
             format!("alpha {alpha_first}")
         ],
-        "after {how} with auto-reopen on, only the first tabs that were running and may reopen \
-         come back: not bravo-renamed's, which was stopped, nor alpha's extra tab, nor those of \
-         notes and charlie, which may not reopen"
+        "after {how}, only the first tabs that were running and may reopen come back: not \
+         bravo-renamed's, which was stopped, nor alpha's extra tab, nor those of notes and \
+         charlie, which may not reopen"
     );
-    assert_kept(&before, &observe(dux, client).await, how);
-    assert_no_terminals(client, how).await;
-    assert_ended(dux, &old_programs, how).await;
+    assert_nothing_lost(dux, client, &before, &old_programs, how).await;
     // The bracket keeps the pattern from matching the shell that runs pgrep.
     let (head, tail) = RESUME_ARG.split_at(1);
     let resumed = dux
@@ -862,35 +1001,39 @@ async fn crash_and_start_again(dux: &Dux, client: &Client, ws: &Workspace) {
 /// (`dux providers edit` and `add`), and two demo repositories on disk.
 ///
 /// Task: a person sets dux up and uses it for a while, then quits it with
-/// Ctrl-C and starts it again; later dux is killed outright (a crash, the
-/// machine's out-of-memory killer) and started again. Nothing they set up may be
-/// lost either time, and what dux promises to bring back must come back.
+/// Ctrl-C, with auto-reopen off and again with it on, and starts it again each
+/// time; later dux is killed outright (a crash, the machine's out-of-memory
+/// killer) and started again. Nothing they set up may be lost any time, and what
+/// dux promises to bring back must come back.
 ///
-/// Action: dismiss the welcome; add both repositories as projects, put the
-/// second one first, give the first a startup command and an environment
-/// variable and keep the second from reopening its agents; make three agents in
-/// worktrees, one renamed, one with three tabs (one on `quiet`) reordered and a
-/// focused tab, one
-/// with a commit of its own, a standalone agent in a folder the person made,
-/// kept from reopening, and one in a folder dux makes; put the agents in an
-/// order of the person's own; change uncommitted files; change settings, a
-/// macro, the global environment, the tab title and favicon, and spend a hint's
-/// one showing; open an agent's terminal, a project terminal with two tabs and
-/// a standalone terminal. Quit with Ctrl-C and start again. Then turn
-/// auto-reopen on, start a tab of every agent, stop one, and kill dux; start
+/// Action: dismiss the welcome; add both repositories as projects, point both at
+/// the fake provider, put the second one first, give the first a startup command
+/// and an environment variable and keep the second from reopening its agents;
+/// make three agents in worktrees, one renamed, one with three tabs (one on
+/// `quiet`) reordered and a focused tab, one with a commit of its own, a
+/// standalone agent in a folder the person made, kept from reopening, and one in
+/// a folder dux makes; put the agents in an order of the person's own; change
+/// uncommitted files; move settings off their defaults, add a macro, the global
+/// environment, the tab title and favicon, and spend a hint's one showing; open
+/// an agent's terminal, a project terminal with two tabs and a standalone
+/// terminal. Turn auto-reopen off, quit with Ctrl-C and start again. Then turn
+/// auto-reopen on, start a tab of every agent, stop one, quit with Ctrl-C and
+/// start again; start the tabs that did not come back, and kill dux; start
 /// again.
 ///
-/// Result: after each start, every project, agent, tab (its id, provider, place
-/// and whether it is the first), focused tab, branch, commit, changed file,
-/// folder and file, setting, macro, variable, title, favicon and the spent hint
-/// is as it was, and nothing new appears. After the Ctrl-C, with auto-reopen
-/// off, every tab is back dormant with no failed run. After the kill, with
+/// Result: every setting, project value and provider the journey sets reads back
+/// as set, and differently from before, ahead of the first restart. After each
+/// start, every project, agent, tab (its id, provider, place and whether it is
+/// the first), focused tab, branch, commit, changed file, folder and file,
+/// setting, macro, variable, provider, title, favicon and the spent hint is as it
+/// was, nothing new appears and no tab reads as failed. After the Ctrl-C with
+/// auto-reopen off, every tab is back dormant. After the Ctrl-C and the kill with
 /// auto-reopen on, exactly the first tabs that were running and may reopen are
 /// running again, with the resume argument; a stopped tab, an extra tab of a
-/// provider whose conversations dux does not track, an agent kept from
-/// reopening and an agent of a project kept from reopening stay dormant. Both
-/// times no terminal comes back or is listed anywhere, and no program or shell
-/// the old dux started is left running.
+/// provider whose conversations dux does not track, an agent kept from reopening
+/// and an agent of a project kept from reopening stay dormant. Every time no
+/// terminal comes back or is listed anywhere, and no program or shell the old dux
+/// started is left running.
 #[tokio::test(flavor = "multi_thread")]
 async fn continuation_dux_keeps_the_workspace_across_a_quit_and_a_crash() {
     journey("continuation", Duration::from_secs(420), async {
@@ -899,7 +1042,7 @@ async fn continuation_dux_keeps_the_workspace_across_a_quit_and_a_crash() {
                 .with_restart_loop()
                 .with_hook(&format!(
                     "set -e\ndux providers edit fake --resume-arg {RESUME_ARG} --yes\n\
-             dux providers add quiet --command /usr/local/bin/fake-agent --yes\n"
+             dux providers add quiet --command {FAKE_AGENT} --yes\n"
                 )),
         )
         .await;
@@ -911,14 +1054,23 @@ async fn continuation_dux_keeps_the_workspace_across_a_quit_and_a_crash() {
             "a brand-new dux greets with its welcome, so dismissing it is a choice to keep: {}",
             fresh["pending_first_load"]
         );
+        let mut baseline = Kept::new();
+        observe_settings(&client, &mut baseline).await;
         let dismissed = client.post_empty("/api/v1/first-load/dismiss").await;
         ok(&dismissed, "dismissing the welcome");
-        let mut ws = add_agents(&dux, &client).await;
+        let mut ws = add_agents(&dux, &client, &mut baseline).await;
+        for (what, value) in observe(&dux, &client).await {
+            baseline.entry(what).or_insert(value);
+        }
         arrange(&client, &mut ws).await;
         change_files(&dux).await;
         change_settings(&client).await;
         open_terminals(&client, &ws).await;
-        assert_holds(&observe(&dux, &client).await, &expected(&ws));
+        let set_up = observe(&dux, &client).await;
+        let by_steps = expected_from_steps(&ws);
+        assert_moved(&baseline, &by_steps);
+        assert_holds(&set_up, &by_steps);
+        assert_holds(&set_up, &expected_from_creation(&ws));
         let terminals = client.get("/api/v1/workspace").await.json()["terminals"].clone();
         assert_eq!(
             list(&terminals).len(),
@@ -926,8 +1078,9 @@ async fn continuation_dux_keeps_the_workspace_across_a_quit_and_a_crash() {
             "four terminals are open: {terminals}"
         );
 
-        quit_and_start_again(&dux, &client).await;
-        crash_and_start_again(&dux, &client, &ws).await;
+        quit_with_auto_reopen_off(&dux, &client).await;
+        stop_with_auto_reopen_on(&dux, &client, &ws, Stop::Interrupt).await;
+        stop_with_auto_reopen_on(&dux, &client, &ws, Stop::Kill).await;
     })
     .await;
 }

@@ -400,6 +400,25 @@ builds or pulls one. Run it after a web UI change. See [checks/README.md](checks
 each check protects, how to read a failure, how to add one, and the rule for
 keeping it in step with the product.
 
+## Brand-new or reused
+
+Every entry point starts dux from a brand-new container, or reuses the running
+preview, and which one is deliberate.
+
+| Entry point | Starts from | Why |
+| --- | --- | --- |
+| `checks/run.sh` | a brand-new stack (`--reuse` keeps the running one) | A check should see dux as a person's first start does, with the seed building the workspace from nothing; `--reuse` is for iterating on one check. |
+| The container journeys (`cargo test -p dux-journeys`) | a brand-new container each, removed when the journey ends | A journey's claim is about a first start and what dux keeps after it, so nothing may carry over from a run before. |
+| `tui-shot.sh` | a disposable container | Its own `DUX_HOME`, repositories and lock, so a capture is the same every time and runs beside the preview. |
+| `tour/record.sh` | the same disposable container | The tour is recorded for the site, so every recording starts from the same seeded state, never from one a person has been using. |
+| `screens/reshoot.sh` | the running preview, brought up if it is not serving (its terminal UI scenes use a disposable container) | The seed is idempotent, so a reshoot converges the running workspace to the scene; wiping it would cost a full bring-up for every picture. |
+| `shot.sh` | the running preview | It photographs whatever the preview shows at one address, which is the point. |
+| `screens/buttons.sh` | the running preview, restarted once when it lacks the web sources | The sample page is served from inside the preview, so there is nothing to start over. |
+| `measurements/tab-promotion-handoff.js` | the running preview | It measures what the page does in the preview you have up, so it drives that one and starts nothing of its own. |
+
+To start the preview over by hand, `docker compose down -v` from this directory
+and then `./up.sh`.
+
 ## Logs / teardown
 
 ```bash
