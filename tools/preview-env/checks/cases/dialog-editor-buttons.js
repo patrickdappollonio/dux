@@ -1,10 +1,10 @@
-// The code editor opened as a dialog on a computer draws every control with
-// words as an outlined button with no underline, at the dialog buttons' height:
-// the status bar's Copy path, encoding, language and Open local editor, and the
-// changed-on-disk banner's two actions, whether the file changed or was deleted.
-// "Outlined" means a drawn border: every family button has a transparent 1px
-// one. Run on a computer and on a computer-width window under a finger, which
-// takes the 40px height.
+// The code editor opened as a dialog draws its status bar's Copy path, encoding,
+// language and Open local editor controls as a code editor's status bar does:
+// no outline at rest, at the dialog buttons' height, and no underline. Its
+// changed-on-disk banner's two actions, whether the file changed or was deleted,
+// stay outlined buttons at that height. "Outlined" means a drawn border: every
+// family button has a transparent 1px one. Run on a computer and on a
+// computer-width window under a finger, which takes the 40px height.
 const { DEVICES } = require("../buttons.js")
 
 const EDITOR_AGENT = "add-rate-limits"
@@ -51,7 +51,7 @@ function measure(sources) {
 
 module.exports = {
   protects:
-    "The code editor opened as a dialog draws its status bar's Copy path, encoding, language and Open local editor buttons and the changed-on-disk banner's two actions, in both its changed and its deleted state, as outlined buttons (a drawn border) with no underline, each at the dialog buttons' height: 32px on a computer and 40px under a finger.",
+    "The code editor opened as a dialog draws its status bar's Copy path, encoding, language and Open local editor buttons without an outline (no drawn border) and with no underline, and the changed-on-disk banner's two actions, in both its changed and its deleted state, as outlined buttons (a drawn border) with no underline; each is at the dialog buttons' height: 32px on a computer and 40px under a finger.",
   async run(ctx, H) {
     const agent = await H.agentId(EDITOR_AGENT)
     ctx.after(() => H.lib.containerSh(`test -f ${BACKUP} && cp ${BACKUP} ${WORKTREE}/${FILE} && rm -f ${BACKUP} || true`))
@@ -68,9 +68,10 @@ module.exports = {
       await dev.page.keyboard.type("x")
       const judge = (seen, state) => {
         for (const c of seen) {
+          const wantOutline = !BAR.some((b) => b.label === c.label)
           H.expect(
-            c.outlined && !c.underlined,
-            `on ${spec.what}, "${c.label}" in the dialog editor (${state}) should be an outlined button with no underline; its border is ${c.outlined ? "drawn" : "not drawn"} and it is ${c.underlined ? "underlined" : "not underlined"}`,
+            c.outlined === wantOutline && !c.underlined,
+            `on ${spec.what}, "${c.label}" in the dialog editor (${state}) should ${wantOutline ? "be an outlined button" : "have no outline"} and no underline; its border is ${c.outlined ? "drawn" : "not drawn"} and it is ${c.underlined ? "underlined" : "not underlined"}`,
           )
           H.expect(
             H.near(c.height, want, 0.5),
