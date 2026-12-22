@@ -2827,7 +2827,7 @@ mod tests {
             "{}",
             app.status.text()
         );
-        assert_status_chip(&mut app, "vendor/");
+        assert_info_status_chip(&mut app, "vendor/");
 
         app.files_index = 1;
         app.confirm_discard_selected_file();
@@ -3398,7 +3398,23 @@ mod tests {
         );
     }
 
+    /// `name` is a full-strength chip on the status line, as a busy, warning or
+    /// error status draws it.
     fn assert_status_chip(app: &mut App, name: &str) {
+        let chip = app.theme.name_style();
+        assert_status_chip_as(app, name, chip);
+    }
+
+    /// `name` is the quiet chip an information status draws, in the status
+    /// line's own tone.
+    fn assert_info_status_chip(app: &mut App, name: &str) {
+        let chip = ratatui::style::Style::default()
+            .fg(app.theme.overlay_bg)
+            .bg(app.theme.status_info_fg);
+        assert_status_chip_as(app, name, chip);
+    }
+
+    fn assert_status_chip_as(app: &mut App, name: &str, chip: ratatui::style::Style) {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -3428,7 +3444,6 @@ mod tests {
             !joined.contains(&format!("\"{name}\"")),
             "status line must not quote {name:?}:\n{joined}"
         );
-        let theme = &app.theme;
         let chars: Vec<String> = name.chars().map(|c| c.to_string()).collect();
         let len = u16::try_from(chars.len()).unwrap();
         let mut found = false;
@@ -3438,8 +3453,9 @@ mod tests {
                     found = true;
                     for cx in x..x + len {
                         let cell = &buf[(cx, y)];
-                        assert!(
-                            theme.is_chip_cell(cell.fg, cell.bg),
+                        assert_eq!(
+                            (Some(cell.fg), Some(cell.bg)),
+                            (chip.fg, chip.bg),
                             "{name:?} at ({x},{y}) col {cx} is not in chip colors:\n{joined}"
                         );
                         assert!(
@@ -3450,11 +3466,12 @@ mod tests {
                     assert!(
                         x > 0
                             && buf[(x - 1, y)].symbol() == " "
-                            && buf[(x - 1, y)].bg == buf[(x, y)].bg,
+                            && buf[(x - 1, y)].bg == chip.bg.unwrap(),
                         "{name:?} missing left chip pad:\n{joined}"
                     );
                     assert!(
-                        buf[(x + len, y)].symbol() == " " && buf[(x + len, y)].bg == buf[(x, y)].bg,
+                        buf[(x + len, y)].symbol() == " "
+                            && buf[(x + len, y)].bg == chip.bg.unwrap(),
                         "{name:?} missing right chip pad:\n{joined}"
                     );
                 }
@@ -3497,13 +3514,13 @@ mod tests {
         app.files_index = 0;
 
         app.confirm_discard_selected_file();
-        assert_status_chip(&mut app, "vendor/");
+        assert_info_status_chip(&mut app, "vendor/");
 
         let mut app = test_app(default_bindings());
         repositories_only_rows(&mut app);
         app.files_index = 0;
         app.handle_key(space()).unwrap();
-        assert_status_chip(&mut app, "a-repos/");
+        assert_info_status_chip(&mut app, "a-repos/");
 
         // 2. Engine stage refusal (linked worktree inside the working copy)
         let (mut app, worktree) = repo_app();
@@ -3572,7 +3589,7 @@ mod tests {
         app.handle_key(enter()).unwrap();
         assert_status_chip(&mut app, "node_modules/");
         settle(&mut app, idle);
-        assert_status_chip(&mut app, "node_modules/");
+        assert_info_status_chip(&mut app, "node_modules/");
 
         let plain = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(plain.path().join("inside")).unwrap();
@@ -3603,7 +3620,7 @@ mod tests {
             );
         assert_status_chip(&mut app, "inside/");
         settle(&mut app, idle);
-        assert_status_chip(&mut app, "inside/");
+        assert_info_status_chip(&mut app, "inside/");
 
         let (tx, rx) = mpsc::channel();
         // Take the listing's finals off the line: under `Retain` an `Info`
@@ -3623,7 +3640,7 @@ mod tests {
             });
         tx.send(Ok(())).unwrap();
         app.drain_plain_discards();
-        assert_status_chip(&mut app, "notes.txt");
+        assert_info_status_chip(&mut app, "notes.txt");
     }
 
     /// The busy and final sentences of a whole-folder stage, unstage and delete,
@@ -3637,7 +3654,7 @@ mod tests {
             app.start_folder_op(op, &folder("node_modules", "?", 13));
             assert_status_chip(&mut app, "node_modules/");
             settle(&mut app, idle);
-            assert_status_chip(&mut app, "node_modules/");
+            assert_info_status_chip(&mut app, "node_modules/");
         }
 
         let mut app = test_app(default_bindings());
@@ -3650,7 +3667,7 @@ mod tests {
         app.right_section = RightSection::Unstaged;
         app.files_index = 0;
         app.handle_key(enter()).unwrap();
-        assert_status_chip(&mut app, "vendor/lib/");
+        assert_info_status_chip(&mut app, "vendor/lib/");
 
         let mut app = test_app(default_bindings());
         app.engine.unstaged_files = vec![ChangedFile {
@@ -3662,7 +3679,7 @@ mod tests {
         app.right_section = RightSection::Unstaged;
         app.files_index = 0;
         app.handle_key(enter()).unwrap();
-        assert_status_chip(&mut app, "inner-wt/");
+        assert_info_status_chip(&mut app, "inner-wt/");
     }
 
     fn app_with_driven_nested_agent() -> (App, PathBuf) {

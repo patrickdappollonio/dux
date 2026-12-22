@@ -612,7 +612,8 @@ fn assert_chipped_in_buffer(
             let byte_idx = start + offset;
             let col = text[..byte_idx].chars().count();
             let cell = &row[col];
-            if app.theme.is_chip_cell(cell.fg, cell.bg) {
+            let chip = app.theme.name_style();
+            if (Some(cell.fg), Some(cell.bg)) == (chip.fg, chip.bg) {
                 chip_count += 1;
             }
             start = byte_idx + needle.len();

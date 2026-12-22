@@ -889,13 +889,6 @@ impl Theme {
         ]
     }
 
-    /// Whether a cell painted `fg` on `bg` is a name chip's, at full strength
-    /// or in one of the quiet tones; a chip in dimmed words is not recognised.
-    #[cfg(test)]
-    pub(crate) fn is_chip_cell(&self, fg: Color, bg: Color) -> bool {
-        fg == self.overlay_bg && (bg == self.text_fg || self.quiet_tones().contains(&bg))
-    }
-
     pub(crate) fn selection_style(&self) -> Style {
         Style::default()
             .fg(self.selection_fg)

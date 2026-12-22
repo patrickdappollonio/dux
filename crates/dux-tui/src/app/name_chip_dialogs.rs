@@ -9,7 +9,7 @@
 
 use crate::numeric::usize_to_u16_wrapping;
 use ratatui::buffer::Buffer;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 
 use super::test_support::{default_bindings, render_at, screen, test_app};
 use super::*;
@@ -57,7 +57,20 @@ fn occurrences(buf: &Buffer, name: &str) -> Vec<(u16, u16)> {
 /// Assert `name` is on screen and every occurrence of it is a padded chip with
 /// no quotes around it.
 fn assert_chipped(app: &App, buf: &Buffer, name: &str) {
-    let theme = &app.theme;
+    assert_chipped_as(buf, name, app.theme.name_style());
+}
+
+/// The chip a name gets inside hint text, the quiet words under a dialog's
+/// body.
+fn hint_chip(app: &App) -> Style {
+    Style::default()
+        .fg(app.theme.overlay_bg)
+        .bg(app.theme.hint_desc_fg)
+}
+
+/// [`assert_chipped`] for a name in quiet or dimmed words: `chip` is the exact
+/// chip that sentence draws, and the full-strength chip does not pass for it.
+fn assert_chipped_as(buf: &Buffer, name: &str, chip: Style) {
     let hits = occurrences(buf, name);
     let shown = screen(buf);
     assert!(!hits.is_empty(), "{name:?} is not on screen:\n{shown}");
@@ -65,8 +78,9 @@ fn assert_chipped(app: &App, buf: &Buffer, name: &str) {
     for (x, y) in hits {
         for cx in x..x + len {
             let cell = &buf[(cx, y)];
-            assert!(
-                theme.is_chip_cell(cell.fg, cell.bg),
+            assert_eq!(
+                (Some(cell.fg), Some(cell.bg)),
+                (chip.fg, chip.bg),
                 "{name:?} at ({x},{y}) is not in the chip colors at column {cx}:\n{shown}"
             );
             assert!(
@@ -81,7 +95,7 @@ fn assert_chipped(app: &App, buf: &Buffer, name: &str) {
             let cell = &buf[(pad, y)];
             assert_eq!(
                 (cell.symbol(), cell.bg),
-                (" ", buf[(x, y)].bg),
+                (" ", chip.bg.expect("a chip names its background")),
                 "{name:?} at ({x},{y}) has no chip padding at column {pad}:\n{shown}"
             );
         }
@@ -415,6 +429,7 @@ fn the_close_and_stop_tab_dialogs_chip_the_provider_the_agent_and_the_successor(
         focus: ConfirmFocus::Cancel,
         attached: Vec::new(),
     };
+    let chip = app.theme.name_style();
     for (prompt, provider) in [(close, "Prov-ct"), (stop, "Prov-st")] {
         let buf = open(&mut app, prompt);
         assert_chipped(&app, &buf, provider);
@@ -430,8 +445,9 @@ fn the_close_and_stop_tab_dialogs_chip_the_provider_the_agent_and_the_successor(
             .collect();
         assert!(!in_dialog.is_empty(), "{}", screen(&buf));
         for (x, y) in in_dialog {
-            assert!(
-                app.theme.is_chip_cell(buf[(x, y)].fg, buf[(x, y)].bg),
+            assert_eq!(
+                (Some(buf[(x, y)].fg), Some(buf[(x, y)].bg)),
+                (chip.fg, chip.bg),
                 "{}",
                 screen(&buf)
             );
@@ -830,7 +846,7 @@ fn the_standalone_delete_dialog_chips_the_agent_and_its_folder() {
         ),
     );
     assert_chipped(&app, &buf, "launch-at-login");
-    assert_chipped(&app, &buf, "~/notes-sa");
+    assert_chipped_as(&buf, "~/notes-sa", hint_chip(&app));
 }
 
 /// A folder dux created is offered for deletion in a ticked box naming it as
@@ -897,8 +913,8 @@ fn the_delete_dialog_says_a_folder_another_agent_uses_stays() {
     assert!(!text.contains("Also delete its folder"), "{text}");
     assert!(!text.contains("The folder holds"), "{text}");
     assert!(text.contains("also uses it."), "{text}");
-    assert_chipped(&app, &buf, "~/dux/agents/talk-to-me");
-    assert_chipped(&app, &buf, "second-look");
+    assert_chipped_as(&buf, "~/dux/agents/talk-to-me", hint_chip(&app));
+    assert_chipped_as(&buf, "second-look", hint_chip(&app));
     assert!(matches!(
         app.overlay_layout.active,
         OverlayMouseLayout::ConfirmDeleteAgent { checkbox: None, .. }
@@ -1089,8 +1105,8 @@ fn the_init_repo_dialog_chips_the_path_and_every_seeded_candidate() {
         },
     );
     assert_chipped(&app, &buf, "/srv/plain-dir");
-    assert_chipped(&app, &buf, "node_modules/");
-    assert_chipped(&app, &buf, ".env");
+    assert_chipped_as(&buf, "node_modules/", hint_chip(&app));
+    assert_chipped_as(&buf, ".env", hint_chip(&app));
 }
 
 #[test]
@@ -1272,7 +1288,12 @@ fn the_use_existing_branch_dialog_chips_the_branch() {
 /// screen (a picker row, a path it is part of): only its occurrences on rows
 /// that also carry `row_marker` are asked about.
 fn assert_chipped_on_row(app: &App, buf: &Buffer, row_marker: &str, name: &str) {
-    let theme = &app.theme;
+    assert_chipped_on_row_as(buf, row_marker, name, app.theme.name_style());
+}
+
+/// [`assert_chipped_on_row`] for a name in quiet or dimmed words: `chip` is
+/// the exact chip that sentence draws.
+fn assert_chipped_on_row_as(buf: &Buffer, row_marker: &str, name: &str, chip: Style) {
     let shown = screen(buf);
     let marked_rows: Vec<u16> = shown
         .lines()
@@ -1296,15 +1317,16 @@ fn assert_chipped_on_row(app: &App, buf: &Buffer, row_marker: &str, name: &str) 
     for (x, y) in hits {
         for cx in x..x + len {
             let cell = &buf[(cx, y)];
-            assert!(
-                theme.is_chip_cell(cell.fg, cell.bg),
+            assert_eq!(
+                (Some(cell.fg), Some(cell.bg)),
+                (chip.fg, chip.bg),
                 "{name:?} at ({x},{y}) is not in the chip colors:\n{shown}"
             );
         }
         for pad in [x.checked_sub(1), Some(x + len)].into_iter().flatten() {
             assert_eq!(
                 (buf[(pad, y)].symbol(), buf[(pad, y)].bg),
-                (" ", buf[(x, y)].bg),
+                (" ", chip.bg.expect("a chip names its background")),
                 "{name:?} at ({x},{y}) has no chip padding:\n{shown}"
             );
         }
@@ -1477,6 +1499,11 @@ fn the_pull_request_dialog_chips_the_project() {
 /// The agent's name also labels the header and its sidebar row behind the
 /// overlay, so only the occurrence in the dialog is asked about.
 fn assert_chipped_on_row_with(app: &App, buf: &Buffer, name: &str, marker: &str) {
+    assert_chipped_on_row_with_as(buf, name, marker, app.theme.name_style());
+}
+
+/// [`assert_chipped_on_row_with`] for a name in quiet or dimmed words.
+fn assert_chipped_on_row_with_as(buf: &Buffer, name: &str, marker: &str, chip: Style) {
     let shown = screen(buf);
     let row = occurrences(buf, marker).first().map_or_else(
         || panic!("{marker:?} is not on screen:\n{shown}"),
@@ -1491,8 +1518,9 @@ fn assert_chipped_on_row_with(app: &App, buf: &Buffer, name: &str, marker: &str)
         "{name:?} is not beside {marker:?}:\n{shown}"
     );
     for (x, y) in hits {
-        assert!(
-            app.theme.is_chip_cell(buf[(x, y)].fg, buf[(x, y)].bg),
+        assert_eq!(
+            (Some(buf[(x, y)].fg), Some(buf[(x, y)].bg)),
+            (chip.fg, chip.bg),
             "{shown}"
         );
     }
@@ -1510,7 +1538,7 @@ fn the_attach_pull_request_dialog_chips_the_agent_it_joins() {
             input: TextInput::new(),
         },
     );
-    assert_chipped_on_row_with(&app, &buf, &agent, "pull request on");
+    assert_chipped_on_row_with_as(&buf, &agent, "pull request on", hint_chip(&app));
 }
 
 #[test]
@@ -1538,7 +1566,7 @@ fn the_standalone_name_dialog_chips_the_default_name_and_the_folder() {
         },
     );
     assert_chipped_on_row(&app, &buf, "defaults to", "notes-ns");
-    assert_chipped(&app, &buf, "/srv/notes-ns");
+    assert_chipped_as(&buf, "/srv/notes-ns", hint_chip(&app));
 }
 
 #[test]
@@ -1603,7 +1631,7 @@ fn the_new_agent_dialog_chips_the_worktree_it_starts_in() {
             focus: NameNewAgentFocus::Input,
         },
     );
-    assert_chipped(&app, &buf, "/srv/wt-na");
+    assert_chipped_as(&buf, "/srv/wt-na", hint_chip(&app));
 }
 
 /// The clone form shows its names only inside its own fields, which are
@@ -1700,9 +1728,9 @@ fn the_clone_dialog_shows_names_only_in_its_fields() {
     );
     assert_chipped(&app, &buf, "github.com/acme/widget-pr");
     assert_chipped(&app, &buf, "/srv/code/checkout-pr");
-    assert_chipped(&app, &buf, "Fix the docs-pr");
+    assert_chipped_as(&buf, "Fix the docs-pr", hint_chip(&app));
     assert_chipped(&app, &buf, "https://ghe.example/acme/widget-pr.git");
-    assert_chipped_on_row(&app, &buf, "from branch", "fix-docs-pr");
+    assert_chipped_on_row_as(&buf, "from branch", "fix-docs-pr", hint_chip(&app));
     assert_chipped_on_row(&app, &buf, "will be checked out", "fix-docs-pr");
 }
 
