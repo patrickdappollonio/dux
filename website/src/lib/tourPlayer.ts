@@ -15,12 +15,25 @@ export interface TourHost {
   cancelFrame(id: number): void;
   /** The clock `requestFrame`'s callbacks are given, in milliseconds. */
   now(): number;
-  /** Redraw `rows` from `screen`; `cursor` is where the cursor shows, if anywhere. */
-  draw(rows: Iterable<number>, screen: Runs[], cursor: Cursor | null): void;
+  /**
+   * Redraw `rows` from `screen`; `cursor` is where the cursor shows, if anywhere, and
+   * `at` is how far into the recording the screen is, in milliseconds.
+   */
+  draw(rows: Iterable<number>, screen: Runs[], cursor: Cursor | null, at: number): void;
   /** The tour started or stopped playing; the control shows it. */
   playingChanged(playing: boolean): void;
   /** The recording cannot be played; the control goes and the still stays. */
   unavailable(reason: string): void;
+  /** Where the recording first plays from: its poster frame, the default, or its first frame. */
+  startAt?: "poster" | "beginning";
+}
+
+/** The screen as it stands, for a host that draws it whole. */
+export interface TourSnapshot {
+  tour: Tour;
+  screen: Runs[];
+  cursor: Cursor | null;
+  at: number;
 }
 
 export interface TourPlayer {
@@ -32,6 +45,11 @@ export interface TourPlayer {
   setShown(shown: boolean): Promise<void>;
   setTabVisible(visible: boolean): Promise<void>;
   setReducedMotion(reduced: boolean): Promise<void>;
+  /**
+   * Fetches the recording without playing it and resolves with the screen it would play
+   * from, or null when it cannot be played; a still drawn from it stays true to the tour.
+   */
+  prepare(): Promise<TourSnapshot | null>;
 }
 
 export function createTourPlayer(host: TourHost): TourPlayer {
@@ -64,7 +82,7 @@ export function createTourPlayer(host: TourHost): TourPlayer {
         if (problem) throw new Error(`the recording cannot be played: ${problem}`);
         tour = data as Tour;
         times = frameTimes(tour);
-        index = tour.poster;
+        index = host.startAt === "beginning" ? 0 : tour.poster;
         screen = screenAt(tour, index);
         cursor = tour.frames[index][2];
         position = times[index];
@@ -105,7 +123,7 @@ export function createTourPlayer(host: TourHost): TourPlayer {
         cursor = next;
       }
     }
-    host.draw(changed, screen, cursor);
+    host.draw(changed, screen, cursor, at);
     frameRequest = host.requestFrame(tick);
   };
 
@@ -185,6 +203,10 @@ export function createTourPlayer(host: TourHost): TourPlayer {
     setReducedMotion(value) {
       reducedMotion = value;
       return follow();
+    },
+    async prepare() {
+      const data = await load();
+      return data ? { tour: data, screen, cursor, at: running ? position + (host.now() - startedAt) : position } : null;
     },
   };
 }

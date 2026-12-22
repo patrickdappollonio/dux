@@ -100,3 +100,13 @@ export function formatCount(n: number): string {
   if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
+
+/**
+ * Every install counted, GitHub and Homebrew with npm, rounded as the counters are; null
+ * unless both counts arrived and found some, so the page never shows an undercount or a zero.
+ */
+export function installTotal(downloads: number | null, npm: number | null): string | null {
+  if (downloads === null || npm === null) return null;
+  const total = downloads + npm;
+  return total > 0 ? formatCount(total) : null;
+}
