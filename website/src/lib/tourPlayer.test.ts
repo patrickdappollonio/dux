@@ -110,6 +110,42 @@ describe("the tour player", () => {
     expect(t.pending()).toBe(1);
   });
 
+  it("pauses while the web UI is chosen and carries on when the recording is chosen again", async () => {
+    const t = setUp();
+    void t.player.setInView(true);
+    await t.arrive();
+    t.advance(60);
+    await t.player.setShown(false);
+    expect(t.player.playing).toBe(false);
+    expect(t.pending()).toBe(0);
+    await t.player.setShown(true);
+    expect(t.player.playing).toBe(true);
+    t.advance(40);
+    expect(t.drawn.at(-1)).toEqual(["0:c"]);
+  });
+
+  it("fetches nothing while the web UI is chosen", async () => {
+    const t = setUp();
+    await t.player.setShown(false);
+    void t.player.setInView(true);
+    await flush();
+    expect(t.fetches).toHaveLength(0);
+    expect(t.player.playing).toBe(false);
+  });
+
+  it("stops a play a person pressed under reduced motion while the web UI is chosen, and plays again after", async () => {
+    const t = setUp();
+    await t.player.setReducedMotion(true);
+    await t.player.setInView(true);
+    void t.player.press();
+    await t.arrive();
+    await t.player.setShown(false);
+    expect(t.player.playing).toBe(false);
+    expect(t.pending()).toBe(0);
+    await t.player.setShown(true);
+    expect(t.player.playing).toBe(true);
+  });
+
   it("starts over after the last frame has held", async () => {
     const t = setUp();
     void t.player.setInView(true);
