@@ -2,7 +2,7 @@
 // Post-build guard for the web-UI figure, run from `npm run build` because the
 // deploy workflow does not run `npm test`. It asserts what `astro build` will not:
 // the page exists and carries the fabricated workspace, the app's stylesheet, no
-// script at all, and the homepage embeds it.
+// script at all, and the homepage's demo embeds it once, opening on the terminal UI.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -68,14 +68,30 @@ if (/<script/i.test(figure)) {
   );
 }
 
-// And the homepage has to actually embed it.
+// And the homepage has to embed it once, as the demo's web UI choice.
 if (!existsSync(homePage)) fail("dist/index.html is missing.");
 const home = readFileSync(homePage, "utf8");
-if (!home.includes('src="/figure/web-ui"')) {
+const embeds = home.split('src="/figure/web-ui"').length - 1;
+if (embeds !== 1) {
   fail(
-    "the homepage does not embed /figure/web-ui. The figure was built but " +
-      "nothing on the site shows it.",
+    `the homepage embeds /figure/web-ui ${embeds} times. It belongs once, in the ` +
+      "demo section, so the page never shows the web UI twice or not at all.",
   );
 }
+const demo = /<section\b(?:(?!<\/section>)[\s\S])*?\bid="demo"[\s\S]*?<\/section>/.exec(home)?.[0];
+if (!demo) fail('the homepage has no section with id="demo".');
+if (!demo.includes('src="/figure/web-ui"')) {
+  fail("the web UI figure is not in the demo section, where its choice is.");
+}
+const radio = (value) => new RegExp(`<input\\b[^>]*\\bname="dux-surface"[^>]*\\bvalue="${value}"[^>]*>`).exec(demo)?.[0];
+const tui = radio("tui");
+const web = radio("web");
+if (!tui || !web) fail("the demo section lacks the Terminal UI and Web UI choices.");
+if (!/\bchecked\b/.test(tui) || /\bchecked\b/.test(web)) {
+  fail("the demo section does not open on the Terminal UI, so the recording would start hidden.");
+}
+if (home.includes("/dux-screenshot.svg")) {
+  fail("the homepage shows the terminal UI's still as well as the recording; the demo shows it once.");
+}
 
-console.log("verify-figure: the web-UI figure is present, populated and script-free.");
+console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo once.");

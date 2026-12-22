@@ -1,8 +1,17 @@
 ---
-// The terminal UI's tour, played by the page itself from a recording kept in the
-// repository (`tools/preview-env/tour/record.sh` writes it). The still below is the
-// recording's poster frame, rendered at build time, so the section is whole before
-// any script runs; the recording itself is fetched only when it is about to play.
+// The home page's demo: two radio inputs choose between the terminal UI and the web UI,
+// and `:has()` in the styles below shows the chosen one, so the choice costs no script.
+//
+// The terminal UI is played by the page itself from a recording kept in the repository
+// (`tools/preview-env/tour/record.sh` writes it). The still below is the recording's
+// poster frame, rendered at build time, so the section is whole before any script runs;
+// the recording itself is fetched only when it is about to play, and it pauses while
+// the web UI is chosen. The recording always sizes the window, and the web UI covers
+// it exactly, so switching never moves the page below.
+//
+// The web UI is the app's own React components rendered to static HTML at build time
+// (see `src/figure/`), embedded from /figure/web-ui in an iframe that stays
+// `display: none`, and so unfetched, until the web UI is chosen.
 import tourData from "../data/tour.json";
 import tourUrl from "../data/tour.json?url";
 import monoRegular from "@/assets/fonts/dux-mono-regular.woff2?url";
@@ -30,6 +39,17 @@ const css = `
 ${styleCss(tour, ".tour-grid")}
 ${blockCss(".tour-grid")}
 `;
+// The iframe's logical viewport, laid out at this width and scaled down in CSS so the
+// app always renders its desktop layout; its height is the window's, found by the
+// script below, and this one only stands in until the script runs.
+const FIGURE_W = 1440;
+const FIGURE_H = 800;
+const figureVars = `--figure-w: ${FIGURE_W}; --figure-h: ${FIGURE_H};`;
+
+// One class list for both tabs so the two cannot drift; the checked and focused states
+// live in the scoped stylesheet, and the minimum height is the touch-target floor.
+const tab =
+  "surface-tab relative -mb-px inline-flex min-h-11 cursor-pointer items-center justify-center rounded-t-lg border border-transparent px-3 text-[13px] font-medium text-[color:var(--color-muted)] transition-colors hover:bg-[color:var(--color-panel)] hover:text-[color:var(--color-text)] sm:px-5 sm:text-sm";
 const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${tour.background}; --tour-fg: ${tour.foreground}; color: var(--tour-fg);`;
 ---
 
@@ -40,42 +60,190 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       See it before you <span class="text-[color:var(--color-pink)]">trust</span> it.
     </h2>
     <p class="mt-4 text-sm text-[color:var(--color-muted)] leading-relaxed">
-      The real terminal UI, recorded from a build of dux with stand-in agents: two hard at work, one idling, and one that stops to ask before it migrates your database. Hop over, answer it, peek at the diff. The same workspace runs in a browser too, and you can flip between the two in the section below.
+      The real terminal UI, recorded from a build of dux with stand-in agents: two hard at work, one idling, and one that stops to ask before it migrates your database. Hop over, answer it, peek at the diff. dux runs in a browser too: switch the window to Web UI to see it, drawn by the web UI's own components.
     </p>
 
     <Fragment set:html={`<style>${css}</style>`} />
 
-    <figure class="term relative mt-6" data-tour data-src={tourUrl}>
-      <div class="term-bar">
-        <span class="term-dot" style="background:#ff5f56"></span>
-        <span class="term-dot" style="background:#febc2e"></span>
-        <span class="term-dot" style="background:#28c840"></span>
-        <span class="ml-3 mono text-[11px] text-[color:var(--color-dim)]">dux</span>
-        <button
-          type="button"
-          data-tour-toggle
-          class="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-full border border-[color:var(--color-border)] px-3 text-xs font-medium text-[color:var(--color-muted)] transition-colors hover:border-[color:var(--color-accent)]/60 hover:text-[color:var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-accent)]"
-        >
-          <svg data-icon="play" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>
-          <svg data-icon="pause" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
-          <span data-label>Play</span>
-        </button>
-      </div>
-      <div class="tour-screen p-2 sm:p-3" style={`background: ${tour.background};`}>
-        <div class="tour-grid" style={gridVars} aria-hidden="true">
-          {rows.map((html) => <div class="tour-row" set:html={html} />)}
+    <div class="surface-switch mt-6">
+      <div class="surface-window">
+        {/* Not `.term-bar`: that class centres its children inside `py-2`, and these
+            tabs must reach the bar's bottom edge to join the panel below. */}
+        <div class="surface-window__bar">
+          <div class="surface-window__lights" aria-hidden="true">
+            <span class="term-dot" style="background:#ff5f56"></span>
+            <span class="term-dot" style="background:#febc2e"></span>
+            <span class="term-dot" style="background:#28c840"></span>
+          </div>
+          <fieldset class="flex min-w-0 items-end gap-1 border-0 p-0">
+            <legend class="sr-only">Choose which dux surface to show</legend>
+            <label class={tab}>
+              <input class="surface-radio" type="radio" name="dux-surface" value="tui" checked />
+              Terminal UI
+            </label>
+            <label class={tab}>
+              <input class="surface-radio" type="radio" name="dux-surface" value="web" />
+              Web UI
+            </label>
+          </fieldset>
+          <button
+            type="button"
+            data-tour-toggle
+            class="tour-toggle ml-auto inline-flex min-h-8 items-center gap-1.5 self-center rounded-md border border-[color:var(--color-border)] px-3 text-xs font-medium text-[color:var(--color-muted)] transition-colors hover:border-[color:var(--color-accent)]/60 hover:text-[color:var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-accent)]"
+          >
+            <svg data-icon="play" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>
+            <svg data-icon="pause" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+            <span data-label>Play</span>
+          </button>
+        </div>
+
+        <div class="surface-window__body">
+          <figure class="surface-panel tour-screen p-2 sm:p-3" data-surface="tui" data-tour data-src={tourUrl} style={`background: ${tour.background};`}>
+            <div class="tour-grid" style={gridVars} aria-hidden="true">
+              {rows.map((html) => <div class="tour-row" set:html={html} />)}
+            </div>
+            <figcaption class="sr-only">
+              A recording of the dux terminal UI: a list of four agents on the left, the selected
+              agent's terminal in the middle and its changed files on the right. One agent comes to
+              need you; the selection moves to it, an answer is typed into its terminal, it carries
+              on, and one of the files it changed opens as a diff.
+            </figcaption>
+          </figure>
+
+          <figure class="surface-panel" data-surface="web">
+            <div class="webui-figure" style={figureVars}>
+              {/* Presented as a picture: the sandbox withholds scripts, form submission and
+                  navigation, and CSS turns off the pointer and tab stops. `allow-same-origin`
+                  alone is granted because a bare `sandbox=""` makes subresources cross-origin,
+                  which the dev server refuses; `allow-scripts` withheld keeps it inert. */}
+              <iframe
+                src="/figure/web-ui"
+                title="The dux web UI, rendered from its own components"
+                width={FIGURE_W}
+                height={FIGURE_H}
+                loading="lazy"
+                sandbox="allow-same-origin"
+                tabindex="-1"
+                aria-hidden="true"
+              />
+            </div>
+            <figcaption class="sr-only">
+              The dux web UI in a browser: projects, agents and terminals in the sidebar on the
+              left, the selected agent's terminal in the middle and its staged and unstaged files
+              on the right.
+            </figcaption>
+          </figure>
         </div>
       </div>
-      <figcaption class="sr-only">
-        A recording of the dux terminal UI: a list of four agents on the left, the selected
-        agent's terminal in the middle and its changed files on the right. One agent comes to
-        need you; the selection moves to it, an answer is typed into its terminal, it carries
-        on, and one of the files it changed opens as a diff.
-      </figcaption>
-    </figure>
+    </div>
   </div>
 
   <style>
+    /* A window is one object whose content meets its own edges: `overflow: hidden`
+       enforces it, and nothing inside adds a frame of its own. */
+    .surface-window {
+      border: 1px solid var(--color-border);
+      border-radius: 0.75rem;
+      overflow: hidden;
+      background: var(--color-ink);
+      box-shadow:
+        0 0 0 1px color-mix(in oklab, var(--color-accent) 8%, transparent),
+        0 20px 60px -20px color-mix(in oklab, var(--color-accent) 25%, transparent),
+        0 40px 120px -40px color-mix(in oklab, var(--color-pink) 20%, transparent);
+    }
+
+    /* `align-items: flex-end` drops the tabs onto the bar's bottom edge so the chosen
+       one joins the panel below; the bar's height comes from the tabs. */
+    .surface-window__bar {
+      display: flex;
+      align-items: flex-end;
+      column-gap: 0.75rem;
+      padding: 0 0.75rem;
+      background: var(--color-panel-2);
+      border-bottom: 1px solid var(--color-border-soft);
+    }
+
+    .surface-window__lights {
+      display: flex;
+      align-self: center;
+      gap: 0.5rem;
+    }
+
+    .surface-tab {
+      margin-top: 0.5rem;
+    }
+
+    /* The recording stays in the layout whichever is chosen and sizes the window;
+       the web UI lies over it, edge to edge. */
+    .surface-window__body {
+      position: relative;
+    }
+
+    .surface-panel {
+      margin: 0;
+    }
+
+    .surface-panel[data-surface="web"] {
+      position: absolute;
+      inset: 0;
+    }
+
+    /* The terminal UI shows by default, so a browser without `:has()` gets the
+       recording. Anchored on the class, never the bare attribute: Astro scopes a
+       selector by hanging its component id off a class or element. */
+    .surface-panel[data-surface="web"] {
+      visibility: hidden;
+    }
+
+    .surface-panel[data-surface="web"] iframe {
+      display: none;
+    }
+
+    .surface-switch:has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="web"] {
+      visibility: visible;
+    }
+
+    .surface-switch:has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="web"] iframe {
+      display: block;
+    }
+
+    .surface-switch:has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="tui"] {
+      visibility: hidden;
+    }
+
+    .surface-switch:has(.surface-radio[value="web"]:checked) .tour-toggle {
+      display: none;
+    }
+
+    /* The radio stays the focusable control and is only visually replaced by its tab,
+       so it is collapsed inside the tab rather than moved out with `sr-only`. */
+    .surface-radio {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* The chosen tab joins the panel: its bottom border paints the panel's background
+       over the bar's divider, which `-mb-px` puts it on top of. Shape is the primary
+       signal; the accent text is a second cue. */
+    .surface-tab:has(.surface-radio:checked) {
+      background: var(--color-ink);
+      border-color: var(--color-border);
+      border-bottom-color: var(--color-ink);
+      color: var(--color-accent);
+    }
+
+    .surface-tab:has(.surface-radio:checked):hover {
+      background: var(--color-ink);
+    }
+
+    .surface-tab:has(.surface-radio:focus-visible) {
+      outline: 2px solid var(--color-accent);
+      outline-offset: -2px;
+    }
+
     .tour-screen {
       container-type: inline-size;
     }
@@ -114,8 +282,51 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       background: var(--tour-fg);
       color: var(--tour-bg);
     }
-  </style>
 
+    /* The iframe gets the app's real desktop width and is scaled down, so a phone shows
+       the whole desktop UI shrunk; `--figure-scale` and the height come from the script
+       below because CSS cannot divide one length by another, and the media-query values
+       are the no-JavaScript floor. */
+    .webui-figure {
+      height: 100%;
+      background: var(--color-ink);
+      overflow: hidden;
+    }
+
+    .webui-figure iframe {
+      width: calc(var(--figure-w) * 1px);
+      height: calc(var(--figure-h) * 1px);
+      border: 0;
+      transform-origin: top left;
+      transform: scale(var(--figure-scale, 0.84));
+      pointer-events: none;
+      user-select: none;
+    }
+
+    @media (max-width: 1279px) {
+      .webui-figure {
+        --figure-scale: 0.72;
+      }
+    }
+
+    @media (max-width: 1023px) {
+      .webui-figure {
+        --figure-scale: 0.55;
+      }
+    }
+
+    @media (max-width: 767px) {
+      .webui-figure {
+        --figure-scale: 0.44;
+      }
+    }
+
+    @media (max-width: 639px) {
+      .webui-figure {
+        --figure-scale: 0.24;
+      }
+    }
+  </style>
   <script>
     import { rowHtml } from "../lib/tour";
     import { createTourPlayer } from "../lib/tourPlayer";
@@ -124,7 +335,8 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
 
     function setUpTour(root: HTMLElement) {
       const rows = Array.from(root.querySelectorAll<HTMLElement>(".tour-row"));
-      const button = root.querySelector<HTMLButtonElement>("[data-tour-toggle]")!;
+      const surfaces = root.closest<HTMLElement>(".surface-switch")!;
+      const button = surfaces.querySelector<HTMLButtonElement>("[data-tour-toggle]")!;
       const label = button.querySelector<HTMLElement>("[data-label]")!;
       const playIcon = button.querySelector<SVGElement>('[data-icon="play"]')!;
       const pauseIcon = button.querySelector<SVGElement>('[data-icon="pause"]')!;
@@ -157,12 +369,38 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
         },
       });
 
+      const showsRecording = surfaces.querySelector<HTMLInputElement>('.surface-radio[value="tui"]')!;
+      surfaces.addEventListener("change", () => void player.setShown(showsRecording.checked));
+      void player.setShown(showsRecording.checked);
+
       button.addEventListener("click", () => void player.press());
       void player.setReducedMotion(reducedMotion.matches);
       void player.setTabVisible(!document.hidden);
       reducedMotion.addEventListener("change", () => void player.setReducedMotion(reducedMotion.matches));
       document.addEventListener("visibilitychange", () => void player.setTabVisible(!document.hidden));
       new IntersectionObserver(([entry]) => void player.setInView(entry.isIntersecting), { threshold: 0.35 }).observe(root);
+    }
+
+    // Fits the web UI to its box exactly: the factor is one width divided by another,
+    // and `calc()` will not divide a length by a length. If this never runs, the
+    // media-query values in the styles still show the UI, cropped at the bottom.
+    const frames = document.querySelectorAll<HTMLElement>(".webui-figure");
+    if (frames.length > 0 && "ResizeObserver" in window) {
+      const fit = (frame: HTMLElement) => {
+        const design = Number(getComputedStyle(frame).getPropertyValue("--figure-w")) || 1440;
+        const { clientWidth: width, clientHeight: height } = frame;
+        if (width > 0 && height > 0) {
+          frame.style.setProperty("--figure-scale", String(width / design));
+          frame.style.setProperty("--figure-h", String(Math.round((height * design) / width)));
+        }
+      };
+      const observer = new ResizeObserver((entries) => {
+        for (const entry of entries) fit(entry.target as HTMLElement);
+      });
+      for (const frame of frames) {
+        fit(frame);
+        observer.observe(frame);
+      }
     }
   </script>
 </section>
