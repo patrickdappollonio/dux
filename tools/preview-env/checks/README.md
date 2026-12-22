@@ -24,10 +24,11 @@ What it is not:
 From the repository root:
 
 ```bash
-tools/preview-env/checks/run.sh                       # every check
-tools/preview-env/checks/run.sh one-driver            # one check, by name
+tools/preview-env/checks/run.sh                       # every check, on a brand-new stack
+tools/preview-env/checks/run.sh one-driver            # one check, by name, on a brand-new stack
 tools/preview-env/checks/run.sh form-discard macro-picker
-tools/preview-env/checks/run.sh --reseed              # put the workspace back to the seed first
+tools/preview-env/checks/run.sh --reuse one-driver    # on the stack that is up, as it is
+tools/preview-env/checks/run.sh --reuse --reseed      # on the stack that is up, put back to the seed first
 tools/preview-env/checks/run.sh --list                # names and what each protects
 ```
 
@@ -35,6 +36,22 @@ It runs against the preview at `http://127.0.0.1:8790`. `DUX_PORT` moves it, as
 for every script here; a second stack beside the first needs a compose project
 of its own as well, so name both:
 `COMPOSE_PROJECT_NAME=b DUX_PORT=9000 tools/preview-env/checks/run.sh`.
+
+There are two ways to run it:
+
+- **On a brand-new stack, the default.** The run removes the stack's container
+  and its volumes (`docker compose down --volumes` for this compose project, so
+  for the default project the `dux-preview` container and everything in it) and
+  brings up a new one with empty volumes. dux then starts the way a person's
+  first start does, writing its config from nothing, and the seed builds the
+  workspace from nothing before the first check. This is how a run says what a
+  person would see, so use it before committing and for any verdict you report.
+  It takes about a minute more than a reused stack. The stack is left up
+  afterwards, seeded, for `--reuse`.
+- **On the running stack, `--reuse`.** For iterating on one check: the run keeps
+  the stack that is up and its workspace, restarts it only when it must (below),
+  and seeds it only when it is not the seeded one. `--reseed` puts it back to the
+  seed whatever it looks like, and goes only with `--reuse`.
 
 `run.sh` takes care of the rest:
 
@@ -44,16 +61,17 @@ of its own as well, so name both:
   first (`cargo build --release --bin dux`, a fraction of a second when nothing
   changed). When the build fails the run stops there with the build's own
   error, and no check runs against the binary already in the preview.
-- **The preview.** The runner compares the binary the container runs with the
-  one just built (by their SHA-256), and restarts the preview with
-  `tools/preview-env/up.sh --restart` when they differ, when nothing answers, or
-  when the preview is an ordinary one rather than the screenshot one
-  (`DUX_SCREENS=1`: the stand-in `gh` and the `opencode` alias the seed needs).
-  A restart keeps the volumes and takes about ten seconds; an up-to-date build
-  and preview cost a second or two. Before the first check it prints the build
-  it checks, for example
+- **The preview.** A brand-new stack is brought up with
+  `tools/preview-env/up.sh --restart` in screenshot mode (`DUX_SCREENS=1`: the
+  stand-in `gh` and the `opencode` alias the seed needs). With `--reuse` the
+  runner compares the binary the container runs with the one just built (by
+  their SHA-256), and restarts the preview the same way when they differ, when
+  nothing answers, or when the preview is an ordinary one rather than the
+  screenshot one. A restart keeps the volumes and takes about ten seconds; an
+  up-to-date build and preview cost a second or two. Before the first check it
+  prints the build it checks, for example
   `>> checking dux 0.1.0, binary sha256 48cd6f47abde, built from ceb4b448 with uncommitted changes`.
-  It never does a plain bring-up and never pulls an image. It leaves the
+  It never builds or pulls an image. It leaves the
   preview in screenshot mode;
   `DUX_SCREENS=0 DUX_NO_TAILSCALE=1 tools/preview-env/up.sh --restart` turns it
   back into an ordinary one.
@@ -97,7 +115,9 @@ Each check puts back what it changed, so runs go back to back with no clean-up
 fail). Between checks the runner waits until the server has let go of every
 pane the check's devices drove, so the next check never meets its take-over
 card. A run of every check takes about 100 seconds on the development machine
-once the workspace is seeded.
+once the workspace is seeded; a brand-new stack adds about a minute for the
+bring-up and the seed (one check took 70 seconds on a brand-new stack against
+10 on a reused one).
 
 ## The checks
 
@@ -286,4 +306,6 @@ web UI change, and before committing one.
 - **Local only.** It is not in CI yet; it needs the preview container and a
   Chromium on the host.
 - **One workspace.** It shares the preview with the screenshot scenes, so do not
-  run it while `reshoot.sh` is running.
+  run it while `reshoot.sh` is running. A run without `--reuse` also removes
+  whatever that stack held, so give a stack you want to keep a compose project
+  of its own.

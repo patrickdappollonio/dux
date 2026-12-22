@@ -384,16 +384,19 @@ Preferences and Back, one driver at a time). It reuses this harness's browser
 driver, seed and helpers:
 
 ```bash
-checks/run.sh                 # every check
-checks/run.sh one-driver      # just one
-checks/run.sh --reseed        # put the workspace back to the seed first
+checks/run.sh                 # every check, on a brand-new stack
+checks/run.sh one-driver      # just one, on a brand-new stack
+checks/run.sh --reuse one-driver   # on the stack that is up, as it is
 ```
 
-It builds the release binary from this checkout and restarts the preview with
-`./up.sh --restart` whenever the container runs any other binary or is not in
-screenshot mode, so every verdict is about the working tree; it needs the
-`dux-preview` image to exist already and never builds or pulls one. Run it
-after a web UI change. See [checks/README.md](checks/README.md) for what
+It builds the release binary from this checkout, so every verdict is about the
+working tree. By default it removes the stack's container and volumes and
+brings up a new one with empty volumes, so dux starts as it does for a person
+the first time and the seed builds the workspace from nothing; `--reuse` keeps
+the running stack for iterating on one check, restarting it with
+`./up.sh --restart` only when the container runs any other binary or is not in
+screenshot mode. It needs the `dux-preview` image to exist already and never
+builds or pulls one. Run it after a web UI change. See [checks/README.md](checks/README.md) for what
 each check protects, how to read a failure, how to add one, and the rule for
 keeping it in step with the product.
 
