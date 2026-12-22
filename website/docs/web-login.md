@@ -49,11 +49,11 @@ printf '%s\n' "$DUX_PASSWORD" | dux config set server.auth.password --stdin
 
 The rules for a piped password:
 
-- **One trailing line break is dropped.**
-- **No line break, tab or other control character inside it**, because a browser's password
-  field cannot type one. A pipe holding a second line break is refused.
-- **`--stdin` refuses to read from a terminal**, where what you typed would show.
-- **A run with no terminal to ask on** tells you to use `--stdin`.
+- One trailing line break is dropped.
+- No line break, tab or other control character is allowed inside it, because a browser's
+  password field cannot type one. A pipe holding a second line break is refused.
+- `--stdin` refuses to read from a terminal, where what you typed would show.
+- A run with no terminal to ask on tells you to use `--stdin`.
 
 > [!NOTE]
 > The password is never accepted as a command-line argument. Shell history and the process
@@ -103,13 +103,13 @@ browser's meter is a guide; dux itself makes the call when you save.
 dux cannot measure a password it has never seen, so a hash pasted into `config.toml` is
 treated differently:
 
-- **Only its format and cost are checked** when dux reads the file.
-- **The password is measured against the minimums at each sign-in.** One below today's
+- Only its format and cost are checked when dux reads the file.
+- The password is measured against the minimums at each sign-in. One below today's
   minimums still signs you in.
-- **From then on, every browser using dux shows a banner** saying the password is weaker
+- From then on, every browser using dux shows a banner saying the password is weaker
   than dux asks for, with a way to change it. dux says the same once in its log and on the
   terminal UI's status line.
-- **dux remembers this only while it runs.** After a restart the banner stays away until
+- dux remembers this only while it runs. After a restart the banner stays away until
   the next sign-in finds the password short again.
 
 ![The banner across the top of the web UI saying the dux password is weaker than the minimum it asks for, with Dismiss and Change it in Preferences… buttons.](/screens/weak-password-banner.png)
@@ -172,7 +172,7 @@ dux cannot vouch for them either.
 > [!NOTE]
 > A machine where Tailscale is not installed, or is installed but not running (the
 > `tailscale` command says its daemon is stopped, and nothing else of Tailscale is
-> running), is an answer rather than a doubt. Nothing there can publish dux, so
+> running), counts as an answer: nothing there can publish dux, so
 > `localhost` is this machine again.
 
 What dux announces, and where:
@@ -202,12 +202,12 @@ address in the URL is kept across the sign-in.
 
 A session lasts as long as you use it:
 
-- **An open dux tab keeps you signed in.** Its live connection counts as activity, so a
+- An open dux tab keeps you signed in. Its live connection counts as activity, so a
   tab left open for hours waiting on an agent is still signed in when you come back, even
   in the background.
-- **Close every tab** and the session ends `session_idle_seconds` later (60 by default).
-- **A quick restart of dux keeps you signed in.** An open tab reloads itself after a
-  restart, as it always has, and walks straight back in as long as the session had not
+- Close every tab and the session ends `session_idle_seconds` later (60 by default).
+- A quick restart of dux keeps you signed in. An open tab reloads itself after a
+  restart and walks straight back in as long as the session had not
   already ended.
 
 The sign-in cookie is named after dux's port, so two dux servers on one machine never sign
@@ -233,16 +233,16 @@ reopens dux at once, and a note says so.
 
 The `dux` [command line](/docs/command-line) on another machine signs in with the same
 password: `dux remote login <name>` asks for it without echoing it, or reads it from a pipe
-with `--stdin`. Its wrong guesses count exactly like the sign-in page's, slow-downs and bans
+with `--stdin`. Its wrong guesses count like the sign-in page's, slow-downs and bans
 included, and `require` decides whether it is asked at all, the same as for a browser on
 that machine.
 
 A command-line sign-in outlives a browser's:
 
-- **It stays good between commands** until it goes unused for `cli_token_idle_days` (30 by
+- It stays good between commands until it goes unused for `cli_token_idle_days` (30 by
   default), so daily use never asks again.
-- **It ends at once** on `dux remote logout`, or when the password changes.
-- **It is kept on the signing-in machine** in `remotes.toml`, in the config folder,
+- It ends at once on `dux remote logout`, or when the password changes.
+- It is kept on the signing-in machine in `remotes.toml`, in the config folder,
   readable only by you.
 
 ## Changing the password
@@ -302,10 +302,10 @@ reaches you.
 dux leaves the warning off only where it knows the path is encrypted or never leaves the
 machine:
 
-- **This machine.**
-- **A direct tailnet connection**, which Tailscale encrypts end to end.
-- **`tailscale serve`.**
-- **Tailscale Funnel**, which always serves HTTPS.
+- this machine
+- a direct tailnet connection, which Tailscale encrypts end to end
+- `tailscale serve`
+- Tailscale Funnel, which always serves HTTPS
 
 The first three count only while dux can tell who they are. While it
 [cannot](#when-dux-cannot-tell-it-asks), `localhost` (on `tailscale = "no"` too), your
@@ -356,12 +356,12 @@ else: no sign-in page, no app, with or without a password.
 
 Which address a block lands on depends on what dux can check for itself:
 
-- **Only an address dux can verify is ever written**: a device connected to dux directly,
+- Only an address dux can verify is ever written: a device connected to dux directly,
   or one that came through your own `tailscale serve`. An address a request merely claims,
   through a reverse proxy or a Tailscale Funnel, is slowed down in memory and never
   written, since the client may have chosen it. dux's log names it, so you can add it by
   hand if you trust the proxy.
-- **An IPv6 device is slowed per /64**, because one device can send from any address in
+- An IPv6 device is slowed per /64, because one device can send from any address in
   its /64.
   - When the addresses of one /64 together reach `max_failed_logins` without any one of
     them getting there alone, dux writes the whole /64 as one range, such as
@@ -369,11 +369,11 @@ Which address a block lands on depends on what dux can check for itself:
   - The single addresses of that /64 already in the list are folded into it, their
     comments kept.
   - An address that reaches the limit on its own is blocked as itself.
-- **Never grouped into a /64**, so slowed and blocked one address at a time: this machine's
+- Never grouped into a /64, so slowed and blocked one address at a time: this machine's
   own network (every device on your LAN shares its /64), link-local `fe80::` addresses,
   your tailnet and Tailscale's address ranges, and IPv4. Each tailnet device is counted on
   its own.
-- **Nothing already covered is written again.** An address inside a range the list already
+- Nothing already covered is written again. An address inside a range the list already
   holds stays out of it.
 
 **This machine is never blocked**, only slowed down, so you cannot lock yourself out from
@@ -535,10 +535,10 @@ broken:
 - a plaintext `password` anywhere in the file;
 - a `config.toml` that is not valid TOML at all.
 
-What happens:
+A broken section:
 
-- **stops dux from starting**, with a message naming the file, the line and the problem;
-- **makes a reload change nothing**: the running dux keeps the settings it had, password
+- stops dux from starting, with a message naming the file, the line and the problem;
+- makes a reload change nothing: the running dux keeps the settings it had, password
   included, and says why.
 
 `dux config get` and `dux config set` keep working on a broken section, so you can look at
