@@ -112,6 +112,15 @@ impl std::fmt::Display for TabNotOfAgent {
 
 impl std::error::Error for TabNotOfAgent {}
 
+/// See [`SessionStore::tab_conversation_stamp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConversationStamp {
+    /// How many `tab_conversations` rows this store has inserted, updated or deleted.
+    own: u64,
+    /// SQLite's `data_version`: it differs after another connection commits.
+    others: i64,
+}
+
 /// The open session database: the one connection dux reads and writes `sessions.sqlite3` through.
 #[derive(Debug)]
 pub struct SessionStore {
@@ -319,10 +328,31 @@ impl SessionStore {
     }
 
     /// How many `tab_conversations` rows this store has inserted, updated or deleted; a
-    /// record read at this number is still the stored one while it holds.
+    /// record read at this number is still the stored one while it holds, as far as
+    /// dux's own connection is concerned.
     pub(crate) fn tab_conversation_changes(&self) -> u64 {
         self.tab_conversation_changes
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What a read of all of `tab_conversations` is valid at: it is the stored one
+    /// while the stamp holds. It moves when this store changes a row, and when
+    /// another connection to the database commits anything, so the rows are read
+    /// again whoever wrote them.
+    pub(crate) fn tab_conversation_stamp(&self) -> ConversationStamp {
+        let others = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .unwrap_or_else(|_| {
+                // Not knowing whether another connection wrote counts as a change.
+                self.tab_conversation_changes
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                0
+            });
+        ConversationStamp {
+            own: self.tab_conversation_changes(),
+            others,
+        }
     }
 
     fn migrate(&self) -> Result<()> {

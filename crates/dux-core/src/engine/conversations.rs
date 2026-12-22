@@ -284,11 +284,11 @@ pub struct ConversationRuntime {
     stored: std::sync::Mutex<Option<StoredConversations>>,
 }
 
-/// The `tab_conversations` rows by tab, and the store's change count they
-/// were read at: they are the stored ones while that count holds.
+/// The `tab_conversations` rows by tab, and the store's conversation stamp
+/// they were read at: they are the stored ones while that stamp holds.
 #[derive(Debug)]
 struct StoredConversations {
-    changes: u64,
+    stamp: crate::storage::ConversationStamp,
     by_tab: HashMap<String, Vec<TabConversation>>,
 }
 
@@ -2104,26 +2104,26 @@ impl Engine {
     }
 
     /// The conversation row of `tab_id` with `provider`, from the rows read at
-    /// the store's current change count; the table is read again only after a
-    /// change. `None` also when the read fails.
+    /// the store's current conversation stamp; the table is read again only
+    /// after the stamp moves. `None` also when the read fails.
     fn stored_tab_conversation(
         &self,
         tab_id: &TabIdRef,
         provider: &str,
     ) -> Option<TabConversation> {
-        let changes = self.session_store.tab_conversation_changes();
+        let stamp = self.session_store.tab_conversation_stamp();
         let mut stored = self
             .conversations
             .stored
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stored.as_ref().is_none_or(|rows| rows.changes != changes) {
+        if stored.as_ref().is_none_or(|rows| rows.stamp != stamp) {
             *stored = self.session_store.tab_conversations().ok().map(|rows| {
                 let mut by_tab: HashMap<String, Vec<TabConversation>> = HashMap::new();
                 for row in rows {
                     by_tab.entry(row.tab_id.clone()).or_default().push(row);
                 }
-                StoredConversations { changes, by_tab }
+                StoredConversations { stamp, by_tab }
             });
         }
         stored
@@ -4093,11 +4093,10 @@ mod tests {
     }
 
     /// Building the agents list asks every tab of a tracked CLI about its
-    /// conversation; dux answers from memory until its own database connection
-    /// changes a conversation row, so a row written past that connection, which
-    /// no running dux does, goes unseen until then.
+    /// conversation; dux answers from the rows it read last until a row
+    /// changes, whichever connection to the database changes it.
     #[test]
-    fn the_close_answer_reads_the_database_again_only_after_a_conversation_changes() {
+    fn the_close_answer_follows_a_conversation_row_whichever_connection_writes_it() {
         let folder = tempfile::tempdir().expect("folder");
         let (mut engine, _tmp) = copilot_engine(folder.path());
         let tab = sample_tab("t2", "s1", "copilot", 1);
@@ -4121,23 +4120,96 @@ mod tests {
         assert!(!shown(&engine), "no row yet");
 
         let elsewhere =
-            crate::storage::SessionStore::open(&engine.paths.sessions_db_path).expect("open");
+            crate::storage::SessionStore::open_live(&engine.paths.sessions_db_path).expect("open");
         elsewhere
             .put_tab_conversation(&used)
-            .expect("write past dux");
-        assert!(
-            !shown(&engine),
-            "nothing dux wrote changed, so it asks nothing"
-        );
+            .expect("a row another connection writes");
+        assert!(shown(&engine), "a row written past dux's connection shows");
 
         engine
             .session_store
-            .put_tab_conversation(&TabConversation {
-                tab_id: "t3".into(),
-                ..used.clone()
+            .remove_tab_conversation("t2", "copilot")
+            .expect("a row dux removes");
+        assert!(!shown(&engine), "a change dux made reads the rows again");
+    }
+
+    /// A measurement, not a check: what building the agents list costs with 30
+    /// agents of 3 Copilot tabs each, every tab with a used conversation row, as
+    /// the median of seven timed runs. Run it by hand, in a debug or a release
+    /// build: `cargo test -p dux-core --lib bench_agents_list_with_tracked_tabs
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn bench_agents_list_with_tracked_tabs() {
+        const BUILDS: u32 = 50;
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        for n in 2..=30 {
+            let mut session = sample_session(&format!("s{n}"), "p1", &format!("feat{n}"));
+            session.provider = ProviderKind::new("copilot");
+            engine
+                .session_store
+                .create_session(&session)
+                .expect("persist");
+            engine.sessions.push(session);
+        }
+        let mut tabs = Vec::new();
+        for n in 1..=30 {
+            let session = format!("s{n}");
+            let slot = engine
+                .session_by_id(&session)
+                .expect("agent")
+                .slot_tab_id()
+                .to_string();
+            tabs.push(slot);
+            for k in 1..=2 {
+                let tab = sample_tab(&format!("{session}-t{k}"), &session, "copilot", k);
+                engine
+                    .session_store
+                    .insert_agent_tab(&tab)
+                    .expect("persist");
+                engine
+                    .agent_tabs
+                    .insert(TabId::new(tab.id.clone()), tab.clone());
+                tabs.push(tab.id);
+            }
+        }
+        for tab in &tabs {
+            engine
+                .session_store
+                .put_tab_conversation(&TabConversation {
+                    tab_id: tab.clone(),
+                    provider: "copilot".into(),
+                    cli: "copilot".into(),
+                    conversation_id: Some("7890abcd".into()),
+                    used: true,
+                    continue_once: false,
+                })
+                .expect("seed");
+        }
+        let shown = engine
+            .spine()
+            .sessions
+            .iter()
+            .flat_map(|session| session.tabs.iter())
+            .filter(|tab| tab.close_shows_command)
+            .count();
+        assert_eq!(shown, tabs.len(), "every tab answers from its row");
+
+        let mut runs: Vec<f64> = (0..7)
+            .map(|_| {
+                let start = Instant::now();
+                for _ in 0..BUILDS {
+                    std::hint::black_box(engine.spine());
+                }
+                start.elapsed().as_secs_f64() * 1e3 / f64::from(BUILDS)
             })
-            .expect("a row dux writes");
-        assert!(shown(&engine), "a change dux made reads the rows again");
+            .collect();
+        runs.sort_by(f64::total_cmp);
+        println!(
+            "BENCH building the agents list, 30 agents with 3 tabs each: median {:.2} ms, best {:.2} ms, worst {:.2} ms",
+            runs[3], runs[0], runs[6]
+        );
     }
 
     #[test]
