@@ -302,6 +302,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "the listener flags of `dux server`",
     ),
     (
+        "dux_core::config::ScrollForwarding",
+        Vetted::Type("crates/dux-core/src/config.rs", "ScrollForwarding"),
+        "where a provider's scrolling goes, and its bool and its word",
+    ),
+    (
         "dux_core::config::load_config",
         Vetted::Function("crates/dux-core/src/config.rs", "load_config"),
         "reads config.toml",
