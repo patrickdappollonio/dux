@@ -10,14 +10,14 @@ import ToolCard from "../src/components/ToolCard.astro";
 
 dux runs your real CLI in a real terminal, with no protocol layer in between. So
 whatever providers, MCP servers, and skills you already use keep working inside a
-dux agent as they do in your shell. Everything below is hand-picked to
-genuinely pair well with a multi-agent dux workflow.
+dux agent as they do in your shell. Everything below was picked by hand
+for how well it works when you run several dux agents at once.
 
 ## Tools
 
-Extra tooling that makes your agents faster and sharper. The default providers
+Extra tooling to run alongside your agents. The default providers
 ship bundled with dux, and any CLI can be added as one too (see
-[Custom CLI Agents](/docs/custom-agents)).
+[Custom CLI agents](/docs/custom-agents)).
 
 <ToolGrid>
   <ToolCard
@@ -28,7 +28,7 @@ ship bundled with dux, and any CLI can be added as one too (see
   <ToolCard
     name="Superpowers"
     repo="obra/superpowers"
-    description="More than a skill set: a framework of skills, hooks, and tooling, plus a development methodology, for agentic coding."
+    description="A framework of skills, hooks, and tooling, plus a development methodology, for agentic coding."
   />
 </ToolGrid>
 
@@ -87,7 +87,7 @@ skills apply per agent and per worktree, exactly as they do elsewhere.
   <ToolCard
     name="Karpathy skills"
     repo="multica-ai/andrej-karpathy-skills"
-    description="A collection distilling Andrej Karpathy's notes on common LLM coding pitfalls, nudging your agent to reason carefully and think before it acts."
+    description="A collection that turns Andrej Karpathy's notes on common LLM coding pitfalls into instructions asking your agent to reason carefully and think before it acts."
   />
   <ToolCard
     name="Frontend design"
