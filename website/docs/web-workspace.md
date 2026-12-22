@@ -347,10 +347,13 @@ card is never in the way.
 >   switching the branch of a project whose own checkout is the agent's folder, and a file
 >   saved, created, renamed, moved, deleted, uploaded or dropped inside its folder from
 >   somewhere else (another agent's or a terminal's editor, a terminal whose shell stands
->   in that folder, **New folder** in the folder picker).
+>   in that folder, **New folder** in the folder picker), and stopping the programs that
+>   run in its tabs or terminals when you delete a worktree from **Worktrees…**;
+> - deleting or renaming a provider that the agent or one of its tabs uses.
 >
-> For a project or standalone terminal somebody else is driving, closing it, editing files
-> through its editor and removing its project are refused the same way. The refusal names
+> For a project or standalone terminal somebody else is driving, adding a tab, reordering
+> its tabs, closing it, editing files through its editor and removing its project are
+> refused the same way. The refusal names
 > the device that is driving and says nothing was changed. Press **Take over** and do it
 > again.
 >
@@ -360,8 +363,9 @@ card is never in the way.
 > These stay open, on purpose:
 >
 > - Looking is never refused.
-> - Forking the agent, its pull requests, project settings, macros and other settings, the
->   config file and moving the row in the list are open to everybody, and so are a project's
+> - Forking the agent, its pull requests, project settings, macros and other settings (apart
+>   from deleting or renaming a provider it uses), the config file and moving the row in the
+>   list are open to everybody, and so are a project's
 >   pull and branch switch when no agent somebody is driving has that checkout as its folder.
 > - `--dangerously-ignore-connected` on the command line makes the change over the device
 >   that is driving. It is the one way past, and it says so in its name.
@@ -589,7 +593,9 @@ If several arrive at once they stack, five deep on a desktop and three on a phon
 
 > [!NOTE]
 > After a reconnect you still see work that is **still running**, plus any result from the
-> last thirty seconds. Older results are not repeated.
+> last thirty seconds. Older results are not repeated, with one exception: a warning or
+> error that came up while no browser was connected at all is shown to the first browser
+> that connects.
 
 ## Macros
 
@@ -691,7 +697,7 @@ While the message box is up it really is the typing surface. Clicking into the t
 
 The message box and the terminal keys are two separate switches, so all four combinations are yours to pick: both, the box alone, the keys alone, or neither.
 
-Terminal rows are precious on a phone, so the terminal keys are hideable. On a phone, a keys button in the action cluster, between the changed-file count and the `⋯`, hides and shows them, in the flap and in the theater pill alike. On a computer the same toggle is a row, **Hide terminal keys** or **Show terminal keys**, in the **Input** group of the pane's own `⋯`. Either way it stays on offer while the keys are hidden, so hiding them never takes away the way to bring them back. On a phone, folding the flap away takes the keys button with it until you show the flap again. It is backed by a preference that is also a row in Preferences.
+Terminal rows are precious on a phone, so the terminal keys are hideable. On a phone, a keys button in the action cluster, right after the changed-file count, hides and shows them, in the flap and in the theater pill alike. On a computer the same toggle is a row, **Hide terminal keys** or **Show terminal keys**, in the **Input** group of the pane's own `⋯`. Either way it stays on offer while the keys are hidden, so hiding them never takes away the way to bring them back. On a phone, folding the flap away takes the keys button with it until you show the flap again. It is backed by a preference that is also a row in Preferences.
 
 The terminal-keys preference lives on the server, so it follows you to every device, and the keys travel with your pointer: hiding them from your phone also hides them on the tablet you pick up next.
 
@@ -712,5 +718,5 @@ The group is there only while this device is driving the terminal, and a pane th
 Your browser will offer to add dux to your home screen or dock, where it opens standalone
 without browser chrome. Offline it shows a small "dux is unreachable" page and nothing else;
 the app itself always loads fresh. When you lose the connection mid-session, dux grays the
-app out behind a "Reconnecting…" overlay and reconnects when it can, without navigating
+app out behind an overlay saying it is reconnecting, and reconnects when it can, without navigating
 away, so you land right back on the screen you were looking at.
