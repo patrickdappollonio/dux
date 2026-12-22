@@ -232,19 +232,6 @@ impl PlannedWorktree {
             }),
         }
     }
-
-    /// The project's environment variables the agent starts with: the
-    /// project's in one of dux's worktrees, none in the person's own.
-    fn project_env(
-        self,
-        project: &crate::model::Project,
-    ) -> &std::collections::BTreeMap<String, String> {
-        static NONE: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        match self {
-            Self::Managed(_) => &project.env,
-            Self::External => &NONE,
-        }
-    }
 }
 
 /// A branch moved from `old_tip` to `commit` for a create.
@@ -3496,7 +3483,6 @@ fn launch_managed_create(
     ProvisionedCreate {
         project,
         session,
-        worktree,
         provider_cfg,
         repo_path,
         owns_worktree,
@@ -3553,8 +3539,6 @@ struct ProvisionedCreate {
     project: crate::model::Project,
     /// The agent.
     session: AgentSession,
-    /// Which worktree it works in.
-    worktree: PlannedWorktree,
     /// How its provider runs.
     provider_cfg: crate::config::ProviderCommandConfig,
     /// The project's repository.
@@ -3635,7 +3619,6 @@ impl ProvisionedCreate {
         let Self {
             project,
             session,
-            worktree,
             provider_cfg,
             repo_path,
             owns_worktree,
@@ -3657,7 +3640,7 @@ impl ProvisionedCreate {
             create_key,
         };
         let env =
-            match crate::config::resolve_agent_env(&config.env, worktree.project_env(&project)) {
+            match crate::config::resolve_agent_env(&config.env, &project.env) {
                 Ok(env) => env,
                 Err(err) => {
                     // The worktree exists by now, so a failed create removes it like every other
@@ -7940,10 +7923,11 @@ mod tests {
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
     }
 
-    /// An agent in the person's worktree gets no variable of the project's
-    /// environment, and still gets the global ones.
+    /// An agent created in the person's worktree starts with the project's
+    /// environment, as it does at every later launch while its folder is a
+    /// worktree of the project's repository.
     #[test]
-    fn an_agent_in_the_persons_worktree_gets_no_project_environment() {
+    fn an_agent_in_the_persons_worktree_gets_the_project_environment() {
         let repo = init_test_repo();
         let elsewhere = tempfile::tempdir().unwrap();
         let mine = persons_worktree(repo.path(), "mine", &elsewhere.path().join("mine"));
@@ -7957,7 +7941,9 @@ mod tests {
         assert_eq!(run.failure, None);
         assert!(run.session.is_some());
         assert!(
-            run.env.iter().all(|(name, _)| name != "PROJECT_ONLY"),
+            run.env
+                .iter()
+                .any(|(name, value)| name == "PROJECT_ONLY" && value == "secret"),
             "{:?}",
             run.env
         );
