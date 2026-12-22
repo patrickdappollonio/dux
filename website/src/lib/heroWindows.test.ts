@@ -138,7 +138,7 @@ describe("what each of the hero's windows waits for", () => {
     c.recording.settle(true);
     c.typeface.settle();
     await flush();
-    expect([...c.settled]).toEqual([["tui+roster+changes", true]]);
+    expect([...c.settled]).toEqual([["tui+roster+changes+conversation+agents", true]]);
   });
 
   it("holds a page for the recording as well as for itself, and starts it once both are here", async () => {
@@ -159,7 +159,7 @@ describe("what each of the hero's windows waits for", () => {
     c.typeface.settle();
     c.web.settle(true);
     await flush();
-    expect(c.settled.get("tui+roster+changes")).toBe(true);
+    expect(c.settled.get("tui+roster+changes+conversation+agents")).toBe(true);
     expect(c.settled.get("web")).toBe(true);
     expect(c.settled.has("phone")).toBe(false);
   });
@@ -176,7 +176,7 @@ describe("what each of the hero's windows waits for", () => {
     c.web.settle(true);
     c.palette.settle(true);
     await flush();
-    expect(Object.fromEntries(c.settled)).toEqual({ palette: true, "tui+roster+changes": false, web: false });
+    expect(Object.fromEntries(c.settled)).toEqual({ palette: true, "tui+roster+changes+conversation+agents": false, web: false });
     expect(c.started).toEqual([]);
   });
 });

@@ -2,17 +2,18 @@
  * The hero's windows: the terminal UI recording the demo below plays, drawn whole and in
  * cuts (the agents list, the changes list), the web UI on a computer and on a phone over
  * the same workspace in step with it, and a screenshot of the command palette, floating
- * in 3D beside the headline. Loaded only where the windows show (`STAGE_MIN_WIDTH`), after
- * the page; under reduced motion every window rests in its place and nothing moves. Each
- * window appears when its own content is ready (`heroWindows.ts`) and the recording waits
- * for none of them.
+ * in 3D beside the headline, and two more cuts (the agent's conversation, the agents list)
+ * faint under the words and past the screen's left edge. Loaded only where the windows show
+ * (`STAGE_MIN_WIDTH`), after the page; under reduced motion every window rests in its place
+ * and nothing moves. Each window appears when its own content is ready (`heroWindows.ts`)
+ * and the recording waits for none of them.
  */
 import { createTourPlayer } from "./tourPlayer";
 import { gridCss, rowHtml, type Cursor, type Cut, type Runs, type Tour } from "./tour";
 import { applyEdits, momentAt, type WebMoments } from "./webMoments";
 import { buildFlapShape } from "@/lib/flapShape";
 import { FLAP_FILL_VAR } from "@/lib/theaterFlight";
-import { paneFrame, PANE_ORDER, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
+import { paneFrame, PANE_ORDER, PLACEMENTS, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
 import { createClock, followConditions, followPointer, fromQuery, inView, tabShows } from "./heroPlayback";
 import { revealWhenReady, WINDOW_WAIT_MS, windowsFor } from "./heroWindows";
 
@@ -24,6 +25,8 @@ const GRIDS: Partial<Record<PaneKey, { cut: Cut; cell: number }>> = {
   tui: { cut: { c0: 0, c1: 144, r0: 0, r1: 36 }, cell: 4 },
   roster: { cut: { c0: 0, c1: 29, r0: 1, r1: 15 }, cell: 6 },
   changes: { cut: { c0: 111, c1: 144, r0: 1, r1: 8 }, cell: 6 },
+  conversation: { cut: { c0: 29, c1: 111, r0: 1, r1: 25 }, cell: 7 },
+  agents: { cut: { c0: 0, c1: 29, r0: 1, r1: 34 }, cell: 6 },
 };
 
 const SCOPE = ".hero-grid";
@@ -166,6 +169,7 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   stage.appendChild(template.content.cloneNode(true));
   const world = stage.querySelector<HTMLElement>("[data-world]")!;
   const panes = PANE_ORDER.map((key) => ({ key, el: stage.querySelector<HTMLElement>(`[data-pane="${key}"]`)! }));
+  for (const { key, el } of panes) el.dataset.side = PLACEMENTS[key].side;
 
   const desktop = matchMedia(`(min-width: ${STAGE_MIN_WIDTH}px)`);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");

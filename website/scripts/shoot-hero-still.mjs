@@ -104,8 +104,9 @@ try {
     .waitForFunction(
       () => {
         const stage = document.querySelector(".hero-stage");
-        const panes = [...document.querySelectorAll("[data-pane]")];
-        return stage?.classList.contains("is-live") && panes.length === 6 && panes.every((p) => !p.hidden && Number(p.style.opacity) > 0);
+        const panes = [...document.querySelectorAll(".hero-stage [data-pane]")];
+        const expected = document.querySelector("template[data-hero-panes]").content.querySelectorAll("[data-pane]").length;
+        return stage?.classList.contains("is-live") && panes.length === expected && panes.every((p) => !p.hidden && Number(p.style.opacity) > 0);
       },
       { timeout: 30_000 },
     )
@@ -114,9 +115,10 @@ try {
   // The stage fades in over 400 ms, and the pages in the windows draw after their load.
   await new Promise((done) => setTimeout(done, 1500));
 
-  // Only the windows: no words, no scrim, no dots, no fade at the bottom (the page's own mask does that).
+  // Only the windows beside the words: no words, no scrim, no dots, none of the faint windows
+  // under the words, no fade at the bottom (the page's own mask does that).
   await page.addStyleTag({
-    content: ".hero-copy,.hero-scrim,.hero-dots,header{display:none!important}.hero-stage{-webkit-mask-image:none!important;mask-image:none!important;transition:none!important}",
+    content: ".hero-copy,.hero-scrim,.hero-dots,header,[data-side=left]{display:none!important}.hero-stage{-webkit-mask-image:none!important;mask-image:none!important;transition:none!important}",
   });
   const box = await page.evaluate(() => {
     const stage = document.querySelector(".hero-stage").getBoundingClientRect();

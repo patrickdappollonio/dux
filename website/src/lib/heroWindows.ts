@@ -64,7 +64,7 @@ export function windowsFor(content: WindowContent): HeroWindow[] {
   return [
     { keys: ["palette"], ready: content.palette },
     {
-      keys: ["tui", "roster", "changes"],
+      keys: ["tui", "roster", "changes", "conversation", "agents"],
       ready: content.recording.then(async (here) => {
         if (!here) return false;
         await content.typeface().catch(() => null);
