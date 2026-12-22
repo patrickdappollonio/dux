@@ -2696,6 +2696,16 @@ impl CreatePlanContext<'_> {
                 ]);
                 return None;
             }
+            crate::worker::WorktreeMaker::Unknown(doubt) => {
+                self.send_unnamed_failure(crate::status_text::StatusText::from(
+                    crate::project_browser::worktree_unavailable_prose(
+                        &crate::worker::WorktreeUnavailable::MakerUnknown(doubt),
+                        &entry.path,
+                        &project.name,
+                    ),
+                ));
+                return None;
+            }
         }
         let agent_name = custom_name
             .clone()
@@ -3780,9 +3790,9 @@ pub(crate) fn adopted_worktree_session(
     )
 }
 
-/// The session a create in the person's own worktree at `worktree_path` will
-/// make, before the create has made it: what the engine's resume decision reads.
-pub(crate) fn persons_worktree_session(
+/// The session a create in the person's own worktree at `worktree_path` makes.
+#[cfg(test)]
+fn persons_worktree_session(
     project: &crate::model::Project,
     provider: crate::model::ProviderKind,
     branch_name: &str,
@@ -4709,6 +4719,8 @@ mod tests {
         session: Option<AgentSession>,
         /// Whether the launch starts its provider in resume mode.
         resume: bool,
+        /// The environment the launch hands its provider.
+        env: Vec<(String, String)>,
         status_message: Option<String>,
         status_quiet: crate::statusline::QuietSurfaces,
         /// Whether the create's final is a warning rather than an info.
@@ -4798,8 +4810,7 @@ mod tests {
         // What the engine's one resume decision answers for the request: an
         // adopted worktree must continue the conversation left in its folder.
         let resume_start = match &request {
-            CreateAgentRequest::ExistingManagedWorktree { .. }
-            | CreateAgentRequest::ExternalWorktree { .. } => {
+            CreateAgentRequest::ExistingManagedWorktree { .. } => {
                 crate::model::ConversationStart::Resume
             }
             _ => crate::model::ConversationStart::Fresh,
@@ -4818,6 +4829,7 @@ mod tests {
         let mut run = JobRun {
             session: None,
             resume: false,
+            env: Vec::new(),
             status_message: None,
             status_quiet: crate::statusline::QuietSurfaces::LOUD,
             status_warns: false,
@@ -4832,6 +4844,7 @@ mod tests {
                 WorkerEvent::AgentLaunchReady(data) => {
                     run.session = Some(data.request.session.clone());
                     run.resume = data.request.resume;
+                    run.env.clone_from(&data.request.env);
                     if let AgentLaunchKind::Create {
                         status_message,
                         status_warns,
@@ -7907,6 +7920,8 @@ mod tests {
         assert_eq!(Path::new(session.directory()), mine);
         assert_eq!(session.branch_name(), Some("mine"));
         assert_eq!(session.title.as_deref(), Some("in-place"));
+        assert!(!run.resume, "a new conversation");
+        assert_eq!(session.started_providers, Vec::<String>::new());
         assert_eq!(repository_state(repo.path(), &mine), before);
         assert!(!mine.join("startup-ran").exists());
         let said = run.status_message.expect("a create message");
@@ -7919,6 +7934,29 @@ mod tests {
             "{said}"
         );
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
+    }
+
+    /// An agent in the person's worktree gets no variable of the project's
+    /// environment, and still gets the global ones.
+    #[test]
+    fn an_agent_in_the_persons_worktree_gets_no_project_environment() {
+        let repo = init_test_repo();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mine = persons_worktree(repo.path(), "mine", &elsewhere.path().join("mine"));
+        let mut project = test_project(repo.path());
+        project
+            .env
+            .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+
+        let run = drive_create_job_run(repo.path(), in_persons_worktree(project, &mine));
+
+        assert_eq!(run.failure, None);
+        assert!(run.session.is_some());
+        assert!(
+            run.env.iter().all(|(name, _)| name != "PROJECT_ONLY"),
+            "{:?}",
+            run.env
+        );
     }
 
     /// A create that fails after it was planned, here for a provider that is
@@ -8081,9 +8119,32 @@ mod tests {
             .failure
             .expect("a stray worktree in dux's folder is refused");
         assert!(
-            failure.contains("is inside dux's own worktree folder"),
+            failure.contains("dux cannot tell whether it made it"),
             "{failure}"
         );
+
+        // An older dux named a worktree's folder after its branch, slashes
+        // kept, so one of its worktrees can lie inside another: that one is
+        // never taken for the person's.
+        let run = drive_create_job_run_built(
+            repo.path(),
+            |paths| {
+                let outer = paths.worktrees_root.join("repo").join("feature");
+                add(&outer, "feat");
+                let legacy = outer.join("login");
+                add(&legacy, "feature-login/x");
+                in_persons_worktree(test_project(repo.path()), &legacy)
+            },
+            CreateJobRegistries::default(),
+        );
+        let failure = run
+            .failure
+            .expect("an older dux's nested worktree is refused");
+        assert!(
+            failure.contains("dux cannot tell whether it made it"),
+            "{failure}"
+        );
+        assert!(run.session.is_none());
 
         let run = drive_create_job_run_built(
             repo.path(),

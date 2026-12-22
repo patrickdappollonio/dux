@@ -73,14 +73,17 @@ impl ManagedWorktree {
     }
 }
 
-/// Whether the manager lists `entry` and may remove it: a worktree dux made, that
-/// is no checkout, whose folder is there.
+/// Whether the manager lists `entry` and may remove it: a worktree in dux's
+/// folder for the project that dux made, or that it may have made under a name
+/// an older dux gave its folders, that is no checkout and whose folder is there.
 fn is_manageable(entry: &ProjectWorktreeEntry) -> bool {
-    let made_by_dux = match entry.made_by {
-        crate::worker::WorktreeMaker::Dux => true,
-        crate::worker::WorktreeMaker::Person => false,
+    use crate::worker::{MakerDoubt, WorktreeMaker};
+    let maybe_duxs = match entry.made_by {
+        WorktreeMaker::Dux | WorktreeMaker::Unknown(MakerDoubt::InDuxFolder) => true,
+        WorktreeMaker::Person
+        | WorktreeMaker::Unknown(MakerDoubt::ThroughLink | MakerDoubt::RecordsUnread) => false,
     };
-    made_by_dux && entry.checkout.is_none() && !entry.folder_gone
+    maybe_duxs && entry.in_project_folder && entry.checkout.is_none() && !entry.folder_gone
 }
 
 /// Project a full worktree classification down to the manager's rows: the
@@ -1335,6 +1338,55 @@ mod tests {
         assert_eq!(outcome, RemovalOutcome::NotManaged);
         assert!(nested.join("work.txt").exists());
         assert!(branch_exists(Path::new(&project.path), "mine"));
+    }
+
+    /// An older dux named a worktree's folder after its branch, slashes kept, so
+    /// one of its worktrees can lie inside another. The manager lists it, held
+    /// by its agent while dux records one, and removes it on request once no
+    /// agent holds it, even with no record left of who made it.
+    #[test]
+    fn a_legacy_nested_dux_worktree_is_listed_and_removable() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, outer) = real_repo(root.path());
+        let legacy = outer.join("login");
+        git_in(
+            Path::new(&project.path),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "free-login/x",
+                legacy.to_str().unwrap(),
+            ],
+        );
+        let legacy = legacy.canonicalize().unwrap();
+        let mut agent = crate::engine::test_support::sample_session("s1", "p1", "free-login/x");
+        if let Some(managed) = agent.workspace.as_managed_mut() {
+            managed.worktree_path = legacy.to_string_lossy().into_owned();
+        }
+
+        let rows = list_manageable_worktrees(
+            &project,
+            &paths,
+            std::slice::from_ref(&agent),
+            &WorktreeOps::new(),
+        )
+        .unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.path == legacy)
+            .unwrap_or_else(|| panic!("the legacy worktree is listed: {rows:?}"));
+        assert_eq!(row.attached_session_id.as_deref(), Some("s1"));
+
+        let rows = list_manageable_worktrees(&project, &paths, &[], &WorktreeOps::new()).unwrap();
+        assert!(rows.iter().any(|row| row.path == legacy), "{rows:?}");
+        let outcome =
+            remove_managed_worktree(&project, &paths, &[], &legacy, BranchRemoval::Keep).unwrap();
+        assert!(
+            matches!(outcome, RemovalOutcome::Removed { .. }),
+            "{outcome:?}"
+        );
+        assert!(!legacy.exists());
     }
 
     /// A worktree whose uncommitted state git cannot read is never listed as

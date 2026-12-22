@@ -6025,6 +6025,16 @@ impl Engine {
                     projects: Vec::new(),
                 },
             ),
+            crate::worker::WorktreeMaker::Unknown(doubt) => {
+                return Err(crate::answer::Refused::prose(
+                    crate::project_browser::worktree_unavailable_prose(
+                        &crate::worker::WorktreeUnavailable::MakerUnknown(doubt),
+                        &entry.path,
+                        &project.name,
+                    ),
+                )
+                .into());
+            }
         };
         let busy_message = crate::status_text![
             "Starting agent ",

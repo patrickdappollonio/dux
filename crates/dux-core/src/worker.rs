@@ -13,10 +13,28 @@ use crate::pty::PtyClient;
 /// Who made one of a project's worktrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorktreeMaker {
-    /// dux made it, in its own worktree folder for the project.
+    /// dux made it: dux has a record of it, or it lies in dux's worktree folder
+    /// for the project, inside no other worktree there.
     Dux,
-    /// The person made it: anywhere else, or inside another worktree.
+    /// The person made it: outside dux's worktree folder, or inside another
+    /// worktree there under a name dux never gave a folder.
     Person,
+    /// dux cannot tell who made it.
+    Unknown(MakerDoubt),
+}
+
+/// Why dux cannot tell who made a worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MakerDoubt {
+    /// It lies in dux's worktree folder, where dux may have made it, and dux
+    /// has no record of it: outside the project's folder there, or inside
+    /// another worktree under a name an older dux gave its folders.
+    InDuxFolder,
+    /// The path git records for it leads through a link into or out of dux's
+    /// worktree folder.
+    ThroughLink,
+    /// dux could not read its records of the worktrees it made.
+    RecordsUnread,
 }
 
 /// What a worktree's folder is besides a worktree an agent could work in.
@@ -56,9 +74,11 @@ pub enum WorktreeUnavailable {
     MainWorkingTree,
     /// An agent works in it already.
     HeldByAgent(WorktreeHolder),
-    /// The person's worktree lies in dux's own worktree folder, where dux could
-    /// take it for one of its own; an agent may run in it once it is moved out.
-    InsideDuxFolder,
+    /// dux made it, but not in its worktree folder for this project.
+    OutsideProjectFolder,
+    /// dux cannot tell who made it, so it is neither dux's to adopt nor the
+    /// person's to run in.
+    MakerUnknown(MakerDoubt),
     /// Its folder is gone.
     FolderGone,
     /// It has no branch checked out.
@@ -81,8 +101,8 @@ pub struct ProjectWorktreeEntry {
     pub checkout: Option<WorktreeCheckout>,
     /// The agent already working in it, if any.
     pub holder: Option<WorktreeHolder>,
-    /// It lies in dux's worktree folder and inside no other worktree there.
-    pub in_dux_folder: bool,
+    /// It lies in dux's worktree folder for this project.
+    pub in_project_folder: bool,
     /// Its folder is gone, or git would prune it.
     pub folder_gone: bool,
     /// `git worktree lock` holds it; dux never moves or removes it anyway.
@@ -94,7 +114,7 @@ impl ProjectWorktreeEntry {
     pub fn is_external(&self) -> bool {
         match self.made_by {
             WorktreeMaker::Person => true,
-            WorktreeMaker::Dux => false,
+            WorktreeMaker::Dux | WorktreeMaker::Unknown(_) => false,
         }
     }
 
@@ -125,10 +145,11 @@ impl ProjectWorktreeEntry {
             return Some(WorktreeUnavailable::HeldByAgent(holder.clone()));
         }
         match self.made_by {
-            WorktreeMaker::Person if self.in_dux_folder => {
-                return Some(WorktreeUnavailable::InsideDuxFolder);
+            WorktreeMaker::Unknown(doubt) => return Some(WorktreeUnavailable::MakerUnknown(doubt)),
+            WorktreeMaker::Dux if !self.in_project_folder => {
+                return Some(WorktreeUnavailable::OutsideProjectFolder);
             }
-            WorktreeMaker::Person | WorktreeMaker::Dux => {}
+            WorktreeMaker::Dux | WorktreeMaker::Person => {}
         }
         if self.folder_gone {
             return Some(WorktreeUnavailable::FolderGone);

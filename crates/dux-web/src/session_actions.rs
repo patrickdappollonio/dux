@@ -3846,9 +3846,10 @@ mod tests {
             );
             assert_eq!(body["error"], "refused", "{uri}: {body}");
             assert!(
-                body["message"].as_str().unwrap_or_default().starts_with(
-                    "Worktree \"/nowhere/at/all\" is not an adoptable managed worktree"
-                ),
+                body["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("Folder \"/nowhere/at/all\" is not a worktree of the repository"),
                 "{uri}: {body}"
             );
         }

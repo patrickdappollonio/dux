@@ -1123,48 +1123,26 @@ impl Engine {
         }
     }
 
-    /// The resume start a create asks for: an agent in an existing worktree,
-    /// dux's or the person's, must continue the conversation already in that
-    /// folder, so it asks the engine's one resume decision for a resume; every
-    /// other create starts fresh.
+    /// The resume start a create asks for: adopting a worktree dux made must
+    /// continue the conversation already in that folder, so it asks the engine's
+    /// one resume decision for a resume. Every other create starts fresh, an
+    /// agent in the person's own worktree included: a conversation there is the
+    /// person's, which they may still have open outside dux.
     pub(crate) fn create_resume_start(
         &self,
         request: &CreateAgentRequest,
     ) -> crate::model::ConversationStart {
         use crate::model::ConversationStart;
         use crate::worker::CreateAgentRequest as Request;
-        /// How the session an existing worktree's create will make is built.
-        type SessionOf = fn(
-            &crate::model::Project,
-            crate::model::ProviderKind,
-            &str,
-            &std::path::Path,
-        ) -> crate::model::AgentSession;
-        let (project, worktree_path, branch_name, session_of): (_, _, _, SessionOf) = match request
-        {
+        let (project, worktree_path, branch_name) = match request {
             Request::ExistingManagedWorktree {
                 project,
                 worktree_path,
                 branch_name,
                 ..
-            } => (
-                project,
-                worktree_path,
-                branch_name,
-                crate::agent_job::adopted_worktree_session,
-            ),
-            Request::ExternalWorktree {
-                project,
-                worktree_path,
-                branch_name,
-                ..
-            } => (
-                project,
-                worktree_path,
-                branch_name,
-                crate::agent_job::persons_worktree_session,
-            ),
-            Request::NewProject { .. }
+            } => (project, worktree_path, branch_name),
+            Request::ExternalWorktree { .. }
+            | Request::NewProject { .. }
             | Request::PullRequest { .. }
             | Request::ForkSession { .. }
             | Request::Standalone { .. }
@@ -1176,7 +1154,7 @@ impl Engine {
         if resolved.replaced.is_some() {
             return ConversationStart::Fresh;
         }
-        let session = session_of(
+        let session = crate::agent_job::adopted_worktree_session(
             project,
             resolved.provider.clone(),
             branch_name,
@@ -6072,5 +6050,54 @@ mod tests {
     fn saved_macros_message_counts_the_macros() {
         assert_eq!(saved_macros_message(1), "Saved 1 macro.");
         assert_eq!(saved_macros_message(3), "Saved 3 macros.");
+    }
+
+    /// An agent started in the person's own worktree starts a new conversation,
+    /// for a CLI dux tracks and for one it does not, where adopting a worktree
+    /// dux made in the same folder would continue the conversation there.
+    #[test]
+    fn an_agent_in_the_persons_worktree_starts_a_new_conversation() {
+        use crate::model::{ConversationStart, ProviderKind};
+        let (mut engine, _tmp) = crate::engine::test_support::test_engine();
+        engine.config.providers.commands.insert(
+            "untracked".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "untracked".to_string(),
+                resume_args: Some(vec!["--continue".to_string()]),
+                ..Default::default()
+            },
+        );
+        let worktree = tempfile::tempdir().expect("worktree dir");
+        for provider in ["claude", "untracked"] {
+            let mut project = crate::engine::test_support::sample_project(
+                "p1",
+                worktree.path().to_string_lossy().as_ref(),
+            );
+            project.default_provider = ProviderKind::new(provider);
+            let adopted = CreateAgentRequest::ExistingManagedWorktree {
+                project: project.clone(),
+                worktree_path: worktree.path().to_path_buf(),
+                branch_name: "main".to_string(),
+                custom_name: None,
+            };
+            assert_eq!(
+                engine.create_resume_start(&adopted),
+                ConversationStart::Resume,
+                "{provider}: adopting the same folder continues"
+            );
+            let persons = CreateAgentRequest::ExternalWorktree {
+                project,
+                worktree_path: worktree.path().to_path_buf(),
+                branch_name: "main".to_string(),
+                custom_name: None,
+                agents: Vec::new(),
+                projects: Vec::new(),
+            };
+            assert_eq!(
+                engine.create_resume_start(&persons),
+                ConversationStart::Fresh,
+                "{provider}"
+            );
+        }
     }
 }

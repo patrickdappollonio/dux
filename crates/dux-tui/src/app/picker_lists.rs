@@ -214,7 +214,7 @@ fn project_worktree_entry(name: &str) -> ProjectWorktreeEntry {
         made_by: dux_core::worker::WorktreeMaker::Dux,
         checkout: None,
         holder: None,
-        in_dux_folder: true,
+        in_project_folder: true,
         folder_gone: false,
         locked: false,
     }

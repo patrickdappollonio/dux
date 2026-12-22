@@ -672,9 +672,10 @@ fn project_from<S: std::hash::BuildHasher>(
 /// which agent works in it and whether its folder is gone, the ones an agent can
 /// be started in first. A bare repository's entry is left out: it is no working tree.
 ///
-/// A worktree in dux's folder for the project is dux's, unless it lies inside
-/// another worktree in dux's folder: then the person made it there. `projects`
-/// are every dux project, to name another project's checkout. Blocking: it
+/// Who made a worktree is decided by [`worktree_maker`] from the worktrees dux
+/// has a record of making, as [`DuxMadeWorktrees::read`] gathers them from
+/// `sessions` and the session database. `projects` are every dux project, to
+/// name another project's checkout. Blocking: it reads the session database and
 /// looks at each folder.
 pub fn classify_project_worktrees(
     project: &Project,
@@ -683,10 +684,11 @@ pub fn classify_project_worktrees(
     projects: &[Project],
     worktrees: Vec<GitWorktree>,
 ) -> Vec<ProjectWorktreeEntry> {
-    use crate::worker::{WorktreeCheckout, WorktreeHolder, WorktreeMaker};
+    use crate::worker::{WorktreeCheckout, WorktreeHolder};
 
-    let dux_folder = canonical_or_original(&paths.worktrees_root);
-    let project_folder = canonical_or_original(&paths.worktrees_root.join(&project.name));
+    let folders = DuxFolders::of(paths, &project.name);
+    let dux_made = DuxMadeWorktrees::read(paths, sessions);
+    let dux_folder = &folders.dux;
     let project_checkout_path = canonical_or_original(Path::new(&project.path));
     let holder_by_path = sessions
         .iter()
@@ -712,23 +714,26 @@ pub fn classify_project_worktrees(
         .filter(|worktree| worktree.role != git::WorktreeRole::Bare)
         .map(|worktree| (canonical_or_original(&worktree.path), worktree))
         .collect::<Vec<_>>();
-    // A worktree in dux's folder that another one there contains was made
-    // inside that one, by the person.
-    let is_nested = |path: &Path| {
-        listed.iter().any(|(outer, _)| {
-            outer.as_path() != path && outer.starts_with(&dux_folder) && path.starts_with(outer)
-        })
+    let nesting = |path: &Path| {
+        if listed.iter().any(|(outer, _)| {
+            outer.as_path() != path && outer.starts_with(dux_folder) && path.starts_with(outer)
+        }) {
+            Nesting::InsideAnother
+        } else {
+            Nesting::Alone
+        }
     };
 
     let mut entries = listed
         .iter()
         .map(|(canonical_path, worktree)| {
-            let nested = is_nested(canonical_path);
-            let made_by = if !nested && canonical_path.starts_with(&project_folder) {
-                WorktreeMaker::Dux
-            } else {
-                WorktreeMaker::Person
-            };
+            let made_by = worktree_maker(
+                &folders,
+                &dux_made,
+                &worktree.path,
+                canonical_path,
+                nesting(canonical_path),
+            );
             let checkout = if *canonical_path == project_checkout_path {
                 Some(WorktreeCheckout::ThisProject)
             } else if let Some(name) = other_project_by_path.get(canonical_path) {
@@ -744,7 +749,7 @@ pub fn classify_project_worktrees(
                 made_by,
                 checkout,
                 holder: holder_by_path.get(canonical_path).cloned(),
-                in_dux_folder: !nested && canonical_path.starts_with(&dux_folder),
+                in_project_folder: canonical_path.starts_with(&folders.project),
                 folder_gone: worktree.prunable || !canonical_path.is_dir(),
                 locked: worktree.locked,
             }
@@ -766,6 +771,167 @@ pub fn classify_project_worktrees(
     entries
 }
 
+/// dux's worktree folder and its folder for one project, where each really is,
+/// and the worktree folder as dux's paths spell it.
+struct DuxFolders {
+    /// The worktree folder as dux's paths spell it, which a path git records
+    /// may follow instead of the real one.
+    dux_spelled: PathBuf,
+    /// Where the worktree folder really is.
+    dux: PathBuf,
+    /// Where the project's folder in it really is.
+    project: PathBuf,
+}
+
+impl DuxFolders {
+    fn of(paths: &DuxPaths, project_name: &str) -> Self {
+        Self {
+            dux_spelled: paths.worktrees_root.components().collect(),
+            dux: canonical_or_original(&paths.worktrees_root),
+            project: canonical_or_original(&paths.worktrees_root.join(project_name)),
+        }
+    }
+}
+
+/// Whether a worktree lies inside another worktree in dux's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nesting {
+    /// It lies inside no other.
+    Alone,
+    /// It lies inside another.
+    InsideAnother,
+}
+
+/// The worktrees dux has a record of making, where each really is: its agents'
+/// worktrees, in memory and in the session database, those of the deletes it
+/// has not finished, and the folders deletes left behind.
+struct DuxMadeWorktrees {
+    /// The real paths.
+    paths: std::collections::HashSet<PathBuf>,
+    /// Whether the session database could be read; without it, a worktree that
+    /// looks like the person's may still be one dux made.
+    complete: bool,
+}
+
+impl DuxMadeWorktrees {
+    /// The records of `sessions` and the session database at `paths`; no
+    /// database file means nothing was recorded there. Blocking.
+    fn read(paths: &DuxPaths, sessions: &[AgentSession]) -> Self {
+        let mut recorded = managed_worktrees(sessions);
+        let complete = match recorded_in_database(&paths.sessions_db_path) {
+            Ok(stored) => {
+                recorded.extend(stored);
+                true
+            }
+            Err(err) => {
+                crate::logger::warn(&format!(
+                    "could not read the worktrees dux made from {}: {err:#}",
+                    paths.sessions_db_path.display()
+                ));
+                false
+            }
+        };
+        Self {
+            paths: recorded
+                .iter()
+                .filter(|path| !path.is_empty())
+                .map(|path| canonical_or_original(Path::new(path)))
+                .collect(),
+            complete,
+        }
+    }
+}
+
+/// The worktree paths of the managed agents among `sessions`.
+fn managed_worktrees(sessions: &[AgentSession]) -> Vec<String> {
+    sessions
+        .iter()
+        .filter_map(|session| session.workspace.as_managed())
+        .map(|managed| managed.worktree_path.clone())
+        .collect()
+}
+
+/// Every worktree path the session database at `db` records as dux's.
+fn recorded_in_database(db: &Path) -> anyhow::Result<Vec<String>> {
+    if !db.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let store = crate::storage::SessionStore::open_live(db)?;
+    let mut recorded = managed_worktrees(&store.load_sessions()?);
+    recorded.extend(
+        store
+            .load_pending_worktree_removals()?
+            .into_iter()
+            .map(|removal| removal.managed.worktree_path),
+    );
+    recorded.extend(
+        store
+            .load_all_leftover_folders()?
+            .into_iter()
+            .map(|leftover| leftover.path),
+    );
+    Ok(recorded)
+}
+
+/// Who made the worktree git records at `listed`, which really is at `canonical`
+/// and lies as `nesting` says.
+///
+/// A path that leads through a link into or out of dux's folder is in doubt. A
+/// worktree dux has a record of is dux's. Outside dux's folder it is the
+/// person's. In dux's folder it is dux's where dux puts its worktrees, in the
+/// project's folder and inside no other worktree; elsewhere there dux cannot
+/// tell, and inside another worktree it is the person's unless an older dux
+/// could have named the folder so. Without the records, a worktree that looks
+/// like the person's is in doubt.
+fn worktree_maker(
+    folders: &DuxFolders,
+    dux_made: &DuxMadeWorktrees,
+    listed: &Path,
+    canonical: &Path,
+    nesting: Nesting,
+) -> crate::worker::WorktreeMaker {
+    use crate::worker::{MakerDoubt, WorktreeMaker};
+    let spelled = listed.components().collect::<PathBuf>();
+    let named_in_dux =
+        spelled.starts_with(&folders.dux_spelled) || spelled.starts_with(&folders.dux);
+    let really_in_dux = canonical.starts_with(&folders.dux);
+    if named_in_dux != really_in_dux {
+        return WorktreeMaker::Unknown(MakerDoubt::ThroughLink);
+    }
+    if dux_made.paths.contains(canonical) {
+        return WorktreeMaker::Dux;
+    }
+    let persons = if dux_made.complete {
+        WorktreeMaker::Person
+    } else {
+        WorktreeMaker::Unknown(MakerDoubt::RecordsUnread)
+    };
+    if !really_in_dux {
+        return persons;
+    }
+    match canonical.strip_prefix(&folders.project) {
+        Ok(_) if nesting == Nesting::Alone => WorktreeMaker::Dux,
+        Ok(relative) if !could_be_an_older_duxs_folder(relative) => persons,
+        Ok(_) | Err(_) => WorktreeMaker::Unknown(MakerDoubt::InDuxFolder),
+    }
+}
+
+/// Whether `relative`, a folder's path under dux's folder for a project, is a
+/// name an older dux could have given a worktree's folder: an agent's name with
+/// its slashes kept, so more than one part, none starting with a dot.
+fn could_be_an_older_duxs_folder(relative: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let parts = relative.components().collect::<Vec<_>>();
+    parts.len() > 1
+        && parts.iter().all(|part| match part {
+            std::path::Component::Normal(name) => !name.as_bytes().starts_with(b"."),
+            std::path::Component::RootDir
+            | std::path::Component::CurDir
+            | std::path::Component::ParentDir
+            | std::path::Component::Prefix(_) => false,
+        })
+}
+
 /// Why no agent was started in the worktree at `path` of project `project_name`,
 /// as one sentence that says what the person can do.
 pub fn worktree_unavailable_prose(
@@ -774,7 +940,7 @@ pub fn worktree_unavailable_prose(
     project_name: &str,
 ) -> crate::prose::Prose {
     use crate::prose::Prose;
-    use crate::worker::WorktreeUnavailable;
+    use crate::worker::{MakerDoubt, WorktreeUnavailable};
 
     let path = path.to_string_lossy();
     let worktree = || Prose::new().text("Worktree ").name(path.as_ref());
@@ -806,13 +972,38 @@ pub fn worktree_unavailable_prose(
                 ", so dux did not start a second agent in it. Open that agent, or pick another \
                  worktree.",
             ),
-        WorktreeUnavailable::InsideDuxFolder => worktree()
+        WorktreeUnavailable::OutsideProjectFolder => worktree()
+            .text(" is one dux made, but not in its worktree folder for project ")
+            .quoted(project_name)
             .text(
-                " is inside dux's own worktree folder but dux did not make it, so dux did not \
-             start an agent in it. Move it out of that folder with ",
+                ", so dux did not start an agent of that project in it. Pick another worktree \
+                 of the project.",
+            ),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::InDuxFolder) => worktree()
+            .text(
+                " is in dux's own worktree folder, and dux cannot tell whether it made it, so \
+                 it did not start an agent in it. If you made the worktree, move it out of that \
+                 folder with ",
             )
             .name("git worktree move")
             .text(", then try again."),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::ThroughLink) => worktree()
+            .text(
+                " is reached through a link into or out of dux's own worktree folder, so dux \
+                 cannot tell whether it made it and did not start an agent in it. If you made \
+                 the worktree, move it to a folder no link leads to with ",
+            )
+            .name("git worktree move")
+            .text(", then try again."),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::RecordsUnread) => Prose::new()
+            .text(
+                "dux could not read its records of the worktrees it made, so it cannot tell \
+                 whether it made worktree ",
+            )
+            .name(path.as_ref())
+            .text(" and did not start an agent in it. Try again; ")
+            .name("dux.log")
+            .text(" says what went wrong."),
         WorktreeUnavailable::FolderGone => worktree()
             .text(
                 " has no folder any more, so dux did not start an agent in it. Bring the folder \
@@ -1769,6 +1960,114 @@ mod tests {
         assert!(entry_at(&entries, &nested).is_external());
     }
 
+    /// An agent of dux's in `worktree` on `branch`, as dux records it.
+    fn dux_agent_in(id: &str, branch: &str, worktree: &Path) -> AgentSession {
+        let mut agent = crate::engine::test_support::sample_session(id, "p1", branch);
+        if let Some(managed) = agent.workspace.as_managed_mut() {
+            managed.worktree_path = worktree.to_string_lossy().into_owned();
+        }
+        agent
+    }
+
+    /// An older dux named a worktree's folder after its branch, slashes kept, so
+    /// one of its worktrees can lie inside another. It stays dux's while dux has
+    /// a record of it, whether the agent is in memory or only in the session
+    /// database; with no record dux cannot tell who made it, and says so.
+    #[test]
+    fn a_legacy_nested_dux_worktree_stays_duxs_by_its_record() {
+        use crate::worker::{MakerDoubt, WorktreeMaker as Maker, WorktreeUnavailable as Why};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (project, paths) = demo_repository(scratch.path());
+        let outer = add_worktree(
+            &project,
+            "feat",
+            &paths.worktrees_root.join("demo").join("feature"),
+        );
+        let legacy = add_worktree(&project, "feature/login", &outer.join("login"));
+        let agent = dux_agent_in("s1", "feature/login", &legacy);
+        let listing = |sessions: &[AgentSession]| {
+            let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+            entry_at(
+                &classify_project_worktrees(&project, &paths, sessions, &[], worktrees),
+                &legacy,
+            )
+        };
+
+        let unrecorded = listing(&[]);
+        assert_eq!(unrecorded.made_by, Maker::Unknown(MakerDoubt::InDuxFolder));
+        assert_eq!(
+            unrecorded.unavailable(),
+            Some(Why::MakerUnknown(MakerDoubt::InDuxFolder))
+        );
+
+        let in_memory = listing(std::slice::from_ref(&agent));
+        assert_eq!(in_memory.made_by, Maker::Dux);
+        assert!(matches!(in_memory.unavailable(), Some(Why::HeldByAgent(_))));
+
+        crate::storage::SessionStore::open(&paths.sessions_db_path)
+            .unwrap()
+            .create_session(&agent)
+            .unwrap();
+        let in_database = listing(&[]);
+        assert_eq!(in_database.made_by, Maker::Dux);
+        assert_eq!(in_database.unavailable(), None);
+    }
+
+    /// A worktree dux made in its folder under another project name, such as a
+    /// renamed project's, is dux's, and no agent of this project starts in it.
+    #[test]
+    fn a_dux_worktree_outside_the_projects_folder_stays_duxs() {
+        use crate::worker::{WorktreeMaker as Maker, WorktreeUnavailable as Why};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (project, paths) = demo_repository(scratch.path());
+        let renamed = add_worktree(
+            &project,
+            "older",
+            &paths.worktrees_root.join("old-name").join("older"),
+        );
+        crate::storage::SessionStore::open(&paths.sessions_db_path)
+            .unwrap()
+            .create_session(&dux_agent_in("s1", "older", &renamed))
+            .unwrap();
+
+        let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+        let entries = classify_project_worktrees(&project, &paths, &[], &[], worktrees);
+        let entry = entry_at(&entries, &renamed);
+        assert_eq!(entry.made_by, Maker::Dux);
+        assert_eq!(entry.unavailable(), Some(Why::OutsideProjectFolder));
+        let said = worktree_unavailable_prose(&Why::OutsideProjectFolder, &renamed, "demo").plain();
+        assert!(!said.contains("did not make"), "{said}");
+        assert!(!said.contains("Move it"), "{said}");
+    }
+
+    /// A worktree git records at a path that is now a link into dux's folder is
+    /// not taken for dux's: dux cannot tell who made it.
+    #[test]
+    fn a_worktree_reached_through_a_link_into_duxs_folder_is_not_duxs() {
+        use crate::worker::{MakerDoubt, WorktreeMaker as Maker, WorktreeUnavailable as Why};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let root = scratch.path();
+        let (project, paths) = demo_repository(root);
+        let mine = add_worktree(&project, "mine", &root.join("mine"));
+        let moved = paths.worktrees_root.join("demo").join("mine");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&mine, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &mine).unwrap();
+
+        let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+        assert!(
+            worktrees.iter().any(|worktree| worktree.path == mine),
+            "git still records the link: {worktrees:?}"
+        );
+        let entries = classify_project_worktrees(&project, &paths, &[], &[], worktrees);
+        let entry = entry_at(&entries, &moved.canonicalize().unwrap());
+        assert_eq!(entry.made_by, Maker::Unknown(MakerDoubt::ThroughLink));
+        assert_eq!(
+            entry.unavailable(),
+            Some(Why::MakerUnknown(MakerDoubt::ThroughLink))
+        );
+    }
+
     /// Each kind of worktree a project lists, made with real `git worktree add`,
     /// says who made it and why no agent may start in it.
     #[test]
@@ -1827,7 +2126,13 @@ mod tests {
         assert_eq!(said(&mine), (Maker::Person, None));
         assert!(entry_at(&entries, &mine).locked);
         assert_eq!(said(&repo), (Maker::Person, Some(Why::ProjectCheckout)));
-        assert_eq!(said(&stray), (Maker::Person, Some(Why::InsideDuxFolder)));
+        assert_eq!(
+            said(&stray),
+            (
+                Maker::Unknown(crate::worker::MakerDoubt::InDuxFolder),
+                Some(Why::MakerUnknown(crate::worker::MakerDoubt::InDuxFolder))
+            )
+        );
         assert_eq!(said(&gone), (Maker::Person, Some(Why::FolderGone)));
         assert_eq!(said(&detached), (Maker::Person, Some(Why::NoBranch)));
         assert_eq!(
