@@ -9,8 +9,8 @@ The left sidebar holds every agent and every terminal. You have two ways to arra
 it: pick a sort mode and let dux keep the list in order, or place things by hand.
 
 > [!NOTE]
-> There is one sort control, not one per kind. Whichever mode you pick applies to
-> agents and terminals alike.
+> One sort control covers both kinds of row: whichever mode you pick applies to agents
+> and terminals alike.
 
 ## The sidebar, top to bottom
 
@@ -136,7 +136,7 @@ can be dropped between agent rows, since it is a row of the same list.
 
 In the terminal UI:
 
-- The drag starts once you leave the row you pressed on, so an ordinary click still just
+- The drag starts once you leave the row you pressed on, so an ordinary click still
   selects.
 - A line marks the gap the row will drop into while you carry it.
 - Release to drop it there; drop it back where it started and nothing happens.
