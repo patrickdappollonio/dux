@@ -80,8 +80,9 @@ dux reads an agent's repository from its working copy's `origin` remote when dux
 the agent is created and when its working copy is recreated, on any host and with the GitHub
 integration on or off, as long as the address names a host and then exactly `owner/repo`, with
 or without a trailing `.git`, in the `git@host:owner/repo` form or as an `ssh://`, `git://`,
-`http://` or `https://` address. An address with more parts, such as a GitLab subgroup or a
-Bitbucket Server `/scm/project/repo`, is not recognised, and dux.log says so for that agent. If
+`http://` or `https://` address. An `http://` or `https://` address that names a port, or an
+address with more parts, such as a GitLab subgroup or a Bitbucket Server
+`/scm/project/repo`, is not recognised, and dux.log says so for that agent. If
 you point `origin` somewhere else while dux runs, the
 search follows the next time dux checks the agent's pull requests on a GitHub host it may ask
 about, and otherwise after a restart. Pull requests come from GitHub, so with the integration
@@ -137,20 +138,23 @@ can be dropped between agent rows, since it is a row of the same list.
 In the terminal UI:
 
 - The drag starts once you leave the row you pressed on, so an ordinary click still
-  selects.
+  selects. It works only while the sidebar is expanded: the collapsed rail does not drag.
 - A line marks the gap the row will drop into while you carry it.
 - Release to drop it there; drop it back where it started and nothing happens.
 - Dormant agents in the Inactive tail are not places to drop something, and neither is
   anything a search filter is currently hiding: the rows you can see are the rows you can
   drop onto. Rows the filter hides keep their places in the order underneath.
-- The list does not scroll while you drag.
+- The list does not scroll by itself when you carry a row to its top or bottom edge;
+  scroll it with the wheel while you hold the row, if your terminal sends wheel events then.
+- A key press stops the drag without moving anything; the footer shows the cancel key.
 
 **In the terminal UI you can also move a row without a mouse.** The command palette
 carries `move-agent-up`, `move-agent-down`, `move-agent-top`, and `move-agent-bottom`,
 plus the matching `move-terminal-*` set. Each moves the selected row. The terminal
 commands move a project or standalone terminal's row and refuse, saying so, when the
-selected row is not one. The terminal commands appear only when you have a terminal to
-move; the agent ones are always there.
+selected row is not one. The terminal commands appear once any terminal is open; the agent
+ones are always there. An agent's own terminals are moved along its dock with
+`move-tab-left` and `move-tab-right` instead.
 
 **From the command line**, `dux agents move <agent> <to>` and
 `dux terminals move <terminal> <to>` place a row of the sidebar, and
