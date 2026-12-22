@@ -607,6 +607,22 @@ async function refuseForeignAgents() {
   )
 }
 
+// A folder agent's folder is re-made by the seed, and dux learns it is back from
+// a look of its own a moment later; until then a reconnect is refused with the
+// folder gone. Retried for that moment only: any other refusal is thrown at once.
+const FOLDER_SEEN_MS = 15000
+async function reconnectOnceFolderSeen(id) {
+  const giveUpAt = Date.now() + FOLDER_SEEN_MS
+  for (;;) {
+    try {
+      return await api("POST", `/api/v1/sessions/${id}/reconnect`)
+    } catch (error) {
+      if (!/no longer exists/.test(error.message) || Date.now() >= giveUpAt) throw error
+      await sleep(500)
+    }
+  }
+}
+
 // Relight every agent on the fixture its staging asks for. The fixture is read
 // at spawn, so each agent is stopped and started with the global environment
 // holding the value meant for it.
@@ -629,7 +645,7 @@ async function stage(name) {
     await setFixture(want[title].fixture)
     await api("POST", `/api/v1/sessions/${session.id}/kill`)
     await sleep(1200)
-    await api("POST", `/api/v1/sessions/${session.id}/reconnect`)
+    await reconnectOnceFolderSeen(session.id)
     await sleep(2500)
     const now = (await get("/api/v1/sessions")).find((s) => s.id === session.id)
     for (const tab of now.tabs) {

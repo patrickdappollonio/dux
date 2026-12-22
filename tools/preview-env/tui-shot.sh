@@ -86,11 +86,13 @@ if [ ! -d "$HERE/node_modules/@xterm/xterm" ]; then
   (cd "$HERE" && npm install --silent)
 fi
 
+# Builds the image only when its inputs changed; see ensure-image.sh.
+"$HERE/ensure-image.sh"
+
 if docker info >/dev/null 2>&1; then
   (
     cd "$HERE"
     export DUX_BIN DUX_TUI_OUTPUT_DIR="$OUTPUT_DIR" DUX_TUI_JOURNEY="$JOURNEY"
-    docker compose --profile capture build tui-shot
     docker compose --profile capture run --rm --no-deps \
       -e DUX_TUI_COLS="$COLS" \
       -e DUX_TUI_ROWS="$ROWS" \
@@ -109,7 +111,7 @@ else
   if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
     project="export COMPOSE_PROJECT_NAME=$(printf '%q' "$COMPOSE_PROJECT_NAME") && "
   fi
-  sg docker -c "cd '$HERE' && ${project}set -- $quoted && export DUX_BIN=\"\$1\" DUX_TUI_OUTPUT_DIR=\"\$2\" DUX_TUI_JOURNEY=\"\$3\" && docker compose --profile capture build tui-shot && docker compose --profile capture run --rm --no-deps -e DUX_TUI_COLS=\"\$4\" -e DUX_TUI_ROWS=\"\$5\" -e DUX_TUI_THEME=\"\$6\" -e DUX_TUI_OUTPUT_STEM=\"\$7\" -e DUX_PREVIEW_REVISION=\"\$8\" -e DUX_TUI_JOURNEY_NAME=\"\$9\" tui-shot"
+  sg docker -c "cd '$HERE' && ${project}set -- $quoted && export DUX_BIN=\"\$1\" DUX_TUI_OUTPUT_DIR=\"\$2\" DUX_TUI_JOURNEY=\"\$3\" && docker compose --profile capture run --rm --no-deps -e DUX_TUI_COLS=\"\$4\" -e DUX_TUI_ROWS=\"\$5\" -e DUX_TUI_THEME=\"\$6\" -e DUX_TUI_OUTPUT_STEM=\"\$7\" -e DUX_PREVIEW_REVISION=\"\$8\" -e DUX_TUI_JOURNEY_NAME=\"\$9\" tui-shot"
 fi
 
 # DUX_TUI_JOURNEY reaches the rasterizer too: it knows the crop, so it checks a

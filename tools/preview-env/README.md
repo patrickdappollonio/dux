@@ -447,6 +447,7 @@ host (`BASE_IMAGE=<image> ./up.sh`) or use the in-container build.
 | `fake-agent.sh` | Fake provider with live preview output and deterministic capture fixtures. |
 | `compose.yml` | Defines the isolated web preview and opt-in TUI capture service. |
 | `up.sh` | Host: build binary + start/restart the container. |
+| `ensure-image.sh` | Host: build the `dux-preview` image only when the Dockerfile, a file it copies or the base image changed, judged by a label on the image; `tui-shot.sh` and `tour/record.sh` call it. A run with nothing changed builds nothing and so needs no network; `--dry-run` says what it would do. |
 | `shot.sh` / `shot.js` | Host: screenshot one page of the running preview; also the boilerplate reference for throwaway interaction scripts. |
 | `tui-shot.sh` / `tui-shot.js` | Host: run a deterministic TUI scene and render its captured cells as a PNG (`--crop sidebar` frames the left pane). |
 | `tui-driver.js` | Container: seed disposable state, run one journey, and export capture artifacts, or for the tour a recording of the screen. |

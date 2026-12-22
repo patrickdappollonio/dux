@@ -56,6 +56,11 @@ COPY tui-driver.js /usr/local/bin/tui-driver.js
 COPY tui-journey.example.js /usr/local/share/dux-preview/tui-journey.example.js
 RUN chmod +x /usr/local/bin/fake-agent /usr/local/bin/entrypoint
 
+# What this image was built from, written by ensure-image.sh; it is how a run
+# with nothing changed knows to use the image instead of building it.
+ARG PREVIEW_INPUTS=
+LABEL dev.dux.preview-inputs=$PREVIEW_INPUTS
+
 # dux binary is bind-mounted read-only at /usr/local/bin/dux by compose.
 EXPOSE 8790
 ENTRYPOINT ["/usr/local/bin/entrypoint"]

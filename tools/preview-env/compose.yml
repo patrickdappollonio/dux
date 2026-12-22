@@ -22,6 +22,7 @@ services:
       context: .
       args:
         BASE_IMAGE: ${BASE_IMAGE:-archlinux:latest}
+        PREVIEW_INPUTS: ${PREVIEW_INPUTS:-}
     image: dux-preview
     # A container name is global to the Docker daemon, unlike the network and
     # the volumes, which compose already scopes to the project. So a second
@@ -79,6 +80,7 @@ services:
       context: .
       args:
         BASE_IMAGE: ${BASE_IMAGE:-archlinux:latest}
+        PREVIEW_INPUTS: ${PREVIEW_INPUTS:-}
     image: dux-preview
     entrypoint: ["node", "/usr/local/bin/tui-driver.js"]
     working_dir: /

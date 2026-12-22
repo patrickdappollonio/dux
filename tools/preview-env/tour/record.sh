@@ -29,13 +29,13 @@ echo ">> building dux (release) from $SRC"
 DUX_BIN="$SRC/target/release/dux"
 REVISION=$(git -C "$SRC" rev-parse --short HEAD)
 
-# The image is built only when it is missing: a build pulls its base, and the
-# driver and the fake provider are mounted from this checkout, so a change to
-# either needs no rebuild.
+# The image is built only when its inputs changed (ensure-image.sh decides, as
+# tui-shot.sh does); the driver and the fake provider are mounted from this
+# checkout, so a change to either needs no rebuild.
+"$ENV_DIR/ensure-image.sh"
 (
   cd "$ENV_DIR"
   export DUX_BIN DUX_TUI_OUTPUT_DIR="$OUTPUT_DIR" DUX_TUI_JOURNEY="$HERE/journey.js"
-  docker image inspect dux-preview >/dev/null 2>&1 || docker compose --profile capture build tui-shot
   docker compose --profile capture run --rm --no-deps \
     -v "$ENV_DIR/tui-driver.js:/usr/local/bin/tui-driver.js:ro" \
     -v "$ENV_DIR/fake-agent.sh:/usr/local/bin/fake-agent:ro" \

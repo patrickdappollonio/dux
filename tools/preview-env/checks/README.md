@@ -76,7 +76,10 @@ of its own as well, so name both:
   agents with their working copies, closes their extra tabs and docked terminals, the `checks-…` branches and the agents' own
   commits, and restores the config file) and runs the scenes' seed
   (`../screens/seed.js`) without the pull-request step, which takes about half
-  a minute. `--reseed` does all of that whatever the workspace looks like.
+  a minute. It does so on a brand-new stack too (empty volumes, or a recreated
+  container that lost the folder agent's folder): what is not there yet is
+  created, not cleaned up. `--reseed` does all of that whatever the workspace
+  looks like.
 - **The browser.** `CHROME=` picks it, as for `reshoot.sh`; otherwise the same
   discovery runs. One browser per kind of device is launched for the run and
   every device a check opens is a fresh context in it, with a temporary profile

@@ -133,7 +133,8 @@ async function workspaceProblem() {
 
 // Everything a check can leave behind, put back, then the seed: the way back to
 // the workspace the checks are written against from wherever a check (or an
-// interrupted run) left it.
+// interrupted run) left it. A seeded agent that does not exist yet has no folder
+// to put back; the seed at the end makes it.
 async function backToSeed() {
   const by = await lib.agents()
   for (const [title, session] of Object.entries(by)) {
@@ -175,6 +176,7 @@ async function backToSeed() {
          git -C ${PROJECT_REPO} branch -q -D -- "$ref" && echo "deleted the branch $ref"
        done
        for title in ${lib.SIDEBAR_ORDER.filter((t) => t !== "design-notes").join(" ")}; do
+         [ -d ${WORKTREES}/$title ] || continue
          cd ${WORKTREES}/$title
          first=$(git rev-list --reverse HEAD --not --exclude=$title --branches | head -1)
          if [ -n "$first" ]; then

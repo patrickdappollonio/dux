@@ -33,6 +33,8 @@ fi
 DUX_TUI_PORT="${DUX_TUI_PORT:-$((DUX_PORT + 208))}"
 DUX_BUTTONS_PORT="${DUX_BUTTONS_PORT:-$((DUX_PORT + 6))}"
 BASE_IMAGE="${BASE_IMAGE:-archlinux:latest}"
+# Recorded on the image this script builds, so tui-shot.sh knows it is current.
+PREVIEW_INPUTS="$(BASE_IMAGE="$BASE_IMAGE" "$HERE/ensure-image.sh" --inputs)"
 # The button sample page is served from the same checkout this binary is built
 # from, mounted read-only into the container.
 DUX_WEB_SRC="${DUX_WEB_SRC:-$SRC/crates/dux-web/web}"
@@ -69,7 +71,7 @@ if docker info > /dev/null 2>&1; then
   run_docker() {
     (
       cd "$HERE"
-      export DUX_BIN DUX_PORT DUX_TUI_PORT DUX_BUTTONS_PORT BASE_IMAGE DUX_SCREENS DUX_NO_TAILSCALE DUX_PREVIEW_CONTAINER DUX_WEB_SRC
+      export DUX_BIN DUX_PORT DUX_TUI_PORT DUX_BUTTONS_PORT BASE_IMAGE PREVIEW_INPUTS DUX_SCREENS DUX_NO_TAILSCALE DUX_PREVIEW_CONTAINER DUX_WEB_SRC
       docker compose "$@"
     )
   }
@@ -84,7 +86,7 @@ else
     if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
       project="export COMPOSE_PROJECT_NAME=$(printf '%q' "$COMPOSE_PROJECT_NAME") && "
     fi
-    sg docker -c "cd $(printf '%q' "$HERE") && ${project}export DUX_PREVIEW_CONTAINER=$(printf '%q' "$DUX_PREVIEW_CONTAINER") DUX_BIN=$(printf '%q' "$DUX_BIN") DUX_PORT=$(printf '%q' "$DUX_PORT") DUX_TUI_PORT=$(printf '%q' "$DUX_TUI_PORT") DUX_BUTTONS_PORT=$(printf '%q' "$DUX_BUTTONS_PORT") BASE_IMAGE=$(printf '%q' "$BASE_IMAGE") DUX_SCREENS=$(printf '%q' "$DUX_SCREENS") DUX_NO_TAILSCALE=$(printf '%q' "$DUX_NO_TAILSCALE") DUX_WEB_SRC=$(printf '%q' "$DUX_WEB_SRC") && docker compose $quoted"
+    sg docker -c "cd $(printf '%q' "$HERE") && ${project}export DUX_PREVIEW_CONTAINER=$(printf '%q' "$DUX_PREVIEW_CONTAINER") DUX_BIN=$(printf '%q' "$DUX_BIN") DUX_PORT=$(printf '%q' "$DUX_PORT") DUX_TUI_PORT=$(printf '%q' "$DUX_TUI_PORT") DUX_BUTTONS_PORT=$(printf '%q' "$DUX_BUTTONS_PORT") BASE_IMAGE=$(printf '%q' "$BASE_IMAGE") PREVIEW_INPUTS=$(printf '%q' "$PREVIEW_INPUTS") DUX_SCREENS=$(printf '%q' "$DUX_SCREENS") DUX_NO_TAILSCALE=$(printf '%q' "$DUX_NO_TAILSCALE") DUX_WEB_SRC=$(printf '%q' "$DUX_WEB_SRC") && docker compose $quoted"
   }
   docker_raw() {
     local quoted
