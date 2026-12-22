@@ -6,8 +6,11 @@
 import { applyFrame, frameTimes, screenAt, tourProblem, type Cursor, type Runs, type Tour } from "./tour";
 
 export interface TourHost {
-  /** The recording's text parsed as JSON; rejects when it cannot be fetched. */
-  fetchTour(): Promise<unknown>;
+  /**
+   * The recording's text parsed as JSON; rejects when it cannot be fetched, and when
+   * `signal` aborts, which is not a failure to report.
+   */
+  fetchTour(signal: AbortSignal): Promise<unknown>;
   requestFrame(callback: (now: number) => void): number;
   cancelFrame(id: number): void;
   /** The clock `requestFrame`'s callbacks are given, in milliseconds. */
@@ -25,12 +28,15 @@ export interface TourPlayer {
   /** The control was pressed: pause when playing, play when not. */
   press(): Promise<void>;
   setInView(inView: boolean): Promise<void>;
+  /** Whether the recording is the surface on show rather than the web UI beside it. */
+  setShown(shown: boolean): Promise<void>;
   setTabVisible(visible: boolean): Promise<void>;
   setReducedMotion(reduced: boolean): Promise<void>;
 }
 
 export function createTourPlayer(host: TourHost): TourPlayer {
   let loading: Promise<Tour | null> | null = null;
+  let download: AbortController | null = null;
   let tour: Tour | null = null;
   let times: number[] = [];
   let screen: Runs[] = [];
@@ -41,14 +47,18 @@ export function createTourPlayer(host: TourHost): TourPlayer {
   let frameRequest = 0;
   let playing = false;
   let inView = false;
+  let shown = true;
   let tabVisible = true;
   let reducedMotion = false;
   let running = false;
   let choice: "play" | "pause" | null = null;
 
-  const load = () =>
-    (loading ??= host
-      .fetchTour()
+  const load = () => {
+    if (loading) return loading;
+    const mine = new AbortController();
+    download = mine;
+    loading = host
+      .fetchTour(mine.signal)
       .then((data) => {
         const problem = tourProblem(data as Tour);
         if (problem) throw new Error(`the recording cannot be played: ${problem}`);
@@ -61,9 +71,16 @@ export function createTourPlayer(host: TourHost): TourPlayer {
         return tour;
       })
       .catch((error) => {
+        // A download stopped on purpose leaves nothing to report, and the next play fetches again.
+        if (mine.signal.aborted) {
+          loading = null;
+          return null;
+        }
         host.unavailable(error instanceof Error ? error.message : String(error));
         return null;
-      }));
+      });
+    return loading;
+  };
 
   const tick = (now: number) => {
     if (!tour || !running) return;
@@ -130,10 +147,10 @@ export function createTourPlayer(host: TourHost): TourPlayer {
 
   // What the person pressed last decides over what the page does by itself: a press of
   // pause holds the tour until a press of play, and a press of play plays it under
-  // reduced motion too, while it is in view and the tab shows.
+  // reduced motion too, while it is shown, in view and the tab shows.
   const follow = async () => {
     const wanted =
-      tabVisible && inView && choice !== "pause" && (choice === "play" || !reducedMotion);
+      tabVisible && inView && shown && choice !== "pause" && (choice === "play" || !reducedMotion);
     if (wanted) await play();
     else pause();
   };
@@ -153,6 +170,12 @@ export function createTourPlayer(host: TourHost): TourPlayer {
     },
     setInView(value) {
       inView = value;
+      return follow();
+    },
+    setShown(value) {
+      shown = value;
+      // Nothing shows the recording, so a download still under way has no use.
+      if (!shown && !tour) download?.abort();
       return follow();
     },
     setTabVisible(value) {

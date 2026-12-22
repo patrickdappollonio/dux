@@ -1,5 +1,6 @@
 // The version the site advertises comes from GitHub's latest release at build time
 // (Cargo.toml and package.json hold placeholders); `releases/latest` skips prereleases.
+import { DEMO_WEB_UI_ID } from "./demoAnchor";
 import { fetchJson, githubHeaders } from "./remote-json";
 // @ts-expect-error - plain .mjs helper, shared with the plain-Node build scripts
 import { unexpectedShapeWarning } from "./remote-failure.mjs";
@@ -44,5 +45,5 @@ export async function getLatestVersion(repo: string): Promise<string | null> {
  */
 export const WHATS_NEW_BADGE: string | null = "now with a web UI";
 
-/** Where the badge sends you: the section that explains what it is announcing. */
-export const WHATS_NEW_HREF = "#surfaces";
+/** Where the badge sends you: the home page's demo window, opened on the web UI. */
+export const WHATS_NEW_HREF = `#${DEMO_WEB_UI_ID}`;
