@@ -6,8 +6,11 @@
 import { applyFrame, frameTimes, screenAt, tourProblem, type Cursor, type Runs, type Tour } from "./tour";
 
 export interface TourHost {
-  /** The recording's text parsed as JSON; rejects when it cannot be fetched. */
-  fetchTour(): Promise<unknown>;
+  /**
+   * The recording's text parsed as JSON; rejects when it cannot be fetched, and when
+   * `signal` aborts, which is not a failure to report.
+   */
+  fetchTour(signal: AbortSignal): Promise<unknown>;
   requestFrame(callback: (now: number) => void): number;
   cancelFrame(id: number): void;
   /** The clock `requestFrame`'s callbacks are given, in milliseconds. */
@@ -33,6 +36,7 @@ export interface TourPlayer {
 
 export function createTourPlayer(host: TourHost): TourPlayer {
   let loading: Promise<Tour | null> | null = null;
+  let download: AbortController | null = null;
   let tour: Tour | null = null;
   let times: number[] = [];
   let screen: Runs[] = [];
@@ -49,9 +53,12 @@ export function createTourPlayer(host: TourHost): TourPlayer {
   let running = false;
   let choice: "play" | "pause" | null = null;
 
-  const load = () =>
-    (loading ??= host
-      .fetchTour()
+  const load = () => {
+    if (loading) return loading;
+    const mine = new AbortController();
+    download = mine;
+    loading = host
+      .fetchTour(mine.signal)
       .then((data) => {
         const problem = tourProblem(data as Tour);
         if (problem) throw new Error(`the recording cannot be played: ${problem}`);
@@ -64,9 +71,16 @@ export function createTourPlayer(host: TourHost): TourPlayer {
         return tour;
       })
       .catch((error) => {
+        // A download stopped on purpose leaves nothing to report, and the next play fetches again.
+        if (mine.signal.aborted) {
+          loading = null;
+          return null;
+        }
         host.unavailable(error instanceof Error ? error.message : String(error));
         return null;
-      }));
+      });
+    return loading;
+  };
 
   const tick = (now: number) => {
     if (!tour || !running) return;
@@ -160,6 +174,8 @@ export function createTourPlayer(host: TourHost): TourPlayer {
     },
     setShown(value) {
       shown = value;
+      // Nothing shows the recording, so a download still under way has no use.
+      if (!shown && !tour) download?.abort();
       return follow();
     },
     setTabVisible(value) {
