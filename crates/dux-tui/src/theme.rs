@@ -861,6 +861,41 @@ impl Theme {
             .remove_modifier(NAME_CHIP_MARKER)
     }
 
+    /// The name chip inside words drawn in `words`, faded as they are. In one of
+    /// the theme's quiet tones the chip's background is that tone instead of the
+    /// body text; in dimmed words it is the dimmest hint tone and the letters
+    /// carry the dim, since a terminal dims letters and not backgrounds. Words
+    /// at full strength get [`Self::name_style`] unchanged.
+    pub(crate) fn name_style_in(&self, words: Style) -> Style {
+        let chip = self.name_style();
+        if words.add_modifier.contains(Modifier::DIM) {
+            return chip.bg(self.hint_dim_desc_fg).add_modifier(Modifier::DIM);
+        }
+        let tone = words
+            .fg
+            .filter(|fg| *fg != self.text_fg && self.quiet_tones().contains(fg))
+            .unwrap_or(self.text_fg);
+        chip.bg(tone)
+    }
+
+    /// The tones of quiet words (hints, tips, the status line's information),
+    /// in which a chip takes the tone as its background.
+    pub(crate) fn quiet_tones(&self) -> [Color; 4] {
+        [
+            self.hint_desc_fg,
+            self.hint_dim_desc_fg,
+            self.tip_text_fg,
+            self.status_info_fg,
+        ]
+    }
+
+    /// Whether a cell painted `fg` on `bg` is a name chip's, at full strength
+    /// or in one of the quiet tones; a chip in dimmed words is not recognised.
+    #[cfg(test)]
+    pub(crate) fn is_chip_cell(&self, fg: Color, bg: Color) -> bool {
+        fg == self.overlay_bg && (bg == self.text_fg || self.quiet_tones().contains(&bg))
+    }
+
     pub(crate) fn selection_style(&self) -> Style {
         Style::default()
             .fg(self.selection_fg)
@@ -1812,6 +1847,84 @@ info = "info"
                 !chip.add_modifier.contains(Modifier::BOLD),
                 "theme {id}: a chip is never bold"
             );
+        }
+    }
+
+    /// A name inside quiet or dimmed words fades with them: its background is
+    /// fainter on the dialog surface than a chip in full-strength words, yet
+    /// still stands off it, and its letters stay readable on it, in every theme.
+    #[test]
+    fn every_loadable_theme_fades_a_chip_inside_quiet_or_dimmed_words() {
+        let (_tmp, paths) = scratch_paths();
+        for listing in &discover_available(&paths) {
+            let id = &listing.id;
+            let theme =
+                load(id, &paths).unwrap_or_else(|err| panic!("theme {id} failed to load: {err}"));
+            let full = theme
+                .name_style()
+                .bg
+                .expect("the chip names its background");
+            let surface = theme.overlay_bg;
+            let quiet_words = [
+                ("hint", Style::default().fg(theme.hint_desc_fg)),
+                ("dim hint", Style::default().fg(theme.hint_dim_desc_fg)),
+                ("tip", Style::default().fg(theme.tip_text_fg)),
+                ("info status", Style::default().fg(theme.status_info_fg)),
+                ("dimmed", Style::default().add_modifier(Modifier::DIM)),
+                (
+                    "dimmed hint",
+                    Style::default()
+                        .fg(theme.hint_dim_desc_fg)
+                        .add_modifier(Modifier::DIM),
+                ),
+            ];
+            for (what, words) in quiet_words {
+                let spans = crate::app::components::prose_spans(
+                    &dux_core::prose::Prose::new().text("in ").name("feat/login"),
+                    words,
+                    &theme,
+                );
+                let chip = spans[1].style;
+                assert!(is_name_chip(chip), "theme {id}, {what}: still a chip");
+                let (fg, bg) = (chip.fg.expect("chip fg"), chip.bg.expect("chip bg"));
+                assert!(
+                    contrast(bg, surface) < contrast(full, surface),
+                    "theme {id}, {what}: the chip is as loud as one in full-strength words"
+                );
+                assert!(
+                    contrast(bg, surface) >= 1.5,
+                    "theme {id}, {what}: the chip melts into the surface ({:.2}:1)",
+                    contrast(bg, surface)
+                );
+                assert!(
+                    contrast(fg, bg) >= 1.5,
+                    "theme {id}, {what}: the chip's letters vanish ({:.2}:1)",
+                    contrast(fg, bg)
+                );
+                assert_eq!(
+                    chip.add_modifier.contains(Modifier::DIM),
+                    words.add_modifier.contains(Modifier::DIM),
+                    "theme {id}, {what}: the chip's letters carry the words' dim"
+                );
+            }
+            let full_words = [
+                Style::default(),
+                Style::default().fg(theme.text_fg),
+                Style::default().fg(theme.warning_fg),
+                Style::default().add_modifier(Modifier::BOLD),
+            ];
+            for words in full_words {
+                let spans = crate::app::components::prose_spans(
+                    &dux_core::prose::Prose::new().text("in ").name("feat/login"),
+                    words,
+                    &theme,
+                );
+                assert_eq!(
+                    spans[1].style,
+                    theme.name_style(),
+                    "theme {id}: a chip in {words:?} looks as it always has"
+                );
+            }
         }
     }
 

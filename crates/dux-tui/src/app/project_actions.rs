@@ -1250,7 +1250,12 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(140, 30)).expect("terminal");
         terminal.draw(|frame| app.render(frame)).expect("render");
         let buffer = terminal.backend().buffer().clone();
-        let chip_bg = app.theme.name_style().bg.expect("chip bg");
+        // The holder's sentence is dimmed hint text, so its chips take that tone.
+        let chip_bg = app
+            .theme
+            .name_style_in(ratatui::style::Style::default().fg(app.theme.hint_dim_desc_fg))
+            .bg
+            .expect("chip bg");
         let chipped = |needle: &str| {
             (0..buffer.area.height).any(|y| {
                 let line: String = (0..buffer.area.width)

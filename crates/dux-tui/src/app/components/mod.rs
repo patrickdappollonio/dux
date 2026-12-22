@@ -27,7 +27,7 @@ pub(crate) use hint_bar::{
     pane_hint_line_after,
 };
 pub(crate) use modal::Modal;
-pub(crate) use name_chip::{labelled_name, name_chip, prose_lines, prose_spans};
+pub(crate) use name_chip::{labelled_name, name_chip, name_chip_in, prose_lines, prose_spans};
 pub(crate) use pane_card::{
     BUTTON_ROW_HEIGHT, CardBlockPlan, CardButton, CardContent, PaneCardBlock, plan_pane_card,
 };

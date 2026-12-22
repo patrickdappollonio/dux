@@ -2250,7 +2250,10 @@ mod tests {
         app.set_dock_layout(&session_id, DockLayout::Split);
         let terminal = draw(&mut app);
         let buffer = terminal.backend().buffer();
-        let chip_style = app.theme.name_style();
+        // The card's sentence is quiet text, so its chip takes the quiet tone.
+        let chip_style = app
+            .theme
+            .name_style_in(Style::default().fg(app.theme.hint_desc_fg));
         let chipped: String = buffer
             .content()
             .iter()

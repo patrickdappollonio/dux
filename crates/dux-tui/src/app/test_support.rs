@@ -3329,14 +3329,14 @@ pub(crate) fn modal_words(app: &App, buf: &ratatui::buffer::Buffer) -> String {
         .join(" ")
 }
 
-/// The text of each run of cells inside `area` that is drawn in the name
-/// chip's colours, without the chip's padding, left to right and top to bottom.
+/// The text of each run of cells inside `area` that is drawn in the colours of
+/// `chip`, a name chip's style, without the chip's padding, left to right and
+/// top to bottom.
 pub(crate) fn chips_drawn_in(
     buf: &ratatui::buffer::Buffer,
     area: ratatui::layout::Rect,
-    theme: &Theme,
+    chip: ratatui::style::Style,
 ) -> Vec<String> {
-    let chip = theme.name_style();
     let mut chips = Vec::new();
     for y in area.y..area.bottom() {
         let mut run = String::new();

@@ -13,7 +13,7 @@ use super::components::wrap_lines::{char_display_width, cluster_width, display_w
 use super::components::{
     Button, ButtonKind, ButtonPressedTarget, CardBlockPlan, CardContent, Checkbox, CheckboxState,
     Hint, Modal, PaneCardBlock, button_state_for, button_width_for, labelled_name, modal_hint_line,
-    name_chip, plan_pane_card, prose_lines, prose_spans, render_centered_lines,
+    name_chip, name_chip_in, plan_pane_card, prose_lines, prose_spans, render_centered_lines,
     render_scroll_marker, wrap_indented_lines, wrap_styled_lines,
 };
 use super::components::{
@@ -4214,7 +4214,7 @@ impl App {
                         }
                     }
                     dux_core::prose::ProseSegment::Name { name, .. } => {
-                        spans.push(name_chip(name, &self.theme));
+                        spans.push(name_chip_in(name, normal, &self.theme));
                     }
                 }
             }
@@ -9472,17 +9472,17 @@ impl App {
                     path,
                 }) => vec![
                     Span::styled("unavailable: checked out by agent ", dim),
-                    name_chip(agent, &self.theme),
+                    name_chip_in(agent, dim, &self.theme),
                     Span::styled(" at ", dim),
-                    name_chip(path, &self.theme),
+                    name_chip_in(path, dim, &self.theme),
                 ],
                 Some(BranchHolder { agent: None, path }) => vec![
                     Span::styled("unavailable: checked out at ", dim),
-                    name_chip(path, &self.theme),
+                    name_chip_in(path, dim, &self.theme),
                 ],
                 None => vec![
                     Span::styled("unavailable: checked out at ", dim),
-                    name_chip(&holder.display().to_string(), &self.theme),
+                    name_chip_in(&holder.display().to_string(), dim, &self.theme),
                 ],
             },
             (None, dux_core::git::BranchLocation::Remote) => vec![Span::styled(
@@ -12126,7 +12126,7 @@ impl App {
         let labels = vec![
             Line::from(vec![
                 Span::styled(format!(" {lead}"), hint),
-                name_chip(&agent, &self.theme),
+                name_chip_in(&agent, hint, &self.theme),
                 Span::styled(".", hint),
             ]),
             Line::from(Span::styled(
@@ -14152,7 +14152,7 @@ impl App {
             let hint = Style::default().fg(self.theme.hint_desc_fg);
             Paragraph::new(Line::from(vec![
                 Span::styled(lead, hint),
-                name_chip(&ellipsize_middle(&path, room), &self.theme),
+                name_chip_in(&ellipsize_middle(&path, room), hint, &self.theme),
                 Span::styled(".", hint),
             ]))
             .render(context_area, frame.buffer_mut());
@@ -14171,7 +14171,7 @@ impl App {
         let hint = Style::default().fg(self.theme.hint_desc_fg);
         let mut spans = vec![
             Span::styled(" Starts ", hint),
-            name_chip(provider.as_str(), &self.theme),
+            name_chip_in(provider.as_str(), hint, &self.theme),
             Span::styled(".", hint),
         ];
         let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
@@ -14236,7 +14236,7 @@ impl App {
             )),
             None => lines.push(Line::from(vec![
                 Span::styled(" Its folder ", muted),
-                name_chip(folder_label, &self.theme),
+                name_chip_in(folder_label, muted, &self.theme),
                 Span::styled(" is left untouched.", muted),
             ])),
         }
@@ -23563,6 +23563,39 @@ mod tests {
         );
     }
 
+    /// A welcome tip is quiet text, so a name in it is a chip in the tip's own
+    /// tone rather than the full-strength chip a dialog draws.
+    #[test]
+    fn a_name_in_a_welcome_tip_is_a_chip_as_quiet_as_the_tip() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        let tips = dux_core::welcome::WELCOME_TIPS
+            .iter()
+            .filter(|tip| tip.tui.is_some())
+            .count();
+        let full = app.theme.name_style().bg.expect("chip bg");
+        let quiet = app.theme.tip_text_fg;
+        let mut quiet_chip_cells = 0;
+        for index in 0..tips {
+            app.welcome_logo.visible = true;
+            app.welcome_tip_selection = app.selected_left;
+            app.welcome_tip_index = index;
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
+            terminal
+                .draw(|frame| app.render_ascii_logo(frame, Rect::new(0, 0, 80, 30)))
+                .expect("render frame");
+            for cell in terminal.backend().buffer().content() {
+                assert_ne!(cell.bg, full, "tip {index} draws a full-strength chip");
+                if cell.bg == quiet && cell.fg == app.theme.overlay_bg {
+                    quiet_chip_cells += 1;
+                }
+            }
+        }
+        assert!(quiet_chip_cells > 0, "no tip drew a name as a quiet chip");
+    }
+
     #[test]
     fn dormant_extra_tab_uses_the_terminal_grid_without_restoring_the_logo() {
         use ratatui::Terminal;
@@ -24758,7 +24791,13 @@ mod tests {
             Vec::<String>::new(),
             "a row draws a quotation mark"
         );
-        let chips = chips_drawn_in(&buf, modal, &app.theme);
+        // A row's context is dimmed hint text, and its chips are dimmed with it.
+        let context_chip = app.theme.name_style_in(
+            Style::default()
+                .fg(app.theme.hint_dim_desc_fg)
+                .add_modifier(Modifier::DIM),
+        );
+        let chips = chips_drawn_in(&buf, modal, context_chip);
         assert_eq!(
             chips.iter().filter(|chip| *chip == "agent-branch").count(),
             2,
@@ -24798,7 +24837,7 @@ mod tests {
             "the picker draws a quotation mark"
         );
         assert_eq!(
-            chips_drawn_in(&buf, modal, &app.theme),
+            chips_drawn_in(&buf, modal, app.theme.name_style()),
             ["foxy-basilisk", "demo"],
             "the picker's title"
         );
@@ -24825,7 +24864,7 @@ mod tests {
             "the viewer draws a quotation mark"
         );
         assert_eq!(
-            chips_drawn_in(&buf, viewer, &app.theme),
+            chips_drawn_in(&buf, viewer, app.theme.name_style()),
             ["foxy-basilisk", "demo"],
             "the viewer's title"
         );

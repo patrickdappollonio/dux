@@ -65,9 +65,8 @@ fn assert_chipped(app: &App, buf: &Buffer, name: &str) {
     for (x, y) in hits {
         for cx in x..x + len {
             let cell = &buf[(cx, y)];
-            assert_eq!(
-                (cell.fg, cell.bg),
-                (theme.overlay_bg, theme.text_fg),
+            assert!(
+                theme.is_chip_cell(cell.fg, cell.bg),
                 "{name:?} at ({x},{y}) is not in the chip colors at column {cx}:\n{shown}"
             );
             assert!(
@@ -82,7 +81,7 @@ fn assert_chipped(app: &App, buf: &Buffer, name: &str) {
             let cell = &buf[(pad, y)];
             assert_eq!(
                 (cell.symbol(), cell.bg),
-                (" ", theme.text_fg),
+                (" ", buf[(x, y)].bg),
                 "{name:?} at ({x},{y}) has no chip padding at column {pad}:\n{shown}"
             );
         }
@@ -431,9 +430,8 @@ fn the_close_and_stop_tab_dialogs_chip_the_provider_the_agent_and_the_successor(
             .collect();
         assert!(!in_dialog.is_empty(), "{}", screen(&buf));
         for (x, y) in in_dialog {
-            assert_eq!(
-                (buf[(x, y)].fg, buf[(x, y)].bg),
-                (app.theme.overlay_bg, app.theme.text_fg),
+            assert!(
+                app.theme.is_chip_cell(buf[(x, y)].fg, buf[(x, y)].bg),
                 "{}",
                 screen(&buf)
             );
@@ -1298,16 +1296,15 @@ fn assert_chipped_on_row(app: &App, buf: &Buffer, row_marker: &str, name: &str) 
     for (x, y) in hits {
         for cx in x..x + len {
             let cell = &buf[(cx, y)];
-            assert_eq!(
-                (cell.fg, cell.bg),
-                (theme.overlay_bg, theme.text_fg),
+            assert!(
+                theme.is_chip_cell(cell.fg, cell.bg),
                 "{name:?} at ({x},{y}) is not in the chip colors:\n{shown}"
             );
         }
         for pad in [x.checked_sub(1), Some(x + len)].into_iter().flatten() {
             assert_eq!(
                 (buf[(pad, y)].symbol(), buf[(pad, y)].bg),
-                (" ", theme.text_fg),
+                (" ", buf[(x, y)].bg),
                 "{name:?} at ({x},{y}) has no chip padding:\n{shown}"
             );
         }
@@ -1494,9 +1491,8 @@ fn assert_chipped_on_row_with(app: &App, buf: &Buffer, name: &str, marker: &str)
         "{name:?} is not beside {marker:?}:\n{shown}"
     );
     for (x, y) in hits {
-        assert_eq!(
-            (buf[(x, y)].fg, buf[(x, y)].bg),
-            (app.theme.overlay_bg, app.theme.text_fg),
+        assert!(
+            app.theme.is_chip_cell(buf[(x, y)].fg, buf[(x, y)].bg),
             "{shown}"
         );
     }

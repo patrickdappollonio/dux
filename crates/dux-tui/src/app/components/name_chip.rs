@@ -14,7 +14,14 @@ pub(crate) fn name_chip(name: &str, theme: &Theme) -> Span<'static> {
     Span::styled(format!(" {name} "), theme.name_style())
 }
 
-/// A sentence as spans: constant words in `text_style`, every name as a chip.
+/// One name as a chip inside words drawn in `words`, so it fades as they do
+/// (see [`Theme::name_style_in`]).
+pub(crate) fn name_chip_in(name: &str, words: Style, theme: &Theme) -> Span<'static> {
+    Span::styled(format!(" {name} "), theme.name_style_in(words))
+}
+
+/// A sentence as spans: constant words in `text_style`, every name as a chip
+/// that fades with them.
 /// A name built quoted loses its quotes, because the chip replaces them.
 pub(crate) fn prose_spans(prose: &Prose, text_style: Style, theme: &Theme) -> Vec<Span<'static>> {
     prose
@@ -22,7 +29,7 @@ pub(crate) fn prose_spans(prose: &Prose, text_style: Style, theme: &Theme) -> Ve
         .iter()
         .map(|segment| match segment {
             ProseSegment::Text(text) => Span::styled(text.clone(), text_style),
-            ProseSegment::Name { name, .. } => name_chip(name, theme),
+            ProseSegment::Name { name, .. } => name_chip_in(name, text_style, theme),
         })
         .collect()
 }
@@ -64,7 +71,9 @@ pub(crate) fn prose_lines(
                     }
                 }
             }
-            ProseSegment::Name { name, .. } => current.push(name_chip(name, theme)),
+            ProseSegment::Name { name, .. } => {
+                current.push(name_chip_in(name, text_style, theme));
+            }
         }
     }
     lines.push(Line::from(current));

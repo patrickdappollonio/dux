@@ -3438,9 +3438,8 @@ mod tests {
                     found = true;
                     for cx in x..x + len {
                         let cell = &buf[(cx, y)];
-                        assert_eq!(
-                            (cell.fg, cell.bg),
-                            (theme.overlay_bg, theme.text_fg),
+                        assert!(
+                            theme.is_chip_cell(cell.fg, cell.bg),
                             "{name:?} at ({x},{y}) col {cx} is not in chip colors:\n{joined}"
                         );
                         assert!(
@@ -3451,11 +3450,11 @@ mod tests {
                     assert!(
                         x > 0
                             && buf[(x - 1, y)].symbol() == " "
-                            && buf[(x - 1, y)].bg == theme.text_fg,
+                            && buf[(x - 1, y)].bg == buf[(x, y)].bg,
                         "{name:?} missing left chip pad:\n{joined}"
                     );
                     assert!(
-                        buf[(x + len, y)].symbol() == " " && buf[(x + len, y)].bg == theme.text_fg,
+                        buf[(x + len, y)].symbol() == " " && buf[(x + len, y)].bg == buf[(x, y)].bg,
                         "{name:?} missing right chip pad:\n{joined}"
                     );
                 }
