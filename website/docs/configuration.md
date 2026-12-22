@@ -287,7 +287,7 @@ Some things to know:
 The summary compares your file as written against the built-in defaults, so it reports
 what you typed rather than what dux normalizes it into: no clamping of out-of-range
 numbers, and no default provider block quietly folded in. A setting added in a new release
-turns up in your diff the day it ships.
+turns up in your diff the day it ships; nobody keeps a list of them by hand.
 
 Some things are summarized rather than printed:
 
@@ -958,7 +958,7 @@ the folder the terminal is actually in, and a terminal never turns a paste into 
 
 `upload_write_gitignore` and `upload_pasted_text_chars` are rows in the web UI's
 **Preferences** dialog, as *Hide dropped and pasted files from git* and *Save long pastes
-as a file*. `upload_directory` is not; set it in the file. The full story is in
+as a file*. `upload_directory` is not, because it is a path: set it in the file or with `dux config set`. The full story is in
 [Dropping and pasting files onto an agent](/docs/dropping-files).
 
 ## Editing settings from the web

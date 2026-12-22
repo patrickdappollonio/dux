@@ -61,7 +61,7 @@ back to an older release shows that release's notes too.
 
 dux fetches the matching release from GitHub's public API at launch. It needs no token
 and no setting. The answer is cached next to your config for six hours, so relaunching
-a dozen times sends one request.
+a dozen times in that window sends one request.
 
 If the fetch cannot get through and dux has no saved copy of those notes, it shows
 nothing and says nothing. A saved copy of the same version is shown instead, unless GitHub

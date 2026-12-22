@@ -666,7 +666,7 @@ for a different reason or under a different name, dux asks again instead of goin
 > - **The two have gone separate ways** (a pull request that was rebased or force-pushed,
 >   or one from a fork whose branch happens to share a name with yours, such as `main`):
 >   there is no count and no warning, because the copy is not an older version of the busy
->   branch, so there are no commits to count.
+>   branch: it is not missing commits, it is a different history.
 
 #### Names you type yourself
 

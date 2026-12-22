@@ -8,8 +8,8 @@ order: 1
 `dux` runs several AI coding agents in parallel, usually each in its own git worktree,
 or in a folder you already have when you ask for that. It starts the real CLI for each
 agent (Claude Code, Codex, Copilot, Grok, OpenCode, Antigravity, or anything else you can
-run in a terminal) inside an embedded pseudo-terminal, and talks to it only through that
-terminal: there is no protocol layer, adapter or JSON-RPC in between. You get the tools
+run in a terminal) inside an embedded pseudo-terminal: there is no protocol layer, adapter or JSON-RPC in
+between. You get the tools
 you already use, side by side, each in its own branch.
 
 ## Two front ends, one workspace
