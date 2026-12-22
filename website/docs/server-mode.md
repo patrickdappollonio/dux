@@ -10,7 +10,7 @@ the same projects, the same agents on the same worktrees, the same dux driving t
 terminals live, the same config file. Nothing is mirrored or re-synced. An agent you
 start in one front end is the same agent in the other.
 
-Both front ends are first class, and they differ on purpose:
+Each front end has things the other does not:
 
 - The **terminal** gives you full keyboard control, rebindable keys, a command palette,
   and themes.
@@ -124,7 +124,7 @@ finish what you are typing first.
 
 A dropped Wi-Fi connection is not a restart: the tab reconnects in place and keeps
 everything it had open, for as long as you leave the page open. See
-[the browser terminals](/docs/web-workspace#the-browser-terminals) for exactly how long
+[the browser terminals](/docs/web-workspace#the-browser-terminals) for how long
 it keeps trying and what it does when your phone falls asleep.
 
 #### When something else answers at the address
@@ -149,40 +149,40 @@ Already in the TUI and want a browser instead? Open the command palette and run
 **start-web-server**. It is palette-only with no default keybinding, so you cannot
 trigger it by accident.
 
-Your **agents keep running the entire time**: no relaunch, no lost conversations. The
+Your agents keep running the entire time, with no relaunch, and keep their conversations. The
 dux you already have starts serving in place, and your terminal turns into a themed dux
 status screen.
 
 **What the screen shows:**
 
-- **The serve URLs**, your MagicDNS and `tailscale serve` URLs included, kept current while
+- The serve URLs, your MagicDNS and `tailscale serve` URLs included, kept current while
   it runs.
-- **The same tailnet QR codes** `dux server` prints.
-- **A log viewer**, whose corner says how many browsers are connected (`1 browser`,
+- The same tailnet QR codes `dux server` prints.
+- A log viewer, whose corner says how many browsers are connected (`1 browser`,
   `2 browsers`, counted the way the
   [background mode's crumb](#serve-in-the-background-and-keep-the-tui) counts them).
 
 **The log viewer:**
 
-- **It shows exactly the log `dux server` prints**, banner and access log included, the
+- It shows the same log `dux server` prints, banner and access log included, the
   reachability note too (it is the banner's last row, not a line of its own in the
   header).
-- **The banner and the warnings above it are never dropped.** They stay at the top of the
+- The banner and the warnings above it are never dropped. They stay at the top of the
   panel for as long as they fit in half of it; on a terminal too short for that they scroll
   with the rest instead of being cut off.
-- **Below them it keeps the last `log_viewer_lines` lines** (2000 by default). Once the
+- Below them it keeps the last `log_viewer_lines` lines (2000 by default). Once the
   buffer is full and you have scrolled back to its oldest line, each new line pushes that
   oldest one out, so the view moves with it.
-- **It scrolls** by line, by page, and to either end with the same scroll keys as the rest
+- It scrolls by line, by page, and to either end with the same scroll keys as the rest
   of dux; the in-app `?` help lists them under the web server screen.
-- **While you are scrolled back**, new lines do not move what you are reading, and the
+- While you are scrolled back, new lines do not move what you are reading, and the
   bottom of the panel says how many arrived below.
 
 **Leaving:**
 
 - **`q` or `Esc`** drops you back into the TUI with everything still running, which stops
   serving the web UI. You can flip again whenever you like.
-- **`Ctrl-c`** quits dux entirely, winding your agents down exactly as `dux server` does.
+- **`Ctrl-c`** quits dux entirely, winding your agents down as `dux server` does.
   A second `Ctrl-c` while it waits for them stops waiting and quits at once.
 
 > [!NOTE]
@@ -205,7 +205,7 @@ is on your terminal and on your phone at once:
 serve_while_tui = true
 ```
 
-Off by default. It binds exactly the way the flip does: loopback plus your Tailscale
+Off by default. It binds the way the flip does: loopback plus your Tailscale
 address, never a custom host.
 
 Four palette commands run it:
@@ -230,7 +230,7 @@ listener goes away, and connected browsers report the connection closed. Quittin
 stops the listener too, and changes nothing about your saved setting.
 
 > [!IMPORTANT]
-> The background mode is the flip's alternative, not its companion. Running
+> The background mode and the flip do not run together. Running
 > **start-web-server** while the background server serves is refused with a note saying
 > so.
 
@@ -541,8 +541,7 @@ serve_while_tui = false
 allowed_hosts = []
 ```
 
-The rest tune presentation and limits. Each group below is a short table, with the rules
-that do not fit on one line listed underneath.
+The rest tune presentation and limits.
 
 ### Console and logs
 
@@ -627,8 +626,7 @@ The details:
 - **`file_drop_max_bytes`**: a bigger file is refused and nothing is written. `0` switches
   file drop and image paste off.
 - **`file_drop_max_concurrency`** bounds buffered upload memory, not just queued work. An
-  upload beyond the limit waits up to 30 seconds for a slot, then is refused with a `503`
-  rather than queueing indefinitely. `0` clamps to `1`.
+  upload beyond the limit waits up to 30 seconds for a slot, then is refused with a `503`. `0` clamps to `1`.
 - **`search_index_max_files`**: `0` disables the cap. A config reload applies it.
 - **`plain_folder_line_count_max_bytes`**: files larger than this are still listed without a `+N` count; `0` skips line counting altogether. A config reload applies it to the next listing.
 - **`tree_list_max_concurrency`** and **`release_notes_max_concurrency`**: `0` disables the
@@ -650,7 +648,7 @@ open tab picks them up on its own within a moment, so you do not have to refresh
 | `heartbeat_seconds` | `15` | How often a visible tab checks its terminal connection is alive. |
 | `heartbeat_deadline_seconds` | `30` | How long the browser waits for the answer to that check. |
 
-- **`replay_wait_seconds`**: counted in time the page is actually on screen, so a phone in
+- **`replay_wait_seconds`**: counted in time the page is on screen, so a phone in
   your pocket does not burn through it. Past it the browser stops waiting quietly and
   offers a Reconnect button. `0` disables the wait, leaving a slow screen covered
   indefinitely.
@@ -662,7 +660,7 @@ open tab picks them up on its own within a moment, so you do not have to refresh
   browser then stops and offers a Reconnect button. `0` keeps trying forever, though each
   attempt is still abandoned on the deadline below.
 - **`reconnect_attempt_timeout_seconds`**: a server you cannot reach at all does not refuse
-  the connection, it simply never answers, so without this an attempt could hang for most
+  the connection, it never answers, so without this an attempt could hang for most
   of a minute. It bounds a terminal pane's attach attempt too, not just the page's own
   connection. Too low and a slow connection never finishes connecting.
 - **`changes_request_timeout_seconds`**: past it, the pane gives up and shows an error with a
@@ -699,7 +697,7 @@ open tab picks them up on its own within a moment, so you do not have to refresh
 - **`pty_send_timeout_seconds`**: the first two things dux sends a browser terminal are the
   handshake and the screen redraw. If they do not arrive in time, dux gives up on that
   connection and lets the browser try again. A send finishes when the bytes get there, so on
-  a slow connection this is really a measure of speed, and the redraw can be your whole
+  a slow connection this is a measure of speed, and the redraw can be your whole
   scrollback. Set it too low and a phone on a bad signal can never finish attaching. `0`
   means the default. A config reload applies it to the next terminal connection.
 - **`operation_unknown_after_seconds`** covers a change that a program is waiting on
@@ -823,7 +821,7 @@ You do not need shell access to the machine to change settings:
 ![The Preferences dialog showing the row that chooses whether dux binds your Tailscale address.](/screens/preferences-dialog.png)
 
 - **Configuration → Edit config file…** in the cog menu opens a raw Monaco TOML editor
-  over your actual `config.toml`.
+  over your `config.toml`.
   - **Saving** writes the file but does not apply it live, so run **Reload config** from
     the same submenu afterward.
   - **If the file changed on disk** since you opened it (a `dux config set`, a blocked

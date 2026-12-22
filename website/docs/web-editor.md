@@ -27,17 +27,17 @@ The new tab opens that file the way you were looking at it: the same file or dif
 > Unsaved edits stay in the tab you typed them in. The new tab opens the file as it is saved on disk. When you click the icon or middle-click it, the tab you left says so; opening it from the browser's own right-click menu shows no notice.
 
 > [!IMPORTANT]
-> The editor overlay is **desktop-only**. Monaco is a poor experience on a touch screen, so on a phone the overlay does not open. The standalone tab is the deliberate exception.
+> The editor overlay is **desktop-only**. Monaco is a poor experience on a touch screen, so on a phone the overlay does not open. The standalone tab is the exception.
 >
 > On a phone, tapping a changed file or picking its **Edit** opens that file in the standalone editor in the same browser tab, and Back takes you to the Changes screen.
 
 ### The standalone tab
 
-That tab is nothing but the editor, full-viewport, and its header reads **Editor for** followed by whatever it is rooted at.
+That tab holds only the editor, full-viewport, and its header reads **Editor for** followed by whatever it is rooted at.
 
 - **Leaving on a computer.** There is no in-app link back to the workspace: your browser's Back button or closing the tab is the way out.
 - **Leaving on a phone.** The header starts with a **‹** Back button, which takes you to the agent's Changes screen (or, for an editor rooted at a project or standalone terminal, to that terminal).
-- **Quiet by design.** Workspace messages and the "needs you" count in the tab title belong to the workspace tab. What the editor itself does still tells you there, so saves, renames, deletes and uploads confirm in the tab you did them in.
+- Workspace messages and the "needs you" count in the tab title belong to the workspace tab. What the editor itself does still tells you there, so saves, renames, deletes and uploads confirm in the tab you did them in.
 
 The standalone tab works on phones, best-effort:
 
@@ -67,8 +67,8 @@ editor, and freshness still works off the other two signals: come back to the ta
 click into it, and dux re-checks what is open.
 
 > [!WARNING]
-> An editor never outlives what it is rooted at. Close the terminal and its editor goes
-> with it, saying so rather than blanking. If you had unsaved text in it, dux stops and
+> An editor never outlives what it is rooted at. Close the terminal and its editor closes
+> with it and says why. If you had unsaved text in it, dux stops and
 > asks first, and keeps the words on screen so you can copy them out. There is nowhere left
 > to save them to.
 
@@ -79,7 +79,7 @@ reopens the editor on the same file and view, and a bookmark or shared link land
 directly. It also carries Preview, a language you picked and an encoding you
 reopened the file in, so those survive a refresh too. A link taken with the header's new
 tab icon (right-click, Copy link) also names your line and scroll position; the editor goes
-there once when the link opens. Opening the editor is exactly one step in your browser history, and switching
+there once when the link opens. Opening the editor is one step in your browser history, and switching
 files inside it updates the address in place, so one press of Back closes the editor and
 returns you to whatever was behind it. Closing it that way loses nothing (see below).
 
@@ -94,7 +94,7 @@ The header names what the editor is rooted at (**Editor for** the agent, or the 
 
 Drag the divider to resize the explorer pane, or collapse it with the toggle at the left end of the header. Your width (in pixels) and collapsed state are remembered in the browser, so the editor reopens the way you left it in the overlay and in its own tab alike.
 
-Save with the **Save** button in the header. A toast confirms the write, and renaming, moving and deleting each confirm with a toast naming what happened. A new file or folder needs none, since it shows up as a row in the tree and a new file opens in a tab. All four say plainly when something went wrong.
+Save with the **Save** button in the header. A toast confirms the write, and renaming, moving and deleting each confirm with a toast naming what happened. A new file or folder needs none, since it shows up as a row in the tree and a new file opens in a tab. All four say when something went wrong.
 
 ### The status bar
 
@@ -177,8 +177,8 @@ back read-only or not at all, with a badge explaining why. Text in an encoding o
 UTF-8 opens and saves in that encoding; see [File encodings](#file-encodings).
 
 Unsaved edits survive the editor closing. Close it with the button, Escape, or the
-browser's Back, and reopening brings every tab back, dirty dot and typed text included. The
-one real discard is closing a dirty **tab**, which still asks first.
+browser's Back, and reopening brings every tab back, dirty dot and typed text included. Only
+closing a dirty **tab** discards them, and it asks first.
 
 > [!WARNING]
 > Drafts live in the page, so a hard refresh or closing the browser tab loses them. The
@@ -186,7 +186,7 @@ one real discard is closing a dirty **tab**, which still asks first.
 > the time. Save it or discard its tab and the prompt stops. The one silent exception: when
 > dux itself restarts the page reloads without asking, and in-page drafts do not survive.
 
-Two size limits, both generous:
+The size limits:
 
 - A file over **5 MiB** does not open in the editor at all; you get an error naming the
   file's size and the limit.
@@ -207,7 +207,7 @@ dux does not guess a file's encoding. It goes by what the file itself says, and 
 
 Binary means real binary content, like a picture: a file with NUL bytes or a known binary signature. It is the one thing that does not open as text in any encoding.
 
-When a file lands in that last case, an amber notice above the text says it isn't valid UTF-8 and opened as Windows-1252. That is a fallback, not a finding: a file that is really Shift_JIS or Windows-1251 will look wrong. Dismiss the notice with its `×`, and it stays away for that file until you reload the page.
+When a file lands in that last case, an amber notice above the text says it isn't valid UTF-8 and opened as Windows-1252. Windows-1252 is only the fallback: a file that is really Shift_JIS or Windows-1251 will look wrong. Dismiss the notice with its `×`, and it stays away for that file until you reload the page.
 
 ### Reopening and converting
 
@@ -226,7 +226,7 @@ The status bar always names the open file's encoding, on a phone too. Click it f
 - A file that is read-only for any reason other than its encoding has no save, so it has no such menu either.
 - The encoding the file is already in is shown as current there, not offered: saving in it is just **Save**.
 
-If you reopened a file in a code page and it is later rewritten as UTF-8 (by an agent, say), it is not silently shown as garbled text. An amber notice says it is open in the encoding you chose but now looks like valid UTF-8, so you can pick UTF-8 from the status bar before you save. A chosen encoding stays with the file when you rename or move it, and ends when you close it.
+If you reopened a file in a code page and it is later rewritten as UTF-8 (by an agent, say), an amber notice says it is open in the encoding you chose but now looks like valid UTF-8, so you can pick UTF-8 from the status bar before you save. A chosen encoding stays with the file when you rename or move it, and ends when you close it.
 
 ### One operation at a time
 
@@ -240,7 +240,7 @@ The editor only opens regular files: a named pipe, socket or device at a file's 
 
 ### When a file opens read-only
 
-A save writes back exactly the bytes it read for everything you did not touch, with one exception, line endings, below. Where an encoding cannot keep that promise, the file opens read-only in it and an amber notice says why, rather than letting a save quietly change bytes you never edited. That happens when:
+A save writes back exactly the bytes it read for everything you did not touch, with one exception, line endings, below. Where an encoding cannot keep that promise, the file opens read-only in it and an amber notice says why, so a save never changes bytes you did not edit. That happens when:
 
 - the encoding spells some of the file's characters two ways and would write them back the other way, or has no way back for them at all (some Shift_JIS, Big5, GBK and GB18030 files, and ISO-2022-JP files with half-width katakana, are like this), or
 - the file starts with two byte-order marks, or (in an encoding with no mark of its own, like GB18030) with the byte-order mark character, because the editor drops it.
@@ -342,9 +342,9 @@ The panel shows:
 - the permission bits, both as `rw-r--r--` and as `644`
 - what git makes of it: unmodified, the exact change and which side it is on, ignored, inside a different repository (a nested clone or a submodule), or no repository at all
 
-Git gets its own answer rather than a guess. Ignored and nested are named explicitly because `git status` says nothing about either.
+dux asks git itself for that line. Ignored and nested are named because `git status` says nothing about either.
 
-The panel reads the file when it opens and again whenever you come back to the browser tab, and that is all: there is no polling. Delete the file elsewhere and switch back and the panel closes itself rather than describing something that is not there. If it vanishes while you sit on the focused tab, the panel will not know until the tab regains focus.
+The panel reads the file when it opens and again whenever you come back to the browser tab, and that is all: there is no polling. Delete the file elsewhere and switch back and the panel closes itself. If it vanishes while you sit on the focused tab, the panel will not know until the tab regains focus.
 
 > [!CAUTION]
 > **There is no trash on the server.** Confirming a delete removes the file, or the folder
@@ -365,7 +365,7 @@ Deleting or moving a folder is refused while something lives in it. The refusal 
 
 While the delete or move runs, nothing new can start inside that folder.
 
-A symbolic link is judged at its own path as written. Deleting or renaming one leaves what it points at alone — so a link that only points into a folder another device is driving can still be removed — while a link that is itself, or sits inside, a driven folder, an agent's folder, or a project's repository is refused.
+A symbolic link is judged at its own path as written. Deleting or renaming one leaves what it points at alone (so a link that only points into a folder another device is driving can still be removed), while a link that is itself, or sits inside, a driven folder, an agent's folder, or a project's repository is refused.
 
 dux's `.dux-agent-folder` mark file inside any folder dux created for a standalone agent cannot be deleted, renamed, moved, overwritten, or replaced through the editor, whichever root the editor was opened at (including a standalone terminal rooted at home, a project terminal, or another agent whose folder contains it).
 
@@ -375,7 +375,7 @@ retargets those tabs, and a delete closes them.
 
 ## Dragging files in from your desktop
 
-Drag files from your own machine onto the file tree and let go, and they are saved into the worktree on the server. This is how you get a logo, a fixture, a CSV or a screenshot **into the project** from a laptop that is not the machine dux runs on.
+Drag files from your own machine onto the file tree and let go, and they are saved into the worktree on the server. This is how you get a logo, a fixture, a CSV or a screenshot into the project from a laptop that is not the machine dux runs on.
 
 Where they land is where you point:
 
@@ -397,26 +397,26 @@ A drop here pastes nothing into any terminal and needs no input ownership: it sa
 ### What is refused
 
 - **Outside the worktree, or into `.git`**, exactly as creating, renaming or moving into either is.
-- **Folders.** dux takes *files*, not folders. Dropping a folder is refused by name, with the files dropped alongside it still saved, and one toast says which was which.
+- **Folders.** Dropping a folder is refused by name, with the files dropped alongside it still saved, and one toast says which was which.
 - **Folders reached through a symlink** (see below).
 
-A drop that misses the tree entirely, landing on the editor or the tab strip, does nothing at all, rather than the browser navigating the tab away and taking everything unsaved with it.
+A drop that misses the tree entirely, landing on the editor or the tab strip, does nothing at all, so the browser never navigates the tab away and takes everything unsaved with it.
 
 > [!IMPORTANT]
 > A drop is **stricter than New File…, Rename… and Move… in one way**: those three follow a symlinked directory that stays inside the worktree, so `New File…` inside a `libs -> packages/libs` link works, while a drop refuses any folder reached through a link and says so. To drop into a linked folder, navigate to the real one.
 
 ### Switching it off
 
-The whole feature is off when `[server] file_drop_max_bytes` is `0` (the tree simply does not react to a drag), and the same size limit applies here as anywhere else. This setting is read at startup, so changing it needs a server restart.
+The whole feature is off when `[server] file_drop_max_bytes` is `0` (the tree does not react to a drag), and the same size limit applies here as anywhere else. This setting is read at startup, so changing it needs a server restart.
 
 ## Syntax highlighting and language niceties
 
-Around eighty languages get proper syntax highlighting out of the box: Rust, Go, Python, JavaScript and TypeScript, C and C++, Java, shell, SQL, YAML, HCL, Dockerfile, Markdown and many more, including bare-filename matches like `Makefile` and `Dockerfile`. Two file types get extra help:
+Around eighty languages get syntax highlighting: Rust, Go, Python, JavaScript and TypeScript, C and C++, Java, shell, SQL, YAML, HCL, Dockerfile, Markdown and many more, including bare-filename matches like `Makefile` and `Dockerfile`. Two file types get extra help:
 
 - **JSON** gets dedicated highlighting.
 - **TOML** gets dedicated highlighting, which is what you want when editing a `config.toml`. This is the same editor behind the app menu's **Edit config file…** entry.
 
-What you do not get is validation, IntelliSense or cross-file diagnostics: this editor does highlighting only.
+The editor highlights only: there is no validation, IntelliSense or cross-file diagnostics.
 
 ## Markdown and SVG preview
 
@@ -444,8 +444,8 @@ pane shows the picture as it is on disk right now.
 A picture opens fitted to the pane. The zoom buttons in its corner switch to **Fit width**
 (full width, scroll down to read a tall screenshot), **100%** (actual pixels), or step the zoom
 in and out. Ctrl+scroll (Cmd+scroll on a Mac) and a pinch zoom around the spot you point
-at, dragging pans a picture bigger than the pane, and a double-click or double-tap flips
-goes from Fit to 100% at that spot, and from any other zoom back to Fit. SVG previews zoom the same way, and every file opens
+at, dragging pans a picture bigger than the pane, and a double-click or double-tap goes
+from Fit to 100% at that spot, and from any other zoom back to Fit. SVG previews zoom the same way, and every file opens
 fitted again.
 
 ## Diffs against HEAD

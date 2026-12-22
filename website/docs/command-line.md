@@ -6,15 +6,22 @@ order: 55
 ---
 
 dux is a terminal UI, a web UI, and a command line. Everything you can see in the sidebar
-you can list from a shell, and the command line covers creating and removing projects,
-agents and tabs, renaming agents, and changing their settings; switching a project's base
-branch and changing its environment variables; removing a worktree no agent has, or a
-folder a removal left behind; starting and stopping agents and tabs, forced or not; placing the sidebar's rows and an agent's
-tabs in the order you want; repairing an agent by
-recreating its missing working copy or running its startup command again, and reading
-that command's logs; an agent's pull requests; asking the running dux to reload its
-config; and the resources kept in `config.toml` — macros, providers, keys, themes and the
-environment, each with its own commands:
+you can list from a shell, and the command line also covers:
+
+- creating and removing projects, agents and tabs, renaming agents, and changing their
+  settings;
+- switching a project's base branch and changing its environment variables;
+- removing a worktree no agent has, or a folder a removal left behind;
+- starting and stopping agents and tabs, forced or not;
+- placing the sidebar's rows and an agent's tabs in the order you want;
+- repairing an agent by recreating its missing working copy or running its startup command
+  again, and reading that command's logs;
+- an agent's pull requests;
+- asking the running dux to reload its config;
+- the resources kept in `config.toml`, each with its own commands: macros, providers, keys,
+  themes and the environment.
+
+For example:
 
 ```bash
 dux projects ls
@@ -111,8 +118,8 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 
 A project, agent, tab or terminal is named by its id or by its name; a macro is named by
 its name. A name that two of them share is refused with both ids, so you can pick one. A
-new project, agent, tab or terminal's id is the last line `add` prints, which makes it
-easy to capture:
+new project, agent, tab or terminal's id is the last line `add` prints, so a script can
+capture it:
 
 ```bash
 agent=$(dux agents add --project web --name fix-login --yes | tail -n 1)
@@ -124,9 +131,9 @@ machine, so it refuses a relative path; give the whole thing.
 ### Not a git client
 
 The Changes pane is a convenience over git, which does the staging, committing, pushing,
-pulling and discarding. The command line has no command for any of it — no
-`dux agents commit`, no `dux agents push` — and that is deliberate, because from a shell
-you already have git. A script runs git in the agent's folder itself:
+pulling and discarding. The command line has no command for any of it (there is
+no `dux agents commit` or `dux agents push`), because from a shell you already have git. A
+script runs git in the agent's folder itself:
 `dux agents show <agent>` prints that folder as `worktree_path`, or as `folder` for a
 standalone agent, whose folder need not be a git repository at all.
 
@@ -169,9 +176,9 @@ link or as `owner/repo#123`.
 `--copy-uncommitted` brings the project's uncommitted changes along (with `--project`,
 alone or with `--existing-branch`).
 
-- `--project <project>` creates it on a **new branch** of that project.
+- `--project <project>` creates it on a new branch of that project.
 - `--project <project> --existing-branch` uses a branch that already exists.
-- `--project <project> --from-pr <number or URL>` creates it from a **pull request**.
+- `--project <project> --from-pr <number or URL>` creates it from a pull request.
 - `--project <project> --from-worktree <path>` takes over a worktree the project already has.
 - `--fork <agent>` forks another agent into a new worktree from its branch.
 - `--standalone <folder>` runs it in a folder of your own with no project, with an optional
@@ -192,7 +199,7 @@ the project that has the repository. When none does:
 #### Review copies
 
 When the pull request's own branch cannot be used, the agent needs a separate review copy,
-and **`--review-copy`** is how you agree to one.
+and `--review-copy` is how you agree to one.
 
 - If dux knows up front, it says so and refuses before it clones or adds anything. Run it
   again with `--review-copy`.
@@ -452,7 +459,7 @@ quietly tries this machine instead.
 
 > [!WARNING]
 > `dux config` always edits this machine's `config.toml`. With a remote selected, through
-> `DUX_REMOTE` or a default, it refuses rather than let you think you changed the other
+> `DUX_REMOTE` or a default, it refuses, so you never think you changed the other
 > machine. Run `dux --local config …` to go ahead.
 
 `dux config` reads the saved remotes only to learn whether one is selected, and that
@@ -478,7 +485,7 @@ box asks for its password; run "dux remote login box"
 ```
 
 `dux remote login` asks for the password without echoing it, or reads it from a pipe with
-`--stdin`. Wrong guesses count exactly like wrong guesses on the sign-in page, slow-downs
+`--stdin`. Wrong guesses count like wrong guesses on the sign-in page, slow-downs
 and bans included.
 
 A sign-in stays good until:

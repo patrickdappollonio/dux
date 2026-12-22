@@ -10,12 +10,12 @@ chores too, so you rarely need to drop to a shell.
 
 ## The Changes pane
 
-The right-hand Changes pane tracks the focused agent's working tree. It is the place to review what an agent did.
+The right-hand Changes pane tracks the focused agent's working tree.
 
-- **Two groups.** Files split into collapsible **Staged** and **Unstaged** groups, each with a count badge.
-- **A filter box** narrows a long list by path.
-- **Every row** leads with its status icon, then the file path and the green and red line counts.
-- **A clean worktree** says so plainly.
+- Files split into collapsible **Staged** and **Unstaged** groups, each with a count badge.
+- A filter box narrows a long list by path.
+- Every row leads with its status icon, then the file path and the green and red line counts.
+- A clean worktree says so.
 
 ### Counts and markers
 
@@ -23,11 +23,11 @@ Each group heading, and the pane's own header, adds up the line counts of the ro
 
 - **Big sums shorten.** A sum of a thousand lines or more reads in thousands, rounded down so it never overstates: 1,300 lines is "1.3k" and 12,345 is "12.3k". Only sums shorten; the counts on the rows always show every digit.
 - **bin** marks a binary file, which has no lines to count. Binary files are tallied separately.
-- **Excl** marks a tracked file your repository flags `-diff` in a `.gitattributes`. Git will not diff it, so it has no counts and gets its own "excl" tally, so it is never mistaken for a binary. It is ordinary text, and clicking the row still opens the diff.
+- **Excl** marks a tracked file your repository flags `-diff` in a `.gitattributes`. Git will not diff it, so it has no counts. It gets its own "excl" tally, apart from the binary files. It is ordinary text, and clicking the row still opens the diff.
 - **New, untracked files** are counted line by line whatever `.gitattributes` says.
 
 > [!NOTE]
-> Git has never seen untracked files, so dux counts their lines by reading each file, and it does that for the first **two thousand** untracked files in a worktree. Any beyond that are still listed, in full, with their status. They just carry no line counts and are left out of the sums, the same way an empty file already looks.
+> Git has never seen untracked files, so dux counts their lines by reading each file, and it does that for the first **two thousand** untracked files in a worktree. Any beyond that are still listed, in full, with their status. They carry no line counts and are left out of the sums, the way an empty file looks.
 
 Status icons are the same ones the editor's file tree uses, each with a tooltip spelling it out:
 
@@ -42,7 +42,7 @@ Status icons are the same ones the editor's file tree uses, each with a tooltip 
 
 ### Folders
 
-A folder with nothing tracked inside it, like a freshly installed `node_modules`, is **one row** rather than one row per file, the way `git status` shows it: its path with a trailing slash and how many files it holds, for example `node_modules/  28,747 files`.
+A folder with nothing tracked inside it, like a freshly installed `node_modules`, is one row instead of one row per file, the way `git status` shows it: its path with a trailing slash and how many files it holds, for example `node_modules/  28,747 files`.
 
 - Files your `.gitignore` hides are not counted.
 - Stage it whole and it stays one row in **Staged**, for as long as everything in it is newly added and no file inside it is still untracked. A repository left out of the stage does not count against this. Stage only part of it and the staged files are listed one by one.
@@ -92,10 +92,10 @@ Discarding a deleted tracked file restores it from the last commit, unless a fol
 
 Click any row to open its diff in the [code editor](/docs/web-editor), read-only, HEAD against the working copy, and syntax-highlighted below the ceiling described next.
 
-The browser has a ceiling of its own, rather than the terminal UI's. When a version is over **5 MiB** on either side, the editor shows the start of git's own diff, coloured by added and removed lines, up to **4,000 lines** or about **2 MiB** of patch text, whichever comes first.
+The browser's ceiling is its own, separate from the terminal UI's. When a version is over **5 MiB** on either side, the editor shows the start of git's own diff, coloured by added and removed lines, up to **4,000 lines** or about **2 MiB** of patch text, whichever comes first.
 
 - When there is more than it shows, a line above it says how many lines the whole diff has.
-- A binary file keeps the same one-sentence summary it always had, since there is no text diff to cut.
+- A binary file keeps its one-sentence summary, since there is no text diff to cut.
 
 > [!IMPORTANT]
 > Past that ceiling you are reading the start of the change, not all of it. Open the file in your editor, or run git diff yourself, to see the rest.
@@ -106,9 +106,9 @@ Each row starts with its status icon. Hover the row, or move keyboard focus into
 
 Once anything is ticked, a **selection button** appears above the list, naming the count: **2 selected**. Its menu holds the verbs for what you picked, each with its own count: **Stage 2**, **Unstage 1**, **Discard 2…**, and **Select all**, which becomes **Select none** once every row on screen is ticked. A separate **×** button beside it clears the selection.
 
-- **Each section keeps its own selection**, because the two carry opposite verbs.
+- Each section keeps its own selection, because the two carry opposite verbs.
 - **Select all** picks every row the filter currently shows, in both sections.
-- **×** is the wider one: it empties the whole selection, including rows a filter is hiding.
+- **×** empties the whole selection, including rows a filter is hiding.
 
 ![The Changes pane with two files ticked: a button reading "2 selected" above the list with its menu open, offering Stage 2, Discard 2… and Select all, and a clear button beside it.](/screens/changes-bulk-bar.png)
 
@@ -117,7 +117,7 @@ Staging or unstaging a selection is one operation with one message telling you w
 Discarding a selection confirms first, and the dialog counts the two outcomes separately: how many untracked files it will delete, and how many tracked files it will restore.
 
 > [!TIP]
-> The filter and the selection are independent. Filter the list, tick what you want, clear the filter and tick some more: the selection button still counts and acts on everything you picked, not just the rows on screen.
+> The filter and the selection are independent. Filter the list, tick what you want, clear the filter and tick some more: the selection button still counts and acts on everything you picked, including rows the filter hid.
 
 ## Stage, unstage, discard
 
@@ -128,7 +128,7 @@ Clicking a row still opens its diff; only the checkbox selects. On a phone the d
 - **Discard…** throws away a file's uncommitted changes. It only shows up on **unstaged** rows: unstage a file first if you want to discard it.
 
 > [!CAUTION]
-> **Discard is destructive**, so it always confirms first, and the dialog says which case applies. An untracked file is **permanently deleted from disk**. A tracked file is **restored to its last committed state**. dux checks the file's live state at the moment you confirm.
+> Discard always confirms first, and the dialog says which case applies. An untracked file is **permanently deleted from disk**. A tracked file is restored to its last committed state. dux checks the file's live state at the moment you confirm.
 
 > [!IMPORTANT]
 > While another device is driving the agent, stage, unstage, discard, commit, push and pull
@@ -379,21 +379,23 @@ The pane updates the moment dux itself changes a file: a stage, an unstage, a di
 Everything else is noticed within a couple of seconds while any agent or terminal is running, and within ten seconds when none is: an agent writing files in its worktree just as much as a file you delete from a companion terminal. Coming back to the browser tab or focusing its window refreshes the on-screen agent's changes at once rather than waiting for the next check. For a standalone agent in a plain folder dux created with no git repository, both the browser and the terminal UI read the folder (and any expanded subfolders) only while that agent's Changes pane is on screen, and switch to the git list on the next refresh if the folder becomes a git repository.
 
 > [!IMPORTANT]
-> A change dux did not make is never invisible, it is just up to ten seconds late while the tab stays open and idle. **Refresh changes** in the header menu skips that wait and says what it found. The terminal UI has the same action as its `refresh-changes` command.
+> A change dux did not make shows up at most ten seconds late while the tab stays open and idle. **Refresh changes** in the header menu skips that wait and says what it found. The terminal UI has the same action as its `refresh-changes` command.
 
-If dux cannot read the changes, for example because another program holds one of git's locks, it keeps polling, so a blip clears itself. A failed read gives you a "Couldn't load changes" card with a Refresh button, and the card goes away by itself once a later read succeeds. Three failed reads in a row add a warning toast, which says dux cannot list the changed files right now and points you to `dux.log` for the details. The toast goes away by itself as soon as git answers again, with no message in its place: the list filling back in is the news. A commit you make in the browser is an ordinary commit, visible everywhere.
+If dux cannot read the changes, for example because another program holds one of git's locks, it keeps polling, so a blip clears itself. A failed read gives you a "Couldn't load changes" card with a Refresh button, and the card goes away by itself once a later read succeeds. Three failed reads in a row add a warning toast, which says dux cannot list the changed files right now and points you to `dux.log` for the details. The toast goes away by itself as soon as git answers again, with no message in its place: the list filling back in is the news.
+
+A commit you make in the browser is an ordinary commit, visible everywhere.
 
 dux also keeps checking which branch each agent is on, so a branch the agent switches to shows up in its row and header. If it cannot read the branch at all for a while (the folder stopped being a repository, or git will not run), a warning names the agent's folder and says the branch shown may be out of date. The details are in `dux.log`. That warning, too, goes away quietly once git answers again.
 
 ### No branch checked out
 
-An agent can leave its worktree with no branch checked out: a detached checkout, a rebase or a bisect in progress. That is an ordinary state, not an error, so nothing pops up about it. The Changes pane says so instead, in a strip at its top: **No branch checked out**, and the branch dux keeps showing for the agent, which is the one it was last on. The list of changes works as usual underneath.
+An agent can leave its worktree with no branch checked out: a detached checkout, a rebase or a bisect in progress. That is an ordinary state, so nothing pops up about it. The Changes pane says so in a strip at its top: **No branch checked out**, and the branch dux keeps showing for the agent, which is the one it was last on. The list of changes works as usual underneath.
 
 The strip goes away on its own once a branch is checked out again, within the branch check's interval (`branch_sync_interval` in `[ui]`, 30 seconds by default). The terminal UI shows the same notice as a box at the top of its changes list.
 
 ## When an agent deletes its own working copy
 
-An agent works inside a git worktree, and it can remove that worktree from inside it: merging its branch and then deleting the branch takes the directory with it. dux cannot stop that, so it says so instead: while the agent is open in the browser, dux checks whether the working copy still exists every couple of seconds whether or not anything is running. The Changes pane goes quiet with a sentence naming the directory that is gone, and the agent's row in the sidebar says **working copy missing** where it would normally name the project.
+An agent works inside a git worktree, and it can remove that worktree from inside it: merging its branch and then deleting the branch takes the directory with it. dux cannot stop that, so it tells you: while the agent is open in the browser, dux checks whether the working copy still exists every couple of seconds whether or not anything is running. The Changes pane goes quiet with a sentence naming the directory that is gone, and the agent's row in the sidebar says **working copy missing** where it would normally name the project.
 
 > [!IMPORTANT]
 > The agent's process, if it was still running, keeps running in a directory that no longer exists.
@@ -410,7 +412,7 @@ Where the branch comes from:
 - If the branch is gone locally but still on the remote, dux creates it again from `origin/<branch>`, holding everything that had been pushed.
 - If it is gone everywhere, dux creates it again from the project's source branch, and the commits that branch held are not coming back.
 
-The confirmation spells out all three cases, and the message afterwards names the one that actually happened.
+The confirmation spells out all three cases, and the message afterwards names the one that happened.
 
 **If the agent is still running**, you can recreate anyway; what happens next is the CLI's own answer. dux tells the CLIs apart by the command a provider runs, not by the provider's name, so a provider of your own whose command is `claude` counts as Claude.
 
@@ -425,7 +427,7 @@ The confirmation spells out all three cases, and the message afterwards names th
 2. It gives them the configured shutdown wait, and closes any that are still there.
 3. It starts each one again so it picks its conversation back up in the recreated folder.
 
-A few rules apply:
+For those restarts:
 
 - A CLI whose tabs keep their own conversations, such as Codex, gets each tab's own back. For any other CLI only one tab can get its conversation back, so a second tab of it starts a fresh one.
 - Each tab comes back with the CLI it was running, even if you picked a different one for its next start, because the conversation belongs to that CLI.

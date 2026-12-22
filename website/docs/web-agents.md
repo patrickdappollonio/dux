@@ -108,8 +108,8 @@ On a phone the menu opens as a sheet from the bottom of the screen with the same
 ![The same menu on a phone, as a sheet over the agents list: all three groups in full, from New agent from PR down to Initialize a repository.](/screens/phone-new-sheet.png)
 
 > [!TIP]
-> Use the launcher when you have not picked a project yet. It is the only place the
-> reference-first flow lives.
+> Use the launcher when you have not picked a project yet. It is the only place to start
+> from a pull request before choosing a project.
 
 With no projects yet, the menu puts **Projects** first and says so: add one, then start
 agents on it. The entries that need a project stay in view but greyed out, while the
@@ -161,7 +161,7 @@ every project you have:
     the repository named.
 
 > [!IMPORTANT]
-> **The clone is the same one as Clone a repository…** (see
+> The clone is the same one as **Clone a repository…** (see
 > [Starting from a remote instead](#starting-from-a-remote-instead)). It uses the git
 > protocol `gh` is set to for that host and never prompts for a password.
 >
@@ -185,7 +185,7 @@ project and a bare `123` is meaningful.
 ![The New agent dialog with a branch name typed, ready to create the worktree and launch the agent.](/screens/new-agent-dialog.png)
 
 - **New agent…** creates a fresh git worktree and branch and launches the agent. The branch
-  name is optional; leave it blank and dux generates a memorable pet name.
+  name is optional; leave it blank and dux generates a pet name.
 - **New agent from PR…** fetches a pull request's head branch into a new worktree. Give it
   a PR URL, `#123`, or just `123`. It appears only when GitHub integration and the `gh` CLI
   are available.
@@ -232,15 +232,14 @@ with "branch already exists".
 - If git refuses the branch deletion (it is checked out somewhere else, say), the worktree
   still goes and dux tells you the branch survived and quotes git's reason.
 
-The manager checks again at the moment you confirm, and a few rules keep it safe:
+The manager checks again at the moment you confirm:
 
-- A worktree an agent took in the meantime, or one an agent is being created on, is refused
-  rather than removed.
+- A worktree an agent took in the meantime, or one an agent is being created on, is refused.
 - A removal that finds work still running in the worktree waits for it the same way an agent
   delete does.
 - A removal that finds a program dux started elsewhere working in the worktree (a terminal
   you `cd`'d there, a helper of another agent's CLI) asks whether to stop it and delete the
-  worktree, or keep the worktree, exactly as an agent delete does.
+  worktree, or keep the worktree, as an agent delete does.
 - A standalone agent inside a worktree keeps that worktree for as long as the agent exists,
   because dux never removes a folder you chose for a standalone agent. Delete that agent, or
   move its folder out, first. The same holds when you delete the worktree's own agent with the worktree box
@@ -269,7 +268,7 @@ file…**, the typing-surface switch, and on a computer the terminal-keys row), 
 group the pane's own `⋯` carries. The agent's actions sit below it, each group under its own
 heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree** and **Remove**. A standalone agent has no project, no startup command and no worktree, so its groups read **Tabs**, **Running**, **Agent**, **Folder** and **Remove**:
 
-- **Rename agent…** renames it, and its git branch too if you tick the box, exactly as in the
+- **Rename agent…** renames it, and its git branch too if you tick the box, as in the
   terminal UI; see [renaming an agent](/docs/creating-agents#renaming-an-agent).
 - **Change agent provider…** and **Force recreate agent…**, covered below.
 - **Pull requests…**, which lists the agent's pull requests and lets you attach, hide,
@@ -294,7 +293,7 @@ These entries are about a branch dux manages, so a standalone agent does not get
 **Change provider** and **Force recreate** are the two knobs around resume:
 
 - **Change agent provider…** swaps which CLI the agent runs, taking effect the next time that
-  tab launches rather than yanking a running session. That launch follows the usual
+  tab launches; a running session is left alone. That launch follows the usual
   per-provider resume rule (see [how resume works](/docs/agent-tabs#how-resume-works)).
   A tab of a CLI whose conversations dux tracks keeps its own conversation for each
   provider, so switching a tab to another provider and back reopens the one it had.
@@ -351,7 +350,7 @@ A dormant tab waits like this:
   error) waits for you too, first tab included. It shows the same card, and only **Start
   session** retries it. A tab whose own conversation could not be reopened, or is open in
   another tab, offers **Try again** and **Start a new conversation** instead, and **Go to
-  that tab** when another tab has it. That is deliberate, so a tab that cannot come up does
+  that tab** when another tab has it. That way a tab that cannot come up does
   not relaunch every time you open the agent.
 
 Starting a dormant tab picks up that provider's conversation the same way any launch does;
@@ -368,10 +367,10 @@ mark when dux recognises the program the provider runs, and the robot otherwise.
 states, what clears each one, and the settings are in
 [Attention indicators](/docs/attention-indicators).
 
-Server mode can also raise a **real browser desktop notification** when an agent asks for
+Server mode can also raise a browser desktop notification when an agent asks for
 you:
 
-- It is strictly opt-in: dux never auto-prompts. Open **Preferences…** from the cog menu, use
+- It is off until you turn it on, and dux never asks the browser for permission by itself. Open **Preferences…** from the cog menu, use
   **Enable browser notifications** under **Attention and messages** once, and grant permission.
 - It fires only while the dux browser window is hidden or unfocused, and only for the agent
   whose view you have open.
@@ -508,7 +507,7 @@ What dux deletes, and what it never does:
   commit the dialog counted. One that moved since is kept, and dux says so. A branch dux
   noticed only after the dialog opened is kept too.
 - **Never the project's own branch**, and never a branch another worktree has checked out. The
-  dialog names a project branch the agent was on as kept rather than offering it.
+  dialog names a project branch the agent was on as kept and does not offer it.
 - **Never a different branch under an old name.** If the agent was once on `spike` and a
   different `spike` exists now, the dialog does not offer it, and the message after the delete
   says it was kept because a different branch now has that name. When git no longer keeps the
@@ -517,7 +516,7 @@ What dux deletes, and what it never does:
   So a branch dux could not fingerprint that was later rewritten (rebased or amended) is kept
   and named as one dux cannot confirm.
 - **Git refuses to delete a branch dux tried to remove:** dux says which branch is still
-  there and why, rather than reporting a deletion that did not happen.
+  there and why, and never reports a deletion that did not happen.
 - **After the delete**, the message names every branch that was kept, each with its own
   reason and the `git branch -D` command to remove it yourself.
 
@@ -719,6 +718,6 @@ is killed or crashes first, the next start finishes it in the background and say
 never removes a folder that another agent has started using in the meantime.
 
 > [!IMPORTANT]
-> Worktrees are your data. Deleting an agent leaves its worktree on disk unless you explicitly
-> opt in, which is why starting an agent from an existing worktree (see
+> Worktrees are your data. Deleting an agent leaves its worktree on disk unless you tick
+> its worktree box, which is why starting an agent from an existing worktree (see
 > [the worktree manager](#the-worktree-manager)) can bring one back.
