@@ -27,12 +27,12 @@ On a desktop-width screen it is three panes.
 
 ### Moving the splits
 
-**Both splits are yours to move, with the same gesture.**
+You move both splits the same way.
 
-- **Drag** the sidebar's right edge or the Changes divider, with a mouse or a finger. Either divider lights up while you hold it, so a finger can tell it has the split and not the pane beside it.
-- **Double-click** either one to put it back where it was when the page loaded. Both remember where you left them.
-- **Keyboard:** Tab to a divider and the arrow keys nudge it, `Home` and `End` run it to its ends, and `Enter` puts that side away. The sidebar's arrows move it one step of `1rem` at a time, small enough that a single press cannot fold the whole thing away.
-- **Changes split:** drag it shut and the pane hides.
+- Drag the sidebar's right edge or the Changes divider, with a mouse or a finger. Either divider lights up while you hold it, so a finger can tell it has the split and not the pane beside it.
+- Double-click either one to put it back where it was when the page loaded. Both remember where you left them.
+- With the keyboard, Tab to a divider and the arrow keys nudge it, `Home` and `End` run it to its ends, and `Enter` puts that side away. The sidebar's arrows move it one step of `1rem` at a time, small enough that a single press cannot fold the whole thing away.
+- Drag the Changes split shut and the pane hides.
 
 Only a real drag counts: tapping near a divider, or starting a drag the browser decides was a scroll, leaves both splits exactly where they were.
 
@@ -57,8 +57,8 @@ A slim header shows breadcrumbs (agent, provider, project, branch) and a **cog**
 Anything that acts on a *specific* agent, project, or file lives in the `⋯` menu on that row instead. The cog menu has no keyboard shortcut: Tab reaches it, Enter opens it, the arrow keys move through it, and Escape closes it.
 
 > [!NOTE]
-> The web UI is dark-only. Themes are a terminal UI feature. The browser ships one tuned
-> dark palette and does not follow your system light/dark preference.
+> The web UI has one dark palette. Themes apply to the terminal UI only, and the browser
+> does not follow your system's light or dark preference.
 
 ## Deep links
 
@@ -96,10 +96,10 @@ An open dialog, sheet or menu is one step of its own, with no change to the addr
 
 Three things can go wrong with a link:
 
-- **The agent was deleted.** You get a plain **Agent not found** screen rather than a
-  silent bounce home. It gives way on its own if that agent reappears, and leaving it
-  corrects the URL rather than stacking on top of it, so Back cannot drop you back onto
-  the dead end.
+- **The agent was deleted.** You get a plain **Agent not found** screen, and dux does not
+  send you home on its own. The screen gives way by itself if that agent reappears, and
+  leaving it replaces the bad address in your history, so Back cannot drop you onto it
+  again.
 - **The agent you are watching is deleted out from under you.** dux moves you to the next
   active agent, or home when there is not one.
 - **The terminal has since closed.** You get a **Terminal not found** screen with a
@@ -124,7 +124,7 @@ workspace.
 
 - **Point it at a plain folder** (via the pinned **Use this folder** row at the top of the list) and dux offers to **initialize a repository**. It:
   - runs `git init`
-  - seeds a commented starter `.gitignore` for dependency and build folders it actually finds (`node_modules`, `target`, and friends)
+  - seeds a commented starter `.gitignore` for dependency and build folders it finds (`node_modules`, `target`, and friends)
   - makes an empty initial commit
   - adds the project
 
@@ -139,10 +139,10 @@ The launcher's **▾** menu holds both flavors under **Projects** ("Add project�
 
 ### Cloning a repository
 
-Not on the server yet? **Clone a repository** sits right beside them, under **Projects** in the launcher's **▾** menu and in the app menu's **Add project** submenu. Paste the remote's address (a short `owner/repo` or a GitHub page straight from your browser works too) and dux clones it, adds it as a project and starts its first agent, all in one go.
+For a repository that is not on the server yet, **Clone a repository** sits beside them, under **Projects** in the launcher's **▾** menu and in the app menu's **Add project** submenu. Paste the remote's address (a short `owner/repo` or a GitHub page copied from your browser works too) and dux clones it, adds it as a project and starts its first agent, in one step.
 
 - The destination folder fills itself in from the address (your start directory plus the repository's name) until you type over it.
-- The agent gets the name you give it or a random one, exactly like **New agent**.
+- The agent gets the name you give it or a random one, as with **New agent**.
 - When the agent appears, dux selects it for you, however long the clone took.
 
 The full story, including what happens when something goes wrong halfway, is in [Creating agents](/docs/creating-agents#cloning-a-repository).
@@ -203,11 +203,11 @@ running until you explicitly kill or delete it (see
 > Opening a terminal is what starts the agent: it **launches or resumes** the provider if
 > it is not already running.
 
-The full scrollback comes back when you open it, and the "Reconnecting…" cover stays up until that screen has actually been painted, not merely until the connection is back, so you never end up looking at an empty black pane wondering whether anything is happening.
+The full scrollback comes back when you open it. The "Reconnecting…" cover stays up until that screen is painted, which can be a moment after the connection is back, so you never look at an empty black pane wondering whether anything is happening.
 
 ### Reconnecting
 
-**dux keeps trying while the page is open, tells you how it is going, and reconnects the moment you come back.** A visible tab retries with a widening gap between attempts, and the cover says which attempt failed and counts down to the next one.
+dux keeps trying while the page is open, tells you how it is going, and reconnects as soon as you come back. A visible tab retries with a widening gap between attempts, and the cover says which attempt failed and counts down to the next one.
 
 The knobs all live under `[server]` in your config file (see [Server mode](/docs/server-mode#the-server-config-keys)):
 
@@ -217,24 +217,24 @@ The knobs all live under `[server]` in your config file (see [Server mode](/docs
 - **`replay_wait_seconds`** (8 by default) is how long the cover waits for the terminal's screen to arrive once the connection is up.
 - **`heartbeat_seconds`** (15 by default) and **`heartbeat_deadline_seconds`** (30 by default) are the dead-connection check described below.
 
-When the attempts run out, dux stops rather than spinning forever in front of a server that is not there, says so plainly, and offers a **Reconnect** button that starts over.
+When the attempts run out, dux stops trying, says so, and offers a **Reconnect** button that starts over.
 
-**The budget resets** when anything connects, and also when you come back to the tab, unlock the phone or the network returns.
+The count of attempts resets when anything connects, and also when you come back to the tab, unlock the phone or the network returns.
 
 **In the background:**
 
 - The page's own connection keeps counting while the tab is hidden, so that it can still reach you with attention alerts, and it can run out of attempts back there. You will find it stopped when you return, and returning is itself what starts it over.
-- Your terminals are the half that waits: a hidden tab stops retrying them altogether rather than burning your battery on a screen you are not looking at, and picks them straight back up when you switch back to it, unlock the phone, or the network returns.
+- Your terminals wait instead: a hidden tab stops retrying them altogether, to save your battery, and picks them straight back up when you switch back to it, unlock the phone, or the network returns.
 
 Your scrollback and anything half-typed in the compose box survive all of it.
 
-Two things can still stop the wait, and both offer you a **Reconnect** button rather than leaving you stuck:
+Two things can still stop the wait, and both offer you a **Reconnect** button:
 
 - The terminal's screen has not arrived within `replay_wait_seconds` of the connection coming up. The cover says so and offers to try again.
 - The connection is really gone. The blocking **Connection lost** card takes over.
 
 > [!NOTE]
-> A phone that switches from Wi-Fi to cellular can leave a connection that looks alive but answers nothing. dux checks, from the browser, every `heartbeat_seconds`, and if the answer has not come back within `heartbeat_deadline_seconds` it reconnects rather than leaving you typing into a dead terminal.
+> A phone that switches from Wi-Fi to cellular can leave a connection that looks alive but answers nothing. dux checks, from the browser, every `heartbeat_seconds`, and if the answer has not come back within `heartbeat_deadline_seconds` it reconnects, so you are not left typing into a dead terminal.
 
 ### Theater mode: one pane, no chrome
 
@@ -255,7 +255,7 @@ The **Theater** button hands the whole screen to the terminal. The header, the p
 
 ![Theater mode on a phone: the top bar is gone, the floating pill hovers over the terminal, and the keys and message box are still there.](/screens/phone-theater-pill.png)
 
-**What stays.** Notice what did **not** leave: the terminal keys and the message box. Theater takes the chrome above the terminal, not the way you answer it. The compose box and the terminal keys stay exactly as you had them, and the pill carries the controls for them, so theater is as bare or as equipped as you want it.
+**What stays.** The terminal keys and the message box stay exactly as you had them, and the pill carries the controls for them, so you choose how bare theater is.
 
 - If you have asked to type straight into the terminal, the message box goes and the keys stay.
 - Hide the keys as well and there is nothing below the terminal at all, and the pill brings them back: on a phone with its keys button, on a computer from the **Input** group in its `⋯`.
@@ -264,7 +264,7 @@ The **Theater** button hands the whole screen to the terminal. The header, the p
 
 A small floating pill in the bottom-right corner is the only thing left over the terminal.
 
-- **On a computer** it holds the way out, the macro picker, the changed-file count where there is one, and the pane's own `⋯`, so nothing you could reach before you went full screen has gone anywhere. The count leaves theater there and brings the changes list back, showing it even if you had hidden it.
+- **On a computer** it holds the way out, the macro picker, the changed-file count where there is one, and the pane's own `⋯`, so everything you could reach before you went full screen is still in reach. The count leaves theater there and brings the changes list back, showing it even if you had hidden it.
 - **On a phone** it is the flap that flew there: the theater button (now showing the way out), the macro picker, the changed-file count where there is one, the terminal-keys button, the agent/terminals switch on an agent with terminals, and the same `⋯`, opening the same menu it opened on the band. The changed-file count, the keys button and the switch are buttons beside the menu rather than rows in it.
 
 The pill's `⋯` menu holds, in order, each group under its own heading (the way out of theater under **Theater**, the drill under **App**):
@@ -276,11 +276,11 @@ The pill's `⋯` menu holds, in order, each group under its own heading (the way
 
 **Settings** is there because theater took the cog off screen with the rest of the chrome. The pane's `⋯` in the terminal header, where the cog is still a couple of buttons away, does not repeat it.
 
-**The pill carries no status for each tab.** What the other tabs are doing is in the agents list and the tab strip, and one copy of that is enough. Theater on a phone hides both, so a tab you cannot see that needs you will be waiting when you come back out: that is the trade this mode makes for a screen with nothing on it but the terminal.
+**The pill carries no status for each tab.** The agents list and the tab strip show what the other tabs are doing. Theater on a phone hides both, so a tab that needs you while you cannot see it will be waiting when you come back out.
 
-**Moving the pill.** It does not have to stay in that corner. Its leading edge is a grip.
+**Moving the pill.** Its leading edge is a grip, and you can move the pill anywhere over the terminal.
 
-- Drag the grip, with a finger or with the mouse, and the pill goes anywhere over the terminal, never further than its edges. There is nothing to hold first; it moves as soon as you do.
+- Drag the grip, with a finger or with the mouse; the pill stays inside the terminal's edges. There is nothing to hold first; it moves as soon as you do.
 - A quick tap does nothing, so the buttons beside the grip keep working as buttons.
 - If you would rather not drag, focus the grip and the arrow keys move it a step at a time.
 - Where you leave it is remembered on that device, for every agent and every terminal.
@@ -315,11 +315,11 @@ On a computer the top bar comes back the same way, with the **Theater** button i
 ### One writer, many watchers
 
 Every device pointed at the same terminal sees the same output at the same time, but
-**only one device at a time can type.** That device is the owner, and **you join as a
-watcher unless nobody is driving.** If nobody holds the terminal, the first device to
+**only one device at a time can type.** That device is the owner, and you join as a
+watcher unless nobody is driving. If nobody holds the terminal, the first device to
 look at it picks it up.
 
-**A device drives an agent and its terminals together.** Whoever has the keyboard for an
+A device drives an agent and its terminals together. Whoever has the keyboard for an
 agent's tab has it for every tab and every companion terminal of that agent, and taking
 one over takes them all, so one device never drives the agent while another drives its
 dev server. A terminal you open on an agent somebody else is driving is theirs too: you
@@ -357,7 +357,7 @@ card is never in the way.
 > Opening a stopped agent does not start it while another device is driving it: only the
 > driving device's press starts it.
 >
-> What stays open, on purpose:
+> These stay open, on purpose:
 >
 > - Looking is never refused.
 > - Forking the agent, its pull requests, project settings, macros and other settings, the
@@ -385,7 +385,7 @@ card is never in the way.
 
 **The terminal UI is one of those devices.** When dux is [serving in the background of a running TUI](/docs/server-mode#serve-in-the-background-and-keep-the-tui), that terminal can hold a terminal or be a watcher like any browser, and the card names it as `the dux TUI`. It shows the same card, with the same words, when your browser is the one driving.
 
-**A watcher sees the take-over card**, a full-pane card naming who has the keyboard ("Active on Chrome on macOS") with a **Take over** button. Hit it and dux resizes the PTY to your screen, repaints it fresh, and hands you the keyboard. Nothing is lost; the other device becomes the watcher.
+**A watcher sees the take-over card**, a full-pane card naming who has the keyboard ("Active on Chrome on macOS") with a **Take over** button. Press it and dux resizes the terminal to your screen, repaints it fresh, and hands you the keyboard. Nothing is lost; the other device becomes the watcher.
 
 Taking over reattaches, so it takes a moment and you will see "Reconnecting…" until the screen is really there. Until then the card covers the whole terminal: a watcher sees none of it and cannot type into it, and the screen you take over is painted fresh at your size.
 
@@ -395,7 +395,7 @@ Taking over reattaches, so it takes a moment and you will see "Reconnecting…" 
 > The button always responds: if the attempt did not land, pressing it again starts a fresh one.
 
 > [!IMPORTANT]
-> **Losing the keyboard is sticky.** Nothing passive gives a terminal back, so a watcher left on screen never grabs a terminal somebody's flaky wifi dropped. Press **Take over**, reload, or navigate away and back, and it is yours. One tap is the whole cost of switching devices.
+> **Losing the keyboard is sticky.** Nothing passive gives a terminal back, so a watcher left on screen never grabs a terminal somebody's flaky wifi dropped. Press **Take over**, reload, or navigate away and back, and it is yours.
 
 **When the driver goes away.** If the driving device disconnects, every card switches to **Running in the background** rather than naming a browser that has gone: the session kept running without its driver.
 
@@ -413,9 +413,9 @@ Every automatic reconnect joins as a watcher unless nobody is driving. Taking a 
 
 ### Clipboard: the classic terminal model
 
-The web terminal copies and pastes the way a real terminal does, no menu required:
+The web terminal copies and pastes the way a desktop terminal does, without a menu:
 
-- **Select to copy.** Highlight text and it lands on your clipboard immediately, with a "Copied to clipboard" toast. Governed by the `ui.copy_on_select` preference (on by default), which you can flip in **Preferences** (the cog menu).
+- **Select to copy.** Highlight text and it lands on your clipboard immediately, with a "Copied to clipboard" toast. The `ui.copy_on_select` preference (on by default) turns this on or off; change it in **Preferences** (the cog menu).
 - **Right-click to paste** (mouse or pen). On plain HTTP, where the browser blocks clipboard reads, dux nudges you toward `Ctrl+v` instead. On a touch screen the same press-and-hold gesture belongs to selection, which is the next section.
 - A fixed set of chords works too, and it is not user-configurable: `Ctrl+Shift+c`, `Ctrl+Insert`, or `Cmd+c` to copy, and `Ctrl+v`, `Ctrl+Shift+v`, or `Cmd+v` to paste, with `Ctrl+c` staying SIGINT.
 - **Paste an image with the keyboard and dux uploads it**, saving it on the server and pasting its **path** into the prompt. Text paste is untouched, and `Ctrl+Shift+v` (`Cmd+Shift+v`) forces the text when the clipboard carries both. Keyboard chords only: right-click paste can never carry an image. See [Dropping and pasting files onto an agent](/docs/dropping-files).
@@ -619,7 +619,7 @@ On a screen narrower than a tablet, the computer layout keeps the sidebar at its
 
 ### The action flap
 
-The actions hang off the band on the right, in a small tab-shaped flap over the terminal. It is the whole reason the header can stay as quiet as it is.
+The actions hang off the band on the right, in a small tab-shaped flap over the terminal, which keeps the header small.
 
 ![The phone agent screen: the slim top bar naming the agent, its project and its assistant, and the action flap hanging off the band with theater mode, the macro picker, the changed-file count, the terminal-keys button, the terminals switch with its count and the pane's menu.](/screens/phone-terminal-flap.png)
 
@@ -644,7 +644,7 @@ An **accessory bar** sits above the soft keyboard with the keys a phone keyboard
 
 ![The phone typing bar: two rows of terminal keys above a message box with a send button.](/screens/phone-compose-bar.png)
 
-Below it sits the **compose bar**: a real text box where you type the message and hit **Send**. This is where your keyboard's autocorrect, swipe typing, and voice input actually work.
+Below it sits the **compose bar**: a text box where you type the message and press **Send**. Your keyboard's autocorrect, swipe typing and voice input work here.
 
 - **Enter** adds a newline instead of submitting.
 - **Send** delivers the whole message and presses Enter for you.
@@ -657,7 +657,7 @@ Below it sits the **compose bar**: a real text box where you type the message an
 
 - A few F-keys are grabbed by the browser itself before any page can see them, F12's developer tools being the classic, so those may trigger both.
 - Modified presses stay with your browser (Ctrl+C keeps meaning copy, not SIGINT).
-- For every keystroke on the wire, the Direct typing surface is one tap away.
+- To send every keystroke straight to the terminal, switch to the Direct typing surface, one tap away.
 
 ### When the compose bar appears
 
@@ -695,7 +695,7 @@ Terminal rows are precious on a phone, so the terminal keys are hideable. On a p
 
 The terminal-keys preference lives on the server, so it follows you to every device, and the keys travel with your pointer: hiding them from your phone also hides them on the tablet you pick up next.
 
-For the top bar the answer is [theater mode](#theater-mode-one-pane-no-chrome), not a preference. It takes the header and the tab strip together, and it hands you the way back at the same time: the floating pill, and **Leave theater mode** in the menu it opens. A preference that hid the same chrome would be a second way to reach the same place, with no way back of its own.
+No preference hides the top bar; [theater mode](#theater-mode-one-pane-no-chrome) does. It takes the header and the tab strip together, and gives you the way back at the same time: the floating pill, and **Leave theater mode** in the menu it opens.
 
 ### The Input group
 
