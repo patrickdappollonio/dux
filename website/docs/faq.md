@@ -23,8 +23,8 @@ whatever accounts they need.
 
 ### Does dux phone home?
 
-dux itself sends no telemetry. It launches local CLIs in local terminals: no
-analytics, no JSON-RPC, no background uploads of your code.
+dux itself sends no telemetry. It launches local CLIs in local terminals, sends no
+analytics, and uploads none of your code in the background.
 
 Two things do reach the network, and both are yours to switch off:
 
@@ -52,8 +52,8 @@ launch: switch it to a supported provider and relaunch. If you wrote your own
 
 ### How do I add my own CLI as an agent?
 
-Add a `[providers.<name>]` block to your config; no adapters, no protocol layer.
-See [Custom CLI Agents](/docs/custom-agents).
+Add a `[providers.<name>]` block to your config. dux runs the command in a terminal,
+so it needs no adapter or protocol layer. See [Custom CLI Agents](/docs/custom-agents).
 
 ### Do I have to go fullscreen to type to an agent?
 
@@ -62,7 +62,7 @@ the windowed layout, while dux's own shortcuts (all modifier chords) keep workin
 Fullscreen is the escape hatch for when the agent needs every key, readline
 shortcuts included. The in-app help overlay shows its binding.
 
-Tab is the one exception worth naming, because it moves between panes by default. If your
+Tab is the exception, because it moves between panes by default. If your
 agent uses Tab to autocomplete or Shift-Tab to cycle modes, set `tab_reaches_agent = true`
 under `[ui]` (or turn on "Send Tab to the agent" in the web UI's Preferences) and both
 keys go to the agent in the windowed pane. `Ctrl-o` and `Ctrl-y` move between panes either
@@ -104,7 +104,7 @@ and [The PR banner](/docs/web-git#the-pr-banner).
 ### Do agents step on each other?
 
 No. Each agent in a project gets its own git worktree on its own branch, so two agents
-on the same project run in complete isolation. Standalone agents are different: several
+on the same project never touch each other's files. Standalone agents are different: several
 can share one folder, and they see and change the same files. Each tab of a CLI whose
 conversations dux tracks keeps its own conversation there. See [Creating agents](/docs/creating-agents).
 
