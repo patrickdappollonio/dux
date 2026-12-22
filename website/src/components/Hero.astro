@@ -1,6 +1,7 @@
 ---
 import WhatsNewBadge from "./WhatsNewBadge.astro";
-import { getReleaseDownloads, getNpmTotal, formatCount, installTotal } from "../lib/stats";
+import CountText from "./CountText.astro";
+import { getReleaseDownloads, getNpmTotal, formatCount, installTotal, type Count } from "../lib/stats";
 import { getLatestVersion } from "../lib/version";
 import tourUrl from "../data/tour.json?url";
 import momentsUrl from "../figure/moments.json?url";
@@ -20,10 +21,10 @@ const [downloads, npm] = await Promise.all([
   getNpmTotal("@patrickdappollonio/dux"),
 ]);
 const total = installTotal(downloads, npm);
-const installSegments: string[] = [];
+const installSegments: Array<{ count: Count; source: string }> = [];
 if (downloads !== null)
-  installSegments.push(`${formatCount(downloads)} GitHub + Homebrew`);
-if (npm !== null) installSegments.push(`${formatCount(npm)} npm`);
+  installSegments.push({ count: formatCount(downloads), source: "GitHub + Homebrew" });
+if (npm !== null) installSegments.push({ count: formatCount(npm), source: "npm" });
 
 // Below the stage's width the hero shows the windows as one faint picture behind the
 // words instead: the same windows at rest, as reduced motion shows them, in the formats a
@@ -150,7 +151,7 @@ const WEB_FRAME = {
             total && (
               <span class="hero-install-count">
                 <span class="sr-only">, </span>
-                {total} downloads
+                <CountText count={total} /> downloads
               </span>
             )
           }
@@ -163,7 +164,9 @@ const WEB_FRAME = {
                 <span class="hero-plat" aria-hidden="true">
                   &#183;
                 </span>
-                <span class="hero-plat">{seg}</span>
+                <span class="hero-plat">
+                  <CountText count={seg.count} /> {seg.source}
+                </span>
               </span>
             ))
           }
