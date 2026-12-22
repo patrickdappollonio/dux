@@ -14286,7 +14286,7 @@ mod tests {
             id: "a1".into(),
             label: "a".into(),
             directory: folder.into(),
-            standalone: false,
+            kind: crate::model::AgentWorkspaceKind::Managed,
             exact: true,
         }
         .reason_for(std::path::Path::new(folder));

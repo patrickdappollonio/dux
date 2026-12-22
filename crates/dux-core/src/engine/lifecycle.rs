@@ -2022,6 +2022,14 @@ pub struct RecreateWorkingCopyInputs {
 }
 
 impl Engine {
+    /// Whether the directory agent `session_id` lives in is gone, whoever made
+    /// it: the one question background work asks before it runs git there.
+    /// Whether dux can put it back is [`Self::working_copy_missing`]'s question.
+    pub fn directory_gone(&self, session_id: &str) -> bool {
+        self.session_by_id(session_id).is_some()
+            && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
+    }
+
     /// What recreating this agent's working copy would involve, or `None` when there
     /// is nothing to recreate: a MANAGED agent whose directory is gone.
     pub fn recreate_working_copy_inputs(
@@ -2250,12 +2258,7 @@ impl Engine {
         }
         let inputs = self
             .recreate_working_copy_inputs(session_id)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "There is no working copy to recreate for this agent: dux only recreates a \
-                 working copy it manages, and only when its directory is gone."
-                )
-            })?;
+            .ok_or_else(|| self.no_recreate_refusal(session_id))?;
         let project_id = self
             .sessions
             .iter()
@@ -2277,6 +2280,31 @@ impl Engine {
                 ])
             })?;
         Ok((inputs, repo_path))
+    }
+
+    /// Why there is nothing to recreate for this agent: a gone worktree the
+    /// person made is theirs to bring back, and anything else is not a working
+    /// copy dux manages whose directory is gone.
+    fn no_recreate_refusal(&self, session_id: &str) -> anyhow::Error {
+        let persons_gone = self
+            .session_by_id(session_id)
+            .filter(|_| self.directory_gone(session_id))
+            .filter(|session| match session.workspace.folder_removal_right() {
+                crate::model::FolderRemovalRight::ExternalWorktree { .. } => true,
+                crate::model::FolderRemovalRight::NotAFolder
+                | crate::model::FolderRemovalRight::ChosenByUser { .. }
+                | crate::model::FolderRemovalRight::CreatedByDux { .. } => false,
+            });
+        match persons_gone {
+            Some(session) => crate::answer::Refused::status(
+                crate::engine::reconnect_directory_missing_message(session),
+            )
+            .into(),
+            None => anyhow::anyhow!(
+                "There is no working copy to recreate for this agent: dux only recreates a \
+                 working copy it manages, and only when its directory is gone."
+            ),
+        }
     }
 
     /// Answer a recreate whose checkout has landed: resolve its op, or stop the tabs
@@ -2985,6 +3013,86 @@ mod recreate_tests {
             format!("{refusal:#}").contains("only recreates a working copy it manages"),
             "{refusal:#}"
         );
+    }
+
+    /// An agent in a worktree the person made, at a path that is gone.
+    fn engine_with_a_gone_persons_worktree() -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = test_engine();
+        let mut session = crate::engine::test_support::sample_session("x1", "p1", "mine");
+        session.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: Some("/work/repo".to_string()),
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: "/elsewhere/repo-mine".to_string(),
+            });
+        engine.sessions.push(session);
+        engine
+            .projects
+            .push(crate::engine::test_support::sample_project(
+                "p1",
+                "/work/repo",
+            ));
+        engine
+            .folder_repo_statuses
+            .insert("x1".to_string(), crate::git::FolderRepoStatus::Missing);
+        (engine, tmp)
+    }
+
+    /// dux never recreates a worktree the person made: the action is not
+    /// offered when it is gone, and a request for it says the worktree was
+    /// theirs, and how to bring it back or delete the agent.
+    #[test]
+    fn a_gone_worktree_the_person_made_is_never_recreated() {
+        let (mut engine, _tmp) = engine_with_a_gone_persons_worktree();
+
+        assert!(engine.recreate_working_copy_inputs("x1").is_none());
+        let Err(refusal) =
+            engine.begin_recreate_working_copy("x1", crate::engine::TabsAfterRecreate::Leave)
+        else {
+            panic!("and the dispatch refuses it too")
+        };
+        assert_eq!(
+            format!("{refusal:#}"),
+            "The worktree agent \"x1-title\" runs in (/elsewhere/repo-mine) no longer exists. \
+             You made that worktree, so dux does not recreate it: bring it back with git, or \
+             delete this agent."
+        );
+    }
+
+    /// The question background work asks before it runs git in an agent's
+    /// folder is the same for every kind: a gone folder is gone whoever made
+    /// it, though only dux's own working copy can be recreated.
+    #[test]
+    fn a_gone_directory_is_gone_for_every_kind_of_agent() {
+        let (mut engine, _tmp) = engine_with_a_gone_persons_worktree();
+        engine
+            .sessions
+            .push(crate::engine::test_support::sample_session(
+                "s1", "p1", "feat",
+            ));
+        engine
+            .sessions
+            .push(crate::engine::test_support::sample_standalone_session(
+                "sa1",
+                "/tmp/mine",
+            ));
+        for id in ["s1", "sa1"] {
+            engine
+                .folder_repo_statuses
+                .insert(id.to_string(), crate::git::FolderRepoStatus::Missing);
+        }
+        for id in ["x1", "s1", "sa1"] {
+            assert!(engine.directory_gone(id), "{id}");
+        }
+        assert!(!engine.working_copy_missing("x1"));
+        engine
+            .folder_repo_statuses
+            .insert("x1".to_string(), crate::git::FolderRepoStatus::Unprobed);
+        assert!(!engine.directory_gone("x1"));
+        assert!(!engine.directory_gone("nobody"));
     }
 
     /// The project record is where the branch would be checked out from, so its

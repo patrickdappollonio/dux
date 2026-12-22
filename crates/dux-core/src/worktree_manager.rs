@@ -1597,7 +1597,7 @@ mod tests {
             id: "a1".into(),
             label: "solo".into(),
             directory: "/tmp/wt/stuck".into(),
-            standalone: true,
+            kind: crate::model::AgentWorkspaceKind::Folder,
             exact: true,
         }
         .reason_for(Path::new("/tmp/wt/stuck"));
@@ -1625,7 +1625,7 @@ mod tests {
             id: "a1".into(),
             label: "solo".into(),
             directory: "/tmp/wt/stuck".into(),
-            standalone: true,
+            kind: crate::model::AgentWorkspaceKind::Folder,
             exact: true,
         }
         .reason_for(folder);
@@ -1683,7 +1683,7 @@ mod tests {
                 id: "a1".into(),
                 label: "a".into(),
                 directory: "/tmp/wt/x/sub".into(),
-                standalone: false,
+                kind: crate::model::AgentWorkspaceKind::Managed,
                 exact: false,
             }
             .reason_for(folder),

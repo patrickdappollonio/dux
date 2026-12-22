@@ -518,7 +518,7 @@ impl Engine {
                     id: agent.id.clone(),
                     label: agent.display_label(),
                     directory: agent.directory().to_string(),
-                    standalone: agent.workspace.as_managed().is_none(),
+                    kind: agent.workspace.kind(),
                     exact: false,
                 }
                 .reason(),
@@ -653,7 +653,7 @@ pub(crate) fn occupant_in(
             id: agent.id.clone(),
             label: agent.display_label(),
             directory: agent.directory().to_string(),
-            standalone: agent.workspace.as_managed().is_none(),
+            kind: agent.workspace.kind(),
             exact: crate::worktree_ops::spelled_same(
                 &crate::worktree_ops::path_key(std::path::Path::new(agent.directory())),
                 &crate::worktree_ops::path_key(folder),
@@ -750,7 +750,7 @@ pub(crate) fn link_occupant_in(
             id: agent.id.clone(),
             label: agent.display_label(),
             directory: agent.directory().to_string(),
-            standalone: agent.workspace.as_managed().is_none(),
+            kind: agent.workspace.kind(),
             exact: true,
         });
     }
@@ -884,7 +884,8 @@ pub(crate) enum Occupant {
         id: String,
         label: String,
         directory: String,
-        standalone: bool,
+        /// The agent's workspace kind, which decides what the person can do about it.
+        kind: crate::model::AgentWorkspaceKind,
         /// The agent's folder is the folder asked about, not one inside it.
         exact: bool,
     },
@@ -914,11 +915,15 @@ impl Occupant {
         use crate::destructive::Blocker;
         match self {
             Occupant::Agent {
-                standalone: false, ..
+                kind:
+                    crate::model::AgentWorkspaceKind::Managed
+                    | crate::model::AgentWorkspaceKind::External,
+                ..
             }
             | Occupant::Project { .. } => Blocker::Nested,
             Occupant::Agent {
-                standalone: true, ..
+                kind: crate::model::AgentWorkspaceKind::Folder,
+                ..
             } => Blocker::Standalone,
             Occupant::Process(_) => Blocker::Occupied,
             Occupant::BeingCreated => Blocker::Starting,
@@ -935,7 +940,7 @@ impl Occupant {
         match self {
             Occupant::Agent {
                 exact: true,
-                standalone: false,
+                kind: crate::model::AgentWorkspaceKind::Managed,
                 ..
             } => crate::worktree_manager::RemovalOutcome::Attached,
             other => crate::worktree_manager::RemovalOutcome::Busy {
@@ -956,7 +961,27 @@ impl Occupant {
             Occupant::Agent {
                 label,
                 directory,
-                standalone: true,
+                kind: crate::model::AgentWorkspaceKind::External,
+                ..
+            } => {
+                let dir = folder(directory);
+                let prose = crate::prose::Prose::new()
+                    .text("agent ")
+                    .quoted(label)
+                    .text(" runs in ");
+                if at_target(&dir) {
+                    prose.text("it, a worktree you made; delete that agent first")
+                } else {
+                    prose
+                        .text("a worktree you made at ")
+                        .name(dir)
+                        .text("; delete that agent, or move that worktree out with git, first")
+                }
+            }
+            Occupant::Agent {
+                label,
+                directory,
+                kind: crate::model::AgentWorkspaceKind::Folder,
                 ..
             } => {
                 let dir = folder(directory);
@@ -974,7 +999,7 @@ impl Occupant {
             Occupant::Agent {
                 label,
                 directory,
-                standalone: false,
+                kind: crate::model::AgentWorkspaceKind::Managed,
                 ..
             } => {
                 let dir = folder(directory);
@@ -1094,7 +1119,35 @@ impl Occupant {
             Occupant::Agent {
                 label,
                 directory,
-                standalone: true,
+                kind: crate::model::AgentWorkspaceKind::External,
+                ..
+            } => {
+                let dir = crate::home_path::shorten_home(std::path::Path::new(directory));
+                let mut text = crate::status_text![
+                    "Kept the worktree at ",
+                    n(worktree.to_string()),
+                    ": agent ",
+                    q(label.clone()),
+                    " runs in "
+                ];
+                if dir == worktree {
+                    text.push("it, a worktree you made");
+                } else {
+                    text.push("a worktree you made at ");
+                    text.push_name(dir);
+                    text.push(", inside it");
+                }
+                text.push(
+                    ", and dux never removes a worktree you made or stops its agent to make \
+                     way. Delete that agent, or move that worktree out with git, then remove \
+                     this worktree from the worktree manager.",
+                );
+                text
+            }
+            Occupant::Agent {
+                label,
+                directory,
+                kind: crate::model::AgentWorkspaceKind::Folder,
                 ..
             } => {
                 let dir = crate::home_path::shorten_home(std::path::Path::new(directory));

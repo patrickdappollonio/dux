@@ -1710,6 +1710,19 @@ fn branch_held_final(
          Pick another branch, or switch that folder to another branch first: \
          deleting a standalone agent leaves its folder where it is."
         ]),
+        BranchHolder::PersonsWorktreeAgent(agent) => Final::error(status_text![
+            "Can't change the base branch of project ",
+            q(project_name),
+            " to ",
+            q(branch),
+            ": the worktree ",
+            n(crate::home_path::shorten_home(holder)),
+            ", which you made and agent ",
+            q(agent),
+            " runs in, has it checked out, and git checks a branch out in one place at a \
+         time. Pick another branch, or switch that worktree to another branch first: \
+         deleting the agent leaves the worktree where it is."
+        ]),
         BranchHolder::OtherWorktree => Final::error(status_text![
             "Can't change the base branch of project ",
             q(project_name),
@@ -5779,12 +5792,12 @@ impl Engine {
             .clone();
         // The database is read outside the plan's lock, so the branch-sync worker
         // never waits on a rebuild for a plan to read; the plan is swapped in below.
-        // A standalone agent has no branch to keep in step with, and a managed agent
-        // whose working copy is gone has no directory to run in, so neither is enrolled.
+        // A standalone agent has no branch to keep in step with, and an agent whose
+        // directory is gone has nowhere to run git, so neither is enrolled.
         let plan: Vec<BranchSyncEntry> = self
             .sessions
             .iter()
-            .filter(|s| !self.working_copy_missing(&s.id))
+            .filter(|s| !self.directory_gone(&s.id))
             .filter_map(|s| self.branch_sync_entry(s, &previous))
             .collect();
         *self

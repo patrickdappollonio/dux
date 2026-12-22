@@ -3242,6 +3242,75 @@ mod tests {
         assert_persons_worktree_untouched(&repo, &mine, "mine");
     }
 
+    /// The worktree manager refuses to remove a managed worktree with a worktree
+    /// the person made inside it, naming that agent as one in their own
+    /// worktree, not as a standalone agent.
+    #[test]
+    fn the_manager_refuses_a_managed_worktree_holding_the_persons_worktree() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["one"]);
+        engine.sessions.retain(|session| session.id != "s-one");
+        let nested = worktrees[0].join("nested");
+        persons_worktree(&mut engine, &repo, &nested, "nested", "x1");
+
+        let admission = engine
+            .admit_manager_removal(
+                "p1",
+                &worktrees[0],
+                crate::worktree_manager::BranchRemoval::Delete,
+            )
+            .expect("known project");
+        let crate::worktree_manager::RemovalAdmission::Refused(
+            crate::worktree_manager::RemovalOutcome::Busy { reason },
+        ) = admission
+        else {
+            panic!("the removal is refused as busy");
+        };
+        assert_eq!(
+            reason.plain(),
+            format!(
+                "agent \"x1-title\" runs in a worktree you made at {}; delete that agent, or \
+                 move that worktree out with git, first",
+                crate::home_path::shorten_home(&nested)
+            )
+        );
+        assert_persons_worktree_untouched(&repo, &nested, "nested");
+    }
+
+    /// Deleting a managed agent with its worktree keeps that worktree while a
+    /// worktree the person made is inside it, and says why in its final.
+    #[test]
+    fn a_delete_keeps_a_managed_worktree_holding_the_persons_worktree() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["one"]);
+        let nested = worktrees[0].join("nested");
+        persons_worktree(&mut engine, &repo, &nested, "nested", "x1");
+
+        assert!(matches!(
+            engine.begin_delete_session("s-one", crate::engine::WorktreeOnDelete::Remove, None),
+            BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ));
+        engine.finish_delete_session_memory("s-one");
+        let EventReaction::WorktreeRemoveFailed { message, .. } =
+            pump_until(&mut engine, is_completion)
+        else {
+            panic!("the worktree is kept");
+        };
+        let outer = crate::home_path::shorten_home(&worktrees[0]);
+        let inner = crate::home_path::shorten_home(&nested);
+        assert!(
+            message.message().contains(&format!(
+                "Kept the worktree at {outer}: agent \"x1-title\" runs in a worktree you made \
+                 at {inner}, inside it, and dux never removes a worktree you made or stops its \
+                 agent to make way."
+            )),
+            "{}",
+            message.message()
+        );
+        assert!(worktrees[0].join("f.txt").is_file());
+        assert_persons_worktree_untouched(&repo, &nested, "nested");
+    }
+
     #[test]
     fn project_delete_keeping_occupied_folder_names_it_once_with_chips_and_one_instruction() {
         use crate::model::{
@@ -3340,7 +3409,7 @@ mod tests {
             id: "a1".into(),
             label: "solo".into(),
             directory: "/tmp/wt/occupied/sub".into(),
-            standalone: true,
+            kind: crate::model::AgentWorkspaceKind::Folder,
             exact: false,
         }
         .reason_for(Path::new("/tmp/wt/occupied"));

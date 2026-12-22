@@ -126,11 +126,7 @@ impl Engine {
                 // Deleting a standalone agent, or an agent in the person's own
                 // worktree, never removes its directory, so the refusal must not
                 // offer that as a way to free the branch.
-                standalone: match &session.workspace {
-                    crate::model::AgentWorkspace::Managed(_) => false,
-                    crate::model::AgentWorkspace::Folder(_)
-                    | crate::model::AgentWorkspace::External(_) => true,
-                },
+                kind: session.workspace.kind(),
             })
             .collect();
         crate::base_branch::HolderContext {
@@ -233,11 +229,27 @@ mod tests {
         );
     }
 
-    /// The worker is handed every agent's directory under its row label, a
-    /// standalone one marked as such (deleting it never frees a branch its
-    /// folder holds), and the project's own managed worktree area.
+    /// An agent in a worktree the person made, at `worktree`.
+    fn external_session(id: &str, worktree: &str) -> crate::model::AgentSession {
+        let mut session = sample_session(id, "p1", "mine");
+        session.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: None,
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: worktree.to_string(),
+            });
+        session
+    }
+
+    /// The worker is handed every agent's directory under its row label with
+    /// its kind (deleting a standalone agent or one in the person's own
+    /// worktree never frees a branch its folder holds), and the project's own
+    /// managed worktree area.
     #[test]
-    fn the_holder_context_marks_standalone_agents_and_scopes_the_managed_area() {
+    fn the_holder_context_marks_each_agents_kind_and_scopes_the_managed_area() {
         let (mut engine, _tmp) = test_engine();
         engine
             .sessions
@@ -245,6 +257,9 @@ mod tests {
         engine
             .sessions
             .push(sample_standalone_session("s-folder", "/home/me/notes"));
+        engine
+            .sessions
+            .push(external_session("x1", "/elsewhere/repo-mine"));
         let project = crate::engine::test_support::sample_project("p1", "/work/app");
 
         let holders = engine.holder_context_for_base_switch(&project);
@@ -255,18 +270,83 @@ mod tests {
                 crate::base_branch::AgentDirectory {
                     directory: "/tmp/s-managed-worktree".to_string(),
                     label: "s-managed-title".to_string(),
-                    standalone: false,
+                    kind: crate::model::AgentWorkspaceKind::Managed,
                 },
                 crate::base_branch::AgentDirectory {
                     directory: "/home/me/notes".to_string(),
                     label: "s-folder-title".to_string(),
-                    standalone: true,
+                    kind: crate::model::AgentWorkspaceKind::Folder,
+                },
+                crate::base_branch::AgentDirectory {
+                    directory: "/elsewhere/repo-mine".to_string(),
+                    label: "x1-title".to_string(),
+                    kind: crate::model::AgentWorkspaceKind::External,
                 },
             ]
         );
         assert_eq!(
             holders.managed_root,
             engine.paths.worktrees_root.join(&project.name)
+        );
+    }
+}
+
+#[cfg(test)]
+mod persons_worktree_tests {
+    use crate::engine::test_support::{sample_project, sample_session, test_engine};
+
+    /// A base switch refused because the branch is checked out in a worktree
+    /// the person made, where an agent runs, names that agent as one in their
+    /// own worktree and offers the way out that works: deleting the agent
+    /// leaves the worktree on the branch.
+    #[test]
+    fn a_branch_held_by_the_persons_worktree_names_its_agent_rightly() {
+        let (mut engine, tmp) = test_engine();
+        let worktree = tmp.path().join("elsewhere").join("repo-mine");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut session = sample_session("x1", "p1", "mine");
+        session.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: None,
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: worktree.to_string_lossy().into_owned(),
+            });
+        engine.sessions.push(session);
+        let project = sample_project("p1", "/work/app");
+
+        let by = engine
+            .holder_context_for_base_switch(&project)
+            .classify(&worktree);
+        assert_eq!(
+            by,
+            crate::base_branch::BranchHolder::PersonsWorktreeAgent("x1-title".to_string())
+        );
+        let outcome = crate::engine::ChangeBaseOutcome::Refused {
+            branch: "mine".to_string(),
+            failure: crate::base_branch::BaseBranchChangeFailure::Held {
+                holder: worktree.clone(),
+                by,
+            },
+            repo_path: "/work/app".to_string(),
+        };
+        let crate::engine::Final::Message { text, .. } =
+            crate::engine::change_base_final("app", &outcome)
+        else {
+            panic!("a refusal is a message");
+        };
+        assert_eq!(
+            text,
+            format!(
+                "Can't change the base branch of project \"app\" to \"mine\": the worktree {}, \
+                 which you made and agent \"x1-title\" runs in, has it checked out, and git \
+                 checks a branch out in one place at a time. Pick another branch, or switch that \
+                 worktree to another branch first: deleting the agent leaves the worktree where \
+                 it is.",
+                crate::home_path::shorten_home(&worktree)
+            )
         );
     }
 }

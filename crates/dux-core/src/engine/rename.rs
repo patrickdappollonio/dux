@@ -57,6 +57,28 @@ pub fn rename_branch_note_prose(branch: &str, open_pr: Option<u64>, pushed: Bran
     }
 }
 
+/// The refusal of a rename that asks to rename the branch of an agent in a
+/// worktree the person made, whose branch dux never renames; `None` for any
+/// other agent: a managed one's branch is dux's to rename, and a standalone one
+/// has none, so its rename is its name alone.
+fn persons_branch_rename_refusal(session: &crate::model::AgentSession) -> Option<StatusText> {
+    match &session.workspace {
+        crate::model::AgentWorkspace::Managed(_) | crate::model::AgentWorkspace::Folder(_) => None,
+        crate::model::AgentWorkspace::External(external) => Some(crate::status_text![
+            "dux did not rename agent ",
+            q(session.display_label()),
+            ": its branch ",
+            q(external.branch_name.clone()),
+            " is checked out in ",
+            q(crate::home_path::shorten_home(Path::new(
+                &external.worktree_path
+            ))),
+            ", a worktree you made, and dux never renames its branch. Rename the agent \
+             without its branch."
+        ]),
+    }
+}
+
 /// What a rename does about the agent's git branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchRename {
@@ -115,12 +137,15 @@ impl Engine {
         name: &str,
         branch_rename: BranchRename,
     ) -> anyhow::Result<EventReaction> {
-        let Some(branch) = self
-            .session_by_id(session_id)
-            .map(|s| s.branch_name().map(str::to_string))
-        else {
+        let Some(session) = self.session_by_id(session_id) else {
             return Err(super::unknown_session(session_id));
         };
+        if branch_rename == BranchRename::AlsoTheBranch
+            && let Some(refusal) = persons_branch_rename_refusal(session)
+        {
+            return Err(crate::answer::Refused::status(refusal).into());
+        }
+        let branch = session.branch_name().map(str::to_string);
         let scope = self.current_origin.clone();
         let status = match self.prepare_branch_rename(session_id, name, branch_rename) {
             BranchRenamePlan::Rejected(rejection) => {
@@ -568,6 +593,56 @@ mod tests {
         assert_eq!(
             status.message,
             "Cleared the custom name. Agent shows its folder's name \"My-Notes\" again."
+        );
+    }
+
+    /// An agent in a worktree the person made: its branch is theirs.
+    fn external_session(id: &str) -> crate::model::AgentSession {
+        let mut session = sample_session(id, "p1", "mine");
+        session.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: None,
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: "/elsewhere/repo-mine".to_string(),
+            });
+        session
+    }
+
+    /// Renaming an agent in a worktree the person made changes its name only;
+    /// asking to rename its branch too is refused with a sentence, whatever the
+    /// name, and changes nothing rather than renaming the agent alone.
+    #[test]
+    fn renaming_the_branch_of_the_persons_worktree_is_refused() {
+        let (mut engine, _tmp) = test_engine();
+        engine.sessions.push(external_session("x1"));
+
+        for name in ["new-name", ""] {
+            let err = engine
+                .rename_agent("x1", name, crate::engine::BranchRename::AlsoTheBranch)
+                .expect_err("refused");
+            assert_eq!(
+                err.to_string(),
+                "dux did not rename agent \"x1-title\": its branch \"mine\" is checked out in \
+                 \"/elsewhere/repo-mine\", a worktree you made, and dux never renames its \
+                 branch. Rename the agent without its branch.",
+                "{name:?}"
+            );
+            assert_eq!(engine.sessions[0].title.as_deref(), Some("x1-title"));
+            assert_eq!(engine.sessions[0].branch_name(), Some("mine"));
+        }
+
+        let status = only_status(
+            &engine
+                .rename_agent("x1", "new-name", crate::engine::BranchRename::NameOnly)
+                .unwrap(),
+        );
+        assert_eq!(engine.sessions[0].title.as_deref(), Some("new-name"));
+        assert_eq!(
+            status.message,
+            "Renamed agent to \"new-name\". Its git branch is still called \"mine\"."
         );
     }
 
