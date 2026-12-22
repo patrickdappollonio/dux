@@ -1,0 +1,981 @@
+//! An agent in a git worktree the person made has the branch features a
+//! project's agent has: push, pull, branch sync, pull-request detection, the
+//! Changes pane, the project's environment and its startup command, each only
+//! while the folder is still a worktree of the project's repository.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::engine::test_support::{sample_project, sample_standalone_session, test_engine};
+use crate::engine::{Engine, STANDALONE_ADD_AS_PROJECT_REMEDY};
+use crate::git::FolderRepoStatus;
+use crate::model::{AgentWorkspace, ExternalWorkspace};
+use crate::wire::WireCommand;
+use crate::worker::WorkerEvent;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = crate::git::test_support::git_command()
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// What `git` prints in `dir`, or an empty string when it fails.
+fn git_or_empty(dir: &Path, args: &[&str]) -> String {
+    let out = crate::git::test_support::git_command()
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A project's repository with a bare origin, and a worktree the person added
+/// by hand outside dux's folder, on branch `mine`.
+struct Persons {
+    _root: tempfile::TempDir,
+    repo: PathBuf,
+    origin: PathBuf,
+    worktree: PathBuf,
+}
+
+impl Persons {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "test"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        let origin = root.path().join("origin.git");
+        git(
+            root.path(),
+            &["init", "-q", "--bare", origin.to_str().unwrap()],
+        );
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&repo, &["push", "-q", "origin", "main"]);
+        let worktree = root.path().join("elsewhere").join("repo-mine");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "mine",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let worktree = std::fs::canonicalize(&worktree).unwrap();
+        Self {
+            _root: root,
+            repo,
+            origin,
+            worktree,
+        }
+    }
+
+    /// An engine holding project `p1` at the repository and agent `x1` in the
+    /// person's worktree, with no title, so it is named by its branch.
+    fn engine(&self) -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = test_engine();
+        engine
+            .projects
+            .push(sample_project("p1", &self.repo.to_string_lossy()));
+        let mut session = sample_standalone_session("x1", "/unused");
+        session.title = None;
+        session.workspace = AgentWorkspace::External(ExternalWorkspace {
+            project_id: "p1".to_string(),
+            project_path: Some(self.repo.to_string_lossy().into_owned()),
+            source_branch: "main".to_string(),
+            branch_name: "mine".to_string(),
+            initial_branch: "mine".to_string(),
+            worktree_path: self.worktree.to_string_lossy().into_owned(),
+        });
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        (engine, tmp)
+    }
+}
+
+/// Process worker events until `done` holds, failing the test after 30 seconds.
+fn pump_until(engine: &mut Engine, mut done: impl FnMut(&mut Engine, &WorkerEvent) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+            let finished = done(engine, &event);
+            let _ = engine.process_worker_event(event);
+            if finished {
+                return;
+            }
+        }
+    }
+    panic!("the awaited worker event never came");
+}
+
+/// Run the engine's own probe of agent `x1`'s folder and apply its verdict.
+fn probe(engine: &mut Engine) -> FolderRepoStatus {
+    engine.spawn_folder_repo_probe("x1");
+    pump_until(
+        engine,
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+    );
+    engine.folder_repo_status("x1")
+}
+
+/// Apply `command` and wait for the final of the status op it started.
+fn final_of(engine: &mut Engine, command: WireCommand) -> String {
+    let answer = engine.apply_wire(command);
+    assert!(answer.is_ok(), "{answer:?}");
+    let mut said = String::new();
+    pump_until(engine, |_, event| match event {
+        WorkerEvent::StatusOpCompleted { resolved } => {
+            said = format!("{resolved:?}");
+            true
+        }
+        _ => false,
+    });
+    said
+}
+
+fn branch_sync_enrols(engine: &Engine) -> bool {
+    engine.update_branch_sync_sessions();
+    engine
+        .branch_sync_sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.session_id == "x1")
+}
+
+fn pr_sync_discovers(engine: &Engine) -> Option<String> {
+    engine.write_pr_sync_plan();
+    engine
+        .pr_sync_sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.session_id == "x1")
+        .and_then(|entry| entry.discovery.as_ref())
+        .map(|discovery| discovery.worktree_path.clone())
+}
+
+/// A worktree of the project's repository answers the probe as a working
+/// repository, so the Changes pane, the branch features, branch sync and
+/// pull-request detection all take it.
+#[test]
+fn a_persons_worktree_of_the_project_has_the_branch_features() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    let access = engine.session_git_access("x1").unwrap();
+    assert!(access.changes_panel_works(), "{access:?}");
+    assert!(access.mutations_allowed(), "{access:?}");
+    assert_eq!(access.quiet_reason(), None);
+    let worktree = engine
+        .branch_git_workspace("x1", "push", STANDALONE_ADD_AS_PROJECT_REMEDY)
+        .map(|worktree| worktree.worktree_path.to_string());
+    assert_eq!(
+        worktree.ok().as_deref(),
+        Some(persons.worktree.to_str().unwrap())
+    );
+    assert!(branch_sync_enrols(&engine));
+    assert_eq!(
+        pr_sync_discovers(&engine).as_deref(),
+        Some(persons.worktree.to_str().unwrap())
+    );
+    let session = engine.session_by_id("x1").unwrap().clone();
+    assert!(matches!(
+        engine.session_env_overlay(&session),
+        crate::engine::EnvOverlay::Project { .. }
+    ));
+}
+
+/// One way the person's worktree stops being the project's: its name, what is
+/// done to the folder, the probe's verdict, and words its sentences carry.
+type BadFolder = (&'static str, fn(&Path), FolderRepoStatus, &'static str);
+
+/// The folder gone, a plain folder in its place, or another repository in
+/// its place, once probed: the Changes pane is quiet with this kind's own
+/// sentence, the branch features refuse with one, nothing calls it a missing
+/// working copy or offers to recreate it, and neither branch sync nor
+/// pull-request discovery plans to read it. What happens before a new probe
+/// is the swapped-folder test's.
+#[test]
+fn a_persons_worktree_that_is_gone_or_not_the_projects_is_left_alone() {
+    let cases: [BadFolder; 3] = [
+        (
+            "gone",
+            |worktree| std::fs::remove_dir_all(worktree).unwrap(),
+            FolderRepoStatus::Missing,
+            "no longer exists",
+        ),
+        (
+            "a plain folder",
+            |worktree| {
+                std::fs::remove_dir_all(worktree).unwrap();
+                std::fs::create_dir_all(worktree).unwrap();
+                std::fs::write(worktree.join("plain.txt"), "plain\n").unwrap();
+            },
+            FolderRepoStatus::NoRepo,
+            "no longer a git worktree",
+        ),
+        (
+            "another repository",
+            |worktree| {
+                std::fs::remove_dir_all(worktree).unwrap();
+                std::fs::create_dir_all(worktree).unwrap();
+                git(worktree, &["init", "-q", "-b", "mine"]);
+                git(
+                    worktree,
+                    &[
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        "other",
+                    ],
+                );
+            },
+            FolderRepoStatus::InsideRepoRootedElsewhere,
+            "no longer a worktree of",
+        ),
+    ];
+    for (case, make, expected, says) in cases {
+        let persons = Persons::new();
+        let (mut engine, _tmp) = persons.engine();
+        assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo, "{case}");
+        make(&persons.worktree);
+
+        assert_eq!(probe(&mut engine), expected, "{case}");
+        let access = engine.session_git_access("x1").unwrap();
+        assert!(!access.changes_panel_works(), "{case}: {access:?}");
+        assert!(!access.mutations_allowed(), "{case}: {access:?}");
+        assert!(!access.working_copy_missing(), "{case}: {access:?}");
+        let quiet = access.quiet_reason().unwrap_or_default();
+        assert!(quiet.contains(says), "{case}: {quiet}");
+        assert!(!quiet.contains("working copy"), "{case}: {quiet}");
+        assert!(!engine.working_copy_missing("x1"), "{case}");
+        assert!(
+            engine.recreate_working_copy_inputs("x1").is_none(),
+            "{case}"
+        );
+
+        let refused = engine
+            .branch_git_workspace("x1", "push", STANDALONE_ADD_AS_PROJECT_REMEDY)
+            .map(|worktree| worktree.worktree_path.to_string())
+            .expect_err(case);
+        let refused = format!("{refused:#}");
+        assert!(refused.contains(says), "{case}: {refused}");
+        assert!(!refused.contains("standalone"), "{case}: {refused}");
+        assert!(!refused.contains("working copy"), "{case}: {refused}");
+
+        assert!(
+            !branch_sync_enrols(&engine),
+            "{case}: branch sync enrolled it"
+        );
+        assert_eq!(
+            pr_sync_discovers(&engine),
+            None,
+            "{case}: pull-request sync"
+        );
+    }
+}
+
+/// The browser's own look at the folder may record what it found; a look
+/// that only says the folder is a repository's top level cannot say whose,
+/// so it hands the question to the engine's own probe.
+#[test]
+fn the_browsers_look_records_a_persons_worktree_status() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+
+    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::NoRepo));
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
+
+    assert!(!engine.record_folder_repo_status("x1", FolderRepoStatus::WorkingRepo));
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+    );
+    assert_eq!(
+        engine.folder_repo_status("x1"),
+        FolderRepoStatus::WorkingRepo
+    );
+}
+
+/// A push refuses, and pushes nothing, when the person's branch tracks
+/// something other than origin's branch of its own name.
+#[test]
+fn push_keeps_an_upstream_the_person_chose() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    git(&persons.worktree, &["fetch", "-q", "origin"]);
+    git(
+        &persons.worktree,
+        &["branch", "--set-upstream-to=origin/main"],
+    );
+    git(
+        &persons.worktree,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "work",
+        ],
+    );
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::Push {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(said.contains("origin/main"), "{said}");
+    assert!(said.contains("nothing was pushed"), "{said}");
+    assert_eq!(
+        git_or_empty(
+            &persons.origin,
+            &["rev-parse", "--verify", "--quiet", "refs/heads/mine"]
+        ),
+        ""
+    );
+    assert_eq!(
+        git(&persons.worktree, &["config", "--get", "branch.mine.merge"]),
+        "refs/heads/main"
+    );
+}
+
+/// With no upstream, the push publishes the branch to origin's branch of the
+/// same name and writes no upstream into the person's configuration.
+#[test]
+fn push_publishes_a_persons_branch_with_no_upstream() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::Push {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(said.contains("Pushed"), "{said}");
+    assert_eq!(
+        git(
+            &persons.origin,
+            &["rev-parse", "--verify", "refs/heads/mine"]
+        ),
+        git(&persons.worktree, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git_or_empty(&persons.worktree, &["config", "--get", "branch.mine.merge"]),
+        ""
+    );
+    assert_eq!(
+        git_or_empty(
+            &persons.worktree,
+            &["config", "--get", "branch.mine.remote"]
+        ),
+        ""
+    );
+}
+
+/// A pull fast-forwards the person's branch to origin's branch it tracks.
+#[test]
+fn pull_fast_forwards_a_persons_worktree() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    git(
+        &persons.repo,
+        &["commit", "-q", "--allow-empty", "-m", "on origin"],
+    );
+    git(&persons.repo, &["push", "-q", "origin", "main:mine"]);
+    git(&persons.worktree, &["fetch", "-q", "origin"]);
+    git(
+        &persons.worktree,
+        &["branch", "--set-upstream-to=origin/mine"],
+    );
+    let origins = git(&persons.origin, &["rev-parse", "refs/heads/mine"]);
+
+    let answer = engine.apply_wire(WireCommand::Pull {
+        session_id: "x1".to_string(),
+    });
+    assert!(answer.is_ok(), "{answer:?}");
+    pump_until(&mut engine, |_, event| {
+        matches!(event, WorkerEvent::PullCompleted { .. })
+    });
+
+    assert_eq!(git(&persons.worktree, &["rev-parse", "HEAD"]), origins);
+}
+
+/// A branch switched in the worktree outside dux becomes the agent's branch,
+/// its name and its saved record, as for an agent dux made.
+#[test]
+fn branch_sync_follows_a_branch_switched_outside_dux() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    git(&persons.worktree, &["switch", "-q", "-c", "switched"]);
+    assert!(branch_sync_enrols(&engine));
+    let entry = engine
+        .branch_sync_sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.session_id == "x1")
+        .cloned()
+        .unwrap();
+    let actual = crate::git::current_branch_opt(&persons.worktree)
+        .unwrap()
+        .unwrap();
+
+    let update = super::branch_sync_update(
+        &entry,
+        &actual,
+        &mut std::collections::HashMap::new(),
+        &mut std::collections::HashSet::new(),
+        &std::sync::Mutex::new(std::collections::HashSet::new()),
+        &mut super::BranchSyncFailures::default(),
+    )
+    .expect("the pass saw the switch");
+    engine.process_worker_event(WorkerEvent::BranchSyncReady(vec![update]));
+
+    let session = engine.session_by_id("x1").unwrap();
+    assert_eq!(session.branch_name(), Some("switched"));
+    assert_eq!(session.display_label(), "switched");
+    let stored = engine.session_store.load_sessions().unwrap();
+    let stored = stored.iter().find(|s| s.id == "x1").unwrap();
+    assert_eq!(stored.branch_name(), Some("switched"));
+}
+
+/// Staging one file stages that file alone, discarding another restores that
+/// file alone, and discarding a file git does not track deletes it alone.
+#[test]
+fn stage_and_discard_touch_only_the_file_asked_for() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    std::fs::write(persons.worktree.join("a.txt"), "a changed\n").unwrap();
+    std::fs::write(persons.worktree.join("b.txt"), "b changed\n").unwrap();
+    std::fs::write(persons.worktree.join("c.txt"), "untracked\n").unwrap();
+    let status = |worktree: &Path| git(worktree, &["status", "--porcelain=v1"]);
+
+    engine
+        .apply_wire(WireCommand::StageFile {
+            session_id: "x1".to_string(),
+            path: "a.txt".to_string(),
+        })
+        .unwrap();
+    let worktree = persons.worktree.clone();
+    pump_until(&mut engine, |_, _| status(&worktree).contains("M  a.txt"));
+    assert_eq!(status(&persons.worktree), "M  a.txt\n M b.txt\n?? c.txt");
+
+    engine
+        .apply_wire(WireCommand::DiscardFile {
+            session_id: "x1".to_string(),
+            path: "b.txt".to_string(),
+        })
+        .unwrap();
+    pump_until(&mut engine, |_, _| !status(&worktree).contains("b.txt"));
+    assert_eq!(status(&persons.worktree), "M  a.txt\n?? c.txt");
+    assert_eq!(
+        std::fs::read_to_string(persons.worktree.join("a.txt")).unwrap(),
+        "a changed\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(persons.worktree.join("b.txt")).unwrap(),
+        "b\n"
+    );
+
+    // A file git does not track is deleted, and nothing else.
+    std::fs::write(persons.worktree.join("d.txt"), "also untracked\n").unwrap();
+    engine
+        .apply_wire(WireCommand::DiscardFile {
+            session_id: "x1".to_string(),
+            path: "c.txt".to_string(),
+        })
+        .unwrap();
+    pump_until(&mut engine, |_, _| !persons.worktree.join("c.txt").exists());
+    assert_eq!(status(&persons.worktree), "M  a.txt\n?? d.txt");
+}
+
+/// The project's startup command runs again in the person's worktree on
+/// request, with the project's environment.
+#[test]
+fn the_startup_command_reruns_in_a_persons_worktree_with_the_projects_environment() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    let project = &mut engine.projects[0];
+    project.startup_command = Some("printf '%s' \"$PROJECT_ONLY\" > rerun.txt".to_string());
+    project
+        .env
+        .insert("PROJECT_ONLY".to_string(), "from the project".to_string());
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::RerunStartupCommand {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(persons.worktree.join("rerun.txt")).ok(),
+        Some("from the project".to_string()),
+        "{said}"
+    );
+}
+
+/// A project whose person's worktree lives inside the main checkout, at
+/// `.worktrees/mine`, the way many people keep them; the main checkout on
+/// `main` tracking origin's, with work staged, a change not staged, a file
+/// git does not track, and a commit not pushed.
+fn nested() -> Persons {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "test"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let origin = root.path().join("origin.git");
+    git(
+        root.path(),
+        &["init", "-q", "--bare", origin.to_str().unwrap()],
+    );
+    git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    let worktree = repo.join(".worktrees").join("mine");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    let worktree = std::fs::canonicalize(&worktree).unwrap();
+    git(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "not pushed"],
+    );
+    std::fs::write(repo.join("a.txt"), "a staged\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    std::fs::write(repo.join("a.txt"), "a staged, then changed\n").unwrap();
+    std::fs::write(repo.join("notes.txt"), "the person's notes\n").unwrap();
+    Persons {
+        _root: root,
+        repo,
+        origin,
+        worktree,
+    }
+}
+
+/// Everything in the main checkout and its origin a write or a branch read
+/// in the wrong repository would change, and the agent's name.
+fn untouched(persons: &Persons, engine: &Engine) -> Vec<String> {
+    let repo = &persons.repo;
+    let plain = std::fs::read_dir(&persons.worktree).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            let mut names: Vec<String> = entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        },
+    );
+    let session = engine.session_by_id("x1").unwrap();
+    vec![
+        git(repo, &["rev-parse", "HEAD"]),
+        git(repo, &["symbolic-ref", "HEAD"]),
+        git(repo, &["ls-files", "--stage"]),
+        git(repo, &["status", "--porcelain=v1", "--untracked-files=all"]),
+        git(repo, &["for-each-ref"]),
+        git(repo, &["config", "--local", "--list"]),
+        std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+        std::fs::read_to_string(persons.worktree.join("kept.txt")).unwrap_or_default(),
+        repo.join(".git").join("FETCH_HEAD").exists().to_string(),
+        git(&persons.origin, &["for-each-ref"]),
+        plain.join(","),
+        session.branch_name().unwrap_or_default().to_string(),
+        session.display_label(),
+    ]
+}
+
+/// What the swapped-folder test does after the swap, by name: every write
+/// dux runs in the folder, and branch sync's read of its branch.
+type SwapAction = (&'static str, fn(&mut Engine) -> String);
+
+fn swap_actions() -> [SwapAction; 7] {
+    [
+        ("push", |engine| {
+            final_of(
+                engine,
+                WireCommand::Push {
+                    session_id: "x1".to_string(),
+                },
+            )
+        }),
+        ("pull", |engine| {
+            let answer = engine.apply_wire(WireCommand::Pull {
+                session_id: "x1".to_string(),
+            });
+            assert!(answer.is_ok(), "{answer:?}");
+            let mut said = String::new();
+            pump_until(engine, |_, event| match event {
+                WorkerEvent::PullCompleted { status, .. } => {
+                    said = format!("{status:?}");
+                    true
+                }
+                _ => false,
+            });
+            said
+        }),
+        ("commit", |engine| {
+            final_of(
+                engine,
+                WireCommand::CommitChanges {
+                    session_id: "x1".to_string(),
+                    message: "into the wrong repository".to_string(),
+                },
+            )
+        }),
+        ("stage", |engine| {
+            final_of(
+                engine,
+                WireCommand::StageFile {
+                    session_id: "x1".to_string(),
+                    path: "plain.txt".to_string(),
+                },
+            )
+        }),
+        ("unstage", |engine| {
+            final_of(
+                engine,
+                WireCommand::UnstageFile {
+                    session_id: "x1".to_string(),
+                    path: "kept.txt".to_string(),
+                },
+            )
+        }),
+        ("discard", |engine| {
+            final_of(
+                engine,
+                WireCommand::DiscardFile {
+                    session_id: "x1".to_string(),
+                    path: "notes.txt".to_string(),
+                },
+            )
+        }),
+        ("branch sync", |engine| {
+            assert!(branch_sync_enrols(engine));
+            let entry = engine
+                .branch_sync_sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|entry| entry.session_id == "x1")
+                .cloned()
+                .unwrap();
+            let tx = engine.worker_tx.clone();
+            let read = super::branch_sync_read(
+                &entry,
+                &tx,
+                &mut crate::poller_status::FailureStreaks::default(),
+                &mut std::collections::HashSet::new(),
+                &mut super::BranchSyncFailures::default(),
+            );
+            if let Some(actual) = read {
+                let update = super::branch_sync_update(
+                    &entry,
+                    &actual,
+                    &mut std::collections::HashMap::new(),
+                    &mut std::collections::HashSet::new(),
+                    &std::sync::Mutex::new(std::collections::HashSet::new()),
+                    &mut super::BranchSyncFailures::default(),
+                );
+                engine.process_worker_event(WorkerEvent::BranchSyncReady(
+                    update.into_iter().collect(),
+                ));
+                return format!("read {actual}");
+            }
+            "no further look at the folder was made".to_string()
+        }),
+    ]
+}
+
+/// The person removes their worktree with git and a plain folder takes its
+/// place inside the main checkout, which has staged a file in it; git, asked
+/// there, answers for the main checkout. With no new look at the folder between, every write and
+/// the branch read refuse in this kind's own words, the main checkout, its
+/// index, its branch, its remote and the agent's name stay as they were, and
+/// the stale verdict is corrected.
+#[test]
+fn a_persons_worktree_swapped_for_a_plain_folder_inside_the_checkout_is_never_written() {
+    for (action, act) in swap_actions() {
+        let persons = nested();
+        let (mut engine, _tmp) = persons.engine();
+        assert_eq!(
+            probe(&mut engine),
+            FolderRepoStatus::WorkingRepo,
+            "{action}"
+        );
+        git(
+            &persons.repo,
+            &["worktree", "remove", persons.worktree.to_str().unwrap()],
+        );
+        std::fs::create_dir_all(&persons.worktree).unwrap();
+        std::fs::write(persons.worktree.join("plain.txt"), "plain\n").unwrap();
+        std::fs::write(persons.worktree.join("notes.txt"), "more notes\n").unwrap();
+        // Something the main checkout staged inside that folder, as git sees it there.
+        std::fs::write(persons.worktree.join("kept.txt"), "kept\n").unwrap();
+        git(&persons.repo, &["add", ".worktrees/mine/kept.txt"]);
+        std::fs::write(persons.worktree.join("kept.txt"), "kept, changed since\n").unwrap();
+        let before = untouched(&persons, &engine);
+
+        let said = act(&mut engine);
+
+        assert_eq!(untouched(&persons, &engine), before, "{action}: {said}");
+        if action != "branch sync" {
+            assert!(said.contains("no longer a worktree of"), "{action}: {said}");
+        }
+        if engine.folder_repo_status("x1") == FolderRepoStatus::WorkingRepo {
+            pump_until(
+                &mut engine,
+                |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+            );
+        }
+        assert_eq!(
+            engine.folder_repo_status("x1"),
+            FolderRepoStatus::InsideRepoRootedElsewhere,
+            "{action}: the verdict"
+        );
+    }
+}
+
+/// `nested()`'s worktree removed with git and a plain folder put in its place,
+/// inside the main checkout, with no look at it since.
+fn swap_for_a_plain_folder(persons: &Persons) {
+    git(
+        &persons.repo,
+        &["worktree", "remove", persons.worktree.to_str().unwrap()],
+    );
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    std::fs::write(persons.worktree.join("plain.txt"), "plain\n").unwrap();
+}
+
+/// The startup command's re-run asks git about the folder in the work that
+/// runs it: in a plain folder that took the worktree's place it runs nothing.
+#[test]
+fn the_startup_command_does_not_rerun_in_a_plain_folder_that_took_the_worktrees_place() {
+    let persons = nested();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    engine.projects[0].startup_command = Some("printf ran > rerun.txt".to_string());
+    swap_for_a_plain_folder(&persons);
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::RerunStartupCommand {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(!persons.worktree.join("rerun.txt").exists(), "{said}");
+    assert!(said.contains("no longer a worktree of"), "{said}");
+}
+
+/// A branch-sync answer read while the folder was the person's worktree is
+/// not applied once the verdict says it no longer is.
+#[test]
+fn a_branch_sync_answer_read_before_the_verdict_changed_is_not_applied() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    git(&persons.worktree, &["switch", "-q", "-c", "switched"]);
+    assert!(branch_sync_enrols(&engine));
+    let entry = engine
+        .branch_sync_sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.session_id == "x1")
+        .cloned()
+        .unwrap();
+    let update = super::branch_sync_update(
+        &entry,
+        "switched",
+        &mut std::collections::HashMap::new(),
+        &mut std::collections::HashSet::new(),
+        &std::sync::Mutex::new(std::collections::HashSet::new()),
+        &mut super::BranchSyncFailures::default(),
+    )
+    .expect("the pass saw the switch");
+
+    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::NoRepo));
+    engine.process_worker_event(WorkerEvent::BranchSyncReady(vec![update]));
+
+    assert_eq!(
+        engine.session_by_id("x1").unwrap().branch_name(),
+        Some("mine")
+    );
+}
+
+/// A pull request attached by hand is still asked about while the person's
+/// worktree is gone or not the project's; only discovery by branch stops.
+#[test]
+fn attached_pull_requests_keep_refreshing_while_the_worktree_is_out_of_reach() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    let mut attached = crate::model::AgentPr::found(
+        &crate::model::PrInfo {
+            number: 7,
+            host: "github.com".to_string(),
+            owner_repo: "acme/widgets".to_string(),
+            url: "https://github.com/acme/widgets/pull/7".to_string(),
+            ..Default::default()
+        },
+        chrono::Utc::now(),
+    );
+    attached.found = false;
+    attached.attached = true;
+    engine.agent_prs.insert("x1".to_string(), vec![attached]);
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::Missing);
+
+    engine.write_pr_sync_plan();
+    let plan = engine.pr_sync_sessions.lock().unwrap().clone();
+    let entry = plan
+        .iter()
+        .find(|entry| entry.session_id == "x1")
+        .expect("the agent stays in the pull-request sync");
+    assert!(entry.discovery.is_none());
+    assert_eq!(entry.known.len(), 1);
+}
+
+/// Once the probe finds the person's worktree its project's, its origin is
+/// read, so the agent list's search finds the agent by its repository.
+#[test]
+fn a_persons_worktree_is_found_by_its_repository_once_probed() {
+    let persons = Persons::new();
+    git(
+        &persons.worktree,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/widgets.git",
+        ],
+    );
+    let (mut engine, _tmp) = persons.engine();
+    engine.spawn_checkout_repository_read("x1");
+    probe(&mut engine);
+
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+
+    let found = engine
+        .checkout_repos
+        .get("x1")
+        .map(|remote| format!("{remote:?}"));
+    assert!(
+        found
+            .as_deref()
+            .is_some_and(|found| found.contains("widgets")),
+        "{found:?}"
+    );
+}
+
+/// The project's variables are withheld from the agent's processes while its
+/// folder is not the project's worktree.
+#[test]
+fn the_projects_environment_is_withheld_while_the_worktree_is_not_the_projects() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    let session = engine.session_by_id("x1").unwrap().clone();
+    assert!(matches!(
+        engine.session_env_overlay(&session),
+        crate::engine::EnvOverlay::Project { .. }
+    ));
+
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::NoRepo);
+
+    assert!(matches!(
+        engine.session_env_overlay(&session),
+        crate::engine::EnvOverlay::GlobalOnly
+    ));
+}
+
+/// When it is the project's own folder that is gone, the sentence says so
+/// rather than asking the person to check a mount.
+#[test]
+fn a_project_folder_that_is_gone_is_named_as_gone() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let moved = persons.repo.with_file_name("moved-away");
+    engine.projects[0].path = moved.to_string_lossy().into_owned();
+    if let AgentWorkspace::External(external) = &mut engine.sessions[0].workspace {
+        external.project_path = Some(moved.to_string_lossy().into_owned());
+    }
+
+    assert_eq!(probe(&mut engine), FolderRepoStatus::Indeterminate);
+    let refused = engine
+        .branch_git_workspace("x1", "push", STANDALONE_ADD_AS_PROJECT_REMEDY)
+        .map(|worktree| worktree.worktree_path.to_string())
+        .expect_err("the project is gone");
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("moved-away"), "{refused}");
+    assert!(refused.contains("no longer exists"), "{refused}");
+    assert!(!refused.contains("mounted"), "{refused}");
+    let quiet = engine
+        .session_git_access("x1")
+        .unwrap()
+        .quiet_reason()
+        .unwrap_or_default();
+    assert!(quiet.contains("moved-away"), "{quiet}");
+}

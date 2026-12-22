@@ -155,13 +155,139 @@ pub(crate) fn missing_external_worktree_prose(worktree: &Path) -> Prose {
         )
 }
 
-/// Why the changes region is quiet for an agent in a worktree the person made
-/// while it is there, with its path as a name chip.
-pub(crate) fn external_worktree_changes_prose(worktree: &Path) -> Prose {
+/// What is wrong with a worktree the person made, by the probe's `status`, with
+/// its path as a name chip; `None` while it is a worktree of its project's
+/// repository. dux never recreates it, so the remedy is git or a delete.
+pub(crate) fn external_worktree_state_prose(
+    worktree: &Path,
+    status: crate::git::FolderRepoStatus,
+) -> Option<Prose> {
+    let path = shorten_home(worktree);
+    match status {
+        crate::git::FolderRepoStatus::WorkingRepo => None,
+        crate::git::FolderRepoStatus::Missing => {
+            Some(Prose::new().text("The worktree ").name(path).text(
+                " no longer exists on disk. You made it, so dux does not recreate it: \
+                     bring it back with git, or delete this agent.",
+            ))
+        }
+        crate::git::FolderRepoStatus::NoRepo => {
+            Some(Prose::new().text("The folder ").name(path).text(
+                " is no longer a git worktree. Bring the worktree back with git, or \
+                     delete this agent.",
+            ))
+        }
+        crate::git::FolderRepoStatus::InsideRepoRootedElsewhere => {
+            Some(Prose::new().text("The folder ").name(path).text(
+                " is no longer a worktree of this agent's project: git reads it as part \
+                     of another repository or working tree. Bring the project's worktree back \
+                     there with git, or delete this agent.",
+            ))
+        }
+        crate::git::FolderRepoStatus::Indeterminate => Some(
+            Prose::new()
+                .text("dux could not tell whether ")
+                .name(path)
+                .text(
+                    " is still a worktree of this agent's project. Check that the path is \
+                     readable and that whatever it lives on is mounted, then try again.",
+                ),
+        ),
+        crate::git::FolderRepoStatus::Unprobed => Some(
+            Prose::new()
+                .text("dux is still looking at ")
+                .name(path)
+                .text(
+                    " to see whether it is a worktree of this agent's project. Try again in \
+                     a moment.",
+                ),
+        ),
+    }
+}
+
+/// The refusal a branch feature gives an agent in a worktree the person made
+/// while it is not a worktree of its project's repository: `state`, from
+/// [`external_worktree_state_prose`], after `feature` named as the standalone
+/// refusal names it ("push", "pull into").
+pub(crate) fn external_worktree_refusal(agent_name: &str, feature: &str, state: Prose) -> Prose {
     Prose::new()
-        .text("dux does not show changes for the worktree ")
+        .text(format!("dux cannot {feature} agent "))
+        .quoted(agent_name)
+        .text(". ")
+        .then(state)
+}
+
+/// Why dux cannot tell whether a worktree the person made is still its
+/// project's: the project's own folder is gone. Both paths are name chips.
+pub(crate) fn project_gone_prose(worktree: &Path, project: &Path) -> Prose {
+    Prose::new()
+        .text("The project's folder ")
+        .name(shorten_home(project))
+        .text(" no longer exists on disk, so dux cannot tell whether ")
         .name(shorten_home(worktree))
-        .text(", which you made. Use git in a terminal to see and commit them.")
+        .text(
+            " is still one of its worktrees. Put the project's folder back, or delete this \
+             agent.",
+        )
+}
+
+/// The project-gone sentence in place of an undecided verdict, when the last
+/// look at `project` found it gone; reads nothing from disk.
+fn project_gone_instead(
+    worktree: &Path,
+    project: Option<&Path>,
+    status: crate::git::FolderRepoStatus,
+) -> Option<Prose> {
+    let project = project?;
+    (status == crate::git::FolderRepoStatus::Indeterminate
+        && crate::folder_wait::known_gone(project))
+    .then(|| project_gone_prose(worktree, project))
+}
+
+/// [`external_worktree_state_prose`], saying so when it is the project's own
+/// folder at `project` that is gone.
+pub(crate) fn external_worktree_state_at(
+    worktree: &Path,
+    project: Option<&Path>,
+    status: crate::git::FolderRepoStatus,
+) -> Option<Prose> {
+    project_gone_instead(worktree, project, status)
+        .or_else(|| external_worktree_state_prose(worktree, status))
+}
+
+/// [`quiet_reason_prose`] for a worktree the person made, saying so when it is
+/// the project's own folder at `project` that is gone.
+pub fn external_worktree_quiet_prose(
+    worktree: &Path,
+    project: Option<&Path>,
+    status: crate::git::FolderRepoStatus,
+) -> Option<Prose> {
+    project_gone_instead(worktree, project, status).or_else(|| {
+        quiet_reason_prose(status, worktree, crate::model::AgentWorkspaceKind::External)
+    })
+}
+
+/// A managed working copy that is there but is no longer a git worktree's
+/// top level, so git run in it would act on whatever holds it.
+pub(crate) fn managed_not_a_worktree_prose(worktree: &Path) -> Prose {
+    Prose::new()
+        .text("The working copy ")
+        .name(shorten_home(worktree))
+        .text(
+            " is no longer a git worktree of its own, so git there would act on whatever \
+             holds it. Put the worktree back with git, or delete this agent.",
+        )
+}
+
+/// The refusal when git, asked right before a command, found an agent's
+/// folder no longer what dux last found it: dux did not `doing` ("push",
+/// "stage the file"), then `state` says what is there.
+pub(crate) fn folder_check_refusal(agent_name: &str, doing: &str, state: Prose) -> Prose {
+    Prose::new()
+        .text(format!("dux did not {doing} for agent "))
+        .quoted(agent_name)
+        .text(". ")
+        .then(state)
 }
 
 /// The short label the agent row and the info panel show, where there is room
@@ -200,6 +326,9 @@ pub fn quiet_reason_prose(
         }
         (crate::model::AgentWorkspaceKind::External, crate::git::FolderRepoStatus::Missing) => {
             missing_external_worktree_prose(directory)
+        }
+        (crate::model::AgentWorkspaceKind::External, other) => {
+            external_worktree_state_prose(directory, other)?
         }
         (_, other) => Prose::new().text(other.quiet_reason()),
     })

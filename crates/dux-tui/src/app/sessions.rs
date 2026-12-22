@@ -4352,12 +4352,15 @@ impl App {
         };
         // A startup command provisions a project worktree, so a standalone agent
         // has neither one to run nor a place to run it.
-        let managed = match self.engine.branch_git_workspace(
+        let (project_id, managed) = match self.engine.branch_git_workspace(
             &session.id,
             "run a startup command for",
             "A startup command provisions a new worktree, and this agent runs in a folder that already exists.",
         ) {
-            Ok(managed) => managed.clone(),
+            Ok(worktree) => (
+                worktree.project_id.to_string(),
+                crate::startup::StartupWorktree::from(worktree),
+            ),
             Err(err) => {
                 self.set_engine_error(&err);
                 return;
@@ -4367,7 +4370,7 @@ impl App {
             project,
             command,
             env,
-        } = match self.startup_rerun_inputs(&managed.project_id) {
+        } = match self.startup_rerun_inputs(&project_id) {
             Ok(inputs) => inputs,
             Err(refusal) => {
                 self.set_error(refusal);
@@ -4413,7 +4416,7 @@ impl App {
                     crate::startup::StartupCommandRun {
                         project,
                         session,
-                        managed,
+                        worktree: managed,
                         command,
                         terminal,
                         env,
@@ -15618,6 +15621,36 @@ mod tests {
         app.open_rename_session();
         match &app.prompt {
             PromptState::RenameSession { input, .. } => assert_eq!(input.text, "shiny"),
+            other => panic!("expected RenameSession, got {other:?}"),
+        }
+    }
+
+    /// An agent in a worktree the person made is renamed by name alone: the
+    /// dialog offers no box to rename its branch, which is the person's.
+    #[test]
+    fn the_rename_dialog_offers_no_branch_box_for_a_persons_worktree() {
+        let mut app = test_app(default_bindings());
+        let managed = app.engine.sessions[0]
+            .workspace
+            .as_managed()
+            .unwrap()
+            .clone();
+        app.engine.sessions[0].workspace =
+            dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+                project_id: managed.project_id,
+                project_path: managed.project_path,
+                source_branch: managed.source_branch,
+                branch_name: managed.branch_name,
+                initial_branch: managed.initial_branch,
+                worktree_path: managed.worktree_path,
+            });
+
+        app.open_rename_session();
+
+        match &app.prompt {
+            PromptState::RenameSession { branch_named, .. } => {
+                assert!(!*branch_named, "the branch box is offered");
+            }
             other => panic!("expected RenameSession, got {other:?}"),
         }
     }

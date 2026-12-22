@@ -304,7 +304,7 @@ fn a_keep_worktree_delete_ends_the_startup_command() {
     let pidfile = tmp.path().join("cmd.pid");
     let run = crate::startup::StartupCommandRun {
         project: engine.projects[0].clone(),
-        managed: session.workspace.as_managed().unwrap().clone(),
+        worktree: session.workspace.project_worktree().unwrap().into(),
         session,
         command: format!("echo $$ > '{}'; sleep 30", pidfile.display()),
         terminal: crate::config::StartupCommandTerminalConfig {

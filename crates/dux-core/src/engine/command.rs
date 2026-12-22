@@ -387,7 +387,7 @@ impl Engine {
             });
         let key = op.key().to_string();
         Ok(
-            self.spawn_changes_op(&worktree_path.clone(), op, move |turn| {
+            self.spawn_changes_op(&worktree_path.clone(), "delete it", op, move |turn| {
                 if let Some(refused) = driven.refusal_deleting(&target) {
                     return Err(GitOpError::Prose(refused.prose()));
                 }
@@ -450,60 +450,71 @@ impl Engine {
             }
         });
         let key = op.key().to_string();
-        self.spawn_changes_op(&worktree_path.clone(), op, move |turn| {
-            if let Some(refused) = driven.refusal_deleting(&target) {
-                return Err(GitOpError::Prose(refused.prose()));
-            }
-            let watch = check.clone();
-            watch
-                .unless_silent(
-                    crate::folder_wait::Doing::Discarding,
-                    Some(key),
-                    move || {
-                        let _held = (hold, turn);
-                        let tracking = classify_discard_tracking(&worktree_path, &path, untracked)?;
-                        let mut refused_prose = None;
-                        let claim = std::cell::OnceCell::new();
-                        let res = crate::git::discard_confirmed(
-                            &worktree_path,
-                            &path,
-                            tracking,
-                            Some(confirmed),
-                            || {
-                                let cleared = if crate::engine::is_symlink(&target) {
-                                    ops.claim_for_destructive_as(
-                                        &target,
-                                        std::time::Duration::ZERO,
-                                        "a changes-pane delete",
-                                    )
-                                    .map_err(|reason| reason.prose("delete", &target))
-                                    .and_then(|taken| {
-                                        check.clear_prose(&[claim.get_or_init(|| taken)], "delete")
+        self.spawn_changes_op(
+            &worktree_path.clone(),
+            "discard the changes",
+            op,
+            move |turn| {
+                if let Some(refused) = driven.refusal_deleting(&target) {
+                    return Err(GitOpError::Prose(refused.prose()));
+                }
+                let watch = check.clone();
+                watch
+                    .unless_silent(
+                        crate::folder_wait::Doing::Discarding,
+                        Some(key),
+                        move || {
+                            let _held = (hold, turn);
+                            let tracking =
+                                classify_discard_tracking(&worktree_path, &path, untracked)?;
+                            let mut refused_prose = None;
+                            let claim = std::cell::OnceCell::new();
+                            let res = crate::git::discard_confirmed(
+                                &worktree_path,
+                                &path,
+                                tracking,
+                                Some(confirmed),
+                                || {
+                                    let cleared = if crate::engine::is_symlink(&target) {
+                                        ops.claim_for_destructive_as(
+                                            &target,
+                                            std::time::Duration::ZERO,
+                                            "a changes-pane delete",
+                                        )
+                                        .map_err(|reason| reason.prose("delete", &target))
+                                        .and_then(
+                                            |taken| {
+                                                check.clear_prose(
+                                                    &[claim.get_or_init(|| taken)],
+                                                    "delete",
+                                                )
+                                            },
+                                        )
+                                    } else {
+                                        Err(crate::prose::Prose::new()
+                                            .text("dux did not delete ")
+                                            .name(crate::home_path::shorten_home(&target))
+                                            .text(": it was confirmed as a file."))
+                                    };
+                                    cleared.map_err(|prose| {
+                                        let plain = prose.plain();
+                                        refused_prose = Some(prose);
+                                        crate::destructive::Refused(plain)
                                     })
-                                } else {
-                                    Err(crate::prose::Prose::new()
-                                        .text("dux did not delete ")
-                                        .name(crate::home_path::shorten_home(&target))
-                                        .text(": it was confirmed as a file."))
-                                };
-                                cleared.map_err(|prose| {
-                                    let plain = prose.plain();
-                                    refused_prose = Some(prose);
-                                    crate::destructive::Refused(plain)
-                                })
-                            },
-                        );
-                        if let Err(err) = res {
-                            return Err(match refused_prose {
-                                Some(prose) => GitOpError::Prose(prose),
-                                None => GitOpError::from(err),
-                            });
-                        }
-                        Ok(discard_message(&path, tracking, confirmed)(0))
-                    },
-                )
-                .unwrap_or_else(|silent| Err(GitOpError::Prose(silent)))
-        })
+                                },
+                            );
+                            if let Err(err) = res {
+                                return Err(match refused_prose {
+                                    Some(prose) => GitOpError::Prose(prose),
+                                    None => GitOpError::from(err),
+                                });
+                            }
+                            Ok(discard_message(&path, tracking, confirmed)(0))
+                        },
+                    )
+                    .unwrap_or_else(|silent| Err(GitOpError::Prose(silent)))
+            },
+        )
     }
 }
 
@@ -954,7 +965,7 @@ impl Engine {
                 })
                 .on_failure(git_change_failed("stage", &path));
         Ok(
-            self.spawn_changes_op(&worktree_path.clone(), op, move |_turn| {
+            self.spawn_changes_op(&worktree_path.clone(), "stage the file", op, move |_turn| {
                 let _hold = hold;
                 crate::git::stage_with_report(&worktree_path, &[path]).map_err(GitOpError::from)
             }),
@@ -976,12 +987,15 @@ impl Engine {
         ])
         .on_success(|(): &()| crate::engine::Final::clear())
         .on_failure(git_change_failed("unstage", &path));
-        Ok(
-            self.spawn_changes_op(&worktree_path.clone(), op, move |_turn| {
+        Ok(self.spawn_changes_op(
+            &worktree_path.clone(),
+            "unstage the file",
+            op,
+            move |_turn| {
                 let _hold = hold;
                 crate::git::unstage_file(&worktree_path, &path).map_err(GitOpError::from)
-            }),
-        )
+            },
+        ))
     }
 
     /// [`Command::DeleteTerminal`]: close a terminal gracefully, sending it
@@ -1596,7 +1610,7 @@ impl Engine {
             .on_failure(|error: &crate::status_text::StatusText| {
                 crate::engine::Final::error(error.clone())
             });
-        self.spawn_changes_op(&worktree_path.clone(), op, move |_turn| {
+        self.spawn_changes_op(&worktree_path.clone(), "commit", op, move |_turn| {
             let _hold = hold;
             match crate::git::commit_preflight(&worktree_path, &message) {
                 crate::git::CommitPreflight::EmptyMessage => {
@@ -1640,9 +1654,14 @@ impl Engine {
         };
         let wt = worktree_path.to_path_buf();
         let timeout = self.config.git.network_timeout();
+        let rule = self.remote_rule_at(worktree_path);
+        let check = self.folder_check_at(worktree_path);
         self.spawn_status_op(op, move || {
             let _hold = hold;
-            crate::git::push(&wt, timeout, crate::git::StartedBy::User)
+            if let Some(check) = check {
+                check.confirm("push")?;
+            }
+            crate::git::push_with(&wt, timeout, crate::git::StartedBy::User, rule)
                 .map(|_| ())
                 .map_err(|e| crate::git::failure_status("Push to remote failed", &e))
         })
@@ -2058,6 +2077,11 @@ impl Engine {
         let origin_for_panic = origin.clone();
         let guard = self.checkout_move_guard();
         let timeout = self.config.git.network_timeout();
+        let rule = self.remote_rule_at(&repo_path);
+        let check = match &target {
+            PullTarget::Project { .. } => None,
+            PullTarget::Session => self.folder_check_at(&repo_path),
+        };
         self.spawn_command_worker(
             CommandWorkerSpec {
                 label: format!("pull:{repo_key}"),
@@ -2080,16 +2104,9 @@ impl Engine {
                     PullTarget::Project { leading_branch, .. } => {
                         run_project_refresh(&repo_path, leading_branch.clone(), &guard, timeout)
                     }
-                    PullTarget::Session => crate::git::pull_current_branch(
-                        &repo_path,
-                        &guard,
-                        timeout,
-                        crate::git::StartedBy::User,
-                    )
-                    .map(|()| PullOutcome::Pulled {
-                        current_branch: None,
-                        default_warning: None,
-                    }),
+                    PullTarget::Session => {
+                        run_session_pull(&repo_path, check.as_ref(), &guard, timeout, rule)
+                    }
                 };
                 let status = op.resolve(&result).with_scope(origin.clone());
                 let result = result.map_err(|error| format!("{error:#}"));
@@ -2915,6 +2932,12 @@ fn classify_discard_tracking(
     })
 }
 
+impl From<crate::engine::FolderRefused> for GitOpError {
+    fn from(refused: crate::engine::FolderRefused) -> Self {
+        Self::Prose(refused.into_prose())
+    }
+}
+
 impl From<anyhow::Error> for GitOpError {
     fn from(err: anyhow::Error) -> Self {
         if let Some(refusal) = err.downcast_ref::<crate::git::Refusal>() {
@@ -2963,6 +2986,33 @@ fn session_pull_status_op(
                 error,
             ))
         })
+}
+
+/// A pull of the agent's branch in `repo_path`, under `rule`, once `check`
+/// finds the folder still what the agent's verdict says.
+fn run_session_pull(
+    repo_path: &std::path::Path,
+    check: Option<&crate::engine::FolderCheck>,
+    guard: &crate::checkout_move::CheckoutMoveGuard,
+    timeout: Option<std::time::Duration>,
+    rule: crate::git::RemoteRule,
+) -> anyhow::Result<PullOutcome> {
+    if let Some(Err(refused)) = check.map(|check| check.confirm("pull")) {
+        return Err(anyhow::Error::new(crate::answer::Refused::prose(
+            refused.into_prose(),
+        )));
+    }
+    crate::git::pull_current_branch_with(
+        repo_path,
+        guard,
+        timeout,
+        crate::git::StartedBy::User,
+        rule,
+    )?;
+    Ok(PullOutcome::Pulled {
+        current_branch: None,
+        default_warning: None,
+    })
 }
 
 /// The tri-state status op for a `PullTarget::Project` refresh. A failure is a

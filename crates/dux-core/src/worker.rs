@@ -1560,6 +1560,8 @@ pub enum PullTarget {
 pub struct BranchSyncEntry {
     pub(crate) session_id: String,
     pub(crate) worktree_path: String,
+    /// What git must find at the worktree before the pass reads its branch.
+    pub(crate) check: crate::engine::FolderCheck,
     pub(crate) branch_name: String,
     /// When the agent was created: the HEAD reflog is read back to here.
     pub(crate) created_at: chrono::DateTime<chrono::Utc>,
@@ -1683,6 +1685,8 @@ pub enum PrRefreshFailure {
 #[derive(Clone, Debug)]
 pub(crate) struct PrSyncDiscovery {
     pub(crate) worktree_path: String,
+    /// What git must find at the worktree before discovery asks it anything.
+    pub(crate) check: crate::engine::FolderCheck,
     /// The branch the worktree is on now.
     pub(crate) current: PrSyncBranch,
     /// Every other branch the worktree has been on, except the project's
@@ -1696,8 +1700,9 @@ pub(crate) struct PrSyncDiscovery {
 #[derive(Clone, Debug)]
 pub struct PrSyncEntry {
     pub(crate) session_id: String,
-    /// `Some` for a managed agent (which discovers pull requests by branch),
-    /// `None` for a standalone agent (which only refreshes attached ones).
+    /// `Some` for an agent in a project worktree git may run in (which discovers
+    /// pull requests by branch), `None` otherwise (which only refreshes the ones
+    /// it has).
     pub(crate) discovery: Option<PrSyncDiscovery>,
     /// Every pull request the agent has, found or attached, hidden included.
     pub(crate) known: Vec<crate::model::AgentPr>,

@@ -2469,6 +2469,13 @@ mod tests {
     fn a_git_change_running_when_the_card_comes_up_finishes_and_no_new_one_starts() {
         let (mut app, seat) = driving();
         let worktree = app.engine.paths.worktrees_root.clone();
+        // The working copy is a repository's top level of its own, as dux makes it.
+        let made = dux_core::test_git::fixture_git()
+            .args(["init", "-q"])
+            .arg(&worktree)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
         for name in ["first.txt", "second.txt"] {
             std::fs::write(worktree.join(name), "x\n").unwrap();
         }

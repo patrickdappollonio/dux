@@ -783,7 +783,7 @@ impl Engine {
             PR_BRANCHES_FEATURE,
             STANDALONE_ADD_AS_PROJECT_REMEDY,
         )?;
-        let current = managed.branch_name.as_str();
+        let current = managed.branch_name;
         // The sync never tracks the project's leading branch, so the view leaves
         // it out too, unless the worktree is on it right now; unknown, nothing
         // is excluded.

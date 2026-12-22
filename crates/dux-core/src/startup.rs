@@ -25,16 +25,44 @@ pub struct StartupCommandRun {
     pub project: Project,
     /// The agent whose worktree it runs in.
     pub session: AgentSession,
-    /// The agent's managed working copy. A startup command provisions a
-    /// worktree, so requiring this payload makes it impossible to build a run
-    /// for a standalone agent.
-    pub managed: crate::model::ManagedWorkspace,
+    /// The agent's project worktree. Built only from a
+    /// [`crate::model::ProjectWorktree`], which a standalone agent does not
+    /// have, so no run can be built for one.
+    pub worktree: StartupWorktree,
     /// The command text, as the project configures it.
     pub command: String,
     /// The shell the command is handed to.
     pub terminal: StartupCommandTerminalConfig,
     /// The environment the command runs with.
     pub env: Vec<(String, String)>,
+}
+
+/// The worktree a startup command runs in and the branch it is on, taken from
+/// a managed working copy or a worktree the person made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupWorktree {
+    /// The branch the worktree is on.
+    pub branch_name: String,
+    /// The worktree's path.
+    pub worktree_path: String,
+}
+
+impl From<&crate::model::ManagedWorkspace> for StartupWorktree {
+    fn from(managed: &crate::model::ManagedWorkspace) -> Self {
+        Self {
+            branch_name: managed.branch_name.clone(),
+            worktree_path: managed.worktree_path.clone(),
+        }
+    }
+}
+
+impl From<crate::model::ProjectWorktree<'_>> for StartupWorktree {
+    fn from(worktree: crate::model::ProjectWorktree<'_>) -> Self {
+        Self {
+            branch_name: worktree.branch_name.to_string(),
+            worktree_path: worktree.worktree_path.to_string(),
+        }
+    }
 }
 
 /// How one startup command run ended.
@@ -280,7 +308,7 @@ pub(crate) fn run_startup_command(
 fn startup_log_path(paths: &DuxPaths, run: &StartupCommandRun) -> PathBuf {
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
     let file_stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
-    let safe_branch = sanitize_file_component(&run.managed.branch_name);
+    let safe_branch = sanitize_file_component(&run.worktree.branch_name);
     log_dir.join(format!("{file_stamp}-{safe_branch}.log"))
 }
 
@@ -310,7 +338,7 @@ fn execute_startup_command(
     // Announced before the spawn and kept until the session is registered, so a
     // worktree removal either sees the session or came after the delete that
     // refuses the spawn here.
-    let worktree = std::path::Path::new(&run.managed.worktree_path);
+    let worktree = std::path::Path::new(&run.worktree.worktree_path);
     let Some(spawning) = guard.begin_spawn(worktree) else {
         return Err(anyhow::Error::new(NotStartedDeleted));
     };
@@ -384,7 +412,7 @@ fn startup_command(
     command
         .args(shell_args)
         .arg(&run.command)
-        .current_dir(&run.managed.worktree_path);
+        .current_dir(&run.worktree.worktree_path);
     for name in crate::conversation::marks_to_remove(inherited.iter().map(String::as_str)) {
         command.env_remove(name);
     }
@@ -394,9 +422,9 @@ fn startup_command(
     }
     command
         .env("DUX_PROJECT_PATH", &run.project.path)
-        .env("DUX_WORKTREE_PATH", &run.managed.worktree_path)
+        .env("DUX_WORKTREE_PATH", &run.worktree.worktree_path)
         .env("DUX_AGENT_ID", &run.session.id)
-        .env("DUX_AGENT_BRANCH", &run.managed.branch_name)
+        .env("DUX_AGENT_BRANCH", &run.worktree.branch_name)
         .env("DUX_PROVIDER", run.session.provider.as_str())
         .env("DUX_STARTUP_COMMAND_LOG", log_path);
     // Output goes to pipes that reader threads drain. A backgrounded job
@@ -454,6 +482,21 @@ pub fn run_claimed_startup_command(
             log_path: log_dir.join("not-run.log"),
         };
     };
+    // A re-run is asked for long after dux last looked at the worktree: one the
+    // person removed may have a plain folder or another checkout in its place,
+    // which the command would then run in.
+    let check = crate::engine::FolderCheck::new(
+        &run.session,
+        Some(std::path::PathBuf::from(&run.project.path)),
+    );
+    if let Err(refused) = check.confirm("run the startup command") {
+        return StartupCommandResult {
+            status: Err(refused.into()),
+            session_id: run.session.id,
+            project_name: run.project.name,
+            log_path: log_dir.join("not-run.log"),
+        };
+    }
     // The folders above the run's own are dux's too: the project's folder and
     // the root of these logs. The config root was tightened at startup.
     for folder in log_dir.ancestors().skip(1).take(2) {
@@ -461,7 +504,7 @@ pub fn run_claimed_startup_command(
     }
     let timestamp = Utc::now();
     let file_stamp = timestamp.format("%Y%m%dT%H%M%SZ").to_string();
-    let safe_branch = sanitize_file_component(&run.managed.branch_name);
+    let safe_branch = sanitize_file_component(&run.worktree.branch_name);
     let log_path = claim_log_path(&log_dir, &file_stamp, &safe_branch);
     let result = execute_startup_command(&run, &guard, created, &log_dir, &log_path);
 
@@ -1024,8 +1067,8 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
     let _ = writeln!(body, "project_name = {}", run.project.name);
     let _ = writeln!(body, "project_path = {}", run.project.path);
     let _ = writeln!(body, "agent_id = {}", run.session.id);
-    let _ = writeln!(body, "agent_branch = {}", run.managed.branch_name);
-    let _ = writeln!(body, "worktree_path = {}", run.managed.worktree_path);
+    let _ = writeln!(body, "agent_branch = {}", run.worktree.branch_name);
+    let _ = writeln!(body, "worktree_path = {}", run.worktree.worktree_path);
     let _ = writeln!(body, "provider = {}", run.session.provider.as_str());
     let _ = writeln!(body, "shell = {}", outcome.shell);
     let _ = writeln!(body, "shell_args = {:?}", outcome.shell_args);
@@ -1126,7 +1169,15 @@ mod tests {
         }
     }
 
+    /// An agent whose working copy is `worktree`, made a repository's top level
+    /// so a run finds it the working copy dux made.
     pub(super) fn test_session(worktree: &Path) -> AgentSession {
+        let made = crate::git::test_support::git_command()
+            .args(["init", "-q"])
+            .arg(worktree)
+            .output()
+            .expect("git init runs");
+        assert!(made.status.success(), "{made:?}");
         let now = Utc::now();
         AgentSession {
             id: "session-1".to_string(),
@@ -1162,11 +1213,11 @@ mod tests {
             &paths,
             StartupCommandRun {
                 project,
-                managed: session
+                worktree: session
                     .workspace
-                    .as_managed()
+                    .project_worktree()
                     .expect("test_session builds a managed agent")
-                    .clone(),
+                    .into(),
                 session,
                 command: "printf hello".to_string(),
                 terminal: StartupCommandTerminalConfig {
@@ -1203,11 +1254,11 @@ mod tests {
             &paths,
             StartupCommandRun {
                 project,
-                managed: session
+                worktree: session
                     .workspace
-                    .as_managed()
+                    .project_worktree()
                     .expect("test_session builds a managed agent")
-                    .clone(),
+                    .into(),
                 session,
                 command: "printf hello".to_string(),
                 terminal: StartupCommandTerminalConfig {
@@ -1257,11 +1308,11 @@ mod tests {
             &paths,
             StartupCommandRun {
                 project,
-                managed: session
+                worktree: session
                     .workspace
-                    .as_managed()
+                    .project_worktree()
                     .expect("test_session builds a managed agent")
-                    .clone(),
+                    .into(),
                 session,
                 command: "printf hello".to_string(),
                 terminal: StartupCommandTerminalConfig {
@@ -1311,11 +1362,11 @@ mod tests {
             &paths,
             StartupCommandRun {
                 project,
-                managed: session
+                worktree: session
                     .workspace
-                    .as_managed()
+                    .project_worktree()
                     .expect("test_session builds a managed agent")
-                    .clone(),
+                    .into(),
                 session,
                 command: "printf nope >&2; exit 7".to_string(),
                 terminal: StartupCommandTerminalConfig {
@@ -1410,11 +1461,11 @@ mod tests {
         let session = test_session(tmp.path());
         let run = StartupCommandRun {
             project: test_project(tmp.path()),
-            managed: session
+            worktree: session
                 .workspace
-                .as_managed()
+                .project_worktree()
                 .expect("test_session builds a managed agent")
-                .clone(),
+                .into(),
             session,
             command: "true".to_string(),
             terminal: StartupCommandTerminalConfig {
@@ -1463,11 +1514,11 @@ mod tests {
             &paths,
             StartupCommandRun {
                 project,
-                managed: session
+                worktree: session
                     .workspace
-                    .as_managed()
+                    .project_worktree()
                     .expect("test_session builds a managed agent")
-                    .clone(),
+                    .into(),
                 session,
                 command: "printf \"$EDITOR:$API_KEY\"".to_string(),
                 terminal: StartupCommandTerminalConfig {
@@ -1503,11 +1554,11 @@ mod tests {
             &paths,
             StartupCommandRun {
                 project,
-                managed: session
+                worktree: session
                     .workspace
-                    .as_managed()
+                    .project_worktree()
                     .expect("test_session builds a managed agent")
-                    .clone(),
+                    .into(),
                 session,
                 command: "printf \"$DUX_WORKTREE_PATH\"".to_string(),
                 terminal: StartupCommandTerminalConfig {
@@ -1528,11 +1579,11 @@ mod tests {
         let session = test_session(tmp);
         StartupCommandRun {
             project: test_project(tmp),
-            managed: session
+            worktree: session
                 .workspace
-                .as_managed()
+                .project_worktree()
                 .expect("test_session builds a managed agent")
-                .clone(),
+                .into(),
             session,
             command: command.to_string(),
             terminal: StartupCommandTerminalConfig {
@@ -2103,7 +2154,7 @@ mod left_running_job_tests {
             &paths,
             StartupCommandRun {
                 project: super::tests::test_project(tmp.path()),
-                managed: session.workspace.as_managed().unwrap().clone(),
+                worktree: session.workspace.project_worktree().unwrap().into(),
                 session,
                 // Far more than a pipe holds: the first write past the buffer
                 // gets SIGPIPE unless something still reads the pipe.
@@ -2180,7 +2231,7 @@ mod left_running_job_tests {
         let session = super::tests::test_session(&dir);
         let run = StartupCommandRun {
             project: super::tests::test_project(&dir),
-            managed: session.workspace.as_managed().unwrap().clone(),
+            worktree: session.workspace.project_worktree().unwrap().into(),
             session,
             command: format!(
                 "(while true; do echo tick; sleep 0.1; done) & echo $! > '{}'; exit 0",
@@ -2295,7 +2346,7 @@ mod left_running_job_tests {
             &paths,
             StartupCommandRun {
                 project: super::tests::test_project(tmp.path()),
-                managed: session.workspace.as_managed().unwrap().clone(),
+                worktree: session.workspace.project_worktree().unwrap().into(),
                 session,
                 command: "echo done; (sleep 0.1 >/dev/null 2>&1 &) ; exit 0".to_string(),
                 terminal: crate::config::StartupCommandTerminalConfig {
@@ -2345,7 +2396,7 @@ mod left_running_job_tests {
             &paths,
             StartupCommandRun {
                 project: super::tests::test_project(tmp.path()),
-                managed: session.workspace.as_managed().unwrap().clone(),
+                worktree: session.workspace.project_worktree().unwrap().into(),
                 session,
                 // A job that leaves the worktree and keeps writing.
                 command: "(cd /; while true; do echo tick; sleep 0.1; done) & exit 0".to_string(),

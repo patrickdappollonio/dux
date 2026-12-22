@@ -202,20 +202,34 @@ impl Engine {
 
     /// [`Self::spawn_status_op`] for work that changes `worktree`'s files: it runs
     /// after earlier changes there, holds the turn it is handed until it lets
-    /// it go, and its completion refreshes the listing.
+    /// it go, and its completion refreshes the listing. With its turn it first
+    /// confirms the folder is still what the agent's verdict says, and does
+    /// nothing else when it is not, refusing as not having done `doing`.
     pub(crate) fn spawn_changes_op<T, E, F>(
         &mut self,
         worktree: &std::path::Path,
+        doing: &'static str,
         op: crate::engine::StatusOp<T, E>,
         work: F,
     ) -> EventReaction
     where
         T: Send + 'static,
-        E: Send + 'static,
+        E: From<crate::engine::FolderRefused> + Send + 'static,
         F: FnOnce(crate::changes_lane::Turn) -> Result<T, E> + Send + 'static,
     {
         let ticket = crate::changes_lane::ticket(worktree);
-        self.spawn_status_op_with(op, move || work(ticket.wait()), ChangedFiles::ReadAgain)
+        let check = self.folder_check_at(worktree);
+        self.spawn_status_op_with(
+            op,
+            move || {
+                let turn = ticket.wait();
+                if let Some(check) = check {
+                    check.confirm(doing)?;
+                }
+                work(turn)
+            },
+            ChangedFiles::ReadAgain,
+        )
     }
 
     fn spawn_status_op_with<T, E, F>(
