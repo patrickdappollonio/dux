@@ -65,7 +65,6 @@ import {
 } from "@/lib/favicon"
 import { FOCUS_RING } from "@/lib/focusRing"
 import {
-  DEFAULT_HINT_TOAST_LIMIT,
   SETTING_TOPICS,
   allSettingDescriptors,
   topicSettings,
@@ -475,18 +474,32 @@ function NotificationPermissionRow({
 
 // An action, not a SettingDescriptor, because it writes no config.
 const HINTS_RESET_TEXT = {
-  title: "Hint toasts so far",
   body: "dux counts how often each hint toast was shown. Start the counts over to see every hint again.",
   action: "Show hints again",
 }
 
-function hintsResetConfirmation(limit: number): string {
-  return limit === 0
-    ? "The hint counts start over, but hint toasts stay off while Hint toasts is set to 0."
-    : `Every hint toast will show again, up to ${limit} ${limit === 1 ? "time" : "times"} each.`
+/** What starting the counts over means under `limit`, the number in force. A
+ * number typed in the form and not saved yet is not in force, so it is told apart. */
+function hintsResetConfirmation(limit: number, unsavedEdit: boolean): string {
+  const unsaved = unsavedEdit
+    ? " The number changed above is not saved yet, so it counts only after Save."
+    : ""
+  if (limit === 0) {
+    return `The hint counts start over, but hint toasts stay off while Hint toasts is set to 0.${unsaved}`
+  }
+  if (limit === 1) return `Every hint toast will show again, once each.${unsaved}`
+  return `Every hint toast will show again, up to ${limit} times each, except the theater pill's grip hint, which shows once.${unsaved}`
 }
 
-function HintsResetRow({ limit, words }: { limit: number; words: string[] }) {
+function HintsResetRow({
+  limit,
+  unsavedEdit,
+  words,
+}: {
+  limit: number
+  unsavedEdit: boolean
+  words: string[]
+}) {
   const lit = (text: string) => (
     <MatchHighlight text={text} ranges={matchCharRanges(text, words)} />
   )
@@ -501,20 +514,24 @@ function HintsResetRow({ limit, words }: { limit: number; words: string[] }) {
       return
     }
     forgetHintsAskedThisPage()
-    notifySuccess(hintsResetConfirmation(limit))
+    notifySuccess(hintsResetConfirmation(limit, unsavedEdit))
   }
 
   return (
-    <div className="flex flex-col gap-2 border-b py-3 md:flex-row md:items-start md:justify-between md:gap-6">
-      <div className="flex flex-col gap-1">
-        <span className="text-sm font-medium">{lit(HINTS_RESET_TEXT.title)}</span>
-        <p className="text-xs text-muted-foreground">{lit(HINTS_RESET_TEXT.body)}</p>
-      </div>
-      <div className="shrink-0 md:pt-0.5">
-        <ActionButton purpose="standard" size="sm" onClick={() => void reset()}>
-          {HINTS_RESET_TEXT.action}
-        </ActionButton>
-      </div>
+    <div className="border-b py-3">
+      <FormGroup
+        layout="side"
+        control="named"
+        spokenName={HINTS_RESET_TEXT.action}
+        width="compact"
+        help={lit(HINTS_RESET_TEXT.body)}
+      >
+        {(field) => (
+          <ActionButton purpose="standard" size="sm" onClick={() => void reset()} {...field}>
+            {HINTS_RESET_TEXT.action}
+          </ActionButton>
+        )}
+      </FormGroup>
     </div>
   )
 }
@@ -1381,7 +1398,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         ) : null}
         {d.key === "ui.hint_toast_limit" ? (
           <HintsResetRow
-            limit={bootstrap?.hint_toast_limit ?? DEFAULT_HINT_TOAST_LIMIT}
+            limit={Number(originalOf(d))}
+            unsavedEdit={unsaved(d)}
             words={words}
           />
         ) : null}

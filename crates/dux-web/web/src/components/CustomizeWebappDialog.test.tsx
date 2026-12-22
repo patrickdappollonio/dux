@@ -197,7 +197,7 @@ afterEach(() => {
 })
 
 describe("CustomizeWebappDialog", () => {
-  it("shows every hint again from the start and says so", async () => {
+  it("shows every hint again from the start and says each shows up to the limit, the grip hint once", async () => {
     seed({ hint_toast_limit: 5 })
     render(<CustomizeWebappDialog />)
     topic("Attention and messages")
@@ -205,8 +205,42 @@ describe("CustomizeWebappDialog", () => {
     await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
     expect(resetHints).toHaveBeenCalledTimes(1)
     expect(notifySuccess).toHaveBeenCalledWith(
-      "Every hint toast will show again, up to 5 times each.",
+      "Every hint toast will show again, up to 5 times each, except the theater pill's grip hint, which shows once.",
     )
+  })
+
+  it("says every hint shows once when the limit is 1", async () => {
+    seed({ hint_toast_limit: 1 })
+    render(<CustomizeWebappDialog />)
+    topic("Attention and messages")
+    fireEvent.click(screen.getByRole("button", { name: "Show hints again" }))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    expect(notifySuccess).toHaveBeenCalledWith("Every hint toast will show again, once each.")
+  })
+
+  it("quotes the saved number, not one typed in the form and not saved yet", async () => {
+    seed({ hint_toast_limit: 5 })
+    render(<CustomizeWebappDialog />)
+    fireEvent.change(field("Hint toasts"), { target: { value: "9" } })
+    fireEvent.click(screen.getByRole("button", { name: "Show hints again" }))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    const said = String(notifySuccess.mock.calls[0][0])
+    expect(said).toMatch(/up to 5 times each/)
+    expect(said).not.toMatch(/9/)
+    expect(said).toMatch(/not saved yet/)
+  })
+
+  it("quotes the number a save from this dialog has just written", async () => {
+    seed({ hint_toast_limit: 5 })
+    render(<CustomizeWebappDialog />)
+    fireEvent.change(field("Hint toasts"), { target: { value: "8" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1))
+    fireEvent.click(await screen.findByRole("button", { name: "Show hints again" }))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalled())
+    const said = String(notifySuccess.mock.calls.at(-1)![0])
+    expect(said).toMatch(/up to 8 times each/)
+    expect(said).not.toMatch(/not saved yet/)
   })
 
   it("says the hints stay off when their limit is 0, and says why a reset failed", async () => {
