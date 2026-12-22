@@ -49,10 +49,10 @@ signal-hook = "0.4"
 getrandom = "0.3"
 sha2 = "0.10"
 base64 = "0.22"
-# Default features off: `opaline`'s default `ratatui` feature would pull
-# `ratatui-core` into `dux-core` and `dux-web`.
 # Grapheme clusters, so a cut never splits what a person sees as one character.
 unicode-segmentation = "1.13.2"
+# Default features off: `opaline`'s default `ratatui` feature would pull
+# `ratatui-core` into `dux-core` and `dux-web`.
 opaline = { version = "0.4", default-features = false, features = ["builtin-themes"] }
 
 [dev-dependencies]
