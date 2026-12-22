@@ -267,7 +267,7 @@ export const AMBIENCE_FIELDS: readonly AmbienceField[] = [
 ];
 
 export const LATTICE = {
-  /** The site's own 44px grid pitch, shared with `.grid-bg`. */
+  /** The grid pitch, in pixels. */
   cellPx: 44,
   /** sRGB bytes, the CSS layer's units. */
   tint: [143, 161, 214] as const,
