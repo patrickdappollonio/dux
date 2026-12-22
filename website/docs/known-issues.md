@@ -135,7 +135,7 @@ See [what is known to fail](/docs/dropping-files#what-is-known-to-fail).
 ### Terminals don't come back after dux restarts
 
 A terminal exists only while its shell runs, so it ends when dux does. Agents come back
-after a restart; terminals don't. See
+after a restart, and terminals stay closed. See
 [companion terminals](/docs/web-workspace#companion-terminals).
 
 ### A full-screen program looks garbled after you reconnect
