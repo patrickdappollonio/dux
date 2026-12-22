@@ -9,24 +9,47 @@
 //! The browser's `lib/agentName.ts` is the twin, pinned by
 //! `tests/fixtures/agent_name_rules_cross_language.json`.
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use crate::prose::Prose;
 
 /// The most characters an agent name may have, counted after normalizing.
 pub const AGENT_NAME_MAX_CHARS: usize = 120;
 
-/// The most characters a branch derived from a name may have.
+/// The most characters a branch rebuilt or cut from a name may have.
 const DERIVED_BRANCH_MAX_CHARS: usize = 60;
 
-/// The most a standalone agent's folder name may measure, counting an ASCII
-/// character as 1 and any other as 4, which covers Linux's 255 bytes and the
-/// decomposed spelling macOS measures.
-const FOLDER_NAME_MAX_UNITS: usize = 200;
+/// The fewest characters a cut at a dash keeps; with less, the cut is at the
+/// limit instead, so a long word after an early dash is not dropped whole.
+const DERIVED_BRANCH_MIN_KEPT_CHARS: usize = DERIVED_BRANCH_MAX_CHARS / 2;
+
+/// The most bytes a file name may have on Linux; macOS allows at least as many.
+const FILE_NAME_MAX_BYTES: usize = 255;
+
+/// The most bytes one part of a branch between slashes may have: git writes a
+/// ref to a file named after its last part, and while it writes it the file
+/// name has `.lock` after it.
+const BRANCH_PART_MAX_BYTES: usize = FILE_NAME_MAX_BYTES - ".lock".len();
+
+/// What a branch that would be `HEAD`, which git refuses as a branch name, gets
+/// after it.
+const AFTER_HEAD: &str = "-agent";
+
+/// The waving black flag, which tag characters after it turn into the flag of
+/// a subdivision such as Scotland.
+const BLACK_FLAG: char = '\u{1F3F4}';
+
+/// The tag character that ends a subdivision flag.
+const CANCEL_TAG: char = '\u{E007F}';
 
 /// Why a name was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentNameRefusal {
-    /// It holds a character that breaks a line, hides, or reorders text.
+    /// It holds a character that breaks a line or reorders text.
     Control,
+    /// It holds a character that shows nothing, so it could look blank or the
+    /// same as another name.
+    Invisible,
     /// It has more than [`AGENT_NAME_MAX_CHARS`] characters once normalized.
     TooLong {
         /// How many characters it has.
@@ -39,8 +62,12 @@ impl AgentNameRefusal {
     pub fn prose(self) -> Prose {
         match self {
             Self::Control => Prose::new().text(
-                "An agent name cannot hold line breaks, tabs or other invisible control \
-                 characters. Remove them and try again.",
+                "An agent name cannot hold line breaks, tabs or other control characters. \
+                 Remove them and try again.",
+            ),
+            Self::Invisible => Prose::new().text(
+                "An agent name cannot hold characters that do not show, such as a zero-width \
+                 space. Type the name again without them.",
             ),
             Self::TooLong { chars } => Prose::new().text(format!(
                 "An agent name can be at most {AGENT_NAME_MAX_CHARS} characters, and this one \
@@ -51,48 +78,145 @@ impl AgentNameRefusal {
 }
 
 /// Whether `ch` may never be in an agent name: control characters (C0, DEL
-/// and C1, so tabs and line breaks), the line and paragraph separators, the
-/// bidirectional controls, the zero-width space and the byte order mark.
+/// and C1, so tabs and line breaks), the line and paragraph separators and the
+/// bidirectional controls.
 fn never_in_a_name(ch: char) -> bool {
-    ch.is_control()
-        || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{200B}' | '\u{FEFF}')
-        || crate::bidi::is_bidi_control(ch)
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') || crate::bidi::is_bidi_control(ch)
 }
 
-/// `raw` without surrounding whitespace and with each inner run of whitespace
-/// turned into one plain space. An empty result means the agent has no name.
+/// Whether `ch` shows nothing on its own: the zero-width space, the byte order
+/// mark, the word joiner and the invisible operators, the soft hyphen, the
+/// combining grapheme joiner, the Hangul fillers and the tag characters.
+fn shows_nothing(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200B}'
+            | '\u{FEFF}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// How many characters at the start of `after_flag` are the tags of a
+/// subdivision flag: one or more tag letters, digits or signs, then the
+/// cancel tag. Zero when they are not.
+fn flag_tags_len(after_flag: &[char]) -> usize {
+    let spec = after_flag
+        .iter()
+        .take_while(|&&ch| ('\u{E0020}'..='\u{E007E}').contains(&ch))
+        .count();
+    if spec > 0 && after_flag.get(spec) == Some(&CANCEL_TAG) {
+        spec + 1
+    } else {
+        0
+    }
+}
+
+/// `text` without the characters that show nothing, and whether it held any.
+/// The tags of a subdivision flag are part of the flag, so they stay.
+fn without_invisible(text: &str) -> (String, bool) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut kept = String::with_capacity(text.len());
+    let mut held_any = false;
+    let mut at = 0;
+    while let Some(&ch) = chars.get(at) {
+        if ch == BLACK_FLAG {
+            let end = at + 1 + flag_tags_len(&chars[at + 1..]);
+            kept.extend(&chars[at..end]);
+            at = end;
+            continue;
+        }
+        if shows_nothing(ch) {
+            held_any = true;
+        } else {
+            kept.push(ch);
+        }
+        at += 1;
+    }
+    (kept, held_any)
+}
+
+/// `raw` without the characters that show nothing, without surrounding
+/// whitespace, and with each inner run of whitespace turned into one plain
+/// space. An empty result means the agent has no name.
 pub fn normalize_agent_name(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    without_invisible(raw)
+        .0
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Why `raw` cannot be an agent name, or `None` when it can.
 ///
-/// Characters are checked before normalizing, so a trailing line break is
-/// refused rather than trimmed; the length is counted after.
+/// Control characters are checked before normalizing, so a trailing line
+/// break is refused rather than trimmed. A name of nothing but whitespace and
+/// characters that show nothing is no name, not a refused one. The length is
+/// counted after normalizing.
 pub fn agent_name_refusal(raw: &str) -> Option<AgentNameRefusal> {
     if raw.chars().any(never_in_a_name) {
         return Some(AgentNameRefusal::Control);
     }
-    let chars = normalize_agent_name(raw).chars().count();
+    let (visible, held_invisible) = without_invisible(raw);
+    let chars = visible
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .count();
+    if chars == 0 {
+        return None;
+    }
+    if held_invisible {
+        return Some(AgentNameRefusal::Invisible);
+    }
     (chars > AGENT_NAME_MAX_CHARS).then_some(AgentNameRefusal::TooLong { chars })
 }
 
 /// The branch an agent called `name` gets when nobody types one, or `None`
-/// when nothing in the name can be used in a branch name.
+/// when the name is refused or nothing in it can be used in a branch name.
 ///
-/// A name git already accepts as a branch is its own branch, unchanged.
-/// Otherwise letters and digits of any script and `- _ . /` are kept, every
-/// other run of characters becomes one `-`, each part between slashes is
-/// repaired to one git accepts, and the result is cut to
-/// [`DERIVED_BRANCH_MAX_CHARS`] at a dash where one is in reach.
+/// A name git accepts as a branch is its own branch, unchanged, while git can
+/// write it: each part between slashes fits a file name with `.lock` after it.
+/// Otherwise a name git accepts is cut, and any other name is rebuilt: letters
+/// and digits of any script and `- _ . /` are kept, every other run of
+/// characters becomes one `-`, and each part between slashes is repaired to
+/// one git accepts. A rebuilt or cut branch has at most
+/// [`DERIVED_BRANCH_MAX_CHARS`] characters, so at most 240 bytes. A branch that
+/// would be `HEAD` gets [`AFTER_HEAD`] after it, so any name with a letter or a
+/// digit in it has a branch.
 pub fn derive_branch_name(name: &str) -> Option<String> {
+    if agent_name_refusal(name).is_some() {
+        return None;
+    }
     let name = normalize_agent_name(name);
-    if crate::git::is_valid_agent_name(&name) {
+    let accepted = crate::git::is_valid_agent_name(&name);
+    if accepted && fits_in_ref_files(&name) {
         return Some(name);
     }
-    let built = repair_parts(&separators_to_dashes(&name));
-    let cut = repair_parts(&cut_at_dash(&built));
+    let built = if accepted {
+        name
+    } else {
+        repair_parts(&separators_to_dashes(&name))
+    };
+    let mut cut = repair_parts(cut_to_length(&built));
+    if cut == "HEAD" {
+        cut.push_str(AFTER_HEAD);
+    }
     crate::git::is_valid_agent_name(&cut).then_some(cut)
+}
+
+/// Whether git can write `branch` as a loose ref.
+fn fits_in_ref_files(branch: &str) -> bool {
+    branch
+        .split('/')
+        .all(|part| part.len() <= BRANCH_PART_MAX_BYTES)
 }
 
 /// `text` keeping letters, digits, `_`, `.` and `/`, with each run of any
@@ -131,49 +255,61 @@ fn repair_parts(text: &str) -> String {
         .join("/")
 }
 
-/// `text` cut to [`DERIVED_BRANCH_MAX_CHARS`] characters, before the last dash
-/// that leaves no more than that, or at the limit when no dash does.
-fn cut_at_dash(text: &str) -> String {
+/// `text` cut to [`DERIVED_BRANCH_MAX_CHARS`] characters at a whole grapheme:
+/// before the last dash that leaves no more than that and at least
+/// [`DERIVED_BRANCH_MIN_KEPT_CHARS`], else after the last grapheme that fits.
+fn cut_to_length(text: &str) -> &str {
     if text.chars().count() <= DERIVED_BRANCH_MAX_CHARS {
-        return text.to_owned();
+        return text;
     }
-    // A dash right after the limit ends a whole run, so one character past it
-    // is looked at too.
-    let reach: Vec<char> = text.chars().take(DERIVED_BRANCH_MAX_CHARS + 1).collect();
-    let end = reach
-        .iter()
-        .rposition(|&ch| ch == '-')
-        .unwrap_or(DERIVED_BRANCH_MAX_CHARS);
-    reach[..end].iter().collect()
+    let mut chars_before = 0;
+    let mut at_dash = None;
+    let mut at_limit = 0;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        // A dash right after the limit ends a whole run, so it is looked at too.
+        if chars_before > DERIVED_BRANCH_MAX_CHARS {
+            break;
+        }
+        if grapheme == "-" && chars_before >= DERIVED_BRANCH_MIN_KEPT_CHARS {
+            at_dash = Some(index);
+        }
+        chars_before += grapheme.chars().count();
+        if chars_before <= DERIVED_BRANCH_MAX_CHARS {
+            at_limit = index + grapheme.len();
+        }
+    }
+    &text[..at_dash.unwrap_or(at_limit)]
 }
 
 /// The folder a new standalone agent called `name` gets inside the agents
-/// folder, or the sentence that says no folder name can be made from it.
+/// folder, or the sentence that says why no folder name can be made from it.
 ///
-/// A name git accepts as a branch keeps the folder it always had, with `/` as
-/// `-`; any other name goes through [`derive_branch_name`] first. The result
-/// is one path component that never starts with a dot, cut to fit a file name.
+/// A name git accepts as a branch keeps the folder
+/// [`crate::agent_folders::folder_name_for`] gives it, `/` as `-`; any other
+/// name gets its [`derive_branch_name`] branch with `/` as `-`. A folder name
+/// longer than a file name allows is cut as a derived branch is. Either way
+/// the folder is one path component that never starts with a dot.
 ///
 /// # Errors
 ///
-/// When nothing in the name can be used in a folder name.
+/// When the name is refused, or nothing in it can be used in a folder name.
 pub fn standalone_folder_name(name: &str) -> Result<String, Prose> {
-    let flat = derive_branch_name(name)
-        .map(|branch| branch.replace('/', "-"))
-        .ok_or_else(no_folder_name_refusal)?;
-    let mut used = 0;
-    let kept: String = flat
-        .chars()
-        .take_while(|ch| {
-            used += if ch.is_ascii() { 1 } else { 4 };
-            used <= FOLDER_NAME_MAX_UNITS
-        })
-        .collect();
-    let kept = kept.trim_end_matches(['-', '.']);
-    if kept.is_empty() || kept.starts_with('.') {
-        return Err(no_folder_name_refusal());
+    if let Some(refusal) = agent_name_refusal(name) {
+        return Err(refusal.prose());
     }
-    Ok(kept.to_owned())
+    let name = normalize_agent_name(name);
+    let folder = if crate::git::is_valid_agent_name(&name) {
+        crate::agent_folders::folder_name_for(&name)
+    } else {
+        derive_branch_name(&name)
+            .ok_or_else(no_folder_name_refusal)?
+            .replace('/', "-")
+    };
+    if folder.len() <= FILE_NAME_MAX_BYTES {
+        Ok(folder)
+    } else {
+        Ok(repair_parts(cut_to_length(&folder)))
+    }
 }
 
 fn no_folder_name_refusal() -> Prose {
@@ -250,6 +386,7 @@ mod tests {
             let expected = match (case.refused.as_deref(), case.chars) {
                 (None, _) => None,
                 (Some("control"), _) => Some(AgentNameRefusal::Control),
+                (Some("invisible"), _) => Some(AgentNameRefusal::Invisible),
                 (Some("too_long"), Some(chars)) => Some(AgentNameRefusal::TooLong { chars }),
                 (other, chars) => panic!("unknown refusal {other:?} {chars:?}"),
             };
@@ -275,35 +412,63 @@ mod tests {
         );
     }
 
-    /// Every derived branch is also put to git itself, inside a repository as a
-    /// branch create would be, and counts as accepted only when git prints it
-    /// back unchanged.
-    #[test]
-    fn names_derive_the_shared_fixtures_branches_and_git_accepts_each() {
-        let repo = tempfile::tempdir().unwrap();
-        let init = crate::git::test_support::git_command()
-            .args(["init", "--quiet"])
-            .current_dir(repo.path())
+    fn git(repo: &Path, args: &[&str]) -> std::process::Output {
+        crate::git::test_support::git_command()
+            .args(args)
+            .current_dir(repo)
             .stdin(Stdio::null())
             .output()
-            .unwrap();
-        assert!(init.status.success());
+            .unwrap()
+    }
+
+    /// Every derived branch is also put to git itself: git must print it back
+    /// unchanged as a branch name, and must create it as a branch in a real
+    /// repository, which writes a ref file named after each part.
+    #[test]
+    fn names_derive_the_shared_fixtures_branches_and_git_creates_each() {
+        let repo = tempfile::tempdir().unwrap();
+        let repo = repo.path();
+        assert!(git(repo, &["init", "--quiet"]).status.success());
+        let commit = git(
+            repo,
+            &[
+                "-c",
+                "user.name=dux",
+                "-c",
+                "user.email=dux@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "start",
+            ],
+        );
+        assert!(commit.status.success());
+        let head = git(repo, &["rev-parse", "--verify", "HEAD"]);
+        let oid = String::from_utf8(head.stdout).unwrap();
+        let oid = oid.trim();
         for case in fixture().branches {
             let derived = derive_branch_name(&case.name);
             assert_eq!(derived, case.branch, "{:?}", case.name);
             let Some(branch) = derived else { continue };
-            assert!(!branch.starts_with('-'), "{branch:?}");
-            let out = crate::git::test_support::git_command()
-                .args(["check-ref-format", "--branch", &branch])
-                .current_dir(repo.path())
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .unwrap();
+            let out = git(repo, &["check-ref-format", "--branch", &branch]);
             assert!(
                 out.status.success() && out.stdout.strip_suffix(b"\n") == Some(branch.as_bytes()),
                 "git refuses {branch:?}, derived from {:?}",
                 case.name
+            );
+            let refname = format!("refs/heads/{branch}");
+            let created = git(repo, &["update-ref", "--", &refname, oid]);
+            assert!(
+                created.status.success(),
+                "git cannot create {branch:?}, derived from {:?}: {}",
+                case.name,
+                String::from_utf8_lossy(&created.stderr)
+            );
+            assert!(
+                git(repo, &["update-ref", "-d", "--", &refname])
+                    .status
+                    .success()
             );
         }
     }
@@ -327,8 +492,8 @@ mod tests {
         }
     }
 
-    /// Whatever the name, the folder is one component inside the agents folder,
-    /// is not hidden, and fits a file name on Linux and macOS.
+    /// Whatever the name, the folder is one plain component inside the agents
+    /// folder, is not hidden, and can be created.
     #[test]
     fn a_new_standalone_folder_never_leaves_the_agents_folder_or_hides() {
         let fixture = fixture();
@@ -339,26 +504,24 @@ mod tests {
             .chain(fixture.branches.iter().map(|case| case.name.as_str()))
             .chain(fixture.folders.iter().map(|case| case.name.as_str()))
             .chain(["..", ".", "/", "./x", "x/..", "a/./b", "...", ".git", "~/x"]);
+        let root = tempfile::tempdir().unwrap();
         for name in names {
-            match standalone_folder_name(name) {
-                Ok(folder) => {
-                    let root = Path::new("/agents");
-                    let path = root.join(&folder);
-                    assert_eq!(path.parent(), Some(root), "{name:?} gives {folder:?}");
-                    assert!(!folder.starts_with('.'), "{name:?} gives {folder:?}");
-                    assert!(!folder.contains('/'), "{name:?} gives {folder:?}");
-                    let decomposed_units: usize = folder
-                        .chars()
-                        .map(|ch| if ch.is_ascii() { 1 } else { 4 })
-                        .sum();
-                    assert!(folder.len() <= 255, "{name:?} gives {folder:?}");
-                    assert!(decomposed_units <= 200, "{name:?} gives {folder:?}");
-                }
-                Err(prose) => assert_eq!(
-                    prose.plain(),
-                    "dux names the folder after the agent, and nothing in this name can be \
-                     used in a folder name. Use letters or digits."
+            let Ok(folder) = standalone_folder_name(name) else {
+                continue;
+            };
+            let mut components = Path::new(&folder).components();
+            assert!(
+                matches!(
+                    (components.next(), components.next()),
+                    (Some(std::path::Component::Normal(_)), None)
                 ),
+                "{name:?} gives {folder:?}"
+            );
+            assert!(!folder.starts_with('.'), "{name:?} gives {folder:?}");
+            let path = root.path().join(&folder);
+            if !path.exists() {
+                std::fs::create_dir(&path)
+                    .unwrap_or_else(|err| panic!("{name:?} gives {folder:?}: {err}"));
             }
         }
     }

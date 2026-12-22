@@ -52,6 +52,14 @@ describe("agent name rules", () => {
     })
   }
 
+  // Rust strings cannot hold a lone surrogate, so this case is the browser's
+  // alone and is not in the fixture.
+  it("refuses a lone surrogate", () => {
+    expect(agentNameRefusal("a\uD800b")).toEqual({ kind: "invisible" })
+    expect(deriveBranchName("a\uD800b")).toBeNull()
+    expect(standaloneFolderName("a\uDFFF")).toBeNull()
+  })
+
   for (const { name, folder } of fixture.folders) {
     it(`names the folder of ${JSON.stringify(name)}`, () => {
       expect(standaloneFolderName(name)).toBe(folder)
