@@ -68,20 +68,26 @@ if (/<script/i.test(figure)) {
   );
 }
 
-// And the homepage has to embed it once, as the demo's web UI choice.
+// And the homepage has to embed it once, as the demo's web UI choice, and not let a
+// browser with scripts fetch it before the choice: the only `src` is the one in the
+// `<noscript>` copy, and the iframe the script fills in carries `data-src`.
 if (!existsSync(homePage)) fail("dist/index.html is missing.");
 const home = readFileSync(homePage, "utf8");
-const embeds = home.split('src="/figure/web-ui"').length - 1;
-if (embeds !== 1) {
+const embeds = home.split(/\b(?:data-)?src="\/figure\/web-ui"/).length - 1;
+if (embeds !== 2) {
   fail(
-    `the homepage embeds /figure/web-ui ${embeds} times. It belongs once, in the ` +
-      "demo section, so the page never shows the web UI twice or not at all.",
+    `the homepage embeds /figure/web-ui ${embeds} times. It belongs in the demo section ` +
+      "only, once for scripts to fill in and once in a `<noscript>`, so the page never " +
+      "shows the web UI twice or not at all.",
   );
 }
 const demo = /<section\b(?:(?!<\/section>)[\s\S])*?\bid="demo"[\s\S]*?<\/section>/.exec(home)?.[0];
 if (!demo) fail('the homepage has no section with id="demo".');
-if (!demo.includes('src="/figure/web-ui"')) {
-  fail("the web UI figure is not in the demo section, where its choice is.");
+if (!demo.includes('data-src="/figure/web-ui"') || !/<noscript>\s*<iframe\b[^>]*\ssrc="\/figure\/web-ui"/.test(demo)) {
+  fail("the web UI figure is not in the demo section, where its choice is, once for scripts and once in a `<noscript>`.");
+}
+if (/\ssrc="\/figure\/web-ui"/.test(demo.replace(/<noscript>[\s\S]*?<\/noscript>/g, ""))) {
+  fail("the demo's web UI iframe has an address outside the `<noscript>`, so a browser would fetch it before the web UI is chosen.");
 }
 const radio = (value) => new RegExp(`<input\\b[^>]*\\bname="dux-surface"[^>]*\\bvalue="${value}"[^>]*>`).exec(demo)?.[0];
 const tui = radio("tui");
@@ -94,4 +100,4 @@ if (home.includes("/dux-screenshot.svg")) {
   fail("the homepage shows the terminal UI's still as well as the recording; the demo shows it once.");
 }
 
-console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo once.");
+console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen.");

@@ -1,23 +1,26 @@
 ---
-// The home page's demo: two radio inputs choose between the terminal UI and the web UI,
-// and `:has()` in the styles below shows the chosen one, so the choice costs no script.
+// The home page's demo: two radio inputs choose between the terminal UI and the web UI.
+// The script below mirrors the choice onto `data-shown` on the window, which the styles
+// show it by; without the script `:has()` shows the chosen one, so the choice still works.
 //
 // The terminal UI is played by the page itself from a recording kept in the repository
 // (`tools/preview-env/tour/record.sh` writes it). The still below is the recording's
 // poster frame, rendered at build time, so the section is whole before any script runs;
-// the recording itself is fetched only when it is about to play, and it pauses while
-// the web UI is chosen. The recording always sizes the window, and the web UI covers
-// it exactly, so switching never moves the page below.
+// the recording itself is fetched only when it is about to play, and it pauses and its
+// download stops while the web UI is chosen. The recording always sizes the window, and
+// the web UI covers it exactly, so switching never moves the page below.
 //
 // The web UI is the app's own React components rendered to static HTML at build time
-// (see `src/figure/`), embedded from /figure/web-ui in an iframe that stays
-// `display: none`, and so unfetched, until the web UI is chosen.
+// (see `src/figure/`), embedded from /figure/web-ui. The script gives its iframe the
+// address when the web UI is first chosen, so nothing is fetched before; only a visitor
+// without scripts gets the address up front, in a `<noscript>` copy.
 import tourData from "../data/tour.json";
 import tourUrl from "../data/tour.json?url";
 import monoRegular from "@/assets/fonts/dux-mono-regular.woff2?url";
 import monoBold from "@/assets/fonts/dux-mono-bold.woff2?url";
 import monoSymbols from "@/assets/fonts/dux-mono-symbols.woff2?url";
 import monoFill from "@/assets/fonts/dux-mono-fill.woff2?url";
+import { DEMO_WEB_UI_ID } from "../lib/demoAnchor";
 import { blockCss, rowHtml, screenAt, styleCss, type Tour } from "../lib/tour";
 
 const tour = tourData as unknown as Tour;
@@ -45,11 +48,26 @@ ${blockCss(".tour-grid")}
 const FIGURE_W = 1440;
 const FIGURE_H = 800;
 const figureVars = `--figure-w: ${FIGURE_W}; --figure-h: ${FIGURE_H};`;
+const FIGURE_URL = "/figure/web-ui";
+// Presented as a picture: the sandbox withholds scripts, form submission and navigation,
+// `inert` keeps the keyboard and assistive technology out of it, and CSS turns off the
+// pointer. `allow-same-origin` alone is granted because a bare `sandbox=""` makes
+// subresources cross-origin, which the dev server refuses; `allow-scripts` withheld
+// keeps it inert. The caption beside it describes it.
+const figureFrame = {
+  title: "The dux web UI, rendered from its own components",
+  width: FIGURE_W,
+  height: FIGURE_H,
+  sandbox: "allow-same-origin",
+  tabindex: -1,
+  inert: true,
+  "aria-hidden": "true",
+};
 
 // One class list for both tabs so the two cannot drift; the checked and focused states
 // live in the scoped stylesheet, and the minimum height is the touch-target floor.
 const tab =
-  "surface-tab relative -mb-px inline-flex min-h-11 cursor-pointer items-center justify-center rounded-t-lg border border-transparent px-3 text-[13px] font-medium text-[color:var(--color-muted)] transition-colors hover:bg-[color:var(--color-panel)] hover:text-[color:var(--color-text)] sm:px-5 sm:text-sm";
+  "surface-tab relative -mb-px inline-flex min-h-11 whitespace-nowrap cursor-pointer items-center justify-center rounded-t-lg border border-transparent px-3 text-[13px] font-medium text-[color:var(--color-muted)] transition-colors hover:bg-[color:var(--color-panel)] hover:text-[color:var(--color-text)] sm:px-5 sm:text-sm";
 const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${tour.background}; --tour-fg: ${tour.foreground}; color: var(--tour-fg);`;
 ---
 
@@ -65,7 +83,7 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
 
     <Fragment set:html={`<style>${css}</style>`} />
 
-    <div class="surface-switch mt-6">
+    <div id={DEMO_WEB_UI_ID} class="surface-switch anchor-offset mt-6">
       <div class="surface-window">
         {/* Not `.term-bar`: that class centres its children inside `py-2`, and these
             tabs must reach the bar's bottom edge to join the panel below. */}
@@ -89,11 +107,11 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
           <button
             type="button"
             data-tour-toggle
-            class="tour-toggle ml-auto inline-flex min-h-8 items-center gap-1.5 self-center rounded-md border border-[color:var(--color-border)] px-3 text-xs font-medium text-[color:var(--color-muted)] transition-colors hover:border-[color:var(--color-accent)]/60 hover:text-[color:var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-accent)]"
+            class="tour-toggle ml-auto inline-flex min-h-8 shrink-0 items-center gap-1.5 self-center rounded-md border border-[color:var(--color-border)] px-2.5 text-xs font-medium sm:px-3 text-[color:var(--color-muted)] transition-colors hover:border-[color:var(--color-accent)]/60 hover:text-[color:var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-accent)]"
           >
             <svg data-icon="play" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>
             <svg data-icon="pause" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
-            <span data-label>Play</span>
+            <span data-label class="max-sm:sr-only">Play</span>
           </button>
         </div>
 
@@ -112,20 +130,8 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
 
           <figure class="surface-panel" data-surface="web">
             <div class="webui-figure" style={figureVars}>
-              {/* Presented as a picture: the sandbox withholds scripts, form submission and
-                  navigation, and CSS turns off the pointer and tab stops. `allow-same-origin`
-                  alone is granted because a bare `sandbox=""` makes subresources cross-origin,
-                  which the dev server refuses; `allow-scripts` withheld keeps it inert. */}
-              <iframe
-                src="/figure/web-ui"
-                title="The dux web UI, rendered from its own components"
-                width={FIGURE_W}
-                height={FIGURE_H}
-                loading="lazy"
-                sandbox="allow-same-origin"
-                tabindex="-1"
-                aria-hidden="true"
-              />
+              <iframe {...figureFrame} data-src={FIGURE_URL} />
+              <noscript><iframe {...figureFrame} src={FIGURE_URL} /></noscript>
             </div>
             <figcaption class="sr-only">
               The dux web UI in a browser: projects, agents and terminals in the sidebar on the
@@ -163,10 +169,18 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       border-bottom: 1px solid var(--color-border-soft);
     }
 
+    /* Decoration, and the first thing to go when the tabs and the control need the room:
+       below `sm` the bar holds the tabs and the control and nothing else. */
     .surface-window__lights {
-      display: flex;
+      display: none;
       align-self: center;
       gap: 0.5rem;
+    }
+
+    @media (min-width: 640px) {
+      .surface-window__lights {
+        display: flex;
+      }
     }
 
     .surface-tab {
@@ -183,15 +197,12 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       margin: 0;
     }
 
+    /* The terminal UI shows by default, so a page that never gets its script shows the
+       recording's still. Anchored on the class, never the bare attribute: Astro scopes a
+       selector by hanging its component id off a class or element. */
     .surface-panel[data-surface="web"] {
       position: absolute;
       inset: 0;
-    }
-
-    /* The terminal UI shows by default, so a browser without `:has()` gets the
-       recording. Anchored on the class, never the bare attribute: Astro scopes a
-       selector by hanging its component id off a class or element. */
-    .surface-panel[data-surface="web"] {
       visibility: hidden;
     }
 
@@ -199,19 +210,38 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       display: none;
     }
 
-    .surface-switch:has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="web"] {
+    /* The script sets `data-shown` to the radio that is checked, which every browser
+       understands. Only a page whose script has not run is left to `:has()`, a selector
+       a browser without it drops whole, which is why each state is written twice. */
+    .surface-switch[data-shown="web"] .surface-panel[data-surface="web"] {
       visibility: visible;
     }
 
-    .surface-switch:has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="web"] iframe {
+    .surface-switch[data-shown="web"] .surface-panel[data-surface="web"] iframe {
       display: block;
     }
 
-    .surface-switch:has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="tui"] {
+    .surface-switch[data-shown="web"] .surface-panel[data-surface="tui"] {
       visibility: hidden;
     }
 
-    .surface-switch:has(.surface-radio[value="web"]:checked) .tour-toggle {
+    .surface-switch[data-shown="web"] .tour-toggle {
+      display: none;
+    }
+
+    .surface-switch:not([data-shown]):has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="web"] {
+      visibility: visible;
+    }
+
+    .surface-switch:not([data-shown]):has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="web"] iframe {
+      display: block;
+    }
+
+    .surface-switch:not([data-shown]):has(.surface-radio[value="web"]:checked) .surface-panel[data-surface="tui"] {
+      visibility: hidden;
+    }
+
+    .surface-switch:not([data-shown]):has(.surface-radio[value="web"]:checked) .tour-toggle {
       display: none;
     }
 
@@ -328,6 +358,7 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
     }
   </style>
   <script>
+    import { DEMO_WEB_UI_ID } from "../lib/demoAnchor";
     import { rowHtml } from "../lib/tour";
     import { createTourPlayer } from "../lib/tourPlayer";
 
@@ -343,8 +374,8 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
       const player = createTourPlayer({
-        fetchTour: async () => {
-          const response = await fetch(root.dataset.src!);
+        fetchTour: async (signal) => {
+          const response = await fetch(root.dataset.src!, { signal });
           if (!response.ok) throw new Error(`the recording answered ${response.status}`);
           return response.json();
         },
@@ -369,9 +400,29 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
         },
       });
 
-      const showsRecording = surfaces.querySelector<HTMLInputElement>('.surface-radio[value="tui"]')!;
-      surfaces.addEventListener("change", () => void player.setShown(showsRecording.checked));
-      void player.setShown(showsRecording.checked);
+      // The radios are the one record of the choice. Each change is mirrored onto the window,
+      // which the styles show it by, and onto the player, so what the radio says is hidden
+      // is never playing and a browser without `:has()` hides it too. The picture's address
+      // is set only on the first time the web UI is chosen, so it is not fetched before.
+      const webUi = surfaces.querySelector<HTMLInputElement>('.surface-radio[value="web"]')!;
+      const picture = surfaces.querySelector<HTMLIFrameElement>("iframe[data-src]")!;
+      const choose = (web: boolean) => {
+        if (web) webUi.checked = true;
+        surfaces.dataset.shown = web ? "web" : "tui";
+        if (web && !picture.getAttribute("src")) picture.src = picture.dataset.src!;
+        void player.setShown(!web);
+      };
+      surfaces.addEventListener("change", () => choose(webUi.checked));
+      choose(webUi.checked);
+
+      // A link to the demo window, the what's-new badge's, opens it on the web UI. A link to a
+      // place the page is already at fires no `hashchange`, so the click is heard too.
+      const asksForWebUi = () => location.hash === `#${DEMO_WEB_UI_ID}`;
+      if (asksForWebUi()) choose(true);
+      addEventListener("hashchange", () => asksForWebUi() && choose(true));
+      document.addEventListener("click", (event) => {
+        if ((event.target as Element).closest(`a[href="#${DEMO_WEB_UI_ID}"]`)) choose(true);
+      });
 
       button.addEventListener("click", () => void player.press());
       void player.setReducedMotion(reducedMotion.matches);

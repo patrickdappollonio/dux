@@ -34,7 +34,7 @@ const scripts = [...home.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map
   const external = /\bsrc="([^"]+)"/.exec(attributes)?.[1];
   return external && existsSync(join(distDir, external)) ? readFileSync(join(distDir, external), "utf8") : body;
 });
-const FETCHES_THE_FIGURE = /\bfetch\(\s*[\w$.]+\.dataset\.src\s*\)/;
+const FETCHES_THE_FIGURE = /\bfetch\(\s*[\w$.]+\.dataset\.src\s*[,)]/;
 if (!scripts.some((script) => FETCHES_THE_FIGURE.test(script))) {
   fail("no script on the home page fetches the figure's data-src, so the player would not play the recording the figure names.");
 }
