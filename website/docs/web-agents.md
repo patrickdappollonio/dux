@@ -516,7 +516,7 @@ What dux deletes, and what it never does:
   So a branch dux could not fingerprint that was later rewritten (rebased or amended) is kept
   and named as one dux cannot confirm.
 - **Git refuses to delete a branch dux tried to remove:** dux says which branch is still
-  there and why.
+  there and why, and never reports a deletion that did not happen.
 - **After the delete**, the message names every branch that was kept, each with its own
   reason and the `git branch -D` command to remove it yourself.
 
