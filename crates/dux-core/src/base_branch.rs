@@ -181,6 +181,10 @@ pub enum BranchHolder {
     /// A standalone agent's folder; the text is the label its row shows.
     /// Deleting the agent never removes its folder, so it frees nothing.
     StandaloneAgent(String),
+    /// A worktree the person made, where an agent runs; the text is the label
+    /// its row shows. Deleting the agent never removes the worktree, so it
+    /// frees nothing.
+    PersonsWorktreeAgent(String),
     /// A worktree in dux's managed area that no agent holds: the project's
     /// worktree manager lists it and can remove it while keeping the branch.
     UnheldManagedWorktree,
@@ -201,8 +205,9 @@ pub enum BranchHolder {
 pub(crate) struct AgentDirectory {
     pub directory: String,
     pub label: String,
-    /// A standalone agent's folder rather than a managed worktree.
-    pub standalone: bool,
+    /// The agent's workspace kind: only deleting a managed agent removes its
+    /// directory and so frees the branch.
+    pub kind: crate::model::AgentWorkspaceKind,
 }
 
 /// What the switch needs to say who holds a branch: every agent's directory
@@ -225,15 +230,24 @@ impl HolderContext {
             .iter()
             .filter(|agent| same_folder(Path::new(&agent.directory), holder))
             .collect();
-        let standalone = agents.iter().find(|agent| agent.standalone);
-        let mut managed: Vec<String> = agents
-            .iter()
-            .filter(|agent| !agent.standalone)
-            .map(|agent| agent.label.clone())
-            .collect();
+        let mut managed: Vec<String> = Vec::new();
+        let mut kept_by_deleting = None;
+        for agent in &agents {
+            match agent.kind {
+                crate::model::AgentWorkspaceKind::Managed => managed.push(agent.label.clone()),
+                crate::model::AgentWorkspaceKind::Folder => {
+                    kept_by_deleting
+                        .get_or_insert(BranchHolder::StandaloneAgent(agent.label.clone()));
+                }
+                crate::model::AgentWorkspaceKind::External => {
+                    kept_by_deleting
+                        .get_or_insert(BranchHolder::PersonsWorktreeAgent(agent.label.clone()));
+                }
+            }
+        }
         // A managed agent's way out works whether or not its folder is there; a
-        // standalone agent in the same folder is never removed by deleting.
-        if standalone.is_none() {
+        // folder no delete removes, in the same place, is never removed by deleting.
+        if kept_by_deleting.is_none() {
             match managed.len() {
                 0 => {}
                 1 => return BranchHolder::Agent(managed.remove(0)),
@@ -256,8 +270,8 @@ impl HolderContext {
                 return BranchHolder::UnreadableWorktree;
             }
         }
-        if let Some(agent) = standalone {
-            return BranchHolder::StandaloneAgent(agent.label.clone());
+        if let Some(holder) = kept_by_deleting {
+            return holder;
         }
         let in_managed_area = crate::worktree_ops::folder_contains(&self.managed_root, holder)
             && crate::worktree_ops::path_key(holder)
@@ -533,7 +547,7 @@ mod tests {
         let other = AgentDirectory {
             directory: "/nowhere/else".to_string(),
             label: "other".to_string(),
-            standalone: false,
+            kind: crate::model::AgentWorkspaceKind::Managed,
         };
         let holder_by = |agents: Vec<AgentDirectory>, managed_root: &Path| {
             let holders = HolderContext {
@@ -562,7 +576,7 @@ mod tests {
                     AgentDirectory {
                         directory: spelled_differently.clone(),
                         label: "Fix the login".to_string(),
-                        standalone: false,
+                        kind: crate::model::AgentWorkspaceKind::Managed,
                     },
                 ],
                 elsewhere.path(),
@@ -574,7 +588,7 @@ mod tests {
                 vec![AgentDirectory {
                     directory: spelled_differently,
                     label: "Notes".to_string(),
-                    standalone: true,
+                    kind: crate::model::AgentWorkspaceKind::Folder,
                 }],
                 worktrees.path(),
             ),
@@ -743,7 +757,7 @@ mod tests {
             agents: vec![AgentDirectory {
                 directory: through_link.to_string_lossy().into_owned(),
                 label: "Fix the login".to_string(),
-                standalone: false,
+                kind: crate::model::AgentWorkspaceKind::Managed,
             }],
             managed_root: linked_root.join("app"),
         };
@@ -769,10 +783,14 @@ mod tests {
     fn a_shared_worktree_names_every_agent_and_a_standalone_one_wins() {
         let folder = tempfile::tempdir().unwrap();
         let directory = folder.path().to_string_lossy().into_owned();
-        let agent = |label: &str, standalone| AgentDirectory {
+        let agent = |label: &str, standalone: bool| AgentDirectory {
             directory: directory.clone(),
             label: label.to_string(),
-            standalone,
+            kind: if standalone {
+                crate::model::AgentWorkspaceKind::Folder
+            } else {
+                crate::model::AgentWorkspaceKind::Managed
+            },
         };
         let classify = |agents| {
             HolderContext {

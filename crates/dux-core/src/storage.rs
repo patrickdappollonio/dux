@@ -4527,8 +4527,6 @@ fn insert_pending_folder_removal(
     Ok(())
 }
 
-/// A folder row's origin: only `created` with both numbers present is dux's; an
-/// unreadable mark or anything else reads as the user's folder, which dux keeps.
 /// The `folder_path` column of an agent's row: the standalone folder, or the
 /// path of a worktree the person made, whose `worktree_path` stays empty.
 fn stored_folder_path(workspace: &crate::model::AgentWorkspace) -> Option<&str> {
@@ -4579,6 +4577,8 @@ fn external_workspace_from_row(
     )))
 }
 
+/// A folder row's origin: only `created` with both numbers present is dux's; an
+/// unreadable mark or anything else reads as the user's folder, which dux keeps.
 fn folder_origin_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::model::FolderOrigin> {
     let origin: Option<String> = row.get(20)?;
     let device: Option<i64> = row.get(21)?;

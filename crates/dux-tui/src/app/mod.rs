@@ -2793,7 +2793,8 @@ pub(crate) enum ConfigReloadFailedFocus {
 }
 
 /// What deleting this agent is about, and so whether the modal has a removal to
-/// offer: a standalone agent has no worktree, and only a created folder a box.
+/// offer: a standalone agent has no worktree, only a created folder a box, and
+/// a worktree the person made offers nothing to remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeleteAgentTarget {
     /// A managed working copy dux owns.
@@ -2809,6 +2810,14 @@ pub(crate) enum DeleteAgentTarget {
     Folder {
         folder_label: String,
         created: Option<CreatedFolderBox>,
+    },
+    /// A worktree the person made, which deleting leaves as it is with its
+    /// branch, so the modal has no box.
+    External {
+        /// The worktree, home-shortened.
+        worktree_label: String,
+        /// The branch it is on, empty when none is checked out.
+        branch_name: String,
     },
 }
 
@@ -2837,7 +2846,7 @@ impl DeleteAgentTarget {
             Self::Managed {
                 worktree_shared, ..
             } => !worktree_shared,
-            Self::Folder { .. } => false,
+            Self::Folder { .. } | Self::External { .. } => false,
         }
     }
 
@@ -2859,7 +2868,9 @@ impl DeleteAgentTarget {
     /// The folder box, for a folder dux created that no other agent uses.
     pub(crate) fn folder_box(&self) -> Option<&CreatedFolderBox> {
         match self {
-            Self::Managed { .. } | Self::Folder { created: None, .. } => None,
+            Self::Managed { .. } | Self::Folder { created: None, .. } | Self::External { .. } => {
+                None
+            }
             Self::Folder {
                 created: Some(folder_box),
                 ..
@@ -2872,7 +2883,9 @@ impl DeleteAgentTarget {
     /// removes.
     pub(crate) fn folder_answer(&self) -> Option<bool> {
         match self {
-            Self::Managed { .. } | Self::Folder { created: None, .. } => None,
+            Self::Managed { .. } | Self::Folder { created: None, .. } | Self::External { .. } => {
+                None
+            }
             Self::Folder {
                 created: Some(folder_box),
                 ..

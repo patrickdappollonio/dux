@@ -1897,6 +1897,64 @@ fn branch_outcomes_message(
     message
 }
 
+/// What became of a standalone agent's folder `folder_label` when it was deleted.
+fn folder_fate_message(
+    opening: StatusText,
+    folder_label: &str,
+    folder: &crate::engine::FolderFate,
+) -> StatusText {
+    match folder {
+        crate::engine::FolderFate::KeptChosen => crate::status_text![
+            opening,
+            ". Its folder ",
+            q(folder_label),
+            " was left untouched: dux never moves or removes a folder you chose for a \
+             standalone agent. Anything the agent wrote there is still there."
+        ],
+        crate::engine::FolderFate::KeptCreated => crate::status_text![
+            opening,
+            ". Its folder ",
+            q(folder_label),
+            ", which dux created for it, was kept with everything the agent wrote there."
+        ],
+        crate::engine::FolderFate::KeptShared { agent } => crate::status_text![
+            opening,
+            ". Its folder ",
+            q(folder_label),
+            ", which dux created for it, was kept because agent ",
+            n(agent),
+            " still uses it."
+        ],
+        crate::engine::FolderFate::Deleting => crate::status_text![
+            opening,
+            ". Its folder ",
+            q(folder_label),
+            ", which dux created for it, is deleted once the agent has stopped."
+        ],
+    }
+}
+
+/// The delete of an agent in a worktree the person made: the worktree and its
+/// branch are named, so nobody reads the delete as having touched either.
+fn kept_as_yours(opening: StatusText, worktree_label: &str, branch: &str) -> StatusText {
+    if branch.is_empty() {
+        return crate::status_text![
+            opening,
+            ". Its worktree ",
+            q(worktree_label),
+            " stays as it is: you made it, and dux never removes it."
+        ];
+    }
+    crate::status_text![
+        opening,
+        ". Its worktree ",
+        q(worktree_label),
+        " and its branch ",
+        q(branch),
+        " stay as they are: you made them, and dux never removes either."
+    ]
+}
+
 /// User-facing message for a completed session deletion, varying by what happened to the
 /// worktree. The one author of the sentence, so both surfaces say it the same way.
 pub fn delete_session_status_message(
@@ -1911,35 +1969,10 @@ pub fn delete_session_status_message(
         WorktreeRemoval::NothingToRemove {
             folder_label,
             folder,
-        } => match folder {
-            crate::engine::FolderFate::KeptChosen => crate::status_text![
-                opening,
-                ". Its folder ",
-                q(folder_label),
-                " was left untouched: dux never moves or removes a folder you chose for a \
-                 standalone agent. Anything the agent wrote there is still there."
-            ],
-            crate::engine::FolderFate::KeptCreated => crate::status_text![
-                opening,
-                ". Its folder ",
-                q(folder_label),
-                ", which dux created for it, was kept with everything the agent wrote there."
-            ],
-            crate::engine::FolderFate::KeptShared { agent } => crate::status_text![
-                opening,
-                ". Its folder ",
-                q(folder_label),
-                ", which dux created for it, was kept because agent ",
-                n(agent),
-                " still uses it."
-            ],
-            crate::engine::FolderFate::Deleting => crate::status_text![
-                opening,
-                ". Its folder ",
-                q(folder_label),
-                ", which dux created for it, is deleted once the agent has stopped."
-            ],
-        },
+        } => folder_fate_message(opening, folder_label, folder),
+        WorktreeRemoval::KeptAsYours { worktree_label } => {
+            kept_as_yours(opening, worktree_label, branch)
+        }
         // The worktree went and the branches stayed because they were not dux's to delete; name
         // each kept branch with its reason and how to remove it, since no dux surface can reach it.
         WorktreeRemoval::Performed {

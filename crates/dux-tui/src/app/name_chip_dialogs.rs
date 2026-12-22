@@ -273,6 +273,151 @@ fn the_delete_project_dialog_counts_the_uncommitted_files_per_worktree() {
     assert_eq!(buf[looking].fg, app.theme.hint_desc_fg, "{}", screen(&buf));
 }
 
+/// Agent `index` of the fixture runs in a worktree the person made at `path`.
+fn in_persons_worktree(app: &mut App, index: usize, project_id: &str, path: &str) {
+    app.engine.sessions[index].workspace =
+        dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+            project_id: project_id.to_string(),
+            project_path: None,
+            source_branch: "main".to_string(),
+            branch_name: "mine".to_string(),
+            initial_branch: "mine".to_string(),
+            worktree_path: path.to_string(),
+        });
+}
+
+/// Agent `index` of the fixture runs in a worktree dux made at `path`.
+fn in_managed_worktree(app: &mut App, index: usize, path: &str) {
+    if let Some(managed) = app.engine.sessions[index].workspace.as_managed_mut() {
+        managed.worktree_path = path.to_string();
+    }
+}
+
+/// An agent of the project that runs in a worktree the person made is not
+/// counted among the worktrees the delete removes, and the body names the
+/// person's own worktree as staying.
+#[test]
+fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 3);
+    in_managed_worktree(&mut app, 1, "/wt/proj-del/two");
+    in_persons_worktree(&mut app, 2, &project_id, "/elsewhere/repo-mine");
+    let buf = open(
+        &mut app,
+        PromptState::ConfirmDeleteProject {
+            attached: Vec::new(),
+            project_id,
+            project_name: "proj-del".to_string(),
+            agent_count: 3,
+            focus: ConfirmFocus::Cancel,
+            return_to: None,
+            worktree_files: Vec::new(),
+        },
+    );
+    let flat = dialog_text(&buf, "Delete Project");
+    for words in [
+        "its 3 agents, and 2 worktrees on disk from dux.",
+        "The source checkout is kept. The worktree you made at /elsewhere/repo-mine stays as it is.",
+    ] {
+        assert!(flat.contains(words), "{words:?} in {flat}");
+    }
+    assert_chipped(&app, &buf, "/elsewhere/repo-mine");
+}
+
+/// A worktree dux made with one of the person's inside it stays through the
+/// delete: the dialog removes no worktree, names that one as kept, and has no
+/// line saying its files will be deleted.
+#[test]
+fn the_delete_project_dialog_keeps_a_worktree_holding_the_persons_own() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_managed_worktree(&mut app, 0, "/wt/proj-del/outer");
+    in_persons_worktree(&mut app, 1, &project_id, "/wt/proj-del/outer/mine");
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let PromptState::ConfirmDeleteProject { worktree_files, .. } = &app.prompt else {
+        panic!("the dialog is open");
+    };
+    assert!(
+        worktree_files.is_empty(),
+        "no worktree's uncommitted files are said to go: {worktree_files:?}"
+    );
+    let buf = render(&mut app);
+    let flat = dialog_text(&buf, "Delete Project");
+    for words in [
+        "and its 2 agents from dux.",
+        "The worktree you made at /wt/proj-del/outer/mine stays as it is.",
+        "The worktree at /wt/proj-del/outer",
+        "which holds one you made, is kept too.",
+    ] {
+        assert!(flat.contains(words), "{words:?} in {flat}");
+    }
+    assert!(!flat.contains("on disk"), "{flat}");
+}
+
+/// Deleting an agent in a worktree the person made offers no worktree box and
+/// no branch box, and says the worktree and its branch both stay, naming each.
+#[test]
+fn the_delete_dialog_of_an_agent_in_the_persons_worktree_says_both_stay() {
+    let mut app = test_app(default_bindings());
+    let project_id = app.engine.sessions[0]
+        .project_id()
+        .expect("the fixture agent belongs to a project")
+        .to_string();
+    app.engine.sessions[0].workspace =
+        dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+            project_id,
+            project_path: None,
+            source_branch: "main".to_string(),
+            branch_name: "my-own-branch".to_string(),
+            initial_branch: "my-own-branch".to_string(),
+            worktree_path: "/elsewhere/repo-mine".to_string(),
+        });
+
+    app.confirm_delete_selected_session();
+    let PromptState::ConfirmDeleteAgent { target, .. } = &app.prompt else {
+        panic!("the delete dialog opens, got {:?}", app.prompt);
+    };
+    assert!(!target.offers_worktree_checkbox());
+    assert_eq!(target.folder_answer(), None);
+    let buf = render(&mut app);
+    let text = dialog_text(&buf, "Delete Agent");
+    assert!(
+        text.contains("This removes dux's record of the agent only."),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "Its worktree /elsewhere/repo-mine and its branch my-own-branch stay as they are: \
+             you made them, and dux never removes either."
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("[ ]") && !text.contains("[x]"), "{text}");
+    assert_chipped_on_row_as(
+        &buf,
+        "Its worktree",
+        "/elsewhere/repo-mine",
+        hint_chip(&app),
+    );
+    assert_chipped_on_row_as(&buf, "stay as they are", "my-own-branch", hint_chip(&app));
+    assert!(matches!(
+        app.overlay_layout.active,
+        OverlayMouseLayout::ConfirmDeleteAgent {
+            checkbox: None,
+            branch_checkbox: None,
+            other_branches_checkbox: None,
+            ..
+        }
+    ));
+}
+
 /// The delete-project dialog prints the core body (the browser's words),
 /// chips the project, names the cascade, and publishes a Cancel / Delete pair
 /// whose Delete is the Danger kind.

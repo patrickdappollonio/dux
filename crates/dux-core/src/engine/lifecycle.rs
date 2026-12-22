@@ -2250,12 +2250,7 @@ impl Engine {
         }
         let inputs = self
             .recreate_working_copy_inputs(session_id)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "There is no working copy to recreate for this agent: dux only recreates a \
-                 working copy it manages, and only when its directory is gone."
-                )
-            })?;
+            .ok_or_else(|| self.no_recreate_refusal(session_id))?;
         let project_id = self
             .sessions
             .iter()
@@ -2277,6 +2272,28 @@ impl Engine {
                 ])
             })?;
         Ok((inputs, repo_path))
+    }
+
+    /// Why there is nothing to recreate for this agent: a gone worktree the
+    /// person made is theirs to bring back, and anything else is not a working
+    /// copy dux manages whose directory is gone.
+    fn no_recreate_refusal(&self, session_id: &str) -> anyhow::Error {
+        let persons_gone = self
+            .session_by_id(session_id)
+            .filter(|session| session.workspace.persons_worktree().is_some())
+            .filter(|_| {
+                self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
+            });
+        match persons_gone {
+            Some(session) => crate::answer::Refused::status(
+                crate::engine::reconnect_directory_missing_message(session),
+            )
+            .into(),
+            None => anyhow::anyhow!(
+                "There is no working copy to recreate for this agent: dux only recreates a \
+                 working copy it manages, and only when its directory is gone."
+            ),
+        }
     }
 
     /// Answer a recreate whose checkout has landed: resolve its op, or stop the tabs
@@ -2984,6 +3001,53 @@ mod recreate_tests {
         assert!(
             format!("{refusal:#}").contains("only recreates a working copy it manages"),
             "{refusal:#}"
+        );
+    }
+
+    /// An agent in a worktree the person made, at a path that is gone.
+    fn engine_with_a_gone_persons_worktree() -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = test_engine();
+        let mut session = crate::engine::test_support::sample_session("x1", "p1", "mine");
+        session.workspace =
+            crate::model::AgentWorkspace::External(crate::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: Some("/work/repo".to_string()),
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: "/elsewhere/repo-mine".to_string(),
+            });
+        engine.sessions.push(session);
+        engine
+            .projects
+            .push(crate::engine::test_support::sample_project(
+                "p1",
+                "/work/repo",
+            ));
+        engine
+            .folder_repo_statuses
+            .insert("x1".to_string(), crate::git::FolderRepoStatus::Missing);
+        (engine, tmp)
+    }
+
+    /// dux never recreates a worktree the person made: the action is not
+    /// offered when it is gone, and a request for it says the worktree was
+    /// theirs, and how to bring it back or delete the agent.
+    #[test]
+    fn a_gone_worktree_the_person_made_is_never_recreated() {
+        let (mut engine, _tmp) = engine_with_a_gone_persons_worktree();
+
+        assert!(engine.recreate_working_copy_inputs("x1").is_none());
+        let Err(refusal) =
+            engine.begin_recreate_working_copy("x1", crate::engine::TabsAfterRecreate::Leave)
+        else {
+            panic!("and the dispatch refuses it too")
+        };
+        assert_eq!(
+            format!("{refusal:#}"),
+            "The worktree agent \"x1-title\" runs in (/elsewhere/repo-mine) no longer exists. \
+             You made that worktree, so dux does not recreate it: bring it back with git, or \
+             delete this agent."
         );
     }
 

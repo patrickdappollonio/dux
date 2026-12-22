@@ -218,7 +218,7 @@ impl CheckoutMoveGuard {
                 id: agent.id.clone(),
                 label: agent.display_label(),
                 directory: agent.directory().to_string(),
-                standalone: agent.workspace.as_managed().is_none(),
+                kind: agent.workspace.kind(),
                 exact: false,
             };
             return Ok(Some((occupant.blocker(), occupant.reason())));

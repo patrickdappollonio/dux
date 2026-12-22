@@ -2171,13 +2171,7 @@ impl Engine {
             .sessions
             .iter()
             .filter(|session| removed.contains(&session.id))
-            .filter_map(|session| session.workspace.as_managed())
-            .map(|managed| crate::operations::OperationPart {
-                part: crate::operations::PartKind::Worktree,
-                subject: managed.worktree_path.clone(),
-                outcome: crate::operations::PartOutcome::Kept,
-                reason: None,
-            })
+            .filter_map(crate::engine::removal::kept_worktree_part)
             .collect();
         self.note_operation(
             None,
@@ -3184,6 +3178,7 @@ pub(super) fn create_launch_final(
             attempted_name,
             left_folder,
             left_branch,
+            persons_worktree,
         } => {
             // Sticky: the worktree exists but its session row does not, so dux
             // forgets it on restart and leaves the directory for the user.
@@ -3207,6 +3202,15 @@ pub(super) fn create_launch_final(
                     " is left behind."
                 ],
                 (None, None) => failed.into(),
+            };
+            let message = match persons_worktree {
+                Some(worktree) => crate::status_text![
+                    message,
+                    " Your worktree ",
+                    n(worktree),
+                    " was left as it was."
+                ],
+                None => message,
             };
             Final::error(after_clone(message, attempted_name.as_deref())).sticky()
         }

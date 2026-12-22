@@ -1113,7 +1113,8 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
                 error,
             )
         })?;
-        // A standalone agent's folder is never removed, even one under dux's managed root.
+        // A standalone agent's folder and a worktree the person made are never
+        // removed, even one under dux's managed root.
         for session in &sessions {
             if session.workspace.as_managed().is_none() {
                 occupied_folders.push(PathBuf::from(session.directory()));
@@ -1231,8 +1232,11 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
     // a standalone agent occupies; it stops at the first entry it cannot remove.
     sweep_worktrees_root(
         &paths.worktrees_root,
-        &occupied_folders,
-        &recorded_folders,
+        &SweepKeeps {
+            occupied: &occupied_folders,
+            recorded: &recorded_folders,
+            repositories: &reset_repositories(&sessions, &project_records),
+        },
         &mut removed,
         report,
     )?;
@@ -1565,13 +1569,68 @@ fn ensure_nothing_runs(
     }
 }
 
+/// What the sweep of the worktrees root keeps an entry for.
+struct SweepKeeps<'a> {
+    /// Folders the person's agents and projects occupy.
+    occupied: &'a [PathBuf],
+    /// The same folders as recorded, for the link rule.
+    recorded: &'a [PathBuf],
+    /// Every repository dux knows, whose registered worktrees are kept.
+    repositories: &'a [PathBuf],
+}
+
+/// Every repository the reset knows of, from its projects and its agents.
+fn reset_repositories(
+    sessions: &[dux_core::model::AgentSession],
+    project_records: &[(String, String)],
+) -> Vec<PathBuf> {
+    let mut repositories: Vec<PathBuf> = project_records
+        .iter()
+        .map(|(_, path)| PathBuf::from(path))
+        .chain(
+            sessions
+                .iter()
+                .filter_map(|session| session.workspace.project_path().map(PathBuf::from)),
+        )
+        .collect();
+    repositories.sort();
+    repositories.dedup();
+    repositories
+}
+
+/// Why the reset keeps `folder`: a worktree git lists for one of
+/// `repositories` is `folder` or inside it, or git could not tell. A
+/// repository that is gone lists nothing.
+fn registered_worktree_keeps(repositories: &[PathBuf], folder: &Path) -> Option<String> {
+    repositories
+        .iter()
+        .filter(|repository| repository.exists())
+        .find_map(|repository| {
+            match dux_core::leftover_folders::registered_worktrees_within(repository, folder) {
+                Ok(within) => within.first().map(|inner| {
+                    format!(
+                        "git lists the worktree at {} in it, and removing this would delete \
+                         it; move that worktree out with git worktree move or remove it with \
+                         git worktree remove, then reset again",
+                        inner.display()
+                    )
+                }),
+                Err(error) => Some(format!(
+                    "git could not list the worktrees of {} to tell whether one is in it \
+                     ({error})",
+                    repository.display()
+                )),
+            }
+        })
+}
+
 /// Clear the worktrees root, keeping every entry that contains or canonically is a
-/// standalone agent's folder and never deleting inside another filesystem mounted in
-/// an entry; stops at the first failure, with `removed` extended so far.
+/// standalone agent's folder or a worktree git lists, and never deleting inside
+/// another filesystem mounted in an entry; stops at the first failure, with
+/// `removed` extended so far.
 fn sweep_worktrees_root(
     root: &Path,
-    occupied: &[PathBuf],
-    recorded: &[PathBuf],
+    keeps: &SweepKeeps<'_>,
     removed: &mut Vec<PathBuf>,
     report: &mut ResetReport,
 ) -> std::result::Result<(), ResetFailed> {
@@ -1598,13 +1657,24 @@ fn sweep_worktrees_root(
         let path = entry.path();
         let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
         let keep = if link {
-            recorded
+            keeps
+                .recorded
                 .iter()
                 .any(|folder| dux_core::engine::recorded_at_or_through_link(&path, folder))
+        } else if keeps
+            .occupied
+            .iter()
+            .any(|folder| dux_core::worktree_ops::folder_contains(&path, folder))
+        {
+            true
+        } else if let Some(reason) = registered_worktree_keeps(keeps.repositories, &path) {
+            report.warn(format_args!(
+                "warning: keeping {}: {reason}",
+                path.display()
+            ));
+            true
         } else {
-            occupied
-                .iter()
-                .any(|folder| dux_core::worktree_ops::folder_contains(&path, folder))
+            false
         };
         if keep {
             kept += 1;
@@ -1641,8 +1711,8 @@ fn sweep_worktrees_root(
     }
     if kept > 0 {
         report.say(format_args!(
-            "reset {} but kept {kept} entr{} holding a standalone agent's folder or a project's \
-             repository",
+            "reset {} but kept {kept} entr{} holding a standalone agent's folder, a worktree you \
+             made or a project's repository",
             root.display(),
             if kept == 1 { "y" } else { "ies" }
         ));
@@ -1715,8 +1785,37 @@ fn remove_session_worktree(
     }
     if worktree_holds_occupied_folder(worktree, occupied) {
         report.warn(format_args!(
-            "warning: keeping {}: a standalone agent's folder or a project's repository is in \
-             that directory or one inside it, and dux never removes a folder it did not make",
+            "warning: keeping {}: a standalone agent's folder, a worktree you made or a \
+             project's repository is in that directory or one inside it, and dux never removes a \
+             folder it did not make",
+            managed.worktree_path
+        ));
+        return SessionWorktreeReset::Skipped;
+    }
+    let repository = managed
+        .project_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|repository| repository.exists());
+    if let Some(inner) = repository.and_then(|repository| {
+        match dux_core::leftover_folders::registered_worktree_inside(&repository, worktree) {
+            Ok(inner) => inner.map(|inner| {
+                format!(
+                    "git lists the worktree at {} inside it, and removing this one would delete \
+                     it; move that worktree out with git worktree move or remove it with git \
+                     worktree remove, then reset again",
+                    inner.display()
+                )
+            }),
+            Err(error) => Some(format!(
+                "git could not list the worktrees of {} to tell whether one is inside it \
+                 ({error})",
+                repository.display()
+            )),
+        }
+    }) {
+        report.warn(format_args!(
+            "warning: keeping {}: {inner}",
             managed.worktree_path
         ));
         return SessionWorktreeReset::Skipped;
@@ -3884,8 +3983,9 @@ mod tests {
         let warned = err.text();
         assert!(
             warned.contains(&format!(
-                "warning: keeping {}: a standalone agent's folder or a project's repository is in \
-                 that directory or one inside it, and dux never removes a folder it did not make",
+                "warning: keeping {}: a standalone agent's folder, a worktree you made or a \
+                 project's repository is in that directory or one inside it, and dux never \
+                 removes a folder it did not make",
                 managed_worktree.display()
             )),
             "{warned}"
@@ -3893,8 +3993,8 @@ mod tests {
         let said = out.text();
         assert!(
             said.contains(&format!(
-                "reset {} but kept 1 entry holding a standalone agent's folder or a project's \
-                 repository",
+                "reset {} but kept 1 entry holding a standalone agent's folder, a worktree you \
+                 made or a project's repository",
                 paths.worktrees_root.display()
             )),
             "{said}"
@@ -3939,11 +4039,266 @@ mod tests {
         let said = out.text();
         assert!(
             said.contains(&format!(
-                "reset {} but kept 1 entry holding a standalone agent's folder or a project's \
-                 repository",
+                "reset {} but kept 1 entry holding a standalone agent's folder, a worktree you \
+                 made or a project's repository",
                 paths.worktrees_root.display()
             )),
             "{said}"
+        );
+    }
+
+    /// Run git in `dir` for a test, failing it with git's own words.
+    fn git_ok(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = dux_core::test_git::fixture_git()
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// An agent row of `kind` (managed, or in a worktree the person made) at
+    /// `path` on `branch` of project `p1`.
+    fn agent_row(
+        id: &str,
+        repo: &std::path::Path,
+        path: &std::path::Path,
+        branch: &str,
+        kind: dux_core::model::AgentWorkspaceKind,
+    ) -> AgentSession {
+        let now = Utc::now();
+        let (project_path, path) = (
+            Some(repo.to_string_lossy().into_owned()),
+            path.to_string_lossy().into_owned(),
+        );
+        let workspace = if kind == dux_core::model::AgentWorkspaceKind::External {
+            dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path,
+                source_branch: "main".to_string(),
+                branch_name: branch.to_string(),
+                initial_branch: branch.to_string(),
+                worktree_path: path,
+            })
+        } else {
+            dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
+                project_id: "p1".to_string(),
+                project_path,
+                source_branch: "main".to_string(),
+                branch_name: branch.to_string(),
+                initial_branch: branch.to_string(),
+                branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                worktree_path: path,
+            })
+        };
+        AgentSession {
+            id: id.to_string(),
+            slot_tab_id: format!("{id}-slot"),
+            provider: ProviderKind::new("claude"),
+            workspace,
+            title: Some(id.to_string()),
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: SessionStatus::Detached,
+            created_at: now,
+            updated_at: now,
+            last_focused_tab: None,
+        }
+    }
+
+    /// A factory reset leaves every worktree the person made where an agent
+    /// ran as it was: one outside dux's folders, one inside dux's own worktree
+    /// folder, and one inside a managed worktree, which is kept for it. The
+    /// folder, its files, its registration with git and its branch all stay.
+    #[test]
+    fn a_factory_reset_leaves_every_worktree_the_person_made_untouched() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let repo = persons_repo(tmp.path());
+        let add = |path: &std::path::Path, branch: &str| add_persons_worktree(&repo, path, branch);
+        let managed = paths.worktrees_root.join("proj").join("feat");
+        add(&managed, "feat");
+        let persons = [
+            (
+                "x-outside",
+                tmp.path().join("elsewhere").join("mine"),
+                "mine",
+            ),
+            (
+                "x-in-root",
+                paths.worktrees_root.join("proj").join("theirs"),
+                "theirs",
+            ),
+            ("x-nested", managed.join("nested"), "nested"),
+        ];
+        let tips: Vec<String> = persons
+            .iter()
+            .map(|(_, path, branch)| add(path, branch))
+            .collect();
+
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        // The managed row first, the hostile order for the nested worktree.
+        store
+            .upsert_session(&agent_row(
+                "m1",
+                &repo,
+                &managed,
+                "feat",
+                dux_core::model::AgentWorkspaceKind::Managed,
+            ))
+            .expect("upsert managed");
+        for (id, path, branch) in &persons {
+            store
+                .upsert_session(&agent_row(
+                    id,
+                    &repo,
+                    path,
+                    branch,
+                    dux_core::model::AgentWorkspaceKind::External,
+                ))
+                .expect("upsert the person's agent");
+        }
+        drop(store);
+
+        let (mut report, _out, err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        let listed = git_ok(&repo, &["worktree", "list", "--porcelain"]);
+        for ((id, path, branch), tip) in persons.iter().zip(&tips) {
+            assert_persons_worktree_untouched(&repo, &listed, id, path, branch, tip);
+        }
+        let warned = err.text();
+        assert!(
+            warned.contains(&format!(
+                "warning: keeping {}: a standalone agent's folder, a worktree you made or a \
+                 project's repository is in that directory or one inside it",
+                managed.display()
+            )),
+            "{warned}"
+        );
+    }
+
+    /// A repository with one commit, for the reset's tests of worktrees.
+    fn persons_repo(root: &std::path::Path) -> std::path::PathBuf {
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        git_ok(&repo, &["init", "-b", "main"]);
+        git_ok(&repo, &["config", "user.name", "t"]);
+        git_ok(&repo, &["config", "user.email", "t@t"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("seed");
+        git_ok(&repo, &["add", "README.md"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+        repo
+    }
+
+    /// A worktree of `repo` added by hand at `path` on its own `branch`, with
+    /// work in it that is not committed; the branch's tip.
+    fn add_persons_worktree(
+        repo: &std::path::Path,
+        path: &std::path::Path,
+        branch: &str,
+    ) -> String {
+        git_ok(
+            repo,
+            &["worktree", "add", "-b", branch, &path.to_string_lossy()],
+        );
+        fs::write(path.join("notes.txt"), "my own work\n").expect("seed");
+        git_ok(
+            repo,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        )
+    }
+
+    /// The worktree at `path`: its folder, its files, its registration in
+    /// `listed` (git's porcelain list) and its branch at `tip` are as made.
+    fn assert_persons_worktree_untouched(
+        repo: &std::path::Path,
+        listed: &str,
+        id: &str,
+        path: &std::path::Path,
+        branch: &str,
+        tip: &str,
+    ) {
+        assert_eq!(
+            fs::read_to_string(path.join("notes.txt")).ok().as_deref(),
+            Some("my own work\n"),
+            "{id}: the uncommitted file"
+        );
+        assert!(path.join("README.md").is_file(), "{id}: the committed file");
+        let path = fs::canonicalize(path).expect("still there");
+        assert!(
+            listed
+                .lines()
+                .any(|line| line == format!("worktree {}", path.display())),
+            "{id}: git no longer lists it:\n{listed}"
+        );
+        assert_eq!(
+            git_ok(
+                repo,
+                &["rev-parse", "--verify", &format!("refs/heads/{branch}")]
+            ),
+            tip,
+            "{id}: the branch"
+        );
+    }
+
+    /// A worktree the person made that no agent runs in survives a factory
+    /// reset where it is inside dux's worktree folder and where it is inside
+    /// a managed worktree, which is then kept for it: only git's own list
+    /// knows of either.
+    #[test]
+    fn a_factory_reset_keeps_a_worktree_of_the_persons_that_no_agent_runs_in() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let repo = persons_repo(tmp.path());
+        let managed = paths.worktrees_root.join("proj").join("feat");
+        add_persons_worktree(&repo, &managed, "feat");
+        let persons = [
+            (
+                "in dux's worktree folder",
+                paths.worktrees_root.join("proj").join("theirs"),
+                "theirs",
+            ),
+            ("in a managed worktree", managed.join("nested"), "nested"),
+        ];
+        let tips: Vec<String> = persons
+            .iter()
+            .map(|(_, path, branch)| add_persons_worktree(&repo, path, branch))
+            .collect();
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_session(&agent_row(
+                "m1",
+                &repo,
+                &managed,
+                "feat",
+                dux_core::model::AgentWorkspaceKind::Managed,
+            ))
+            .expect("upsert managed");
+        drop(store);
+
+        let (mut report, _out, err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        let listed = git_ok(&repo, &["worktree", "list", "--porcelain"]);
+        for ((id, path, branch), tip) in persons.iter().zip(&tips) {
+            assert_persons_worktree_untouched(&repo, &listed, id, path, branch, tip);
+        }
+        assert!(
+            managed.join("README.md").is_file(),
+            "the managed worktree is kept"
+        );
+        let warned = err.text();
+        assert!(
+            warned.contains(&format!("warning: keeping {}", managed.display()))
+                && warned.contains("git worktree move"),
+            "{warned}"
         );
     }
 

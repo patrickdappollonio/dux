@@ -552,6 +552,41 @@ fn contained_without_links(root: &Path, path: &Path) -> bool {
     true
 }
 
+/// The worktrees git lists for the repository at `repo` that are `folder` or
+/// inside it and whose folder is there: a registration whose folder is gone
+/// loses nothing when `folder` goes. Blocking: runs git.
+///
+/// # Errors
+///
+/// git's error, when it cannot list the repository's worktrees.
+pub fn registered_worktrees_within(repo: &Path, folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let listed = git::list_worktrees(repo).map_err(|err| format!("{err:#}"))?;
+    Ok(listed
+        .into_iter()
+        .map(|worktree| worktree.path)
+        .filter(|path| crate::worktree_ops::folder_contains(folder, path))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect())
+}
+
+/// A worktree git lists for the repository at `repo` strictly inside `folder`,
+/// whose folder is there: removing `folder` would delete it. Every removal of a
+/// worktree folder asks this right before it removes; a `folder` that is gone
+/// holds nothing, and git is not asked. Blocking: runs git.
+///
+/// # Errors
+///
+/// git's error, when it cannot list the repository's worktrees.
+pub fn registered_worktree_inside(repo: &Path, folder: &Path) -> Result<Option<PathBuf>, String> {
+    if std::fs::symlink_metadata(folder).is_err() {
+        return Ok(None);
+    }
+    let own = crate::worktree_ops::path_key(folder);
+    Ok(registered_worktrees_within(repo, folder)?
+        .into_iter()
+        .find(|path| crate::worktree_ops::path_key(path) != own))
+}
+
 /// A repository inside `folder`: a `.git` entry below its top level (a worktree
 /// or clone of anything), or a `.git` directory at it (a whole repository).
 /// Walked without following links; a subfolder the walk cannot read refuses
@@ -613,24 +648,19 @@ impl AdmittedLeftoverRemoval {
         if !contained_without_links(&root, path) {
             return Some(LeftoverRemovalOutcome::Symlink);
         }
-        let worktrees = match git::list_worktrees(Path::new(&self.project.path)) {
-            Ok(worktrees) => worktrees,
-            Err(err) => {
-                return Some(LeftoverRemovalOutcome::GitUnknown {
-                    reason: format!("{err:#}"),
-                });
-            }
+        let within = match registered_worktrees_within(Path::new(&self.project.path), path) {
+            Ok(within) => within,
+            Err(reason) => return Some(LeftoverRemovalOutcome::GitUnknown { reason }),
         };
         let folder_key = crate::worktree_ops::path_key(path);
-        for worktree in worktrees {
-            if crate::worktree_ops::path_key(&worktree.path) == folder_key {
-                return Some(LeftoverRemovalOutcome::Registered);
-            }
-            if crate::worktree_ops::folder_contains(path, &worktree.path) {
-                return Some(LeftoverRemovalOutcome::HoldsCheckout {
-                    path: worktree.path,
-                });
-            }
+        if within
+            .iter()
+            .any(|registered| crate::worktree_ops::path_key(registered) == folder_key)
+        {
+            return Some(LeftoverRemovalOutcome::Registered);
+        }
+        if let Some(inner) = within.into_iter().next() {
+            return Some(LeftoverRemovalOutcome::HoldsCheckout { path: inner });
         }
         // A subfolder dux cannot read is reported as such before anything
         // else: the mount walk reaches the same folder and could only say it

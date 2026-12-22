@@ -10451,6 +10451,7 @@ impl App {
     fn render_confirm_delete_project_prompt(&mut self, frame: &mut Frame<'_>) {
         self.repaint_project_confirm_count();
         let PromptState::ConfirmDeleteProject {
+            project_id,
             project_name,
             agent_count,
             focus,
@@ -10461,8 +10462,11 @@ impl App {
         else {
             return;
         };
-        let body =
-            dux_core::project_prose::delete_project_confirm_prose(Some(project_name), *agent_count);
+        let body = dux_core::project_prose::delete_project_confirm_prose(
+            Some(project_name),
+            *agent_count,
+            &dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id),
+        );
         let confirm_focused = focus.is_confirm();
         let attached = attached.clone();
         let notes =
@@ -13389,10 +13393,11 @@ impl App {
             height(&others_warning),
         ];
 
-        // Folder targets render first because they need `&mut self`; only managed
-        // targets reach here, and a standalone agent has no worktree affordance to draw.
-        if matches!(target, DeleteAgentTarget::Folder { .. }) {
-            return;
+        // Folder and external targets render first because they need `&mut self`;
+        // only managed targets reach here, as no other has a worktree affordance to draw.
+        match target {
+            DeleteAgentTarget::Managed { .. } => {}
+            DeleteAgentTarget::Folder { .. } | DeleteAgentTarget::External { .. } => return,
         }
         let body_lines = self.delete_agent_body(
             agent_label,
@@ -14211,7 +14216,9 @@ impl App {
     }
 
     fn render_prompt(&mut self, frame: &mut Frame<'_>) {
-        if self.render_standalone_delete_prompt(frame) {
+        if self.render_standalone_delete_prompt(frame)
+            || self.render_persons_worktree_delete_prompt(frame)
+        {
             return;
         }
         if self.render_picker_prompt_family(frame) {
@@ -14250,6 +14257,54 @@ impl App {
             ])),
         }
         lines
+    }
+
+    /// The delete dialog of an agent in a worktree the person made: no box, and
+    /// a line saying the worktree and its branch stay.
+    fn render_persons_worktree_delete_prompt(&mut self, frame: &mut Frame<'_>) -> bool {
+        let PromptState::ConfirmDeleteAgent {
+            agent_label,
+            target:
+                DeleteAgentTarget::External {
+                    worktree_label,
+                    branch_name,
+                },
+            focus,
+            attached,
+            ..
+        } = &self.prompt
+        else {
+            return false;
+        };
+        let focus = *focus;
+        let confirm_label = guarded_confirm_label("Delete", attached);
+        let inner_width = confirm_inner_width(frame.area());
+        let muted = Style::default().fg(self.theme.hint_desc_fg);
+        let mut body_lines = vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::raw(" Are you sure you want to delete "),
+                name_chip(agent_label, &self.theme),
+                Span::raw("?"),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                " This removes dux's record of the agent only.",
+                muted,
+            )),
+        ];
+        body_lines.extend(self.hanging_prose_lines(
+            &dux_core::delete_agent_prose::persons_worktree_stays_prose(
+                worktree_label,
+                branch_name,
+            ),
+            muted,
+            " ",
+            inner_width,
+        ));
+        body_lines.extend(self.attached_section(attached, inner_width));
+        self.render_delete_agent_frame(frame, body_lines, focus, &confirm_label);
+        true
     }
 
     fn render_standalone_delete_prompt(&mut self, frame: &mut Frame<'_>) -> bool {

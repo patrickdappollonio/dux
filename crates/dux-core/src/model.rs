@@ -938,6 +938,15 @@ impl AgentWorkspace {
         }
     }
 
+    /// The worktree the person made that this agent runs in, or `None` for a
+    /// managed working copy or a standalone folder.
+    pub fn persons_worktree(&self) -> Option<&str> {
+        match self {
+            Self::External(external) => Some(external.worktree_path.as_str()),
+            Self::Managed(_) | Self::Folder(_) => None,
+        }
+    }
+
     /// The standalone agent's folder, or `None` for a managed or an external
     /// worktree.
     pub fn folder_path(&self) -> Option<&str> {

@@ -476,6 +476,20 @@ mod tests {
         Value::Array(out)
     }
 
+    /// The "delete project?" body; a case that lists no worktrees removes
+    /// and keeps none by path.
+    fn delete_project_confirm(args: &Value) -> Prose {
+        crate::project_prose::delete_project_confirm_prose(
+            args["project_name"].as_str(),
+            crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),
+            &crate::project_prose::ProjectWorktrees {
+                removed: strings(&args["removed"]),
+                holding: strings(&args["holding"]),
+                persons: strings(&args["persons"]),
+            },
+        )
+    }
+
     fn rename_branch_note(args: &Value) -> Prose {
         let pushed = if args["pushed"].as_bool().expect("pushed") {
             crate::engine::BranchPushed::Pushed
@@ -750,10 +764,7 @@ mod tests {
                 crate::add_project_prose::worktree_base_note_prose(&s("branch"))
             }
             "add_project_heuristic_note" => crate::add_project_prose::heuristic_branch_note_prose(),
-            "delete_project_confirm" => crate::project_prose::delete_project_confirm_prose(
-                args["project_name"].as_str(),
-                crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),
-            ),
+            "delete_project_confirm" => delete_project_confirm(args),
             "remove_project_confirm" => crate::project_prose::remove_project_confirm_prose(
                 args["project_name"].as_str(),
                 crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),
