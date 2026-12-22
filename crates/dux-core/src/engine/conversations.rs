@@ -279,6 +279,17 @@ pub struct ConversationRuntime {
     /// What dux is still learning from Codex's files about tabs whose launch
     /// ended.
     codex: codex::CodexTabs,
+    /// Every tab's conversation rows as last read, for the questions a build of
+    /// the agents list asks about each tab.
+    stored: std::sync::Mutex<Option<StoredConversations>>,
+}
+
+/// The `tab_conversations` rows by tab, and the store's change count they
+/// were read at: they are the stored ones while that count holds.
+#[derive(Debug)]
+struct StoredConversations {
+    changes: u64,
+    by_tab: HashMap<String, Vec<TabConversation>>,
 }
 
 impl ConversationRuntime {
@@ -2077,11 +2088,7 @@ impl Engine {
         let Tracking::Tracked(cli) = self.provider_tracking(&resolved.config) else {
             return None;
         };
-        let row = self
-            .session_store
-            .tab_conversation(tab_id.as_str(), resolved.provider.as_str())
-            .ok()
-            .flatten()?;
+        let row = self.stored_tab_conversation(tab_id, resolved.provider.as_str())?;
         if row.cli != cli.as_str() || !row.used {
             return None;
         }
@@ -2094,6 +2101,38 @@ impl Engine {
             .collect::<Vec<_>>()
             .join(" ");
         Some((cli, id, command))
+    }
+
+    /// The conversation row of `tab_id` with `provider`, from the rows read at
+    /// the store's current change count; the table is read again only after a
+    /// change. `None` also when the read fails.
+    fn stored_tab_conversation(
+        &self,
+        tab_id: &TabIdRef,
+        provider: &str,
+    ) -> Option<TabConversation> {
+        let changes = self.session_store.tab_conversation_changes();
+        let mut stored = self
+            .conversations
+            .stored
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stored.as_ref().is_none_or(|rows| rows.changes != changes) {
+            *stored = self.session_store.tab_conversations().ok().map(|rows| {
+                let mut by_tab: HashMap<String, Vec<TabConversation>> = HashMap::new();
+                for row in rows {
+                    by_tab.entry(row.tab_id.clone()).or_default().push(row);
+                }
+                StoredConversations { changes, by_tab }
+            });
+        }
+        stored
+            .as_ref()?
+            .by_tab
+            .get(tab_id.as_str())?
+            .iter()
+            .find(|row| row.provider == provider)
+            .cloned()
     }
 
     /// The first time a provider is tracked in this database, give each agent
@@ -4051,6 +4090,54 @@ mod tests {
             left.command
         );
         assert_eq!(row(&engine, "t2"), None, "its rows go with the tab");
+    }
+
+    /// Building the agents list asks every tab of a tracked CLI about its
+    /// conversation; dux answers from memory until its own database connection
+    /// changes a conversation row, so a row written past that connection, which
+    /// no running dux does, goes unseen until then.
+    #[test]
+    fn the_close_answer_reads_the_database_again_only_after_a_conversation_changes() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = sample_tab("t2", "s1", "copilot", 1);
+        engine.agent_tabs.insert(TabId::new("t2"), tab.clone());
+        engine
+            .session_store
+            .insert_agent_tab(&tab)
+            .expect("persist the tab");
+        let provider = ProviderKind::new("copilot");
+        let shown = |engine: &Engine| {
+            engine.closing_shows_conversation_command(TabIdRef::new("t2"), &provider)
+        };
+        let used = TabConversation {
+            tab_id: "t2".into(),
+            provider: "copilot".into(),
+            cli: "copilot".into(),
+            conversation_id: Some("7890abcd".into()),
+            used: true,
+            continue_once: false,
+        };
+        assert!(!shown(&engine), "no row yet");
+
+        let elsewhere =
+            crate::storage::SessionStore::open(&engine.paths.sessions_db_path).expect("open");
+        elsewhere
+            .put_tab_conversation(&used)
+            .expect("write past dux");
+        assert!(
+            !shown(&engine),
+            "nothing dux wrote changed, so it asks nothing"
+        );
+
+        engine
+            .session_store
+            .put_tab_conversation(&TabConversation {
+                tab_id: "t3".into(),
+                ..used.clone()
+            })
+            .expect("a row dux writes");
+        assert!(shown(&engine), "a change dux made reads the rows again");
     }
 
     #[test]
