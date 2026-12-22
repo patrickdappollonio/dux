@@ -69,6 +69,7 @@ use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, ListState, Paragraph, StatefulWidget, Widget, Wrap,
 };
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -904,6 +905,22 @@ pub(crate) fn left_row_to_item(offset: usize, heights: &[u16], area_height: u16)
         item += 1;
     }
     map
+}
+
+/// The items a `List` draws from `offset` in `area_height` rows: only those
+/// that fit whole, since the list leaves the rows of a cut-off item blank.
+pub(crate) fn left_drawn_items(offset: usize, heights: &[u16], area_height: u16) -> Range<usize> {
+    let mut room = usize::from(area_height);
+    let mut end = offset;
+    while let Some(&height) = heights.get(end) {
+        let height = usize::from(height.max(1));
+        if height > room {
+            break;
+        }
+        room -= height;
+        end += 1;
+    }
+    offset..end
 }
 
 /// The greatest first item that still fills `area_height` rows of items
@@ -2965,6 +2982,9 @@ impl App {
         let Some(item) = items.get(sel).copied() else {
             return;
         };
+        if !left_drawn_items(self.left_list.top, heights, list_inner.height).contains(&sel) {
+            return;
+        }
         match item {
             LeftItem::Session(_) | LeftItem::Terminal(_) => {
                 // The framed selection, shared by agent and terminal rows.
@@ -3152,7 +3172,7 @@ impl App {
         }
         // Handed over only where it is already drawn, the cursor moves no rows.
         let drawn =
-            cursor.filter(|item| left_row_to_item(top, heights, area_height).contains(item));
+            cursor.filter(|item| left_drawn_items(top, heights, area_height).contains(item));
         ListState::default().with_offset(top).with_selected(drawn)
     }
 

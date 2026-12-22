@@ -992,6 +992,54 @@ mod tests {
         assert_eq!(drawn_items(&app), before, "the list stays where it was");
     }
 
+    /// Walking down a long list leaves the cursor on the last whole row, with
+    /// part of the next agent's rows left blank below it when the list's height
+    /// is not a multiple of a row's. One wheel step up from there still moves
+    /// the rows, and the selected agent, now cut off at the bottom and not drawn,
+    /// leaves no tint behind.
+    #[test]
+    fn a_wheel_step_up_moves_the_rows_with_the_cursor_on_the_last_whole_row() {
+        let (mut app, _) = long_list_app();
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 31)).expect("terminal");
+        draw_frame(&mut app, &mut terminal);
+        app.focus = FocusPane::Left;
+        while drawn_items(&app).0 == 0 {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+                .unwrap();
+            draw_frame(&mut app, &mut terminal);
+        }
+        let map = app.mouse_layout.left_row_to_item.clone();
+        let rows_of = |item: usize| map.iter().filter(|&&i| i == item).count();
+        let row_height = rows_of(app.selected_left);
+        assert_ne!(
+            map.len() % row_height,
+            0,
+            "test setup: the list's height is not a multiple of a row's, rows {map:?}"
+        );
+        let top = drawn_items(&app).0;
+        app.focus = FocusPane::Center;
+
+        wheel_over_the_list(&mut app, &mut terminal, MouseEventKind::ScrollUp, 1);
+
+        assert_eq!(
+            drawn_items(&app).0,
+            top - 1,
+            "one step moves the rows by one"
+        );
+        let list = app.mouse_layout.left_list;
+        let tint = app.theme.selection_bar_tint();
+        let buf = terminal.backend().buffer();
+        for y in list.y.saturating_sub(1)..list.y + list.height {
+            for x in list.x..list.x + list.width {
+                let cell = &buf[(x, y)];
+                assert!(
+                    cell.bg != tint && !(cell.fg == tint && ["▄", "▀"].contains(&cell.symbol())),
+                    "the undrawn selected agent tints nothing, but ({x}, {y}) is tinted"
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_project_and_standalone_terminals_are_rows_of_the_list() {
         let mut app = test_app(default_bindings());
