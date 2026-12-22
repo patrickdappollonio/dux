@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 
 import { CheckboxRow } from "@/components/CheckboxRow"
-import { ErrorLine } from "@/components/ErrorLine"
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { AgentNameInput } from "@/components/AgentNameFields"
 import { FormGroup } from "@/components/ui/form-group"
@@ -137,7 +137,12 @@ export function RenameSessionDialog() {
           Also rename the git branch
         </CheckboxRow>
       )}
-      <ErrorLine size="xs">{blocked}</ErrorLine>
+      {blocked !== null ? (
+        // The user's own tick or edit brought it up, so it is announced.
+        <DialogCallout kind="caution" announce="alert">
+          {blocked}
+        </DialogCallout>
+      ) : null}
     </Modal>
   )
 }

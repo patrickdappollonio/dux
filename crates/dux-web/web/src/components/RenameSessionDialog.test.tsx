@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { DuxState } from "@/lib/store"
 import { installBrowserHistory } from "@/test/browserHistory"
 import { installBootStubs } from "@/test/bootStubs"
+import { calloutAround } from "@/test/callout"
 
 // Override `useDux` with a seeded state the mocked setters write back into, and
 // spy the store actions the dialog fires; every other store export stays real.
@@ -140,6 +141,11 @@ describe("RenameSessionDialog", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "Type a name to rename the branch to. An empty name only resets the agent's name.",
     )
+    // The refusal is about the whole save and loses nothing: a warning callout,
+    // announced because the user's own tick brought it up.
+    const read = calloutAround(screen.getByText(/Type a name to rename the branch to/))
+    expect(read?.tone).toBe("warning")
+    expect(read?.role).toBe("alert")
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" })
     expect(submitRename).not.toHaveBeenCalled()
 

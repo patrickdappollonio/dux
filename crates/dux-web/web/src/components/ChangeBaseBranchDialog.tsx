@@ -1,6 +1,7 @@
-import { GitBranch, TriangleAlert } from "lucide-react"
+import { GitBranch } from "lucide-react"
 import { Fragment, useMemo, useState, type ReactNode } from "react"
 
+import { DialogCallout } from "@/components/DialogCallout"
 import { LoadingSentence } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
 import { MatchHighlight } from "@/components/MatchHighlight"
@@ -110,10 +111,9 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
         steadyHeight
         toolbar={
           listing.kind === "loaded" && !listing.fetched && listing.fetchError ? (
-            <p className="flex items-start gap-1.5 text-xs text-dux-warning">
-              <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+            <DialogCallout kind="caution">
               Not fetched from origin just now: {listing.fetchError.replace(/\.$/, "")}.
-            </p>
+            </DialogCallout>
           ) : undefined
         }
       >

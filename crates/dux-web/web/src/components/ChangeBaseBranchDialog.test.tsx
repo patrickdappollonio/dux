@@ -11,6 +11,7 @@ import {
 
 import { chip } from "@/lib/prose"
 import type { DuxState } from "@/lib/store"
+import { calloutAround } from "@/test/callout"
 import { holdCloseAnimations } from "@/test/closeAnimation"
 import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 import type { Spine } from "@/lib/types"
@@ -214,9 +215,13 @@ describe("ChangeBaseBranchDialog", () => {
       body: { ...BRANCHES, fetched: false, fetch_error: "timed out after 15s" },
     }
     await openFor()
-    expect(
+    // The list may be out of date, which bears on the pick: a warning callout,
+    // standing (a note, not announced).
+    const read = calloutAround(
       screen.getByText("Not fetched from origin just now: timed out after 15s."),
-    ).toBeTruthy()
+    )
+    expect(read?.tone).toBe("warning")
+    expect(read?.role).toBe("note")
   })
 
   it("says why inside the dialog when the branches cannot be listed", async () => {
