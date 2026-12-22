@@ -73,8 +73,7 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
 
 <section class="py-16 sm:py-24">
   <div id="demo" class="anchor-offset container-app">
-    <span class="pill">▶ demo</span>
-    <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+    <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
       See it before you <span class="text-[color:var(--color-pink)]">trust</span> it.
     </h2>
     <p class="mt-4 text-sm text-[color:var(--color-muted)] leading-relaxed">
@@ -88,11 +87,6 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
         {/* Not `.term-bar`: that class centres its children inside `py-2`, and these
             tabs must reach the bar's bottom edge to join the panel below. */}
         <div class="surface-window__bar">
-          <div class="surface-window__lights" aria-hidden="true">
-            <span class="term-dot" style="background:#ff5f56"></span>
-            <span class="term-dot" style="background:#febc2e"></span>
-            <span class="term-dot" style="background:#28c840"></span>
-          </div>
           <fieldset class="flex min-w-0 items-end gap-1 border-0 p-0">
             <legend class="sr-only">Choose which dux surface to show</legend>
             <label class={tab}>
@@ -152,10 +146,6 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       border-radius: 0.75rem;
       overflow: hidden;
       background: var(--color-ink);
-      box-shadow:
-        0 0 0 1px color-mix(in oklab, var(--color-accent) 8%, transparent),
-        0 20px 60px -20px color-mix(in oklab, var(--color-accent) 25%, transparent),
-        0 40px 120px -40px color-mix(in oklab, var(--color-pink) 20%, transparent);
     }
 
     /* `align-items: flex-end` drops the tabs onto the bar's bottom edge so the chosen
@@ -167,20 +157,6 @@ const gridVars = `--cols: ${tour.columns}; --rows: ${tour.rows}; --tour-bg: ${to
       padding: 0 0.75rem;
       background: var(--color-panel-2);
       border-bottom: 1px solid var(--color-border-soft);
-    }
-
-    /* Decoration, and the first thing to go when the tabs and the control need the room:
-       below `sm` the bar holds the tabs and the control and nothing else. */
-    .surface-window__lights {
-      display: none;
-      align-self: center;
-      gap: 0.5rem;
-    }
-
-    @media (min-width: 640px) {
-      .surface-window__lights {
-        display: flex;
-      }
     }
 
     .surface-tab {

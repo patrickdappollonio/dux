@@ -24,7 +24,7 @@ const defaultTabs: Tab[] = [
   {
     id: "brew",
     label: "Homebrew",
-    badge: "mac · linux",
+    badge: "macOS and Linux",
     cmd: "brew install patrickdappollonio/tap/dux",
     hint: "Tap and install in one shot. Life's too short for two-command installs.",
   },
@@ -62,11 +62,7 @@ const uid = "tabs-" + Math.random().toString(36).slice(2, 8);
   id={uid}
 >
   <div class="term-bar">
-    <span class="term-dot" style="background:#ff5f56"></span>
-    <span class="term-dot" style="background:#febc2e"></span>
-    <span class="term-dot" style="background:#28c840"></span>
-    <span class="ml-3 mono text-[11px] text-[color:var(--color-dim)]">~ install dux</span>
-    <div class="ml-auto flex flex-wrap items-center justify-end gap-1" role="tablist" aria-label="Install methods">
+    <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="Install methods">
       {
         tabs.map((t) => (
           <button
@@ -94,15 +90,9 @@ const uid = "tabs-" + Math.random().toString(36).slice(2, 8);
           class="p-5 sm:p-6"
         >
           <div class="flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2">
-              <span class="mono text-[11px] uppercase tracking-wider text-[color:var(--color-dim)]">
-                {t.label}
-              </span>
-              {t.badge && (
-                <span class="rounded-full border border-[color:var(--color-border)] px-2 py-0.5 text-[10px] uppercase tracking-wider text-[color:var(--color-muted)]">
-                  {t.badge}
-                </span>
-              )}
+            <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs">
+              <span class="font-semibold text-[color:var(--color-text)]">{t.label}</span>
+              {t.badge && <span class="text-[color:var(--color-dim)]">{t.badge}</span>}
             </div>
             <button
               type="button"

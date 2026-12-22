@@ -90,7 +90,7 @@ describe("degradationWarning", () => {
     const msg = degradationWarning({
       label: "the latest release tag for owner/repo",
       url: GH,
-      effect: "The hero pill renders without a version",
+      effect: "The hero shows no version",
       reason: "getaddrinfo ENOTFOUND api.github.com",
     });
     expect(msg).toContain("No response from");
@@ -140,7 +140,7 @@ describe("unexpectedShapeWarning", () => {
     const msg = unexpectedShapeWarning({
       label: "the latest release tag for owner/repo",
       url: `${GH}/releases/latest`,
-      effect: "The hero pill renders without a version",
+      effect: "The hero shows no version",
       detail: "the release carried no `tag_name`",
     });
     expect(msg).toContain("answered successfully");

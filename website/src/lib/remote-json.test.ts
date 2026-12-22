@@ -54,7 +54,7 @@ describe("fetchJson", () => {
     await expect(
       fetchJson("https://api.github.com/repos/a/warn-offline", {
         label: "the release tag for a/warn-offline",
-        effect: "The hero pill renders without a version",
+        effect: "The hero shows no version",
       }),
     ).resolves.toBeNull();
     const msg = warn.mock.calls[0]![0] as string;

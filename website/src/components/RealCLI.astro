@@ -24,8 +24,7 @@ const duck = [
   <div class="container-app">
     <div class="grid items-center gap-10 lg:grid-cols-[1.05fr_0.95fr] lg:gap-14">
       <div>
-        <span class="pill">▸ no middleman</span>
-        <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+        <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
           Real CLIs. Your setup. <span class="text-[color:var(--color-accent)]">No protocol tax.</span>
         </h2>
         <p class="mt-4 text-[color:var(--color-muted)] leading-relaxed">
@@ -33,39 +32,29 @@ const duck = [
         </p>
 
         <div class="mt-6 space-y-4">
-          <div class="flex gap-3">
-            <span class="mt-0.5 shrink-0 text-[color:var(--color-pink)]">✦</span>
-            <p class="text-sm text-[color:var(--color-muted)]">
-              <strong class="text-[color:var(--color-text)]">Skip the protocol tax.</strong>{" "}
-              Agent protocols like ACP are increasingly metered and billed on their own. Generous to start, sure, but a separate meter all the same. Running the real CLI keeps you on the subscription and auth you already pay for.
-            </p>
-          </div>
-          <div class="flex gap-3">
-            <span class="mt-0.5 shrink-0 text-[color:var(--color-pink)]">✦</span>
-            <p class="text-sm text-[color:var(--color-muted)]">
-              <strong class="text-[color:var(--color-text)]">Keep everything that makes your agent yours.</strong>{" "}
-              Your skills, MCP servers, hooks, slash commands, and permission prompts all work, because dux doesn't touch your setup. It just runs the tool you already configured.
-            </p>
-          </div>
+          <p class="text-sm text-[color:var(--color-muted)]">
+            <strong class="text-[color:var(--color-text)]">Skip the protocol tax.</strong>{" "}
+            Agent protocols like ACP are increasingly metered and billed on their own. Generous to start, sure, but a separate meter all the same. Running the real CLI keeps you on the subscription and auth you already pay for.
+          </p>
+          <p class="text-sm text-[color:var(--color-muted)]">
+            <strong class="text-[color:var(--color-text)]">Keep everything that makes your agent yours.</strong>{" "}
+            Your skills, MCP servers, hooks, slash commands, and permission prompts all work, because dux doesn't touch your setup. It just runs the tool you already configured.
+          </p>
         </div>
-
-        <p class="mt-6 mono text-xs text-[color:var(--color-dim)]">
-          no protocol layers · no adapters · no JSON-RPC · just PTYs
-        </p>
       </div>
 
-      <div class="term scanlines relative">
+      <div class="term min-w-0">
         <div class="term-bar">
-          <span class="term-dot" style="background:#ff5f56"></span>
-          <span class="term-dot" style="background:#febc2e"></span>
-          <span class="term-dot" style="background:#28c840"></span>
-          <span class="ml-3 mono text-[11px] text-[color:var(--color-dim)]">dux · welcome</span>
+          <span class="mono text-[11px] text-[color:var(--color-dim)]">dux welcome screen</span>
         </div>
-        <div class="bg-[color:var(--color-ink)] p-6 text-center">
+        <div class="bg-[color:var(--color-ink)] p-4 text-center [container-type:inline-size] sm:p-6">
+          {/* The art is 33 cells wide, and braille usually comes from a fallback face
+              whose cells are wider than the text's; on a narrow window the art scales to
+              its box so it keeps its shape instead of widening the page. */}
           <pre
             aria-hidden="true"
             class="mono text-[color:var(--color-accent)] inline-block text-left"
-            style="font-size:13px; line-height:1.4"
+            style="font-size: min(13px, calc(100cqw / 26)); line-height: 1.4"
           >{duck}</pre>
           {/* No key printed: every binding is user-configurable and the in-app help
               overlay is authoritative; the palette is terminal-side, so this is terminal-only. */}

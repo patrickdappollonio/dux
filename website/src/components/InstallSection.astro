@@ -7,8 +7,7 @@ import Stats from "./Stats.astro";
   <div id="install" class="anchor-offset container-app">
     {/* Full width: nothing sits to the right of this intro, so a cap would just leave a hole there. */}
     <div>
-      <span class="pill">▸ install</span>
-      <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+      <h2 class="heading text-3xl font-bold tracking-tight sm:text-4xl">
         Get dux on your <span class="text-[color:var(--color-accent)]">PATH</span>, your way.
       </h2>
       <p class="mt-3 text-[color:var(--color-muted)]">
@@ -19,15 +18,13 @@ import Stats from "./Stats.astro";
     {/* `md` is the breakpoint because these are two dense paragraphs: at `sm`
         widths a pair of columns leaves each a few words per line. */}
     <div class="mt-6 mb-10 grid items-stretch gap-2.5 md:grid-cols-2">
-      <div class="flex items-start gap-2.5 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 p-4 text-sm text-[color:var(--color-muted)]">
-        <span class="mt-0.5 shrink-0 text-[color:var(--color-success)]">✓</span>
+      <div class="rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 p-4 text-sm text-[color:var(--color-muted)]">
         <p>
           <strong class="text-[color:var(--color-text)]">One binary, both front ends.</strong>{" "}
           There is no separate server package and no second thing to install. <span class="mono text-[color:var(--color-text)]">dux</span> opens the terminal UI; <span class="mono text-[color:var(--color-text)]">dux server</span> serves the web UI out of that same executable, assets and all.
         </p>
       </div>
-      <div class="flex items-start gap-2.5 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 p-4 text-sm text-[color:var(--color-muted)]">
-        <span class="mt-0.5 shrink-0 text-[color:var(--color-success)]">✓</span>
+      <div class="rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)]/50 p-4 text-sm text-[color:var(--color-muted)]">
         <p>
           The only hard requirement is <code>git</code> (dux is built on worktrees). Beyond that the CLI needs <strong class="text-[color:var(--color-text)]">no dependencies</strong>. The <code>gh</code> CLI is optional: install it for PR tracking and agent-opened PRs; skip it and dux quietly disables anything GitHub.
         </p>
@@ -77,19 +74,19 @@ import Stats from "./Stats.astro";
 
     <div class="mt-12 grid gap-4 sm:grid-cols-3">
       <a href="https://github.com/patrickdappollonio/dux/releases" class="card p-4 hover:border-[color:var(--color-accent)]/50 transition-colors">
-        <div class="mono text-[10px] uppercase tracking-wider text-[color:var(--color-dim)]">Binary</div>
+        <div class="text-xs text-[color:var(--color-dim)]">Binary</div>
         <div class="mt-1 text-sm font-medium text-[color:var(--color-text)]">GitHub Releases</div>
-        <p class="mt-1 text-xs text-[color:var(--color-muted)]">Tarballs for macOS and Linux, amd64 and arm64.</p>
+        <p class="mt-1 text-xs text-[color:var(--color-muted)] [overflow-wrap:anywhere]">Tarballs for macOS and Linux, amd64 and arm64.</p>
       </a>
       <a href="https://github.com/patrickdappollonio/homebrew-tap" class="card p-4 hover:border-[color:var(--color-accent)]/50 transition-colors">
-        <div class="mono text-[10px] uppercase tracking-wider text-[color:var(--color-dim)]">macOS / Linux</div>
+        <div class="text-xs text-[color:var(--color-dim)]">macOS / Linux</div>
         <div class="mt-1 text-sm font-medium text-[color:var(--color-text)]">Homebrew tap</div>
-        <p class="mt-1 text-xs text-[color:var(--color-muted)]">brew install patrickdappollonio/tap/dux</p>
+        <p class="mt-1 text-xs text-[color:var(--color-muted)] [overflow-wrap:anywhere]">brew install patrickdappollonio/tap/dux</p>
       </a>
       <a href="https://www.npmjs.com/package/@patrickdappollonio/dux" class="card p-4 hover:border-[color:var(--color-accent)]/50 transition-colors">
-        <div class="mono text-[10px] uppercase tracking-wider text-[color:var(--color-dim)]">Cross-platform</div>
+        <div class="text-xs text-[color:var(--color-dim)]">Cross-platform</div>
         <div class="mt-1 text-sm font-medium text-[color:var(--color-text)]">npm package</div>
-        <p class="mt-1 text-xs text-[color:var(--color-muted)]">@patrickdappollonio/dux. Yes really, it's on npm.</p>
+        <p class="mt-1 text-xs text-[color:var(--color-muted)] [overflow-wrap:anywhere]">@patrickdappollonio/dux. Yes really, it's on npm.</p>
       </a>
     </div>
   </div>
