@@ -152,6 +152,7 @@ once the workspace is seeded.
 | `stopped-tab-card` | computer, phone | A stopped tab whose conversation did not open shows its sentence with Try again and Start a new conversation, each pressable, at least 32px tall on a computer and 40px on a phone, and apart from each other, on a computer and at phone width. |
 | `stopped-tab-go-to-that-tab` | computer, phone, a second computer | A stopped tab whose conversation another tab has open offers Go to that tab beside Try again and Start a new conversation, apart from each other and at least 32px tall on a computer and 40px on a phone; Go to that tab shows the other tab, and while another device drives the agent, on a computer and at phone width, the two that start something are disabled, with the reason under all three, and Go to that tab is not. |
 | `held-back-variables-dialog` | computer, phone | The agent menu's Held-back variables dialog lists the names dux held back from the agent's running tab as chips and shows none of their values, closes on Escape and on Close, and puts focus back on the menu button, on a computer and on a phone. |
+| `computer-hint-toasts-limited` | computer | In a terminal whose program uses the mouse, clicking a link several times in one page load shows the link hint toast once and asks dux once; after a reload it shows again, once the limit is spent it never does, and Show hints again in Preferences brings it back. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses
