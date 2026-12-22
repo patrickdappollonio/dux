@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import { calloutAround } from "@/test/callout"
 import { DeleteEntryDialog } from "./DeleteEntryDialog"
 
 afterEach(() => {
@@ -57,6 +58,21 @@ describe("DeleteEntryDialog", () => {
     expect(screen.getByText(/cannot be undone/i)).toBeTruthy()
   })
 
+  // What is destroyed is said in the shared callout, red; it is there when the
+  // dialog opens, so it is a note and not an alert.
+  it("says what is deleted in a danger callout, for a file and for a folder", () => {
+    for (const isDir of [false, true]) {
+      render(
+        <DeleteEntryDialog target={{ path: "a", isDir }} onClose={() => {}} onConfirm={() => {}} />,
+      )
+      const read = calloutAround(screen.getByText(/cannot be undone/i))
+      expect(read?.tone).toBe("danger")
+      expect(read?.role).toBe("note")
+      expect(read?.element.textContent).toContain("There is no trash on the server.")
+      cleanup()
+    }
+  })
+
   it("Delete fires onConfirm", () => {
     const onConfirm = vi.fn()
     render(
@@ -100,6 +116,21 @@ describe("DeleteEntryDialog", () => {
       )
       expect(screen.getByText(/currently being saved/i)).toBeTruthy()
       expect(screen.queryByText(/permanently deleted/i)).toBeNull()
+    })
+
+    // Waiting loses nothing, so the refusal is a caution, yellow.
+    it("says the wait in a warning callout", () => {
+      render(
+        <DeleteEntryDialog
+          target={{ path: "a.ts", isDir: false }}
+          blockedBySave
+          onClose={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+      const read = calloutAround(screen.getByText(/currently being saved/i))
+      expect(read?.tone).toBe("warning")
+      expect(read?.role).toBe("note")
     })
 
     it("Cancel still closes normally while blocked", () => {

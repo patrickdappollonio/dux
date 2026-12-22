@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import {
   discardVanishedEditor,
@@ -24,12 +25,12 @@ export function ConfirmVanishedEditorDialog() {
       cancelLabel="Keep it open"
       confirm={{ label: "Discard & leave", tone: "destructive", onSelect: discardVanishedEditor }}
     >
-      <p className="text-sm text-destructive">
+      <DialogCallout kind="caution">
         {isTerminal
           ? "The editor was rooted at the directory that terminal started in, and that root went with it, so your unsaved edits can no longer be saved from here."
           : "The editor was rooted at that agent's worktree, and it went with it, so your unsaved edits can no longer be saved from here."}{" "}
         Keep this open if you want to copy the text out first.
-      </p>
+      </DialogCallout>
     </Modal>
   )
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { ChevronRight, CornerLeftUp } from "lucide-react"
 
+import { DialogCallout } from "@/components/DialogCallout"
 import { Spinner } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
 import { FileTreeIcon } from "@/components/FileTreeIcon"
@@ -229,7 +230,7 @@ function MoveEntryDialogBody({
 
       {isDirty ? (
         // There when the dialog opens on a dirty file: standing, not announced.
-        <p className="text-sm text-destructive">{dirtyRefusal}</p>
+        <DialogCallout kind="caution">{dirtyRefusal}</DialogCallout>
       ) : (
         !validation.ok && (
           // Initial folder is a muted hint on open; other invalid destinations announce via ErrorLine.

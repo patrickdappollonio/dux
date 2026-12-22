@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import { MoveEntryDialog } from "./MoveEntryDialog"
 import { agentRoot } from "@/lib/editorRoot"
+import { calloutAround } from "@/test/callout"
 
 // These cases drive the real dialog against a faked network and wait on
 // `waitFor` polls, so a busy machine can push a perfectly healthy run past the
@@ -173,6 +174,26 @@ describe("MoveEntryDialog", () => {
     renderDialog({ isDirty: true })
     await waitFor(() => screen.getByText(/before moving it/i))
     expect(moveHere().hasAttribute("disabled")).toBe(true)
+  })
+
+  // The refusal is about the whole move and loses nothing, so it is a warning
+  // callout; it is there when the dialog opens, so a note and not an alert.
+  it("says the unsaved-changes refusal in a warning callout", async () => {
+    renderDialog({ isDirty: true })
+    const read = calloutAround(await waitFor(() => screen.getByText(/before moving it/i)))
+    expect(read?.tone).toBe("warning")
+    expect(read?.role).toBe("note")
+  })
+
+  // The destination's own error belongs to the field it is about: plain red
+  // text under the list, not a callout.
+  it("keeps the destination's error as field text", async () => {
+    renderDialog({ target: { path: "lib", isDir: true } })
+    await waitFor(() => screen.getByRole("button", { name: /^lib$/ }))
+    fireEvent.click(screen.getByRole("button", { name: /^lib$/ }))
+    const error = await waitFor(() => screen.getByText(/cannot be moved inside itself/i))
+    expect(error.getAttribute("role")).toBe("alert")
+    expect(calloutAround(error)).toBeNull()
   })
 
   // Stepping into a folder unmounts the button that was clicked, and the
