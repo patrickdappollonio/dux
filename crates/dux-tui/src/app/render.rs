@@ -53,6 +53,7 @@ use crate::theme::FocusState;
 use crate::theme::Theme;
 use crate::tui_color::{to_ratatui_color, to_ratatui_modifier};
 use dux_core::agent_tabs::{branch_drifted, tab_labels};
+use dux_core::conversation::ConversationTracking;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 use dux_core::model::CompanionTerminal;
 use dux_core::prose::Prose;
@@ -10137,8 +10138,12 @@ impl App {
             .find(|s| &s.id == session_id)
             .map_or_else(|| session_id.clone(), AgentSession::display_label);
 
-        let tracked = self.tab_conversation_tracked(tab_id);
-        let tail = confirm_close_tab_tail_prose(will_detach, tracked, promoted_label.as_deref());
+        let tracking = if self.tab_conversation_tracked(tab_id) {
+            ConversationTracking::Tracked
+        } else {
+            ConversationTracking::Untracked
+        };
+        let tail = confirm_close_tab_tail_prose(will_detach, tracking, promoted_label.as_deref());
         let mut lines = vec![
             Line::from(""),
             Line::from(vec![
@@ -16645,21 +16650,21 @@ fn close_tab_detaches(closing: TabLiveness, live_tabs: usize) -> bool {
 #[cfg(test)]
 fn confirm_close_tab_tail(
     effect: CloseTabEffect,
-    tracked: bool,
+    tracking: ConversationTracking,
     successor: Option<&str>,
 ) -> String {
-    confirm_close_tab_tail_prose(effect, tracked, successor).plain()
+    confirm_close_tab_tail_prose(effect, tracking, successor).plain()
 }
 
-/// What closing the tab costs, with the successor tab marked as a name; `tracked` says
+/// What closing the tab costs, with the successor tab marked as a name; `tracking` says
 /// whether dux keeps the tab's conversation.
 fn confirm_close_tab_tail_prose(
     effect: CloseTabEffect,
-    tracked: bool,
+    tracking: ConversationTracking,
     successor: Option<&str>,
 ) -> Prose {
     let mut tail = Prose::new().text(" dux deletes this tab for good. ").then(
-        dux_core::conversation::close_tab_conversation_prose(tracked),
+        dux_core::conversation::close_tab_conversation_prose(tracking),
     );
     if effect == CloseTabEffect::Detaches {
         tail.push_text(
@@ -20307,7 +20312,11 @@ mod tests {
     /// the tab closes; any other is only in the CLI's own history.
     #[test]
     fn confirm_close_tab_tail_says_where_the_conversation_goes() {
-        let untracked = confirm_close_tab_tail(CloseTabEffect::DeletesTab, false, None);
+        let untracked = confirm_close_tab_tail(
+            CloseTabEffect::DeletesTab,
+            ConversationTracking::Untracked,
+            None,
+        );
         assert!(
             untracked.contains("deletes this tab for good"),
             "tail: {untracked}"
@@ -20318,7 +20327,11 @@ mod tests {
         );
         assert!(!untracked.contains("takes its place"), "tail: {untracked}");
 
-        let tracked = confirm_close_tab_tail(CloseTabEffect::DeletesTab, true, None);
+        let tracked = confirm_close_tab_tail(
+            CloseTabEffect::DeletesTab,
+            ConversationTracking::Tracked,
+            None,
+        );
         assert!(
             tracked.contains("deletes this tab for good"),
             "tail: {tracked}"
@@ -20331,7 +20344,11 @@ mod tests {
     /// and its conversation fare as any other close.
     #[test]
     fn confirm_close_tab_tail_last_live_tab_detaches() {
-        let tail = confirm_close_tab_tail(CloseTabEffect::Detaches, true, None);
+        let tail = confirm_close_tab_tail(
+            CloseTabEffect::Detaches,
+            ConversationTracking::Tracked,
+            None,
+        );
         assert!(tail.contains("last live tab"), "tail: {tail}");
         assert!(tail.contains("deletes this tab for good"), "tail: {tail}");
         assert!(tail.contains("dux shows the command"), "tail: {tail}");
@@ -20343,14 +20360,22 @@ mod tests {
     /// detaches, because the close took its last live process).
     #[test]
     fn confirm_close_tab_tail_names_the_tab_taking_the_slot() {
-        let tail = confirm_close_tab_tail(CloseTabEffect::DeletesTab, false, Some("Codex"));
+        let tail = confirm_close_tab_tail(
+            CloseTabEffect::DeletesTab,
+            ConversationTracking::Untracked,
+            Some("Codex"),
+        );
         assert!(
             tail.contains(" Codex takes its place as the agent's first tab."),
             "tail: {tail}"
         );
         assert!(tail.contains("deletes this tab for good"), "tail: {tail}");
 
-        let both = confirm_close_tab_tail(CloseTabEffect::Detaches, false, Some("Codex"));
+        let both = confirm_close_tab_tail(
+            CloseTabEffect::Detaches,
+            ConversationTracking::Untracked,
+            Some("Codex"),
+        );
         assert!(both.contains("last live tab"), "tail: {both}");
         assert!(both.contains("takes its place"), "tail: {both}");
     }
@@ -20394,7 +20419,11 @@ mod tests {
 
         // The tail's last words, taken from the same pure copy the modal
         // renders, so a wording change cannot silently defeat the check.
-        let tail = confirm_close_tab_tail(CloseTabEffect::DeletesTab, false, Some("Codex"));
+        let tail = confirm_close_tab_tail(
+            CloseTabEffect::DeletesTab,
+            ConversationTracking::Untracked,
+            Some("Codex"),
+        );
         let last_words = tail.rsplit(' ').take(3).collect::<Vec<_>>();
         for word in last_words {
             assert!(

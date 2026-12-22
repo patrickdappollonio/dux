@@ -636,12 +636,19 @@ mod tests {
         )
     }
 
-    /// The stopped-tab card's sentences, and the end of the sentences this
-    /// test can build.
+    /// The stopped-tab card's sentences, the close-tab and create dialogs' last
+    /// ones, and the end of the sentences this test can build.
     fn build_tab_sentence(sentence: &str, args: &Value) -> Prose {
         match sentence {
             "tab_blocked" => build_tab_blocked(args),
             "tab_ending" => build_tab_ending(args),
+            "close_tab_conversation" => crate::conversation::close_tab_conversation_prose(
+                if args["tracked"].as_bool().expect("tracked") {
+                    crate::conversation::ConversationTracking::Tracked
+                } else {
+                    crate::conversation::ConversationTracking::Untracked
+                },
+            ),
             other => panic!("the fixture names a sentence this test cannot build: {other}"),
         }
     }
@@ -785,9 +792,6 @@ mod tests {
                     .collect::<Vec<_>>(),
             ),
             "held_back_pass_one_on" => crate::agent_environment::pass_one_on_prose(),
-            "close_tab_conversation" => crate::conversation::close_tab_conversation_prose(
-                args["tracked"].as_bool().expect("tracked"),
-            ),
             "terminal_running_confirm" => build_terminal_running(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => build_attached_entry(args),
