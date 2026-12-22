@@ -3613,7 +3613,7 @@ fn startup_command_run(
     Some(StartupCommandRun {
         project: project.clone(),
         session: session.clone(),
-        managed: session.workspace.as_managed()?.clone(),
+        worktree: session.workspace.as_managed()?.into(),
         command: command.to_string(),
         terminal: config.startup_command_terminal.clone(),
         env: env.to_vec(),
@@ -9597,7 +9597,7 @@ mod persons_worktree_rollback_tests {
             wants_fullscreen: false,
             status_quiet: crate::statusline::QuietSurfaces::LOUD,
         };
-        roll_back_failed_create(&request, Some(&rollback));
+        let _ = roll_back_failed_create(&request, Some(&rollback), "failed".into());
 
         let reported: Vec<String> = rx.try_iter().map(|event| format!("{event:?}")).collect();
         assert!(reported.is_empty(), "{reported:?}");
