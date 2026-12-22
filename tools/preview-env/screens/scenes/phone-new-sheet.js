@@ -28,7 +28,7 @@ module.exports = {
     // The sheet with the Agents group the caption names and its sentences.
     await expectVisible(page, '[role="menu"]', "the launcher menu's sheet")
     await expectVisibleText(page, "New standalone agent…", { selector: '[role="menu"] span' })
-    await expectVisibleText(page, "Pick a name. dux creates a folder for it.", {
+    await expectVisibleText(page, "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.", {
       selector: '[role="menu"] span',
     })
     return { x: 0, y: 0, ...PHONE }
