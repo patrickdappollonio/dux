@@ -2085,8 +2085,6 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   for (const session of spine.sessions) {
     for (const tab of session.tabs) {
       addedAgentTabsNotYetListed.delete(tab.id)
-      // A kept tab whose launch failed and that runs since can be closed for real.
-      if (tab.has_live_process) failedTabLaunches.delete(tab.id)
     }
   }
   const pinMove = keepScreenThroughPinMove(spine)
@@ -5323,9 +5321,14 @@ function tabGoneToastId(tabId: string): string {
 }
 
 // The launch failure can arrive after the socket gave up, so it also takes back a
-// notice already raised for the tab.
+// notice already raised for the tab. dux publishes the workspace before the status that
+// reports it, so a tab the workspace still lists was kept (a stopped tab whose restart
+// failed) and can still be closed from another device; only a tab already gone is a
+// brand-new one the failure removed.
 function noteTabLaunchFailed(key: string): void {
   const tabId = key.slice(TAB_LAUNCH_KEY_PREFIX.length)
+  const kept = state.spine?.sessions.some((s) => s.tabs.some((t) => t.id === tabId)) ?? false
+  if (kept) return
   failedTabLaunches.add(tabId)
   for (const oldest of failedTabLaunches) {
     if (failedTabLaunches.size <= FAILED_LAUNCHES_KEPT) break

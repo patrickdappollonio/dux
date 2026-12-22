@@ -202,6 +202,16 @@ describe("a tab's socket finding its tab gone", () => {
     expect(await goneToasts()).toHaveLength(1)
   })
 
+  // A stopped tab whose restart failed stays in the workspace, so its launch failure
+  // is no reason to stay quiet when another device closes it later.
+  it("still tells a kept tab closed elsewhere after its restart failed", async () => {
+    const mod = await loadStoreWithBothTabs()
+    launchFailed(mod)
+    dropSecondTab(mod)
+    mod.handleTabGone("s1", "b2")
+    expect(await goneToasts()).toHaveLength(1)
+  })
+
   it("forgets the oldest failed launches rather than keeping every one", async () => {
     const mod = await loadStoreWithBothTabs()
     for (let n = 0; n < 200; n += 1) launchFailed(mod, `gone-${n}`)
