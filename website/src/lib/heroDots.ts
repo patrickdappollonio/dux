@@ -157,15 +157,42 @@ export interface HeroDots {
   destroy(): void;
 }
 
-/** Puts the rings' canvas into the hero's `[data-hero-dots]` layer and follows the pointer. */
+/**
+ * Puts the rings' canvas into the hero's `[data-hero-dots]` layer and follows the pointer,
+ * for as long as motion is allowed. Under reduced motion nothing is made: the still dots
+ * are CSS, and the one thing kept is the listener that notices motion being allowed again.
+ */
 export function mountHeroDots(hero: HTMLElement, desktop: MediaQueryList): HeroDots | null {
   const layer = hero.querySelector<HTMLElement>("[data-hero-dots]");
+  if (!layer) return null;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let live: HeroDots | null = null;
+  const follow = () => {
+    if (reduced.matches) {
+      live?.destroy();
+      live = null;
+    } else {
+      live ??= lightRings(hero, layer, desktop, reduced);
+    }
+  };
+  reduced.addEventListener("change", follow);
+  follow();
+  return {
+    destroy() {
+      reduced.removeEventListener("change", follow);
+      live?.destroy();
+      live = null;
+    },
+  };
+}
+
+/** The canvas, the pointer listeners and the observers that draw the rings; made only while motion is allowed. */
+function lightRings(hero: HTMLElement, layer: HTMLElement, desktop: MediaQueryList, reduced: MediaQueryList): HeroDots | null {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
-  if (!layer || !ctx) return null;
+  if (!ctx) return null;
   layer.appendChild(canvas);
 
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const hovers = matchMedia("(hover: hover)");
   const ripples = new Ripples();
   const cleanups: Array<() => void> = [() => canvas.remove()];
@@ -242,7 +269,7 @@ export function mountHeroDots(hero: HTMLElement, desktop: MediaQueryList): HeroD
     if (raf === 0 && drawing()) raf = requestAnimationFrame(frame);
   };
   const follow = () => {
-    if (reduced.matches || !desktop.matches) {
+    if (!desktop.matches) {
       ripples.clear();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
@@ -268,7 +295,6 @@ export function mountHeroDots(hero: HTMLElement, desktop: MediaQueryList): HeroD
     wake();
   }) as EventListener, { passive: true });
   listen(document, "visibilitychange", wake);
-  listen(reduced, "change", follow);
   listen(desktop, "change", follow);
 
   const seen = new IntersectionObserver(([entry]) => {

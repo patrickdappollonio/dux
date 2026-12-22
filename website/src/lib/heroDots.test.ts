@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { dotLight, glowAt, leavesTrail, RIPPLE, Ripples, VISIBLE_GLOW } from "./heroDots";
+import { dotLight, glowAt, leavesTrail, mountHeroDots, RIPPLE, Ripples, VISIBLE_GLOW } from "./heroDots";
 
 const ringFrom = (x: number, y: number, bornSec: number, amp = RIPPLE.glideAmp) => [{ x, y, bornSec, amp }];
 
@@ -73,5 +73,86 @@ describe("a lit dot", () => {
   it("adds no light with no glow, and none far from its centre", () => {
     expect(dotLight(0, 0)).toEqual([0, 0, 0]);
     expect(dotLight(1, 9)).toEqual([0, 0, 0]);
+  });
+});
+
+describe("mounting the dots", () => {
+  // The browser pieces the dots make or listen to, counted: what a mount leaves behind is what it costs.
+  function browser(reducedMotion: boolean) {
+    const made = { canvases: 0, resizeObservers: 0, intersectionObservers: 0, documentListeners: 0 };
+    const queries = new Map<string, { matches: boolean; listeners: Set<() => void> }>();
+    const query = (text: string) => {
+      if (!queries.has(text)) {
+        queries.set(text, { matches: text.includes("reduce") ? reducedMotion : true, listeners: new Set() });
+      }
+      const q = queries.get(text)!;
+      return {
+        get matches() {
+          return q.matches;
+        },
+        addEventListener: (_: string, fn: () => void) => void q.listeners.add(fn),
+        removeEventListener: (_: string, fn: () => void) => void q.listeners.delete(fn),
+      };
+    };
+    const ctx = { clearRect() {}, drawImage() {}, createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} };
+    vi.stubGlobal("document", {
+      hidden: false,
+      createElement: () => {
+        made.canvases++;
+        return { getContext: () => ctx, remove() {}, width: 0, height: 0 };
+      },
+      addEventListener: () => void made.documentListeners++,
+      removeEventListener() {},
+    });
+    vi.stubGlobal("window", { devicePixelRatio: 1 });
+    vi.stubGlobal("matchMedia", query);
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor() {
+          made.resizeObservers++;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor() {
+          made.intersectionObservers++;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const heroListeners: string[] = [];
+    const layer = { appendChild() {}, clientWidth: 100, clientHeight: 100, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
+    const hero = {
+      querySelector: () => layer,
+      addEventListener: (type: string) => void heroListeners.push(type),
+      removeEventListener() {},
+    };
+    return { made, heroListeners, hero: hero as never, desktop: query("(min-width: 1024px)") as never };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("makes no canvas, no observer and no listener on the hero or the page under reduced motion", () => {
+    const b = browser(true);
+    mountHeroDots(b.hero, b.desktop);
+    expect(b.made).toEqual({ canvases: 0, resizeObservers: 0, intersectionObservers: 0, documentListeners: 0 });
+    expect(b.heroListeners).toEqual([]);
+  });
+
+  it("makes the canvas, both observers and the pointer listeners when motion is allowed", () => {
+    const b = browser(false);
+    mountHeroDots(b.hero, b.desktop);
+    expect(b.made.canvases).toBeGreaterThan(0);
+    expect(b.made.resizeObservers).toBe(1);
+    expect(b.made.intersectionObservers).toBe(1);
+    expect(b.heroListeners.sort()).toEqual(["pointerdown", "pointermove"]);
   });
 });

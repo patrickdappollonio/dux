@@ -3,7 +3,9 @@
  * cuts (the agents list, the changes list), the web UI on a computer and on a phone over
  * the same workspace in step with it, and a screenshot of the command palette, floating
  * in 3D beside the headline. Loaded only where the windows show (`STAGE_MIN_WIDTH`), after
- * the page; under reduced motion every window rests in its place and nothing moves.
+ * the page; under reduced motion every window rests in its place and nothing moves. Each
+ * window appears when its own content is ready (`heroWindows.ts`) and the recording waits
+ * for none of them.
  */
 import { createTourPlayer } from "./tourPlayer";
 import { gridCss, rowHtml, type Cursor, type Cut, type Runs, type Tour } from "./tour";
@@ -11,6 +13,8 @@ import { applyEdits, momentAt, type WebMoments } from "./webMoments";
 import { buildFlapShape } from "@/lib/flapShape";
 import { FLAP_FILL_VAR } from "@/lib/theaterFlight";
 import { paneFrame, PANE_ORDER, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
+import { createClock, followConditions, followPointer, fromQuery, inView, tabShows } from "./heroPlayback";
+import { revealWhenReady, WINDOW_WAIT_MS, windowsFor } from "./heroWindows";
 
 /**
  * The windows that show the recording, with the width of a cell in whole pixels, so a
@@ -75,9 +79,9 @@ function outlineFlap(doc: Document): void {
 }
 
 interface MomentFrame {
-  /** Fetches the frame's moments and waits for its page. */
-  load(): Promise<void>;
-  /** Puts the recording's terminal into the page, or hides the window when `load` failed. */
+  /** Fetches the frame's moments and waits for its page; resolves whether both arrived. */
+  load(): Promise<boolean>;
+  /** Puts the recording's terminal into the page. */
   start(tour: Tour): void;
   draw(rows: Iterable<number>, screen: Runs[], cursor: Cursor | null, at: number): void;
 }
@@ -122,12 +126,10 @@ function momentFrame(
       ]);
       moments = loaded;
       doc = page;
+      return !!(moments && doc);
     },
     start(tour) {
-      if (!moments || !doc) {
-        frame.closest<HTMLElement>("[data-pane]")!.hidden = true;
-        return;
-      }
+      if (!moments || !doc) return;
       const style = doc.createElement("style");
       style.textContent = `${gridCss(tour, SCOPE, APP_FACES)}${SCOPE}{font-size:13px;${termCss}}`;
       doc.head.appendChild(style);
@@ -139,6 +141,17 @@ function momentFrame(
       view?.draw(rows, screen, cursor, at);
     },
   };
+}
+
+/** Whether `img` has a picture to show, once the browser has settled it. */
+function imageReady(img: HTMLImageElement): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (img.complete) resolve(img.naturalWidth > 0);
+    else {
+      img.addEventListener("load", () => resolve(true), { once: true });
+      img.addEventListener("error", () => resolve(false), { once: true });
+    }
+  });
 }
 
 export interface HeroStage {
@@ -158,10 +171,7 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const views: GridView[] = [];
   const cleanups: Array<() => void> = [];
-  const listen = <T extends EventTarget>(target: T, type: string, fn: EventListener, options?: AddEventListenerOptions) => {
-    target.addEventListener(type, fn, options);
-    cleanups.push(() => target.removeEventListener(type, fn, options));
-  };
+  let destroyed = false;
 
   for (const [key, grid] of Object.entries(GRIDS) as Array<[PaneKey, { cut: Cut; cell: number }]>) {
     const el = stage.querySelector<HTMLElement>(`[data-grid="${key}"]`)!;
@@ -182,59 +192,54 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   };
   const resize = new ResizeObserver(() => {
     measure();
-    if (!playing) place(seconds);
+    if (!clock.running) place();
   });
   resize.observe(stage);
   resize.observe(column);
   cleanups.push(() => resize.disconnect());
   measure();
 
-  // The windows' own clock runs only while the recording plays, so they rest where they
-  // are whenever it stops and carry on from there.
-  let seconds = 0;
-  let playing = false;
-  let last = 0;
-  let raf = 0;
+  // A window is placed from the second its own content was ready, on the windows' clock;
+  // one whose content is not ready yet or was left out is not placed at all.
+  const shownAt = new Map<PaneKey, number>();
   let pointer = { x: 0, y: 0 };
   let eased = { x: 0, y: 0 };
-  const place = (at: number) => {
+  const place = () => {
     const still = reduced.matches;
     for (const { key, el } of panes) {
-      const frame = paneFrame(key, measured, at, still);
+      const since = shownAt.get(key);
+      if (since === undefined) continue;
+      const frame = paneFrame(key, measured, clock.seconds - since, still);
       el.style.transform = frame.transform;
       el.style.opacity = String(frame.opacity);
     }
     world.style.transform = still ? "" : tilt(eased.x, eased.y);
   };
-  const loop = (now: number) => {
-    seconds += Math.min(0.1, (now - last) / 1000);
-    last = now;
-    eased = { x: eased.x + (pointer.x - eased.x) * 0.06, y: eased.y + (pointer.y - eased.y) * 0.06 };
-    place(seconds);
-    raf = requestAnimationFrame(loop);
-  };
-  const run = (on: boolean) => {
-    playing = on;
-    cancelAnimationFrame(raf);
-    if (on) {
-      last = performance.now();
-      raf = requestAnimationFrame(loop);
-    } else {
-      place(seconds);
-    }
-  };
-  listen(hero, "pointermove", ((event: PointerEvent) => {
-    const box = hero.getBoundingClientRect();
-    pointer = { x: (event.clientX - box.left) / box.width - 0.5, y: (event.clientY - box.top) / box.height - 0.5 };
-  }) as EventListener);
-  listen(hero, "pointerleave", () => (pointer = { x: 0, y: 0 }));
+  const clock = createClock(
+    { requestFrame: (callback) => requestAnimationFrame(callback), cancelFrame: (id) => cancelAnimationFrame(id), now: () => performance.now() },
+    () => {
+      eased = { x: eased.x + (pointer.x - eased.x) * 0.06, y: eased.y + (pointer.y - eased.y) * 0.06 };
+      place();
+    },
+  );
+  cleanups.push(() => clock.run(false));
+  cleanups.push(
+    followPointer(
+      hero,
+      fromQuery(reduced),
+      (event) => {
+        const box = hero.getBoundingClientRect();
+        pointer = { x: (event.clientX - box.left) / box.width - 0.5, y: (event.clientY - box.top) / box.height - 0.5 };
+      },
+      () => (pointer = { x: 0, y: 0 }),
+    ),
+  );
 
   // The web UI on a computer and on a phone are figure pages filled with the workspace at
   // each moment of the recording; they hold no script, so this page writes into them.
-  const frames = [
-    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-web]")!, stage.dataset.momentsSrc!, "margin:12px 16px"),
-    momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-phone]")!, stage.dataset.phoneMomentsSrc!, "margin:8px", outlineFlap),
-  ];
+  const web = momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-web]")!, stage.dataset.momentsSrc!, "margin:12px 16px");
+  const phone = momentFrame(stage.querySelector<HTMLIFrameElement>("iframe[data-phone]")!, stage.dataset.phoneMomentsSrc!, "margin:8px", outlineFlap);
+  const frames = [web, phone];
   let lastScreen: { screen: Runs[]; cursor: Cursor | null; at: number } | null = null;
 
   const player = createTourPlayer({
@@ -252,7 +257,10 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
       for (const view of views) view.draw(changed, screen, cursor, at);
       for (const frame of frames) frame.draw(changed, screen, cursor, at);
     },
-    playingChanged: run,
+    playingChanged: (playing) => {
+      clock.run(playing);
+      if (!playing) place();
+    },
     // The headline carries the meaning; with no recording there are no windows.
     unavailable: (reason) => {
       console.warn(`dux hero: ${reason}`);
@@ -261,44 +269,88 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
     startAt: reduced.matches ? "poster" : "beginning",
   });
 
-  void (async () => {
-    const [snapshot] = await Promise.all([player.prepare(), ...frames.map((frame) => frame.load())]);
-    if (!snapshot) return;
-    const css = gridCss(snapshot.tour, SCOPE);
+  // What each window waits for, and nothing more: the recording's windows wait for the
+  // recording and its typeface, each web page for its moments, its page and the recording,
+  // the palette for its picture. None waits for another.
+  const omitted = new Set<PaneKey>();
+  let recorded: Awaited<ReturnType<typeof player.prepare>> = null;
+  const recording = player.prepare().then((snapshot) => {
+    if (!snapshot || destroyed) return null;
+    recorded = snapshot;
     const style = document.createElement("style");
-    style.textContent = css;
+    style.textContent = gridCss(snapshot.tour, SCOPE);
     document.head.appendChild(style);
     cleanups.push(() => style.remove());
-    for (const frame of frames) frame.start(snapshot.tour);
-
-    const all = allRows(snapshot.tour);
     lastScreen ??= snapshot;
     const { screen, cursor, at } = lastScreen;
-    for (const view of views) view.draw(all, screen, cursor, at);
-    for (const frame of frames) frame.draw(all, screen, cursor, at);
+    for (const view of views) view.draw(allRows(snapshot.tour), screen, cursor, at);
+    return snapshot;
+  });
+  const startPage = (key: PaneKey, frame: MomentFrame) => (): boolean => {
+    const snapshot = recorded;
+    if (!snapshot || omitted.has(key)) return false;
+    frame.start(snapshot.tour);
+    const { screen, cursor, at } = lastScreen ?? snapshot;
+    frame.draw(allRows(snapshot.tour), screen, cursor, at);
+    return true;
+  };
+  const windows = windowsFor({
+    recording: recording.then((snapshot) => snapshot !== null),
+    typeface: () => document.fonts.load('4px "Dux Tour Mono"', "a"),
+    palette: imageReady(stage.querySelector<HTMLImageElement>("[data-pane=palette] img")!),
+    pages: [
+      { key: "web", page: web.load(), start: startPage("web", web) },
+      { key: "phone", page: phone.load(), start: startPage("phone", phone) },
+    ],
+  });
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  revealWhenReady(windows, {
+    waitMs: WINDOW_WAIT_MS,
+    later(fn, ms) {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        fn();
+      }, ms);
+      timers.add(timer);
+      return () => {
+        clearTimeout(timer);
+        timers.delete(timer);
+      };
+    },
+    reveal(keys) {
+      if (destroyed) return;
+      for (const key of keys) shownAt.set(key, clock.seconds);
+      stage.classList.add("is-live");
+      place();
+    },
+    omit(keys) {
+      for (const key of keys) {
+        omitted.add(key);
+        panes.find((pane) => pane.key === key)!.el.hidden = true;
+      }
+    },
+  });
+  cleanups.push(() => timers.forEach(clearTimeout));
 
-    // The windows fly in once their text can be drawn in its own faces.
-    await document.fonts.load('4px "Dux Tour Mono"', "a").catch(() => null);
-    stage.classList.add("is-live");
-    place(seconds);
-    const follow = () => {
-      void player.setShown(desktop.matches);
-      void player.setReducedMotion(reduced.matches);
-      void player.setTabVisible(!document.hidden);
-      if (!playing) place(seconds);
-    };
-    const seen = new IntersectionObserver(([entry]) => void player.setInView(entry.isIntersecting), { threshold: 0.15 });
-    seen.observe(hero);
-    cleanups.push(() => seen.disconnect());
-    listen(desktop, "change", follow);
-    listen(reduced, "change", follow);
-    listen(document, "visibilitychange", follow);
-    follow();
-  })();
+  // Playing starts once the recording is here, whichever window is still waiting.
+  void recording.then((snapshot) => {
+    if (!snapshot) return;
+    const view = inView(hero, 0.15);
+    cleanups.push(() => view.dispose());
+    cleanups.push(
+      followConditions(
+        player,
+        { wide: fromQuery(desktop), reduced: fromQuery(reduced), tab: tabShows(document), view },
+        () => {
+          if (!clock.running) place();
+        },
+      ),
+    );
+  });
 
   return {
     destroy() {
-      cancelAnimationFrame(raf);
+      destroyed = true;
       void player.setInView(false);
       for (const cleanup of cleanups) cleanup();
     },
