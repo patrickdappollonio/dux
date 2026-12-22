@@ -5,6 +5,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::answer::enum_with_all;
 use crate::storage::SessionStore;
 
 /// Default `ui.hint_toast_limit`.
@@ -16,7 +17,9 @@ pub const MAX_HINT_TOAST_LIMIT: u32 = 1_000;
 /// The `app_state` key prefix of every hint's count.
 const COUNT_KEY_PREFIX: &str = "hint_shows:";
 
-/// A toast that only teaches a gesture, named on the wire in snake case.
+enum_with_all! {
+/// A toast that only teaches a gesture, named on the wire in snake case;
+/// `tests/fixtures/teaching_hints.json` lists the same names for the browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TeachingHint {
@@ -26,6 +29,7 @@ pub enum TeachingHint {
     LinkForward,
     /// Drag the theater pill's grip to move it.
     TheaterPillGrip,
+}
 }
 
 impl TeachingHint {
@@ -84,6 +88,35 @@ mod tests {
         (0..tries)
             .map(|_| u32::from(claim_showing(store, hint, limit).unwrap()))
             .sum()
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        hints: Vec<String>,
+    }
+
+    #[test]
+    fn the_names_match_the_browsers_list_both_ways() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/teaching_hints.json");
+        let fixture: Fixture =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut named: Vec<String> = TeachingHint::ALL
+            .into_iter()
+            .map(|hint| {
+                let wire = serde_json::to_value(hint).unwrap();
+                assert_eq!(
+                    wire.as_str(),
+                    Some(hint.as_str()),
+                    "{hint:?}: wire name and count key agree"
+                );
+                wire.as_str().unwrap().to_owned()
+            })
+            .collect();
+        named.sort();
+        let mut listed = fixture.hints;
+        listed.sort();
+        assert_eq!(named, listed);
     }
 
     #[test]

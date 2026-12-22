@@ -1,0 +1,4 @@
+{
+  "comment": "Every toast that only teaches a gesture, by the name dux and the browser both call it: the wire name of dux_core::hints::TeachingHint, which the browser's TEACHING_HINTS holds itself to.",
+  "hints": ["mouse_capture", "link_forward", "theater_pill_grip"]
+}

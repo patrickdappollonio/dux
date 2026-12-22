@@ -2,8 +2,12 @@
 // reloads, browsers and devices.
 import { bodyOr, jsonBodyOr, plainError, send } from "./reply"
 
+/** Every toast that only teaches a gesture, by dux's name for it; a test holds
+ * this list to `crates/dux-core/tests/fixtures/teaching_hints.json`. */
+export const TEACHING_HINTS = ["mouse_capture", "link_forward", "theater_pill_grip"] as const
+
 /** A toast that only teaches a gesture, as dux names it. */
-export type TeachingHint = "mouse_capture" | "link_forward" | "theater_pill_grip"
+export type TeachingHint = (typeof TEACHING_HINTS)[number]
 
 export const hintsApi = {
   /** Whether `hint` may show now; dux counts a yes as a showing. */
