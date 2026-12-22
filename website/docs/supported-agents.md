@@ -12,8 +12,8 @@ each in `config.toml`, and `claude` is the default for new agents until you pick
 > [!TIP]
 > dux works with any agent. If a CLI runs in a terminal, dux can run it: add a
 > `[providers.<name>]` block with its `command` to `config.toml` and it shows up in the
-> place dux lets you pick a provider, like the six below. You write no adapter and no
-> plugin. See
+> place dux lets you pick a provider, like the six below, with no adapter or plugin to
+> write. See
 > [Custom CLI agents](/docs/custom-agents).
 
 ## What every agent gets
@@ -35,14 +35,14 @@ The same treatment, whichever CLI is behind the agent:
   `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, are not passed on, so an agent you start
   from inside another agent's tab does not take that agent's conversation for its own. A
   variable you set in `[env]` still reaches the CLI.
-- Its own variables and the basics, not everything dux was started with: on a new install
+- Only its own variables and the basics of what dux was started with: on a new install
   an agent gets the basics, the variables of the CLI it runs (such as `ANTHROPIC_*` for
   Claude), the connection and desktop groups, and the names you list in `passthrough`.
   [Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)
   has the groups and how to see what was held back.
 
-Where the agents differ is in resuming, in what each one says about its own status, and
-in how they read a pasted path. That is what the table and notes below cover.
+The agents differ in resuming, in what each one says about its own status, and in how
+they read a pasted path. The table and notes below cover those.
 
 | Agent | Command | Resumes its conversation |
 |---|---|---|
@@ -72,7 +72,7 @@ itself under. For a command with one of those names, dux runs it with `--version
 after the file changes, and believes the answer, so a `copilot` that is really something
 else is not mistaken for Copilot. The CLI gets the same variables
 then as when it runs as an agent, your global `[env]` included, though not a project's
-own. A command with any other name is never run to find out: it simply runs as configured.
+own. A command with any other name is never run to find out: it runs as configured.
 
 For a wrapper script with another name, set `cli = "claude"` (or the CLI it wraps) in its
 provider block, and dux asks the wrapper instead. `track_conversations = false` turns all
@@ -207,7 +207,7 @@ The default provider.
   only one token: a bare path with a space in it would fail silently.
 - **Attachment length:** Codex accepts at most 1000 characters in one attachment. Past
   that, dux still saves the file and shows you its full path to reference yourself,
-  rather than sending something Codex would silently ignore.
+  and sends nothing, because Codex would ignore it without a word.
 
 ## OpenCode
 
@@ -267,8 +267,8 @@ The default provider.
 - **Status:** reported by Copilot itself from 1.0.107, with nothing to set. It reads
   Working while a command Copilot left running still runs. Copilot says it is idle while
   it asks whether you trust a folder, so that one question does not light up.
-- **Pasted paths:** go in as written. Copilot is closed source, so that form is the safe
-  default rather than a measured one, and `web_dragdrop_paste` in its provider block
+- **Pasted paths:** go in as written. Copilot is closed source, so nobody has measured
+  that form; it is the safe default, and `web_dragdrop_paste` in its provider block
   changes it if your version wants quoting.
 
 ## Grok
@@ -326,8 +326,8 @@ does for Claude Code.
   reads Idle, or Needs you if you were away, until the work ends.
 - **Copying:** text you copy inside Grok goes by `clipboard_passthrough`, under tmux too;
   see [Terminal capabilities](/docs/terminal-capabilities#forwarding-what-the-agent-emits).
-- **Pasted paths:** go in as written, the form dux uses for Claude Code. That is assumed
-  rather than measured for Grok, and `web_dragdrop_paste` in its provider block
+- **Pasted paths:** go in as written, the form dux uses for Claude Code. Nobody has measured
+  that for Grok, and `web_dragdrop_paste` in its provider block
   changes it if your version wants quoting.
 - **Your own block:** a `[providers.grok]` you wrote yourself keeps every key you set. If
   you run a different CLI named `grok`, set `resume_args = []` (or its own resume flags),
