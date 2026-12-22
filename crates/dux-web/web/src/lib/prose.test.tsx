@@ -320,7 +320,7 @@ describe("the sentences both surfaces print", () => {
       case "copy_uncommitted_label":
         return copyUncommittedLabelProse(args.files as number | null)
       case "close_tab_conversation":
-        return closeTabConversationProse(args.tracked as boolean)
+        return closeTabConversationProse(args.command_shown as boolean)
       case "close_terminal_confirm":
         return closeTerminalProse(args.label as string, args.tabs as number)
       case "terminal_running_confirm":

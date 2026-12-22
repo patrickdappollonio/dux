@@ -648,10 +648,10 @@ mod tests {
                     .map(|files| u32::try_from(files).expect("a count")),
             ),
             "close_tab_conversation" => crate::conversation::close_tab_conversation_prose(
-                if args["tracked"].as_bool().expect("tracked") {
-                    crate::conversation::ConversationTracking::Tracked
+                if args["command_shown"].as_bool().expect("command_shown") {
+                    crate::conversation::ConversationOnClose::CommandShown
                 } else {
-                    crate::conversation::ConversationTracking::Untracked
+                    crate::conversation::ConversationOnClose::CliHistoryOnly
                 },
             ),
             other => panic!("the fixture names a sentence this test cannot build: {other}"),

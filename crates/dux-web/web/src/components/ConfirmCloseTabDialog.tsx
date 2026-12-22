@@ -59,7 +59,7 @@ export function ConfirmCloseTabDialog() {
         <>
           This ends {renderProse(sessionLabel)} in this tab and deletes the
           tab for good.{" "}
-          {renderProse(closeTabConversationProse(tab?.conversation_tracked === true))}
+          {renderProse(closeTabConversationProse(tab?.close_shows_command === true))}
           {willDetach
             ? " It's this agent's last live tab, so the agent detaches and stays in Projects, reopenable."
             : ""}

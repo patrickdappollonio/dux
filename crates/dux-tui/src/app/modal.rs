@@ -1108,6 +1108,7 @@ pub(super) mod tests {
                     tab_id: "t1".to_string(),
                     provider_label: "Claude Code".to_string(),
                     promoted_label: Some("Codex Two".to_string()),
+                    on_close: dux_core::conversation::ConversationOnClose::CliHistoryOnly,
                     focus: ConfirmFocus::Cancel,
                 },
             ),

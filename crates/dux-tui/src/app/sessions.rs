@@ -29,6 +29,7 @@ use crate::{git, logger};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use dux_core::clone_project::UpfrontReviewCopy;
+use dux_core::conversation::ConversationOnClose;
 use dux_core::engine::status_op::PendingStatusOp;
 use dux_core::engine::{
     Command, EventReaction, FinishDeleteSessionOutcome, WaitedSave, WorktreeRemoval,
@@ -1500,8 +1501,8 @@ impl App {
         self.spawn_uncommitted_files_count();
     }
 
-    /// Count the project checkout's uncommitted files off the UI thread for the
-    /// New Agent prompt's copy box, which only a fresh project agent has.
+    /// Count the files the copy would carry from the project checkout off the UI thread
+    /// for the New Agent prompt's copy box, which only a fresh project agent has.
     fn spawn_uncommitted_files_count(&mut self) {
         let PromptState::NameNewAgent {
             request: CreateAgentRequest::NewProject { project, .. },
@@ -1515,10 +1516,10 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.uncommitted_files_rx = Some(rx);
         std::thread::spawn(move || {
-            let files = dux_core::git::uncommitted_file_count(std::path::Path::new(&checkout))
+            let files = dux_core::git::uncommitted_files_to_copy(std::path::Path::new(&checkout))
                 .map_err(|err| {
                     dux_core::logger::debug(&format!(
-                        "could not count the uncommitted files in {checkout}: {err:#}"
+                        "could not count the uncommitted files to copy in {checkout}: {err:#}"
                     ));
                 })
                 .ok();
@@ -2272,12 +2273,24 @@ impl App {
             .engine
             .tab_prose_label(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id))
             .unwrap_or_else(|| Self::title_case_word(session.provider.as_str()));
+        let provider = self
+            .engine
+            .tab_running_provider(session, TabIdRef::new(&tab_id));
+        let on_close = if self
+            .engine
+            .closing_shows_conversation_command(TabIdRef::new(&tab_id), &provider)
+        {
+            ConversationOnClose::CommandShown
+        } else {
+            ConversationOnClose::CliHistoryOnly
+        };
         self.prompt = PromptState::ConfirmCloseTab {
             attached: Vec::new(),
             session_id,
             tab_id,
             provider_label,
             promoted_label,
+            on_close,
             focus: ConfirmFocus::Cancel,
         };
     }
@@ -19663,6 +19676,45 @@ mod tests {
             ),
             "the first tab confirms and names its successor, got {:?}",
             app.prompt
+        );
+    }
+
+    /// The close dialog promises the command that opens a conversation only when
+    /// dux has one to show, read when the dialog opens; the engine's own test
+    /// covers the used conversation, whose row this crate cannot write.
+    #[test]
+    fn the_close_dialog_promises_a_command_only_for_a_used_conversation() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.know_provider_cli_for_tests(
+            "copilot",
+            dux_core::known_cli::copilot::CLI,
+            "1.0.127",
+        );
+        app.engine.agent_tabs.insert(
+            TabId::new("tab-1"),
+            dux_core::model::AgentTab {
+                id: "tab-1".to_string(),
+                session_id: session_id.clone(),
+                provider: ProviderKind::new("copilot"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("a session row");
+        app.set_focused_tab(&session_id, "tab-1");
+        app.close_focused_tab_prompt();
+        let PromptState::ConfirmCloseTab { on_close, .. } = &app.prompt else {
+            panic!("expected the close dialog, got {:?}", app.prompt);
+        };
+        assert_eq!(
+            *on_close,
+            ConversationOnClose::CliHistoryOnly,
+            "a tracked CLI's tab with no used conversation has no command to promise"
         );
     }
 

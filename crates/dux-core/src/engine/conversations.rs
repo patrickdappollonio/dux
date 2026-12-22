@@ -2056,6 +2056,16 @@ impl Engine {
         })
     }
 
+    /// Whether closing the tab will show the command that opens its conversation: the
+    /// close-tab confirmation promises it only then.
+    pub fn closing_shows_conversation_command(
+        &self,
+        tab_id: &TabIdRef,
+        provider: &ProviderKind,
+    ) -> bool {
+        self.conversation_left_behind(tab_id, provider).is_some()
+    }
+
     /// The conversation a tab leaves behind when it closes: its CLI, its id and
     /// the command that opens it, for a used, tracked conversation only.
     pub(crate) fn conversation_left_behind(
@@ -4041,6 +4051,59 @@ mod tests {
             left.command
         );
         assert_eq!(row(&engine, "t2"), None, "its rows go with the tab");
+    }
+
+    #[test]
+    fn closing_shows_a_command_only_for_a_used_conversation() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (mut engine, _tmp) = copilot_engine(folder.path());
+        let tab = sample_tab("t2", "s1", "copilot", 1);
+        engine.agent_tabs.insert(TabId::new("t2"), tab.clone());
+        engine
+            .session_store
+            .insert_agent_tab(&tab)
+            .expect("persist the tab");
+        let provider = ProviderKind::new("copilot");
+        let shown = |engine: &Engine| {
+            engine.closing_shows_conversation_command(TabIdRef::new("t2"), &provider)
+        };
+        assert!(!shown(&engine), "a tab with no conversation row");
+        let mut record = TabConversation {
+            tab_id: "t2".into(),
+            provider: "copilot".into(),
+            cli: "copilot".into(),
+            conversation_id: Some("7890abcd".into()),
+            used: false,
+            continue_once: false,
+        };
+        engine
+            .session_store
+            .put_tab_conversation(&record)
+            .expect("seed");
+        assert!(!shown(&engine), "a conversation never used");
+        record.used = true;
+        engine
+            .session_store
+            .put_tab_conversation(&record)
+            .expect("seed");
+        assert!(shown(&engine), "a used conversation");
+        let spine = engine.spine();
+        let on_spine = spine
+            .sessions
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .find(|t| t.id == "t2")
+            .expect("the tab is on the spine");
+        assert!(on_spine.close_shows_command, "the browser is told the same");
+        record.cli = "claude".into();
+        engine
+            .session_store
+            .put_tab_conversation(&record)
+            .expect("seed");
+        assert!(
+            !shown(&engine),
+            "a conversation of another CLI than the tab's"
+        );
     }
 
     /// An engine whose `claude` provider dux knows as Claude, with agent `s1` in

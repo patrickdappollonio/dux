@@ -181,8 +181,8 @@ export function copyUncommittedLabelProse(uncommittedFiles: number | null): Pros
 
 // The close-tab confirmation's conversation sentence; mirrors
 // `dux_core::conversation::close_tab_conversation_prose` (pinned by `prose_cross_language.json`).
-export function closeTabConversationProse(tracked: boolean): Prose {
-  return tracked
+export function closeTabConversationProse(commandShown: boolean): Prose {
+  return commandShown
     ? prose`The conversation stays in the CLI: once the tab closes, dux shows the command that opens it again.`
     : prose`The conversation stays in the CLI's own history, and a new tab starts fresh, so use the CLI's own history command to get back to it.`
 }

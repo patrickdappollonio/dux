@@ -53,7 +53,7 @@ use crate::theme::FocusState;
 use crate::theme::Theme;
 use crate::tui_color::{to_ratatui_color, to_ratatui_modifier};
 use dux_core::agent_tabs::{branch_drifted, tab_labels};
-use dux_core::conversation::ConversationTracking;
+use dux_core::conversation::ConversationOnClose;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 use dux_core::model::CompanionTerminal;
 use dux_core::prose::Prose;
@@ -10101,6 +10101,7 @@ impl App {
             tab_id,
             provider_label,
             promoted_label,
+            on_close,
             focus,
             attached,
         } = &self.prompt
@@ -10134,12 +10135,7 @@ impl App {
             .find(|s| &s.id == session_id)
             .map_or_else(|| session_id.clone(), AgentSession::display_label);
 
-        let tracking = if self.tab_conversation_tracked(tab_id) {
-            ConversationTracking::Tracked
-        } else {
-            ConversationTracking::Untracked
-        };
-        let tail = confirm_close_tab_tail_prose(will_detach, tracking, promoted_label.as_deref());
+        let tail = confirm_close_tab_tail_prose(will_detach, *on_close, promoted_label.as_deref());
         let mut lines = vec![
             Line::from(""),
             Line::from(vec![
@@ -14011,11 +14007,8 @@ impl App {
         )
     }
 
-    /// The copy-changes box's hint, wrapped to `width` and indented under its
-    /// label, then, while the box is ticked, the warning that the agent would
-    /// start from the local branch, in the warning color.
-    /// The New Agent prompt's copy box label, with the checkout's uncommitted
-    /// file count once a worker has it.
+    /// The New Agent prompt's copy box label, with the count of files the copy
+    /// would carry once a worker has it.
     fn copy_changes_label(&self) -> String {
         let files = match &self.prompt {
             PromptState::NameNewAgent {
@@ -14026,6 +14019,9 @@ impl App {
         dux_core::agent_job::copy_uncommitted_label(files).plain()
     }
 
+    /// The copy-changes box's hint, wrapped to `width` and indented under its
+    /// label, then, while the box is ticked, the warning that the agent would
+    /// start from the local branch, in the warning color.
     fn copy_changes_hint_lines(&self, width: u16) -> Vec<Line<'static>> {
         let mut lines = self.hanging_prose_lines(
             &Prose::new().text("Requires the checkout to be on the same commit"),
@@ -16658,21 +16654,21 @@ fn close_tab_detaches(closing: TabLiveness, live_tabs: usize) -> bool {
 #[cfg(test)]
 fn confirm_close_tab_tail(
     effect: CloseTabEffect,
-    tracking: ConversationTracking,
+    on_close: ConversationOnClose,
     successor: Option<&str>,
 ) -> String {
-    confirm_close_tab_tail_prose(effect, tracking, successor).plain()
+    confirm_close_tab_tail_prose(effect, on_close, successor).plain()
 }
 
-/// What closing the tab costs, with the successor tab marked as a name; `tracking` says
-/// whether dux keeps the tab's conversation.
+/// What closing the tab costs, with the successor tab marked as a name; `on_close` says
+/// whether dux will show the command that opens the tab's conversation.
 fn confirm_close_tab_tail_prose(
     effect: CloseTabEffect,
-    tracking: ConversationTracking,
+    on_close: ConversationOnClose,
     successor: Option<&str>,
 ) -> Prose {
     let mut tail = Prose::new().text(" dux deletes this tab for good. ").then(
-        dux_core::conversation::close_tab_conversation_prose(tracking),
+        dux_core::conversation::close_tab_conversation_prose(on_close),
     );
     if effect == CloseTabEffect::Detaches {
         tail.push_text(
@@ -20322,7 +20318,7 @@ mod tests {
     fn confirm_close_tab_tail_says_where_the_conversation_goes() {
         let untracked = confirm_close_tab_tail(
             CloseTabEffect::DeletesTab,
-            ConversationTracking::Untracked,
+            ConversationOnClose::CliHistoryOnly,
             None,
         );
         assert!(
@@ -20337,7 +20333,7 @@ mod tests {
 
         let tracked = confirm_close_tab_tail(
             CloseTabEffect::DeletesTab,
-            ConversationTracking::Tracked,
+            ConversationOnClose::CommandShown,
             None,
         );
         assert!(
@@ -20354,7 +20350,7 @@ mod tests {
     fn confirm_close_tab_tail_last_live_tab_detaches() {
         let tail = confirm_close_tab_tail(
             CloseTabEffect::Detaches,
-            ConversationTracking::Tracked,
+            ConversationOnClose::CommandShown,
             None,
         );
         assert!(tail.contains("last live tab"), "tail: {tail}");
@@ -20370,7 +20366,7 @@ mod tests {
     fn confirm_close_tab_tail_names_the_tab_taking_the_slot() {
         let tail = confirm_close_tab_tail(
             CloseTabEffect::DeletesTab,
-            ConversationTracking::Untracked,
+            ConversationOnClose::CliHistoryOnly,
             Some("Codex"),
         );
         assert!(
@@ -20381,7 +20377,7 @@ mod tests {
 
         let both = confirm_close_tab_tail(
             CloseTabEffect::Detaches,
-            ConversationTracking::Untracked,
+            ConversationOnClose::CliHistoryOnly,
             Some("Codex"),
         );
         assert!(both.contains("last live tab"), "tail: {both}");
@@ -20406,6 +20402,7 @@ mod tests {
             tab_id: slot_tab,
             provider_label: "Claude".to_string(),
             promoted_label: Some("Codex".to_string()),
+            on_close: ConversationOnClose::CliHistoryOnly,
             focus: ConfirmFocus::Cancel,
         };
 
@@ -20429,7 +20426,7 @@ mod tests {
         // renders, so a wording change cannot silently defeat the check.
         let tail = confirm_close_tab_tail(
             CloseTabEffect::DeletesTab,
-            ConversationTracking::Untracked,
+            ConversationOnClose::CliHistoryOnly,
             Some("Codex"),
         );
         let last_words = tail.rsplit(' ').take(3).collect::<Vec<_>>();

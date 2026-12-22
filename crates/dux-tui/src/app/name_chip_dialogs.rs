@@ -405,6 +405,7 @@ fn the_close_and_stop_tab_dialogs_chip_the_provider_the_agent_and_the_successor(
         tab_id: "no-such-tab".to_string(),
         provider_label: "Prov-ct".to_string(),
         promoted_label: Some("Next-ct".to_string()),
+        on_close: dux_core::conversation::ConversationOnClose::CliHistoryOnly,
         focus: ConfirmFocus::Cancel,
     };
     let stop = PromptState::ConfirmStopTab {

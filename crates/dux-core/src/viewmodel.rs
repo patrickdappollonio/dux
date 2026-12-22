@@ -984,6 +984,9 @@ pub struct AgentTabView {
     /// Whether dux keeps this tab's own conversation with its provider, so
     /// starting it reopens that conversation.
     pub conversation_tracked: bool,
+    /// Whether closing this tab will show the command that opens its conversation,
+    /// which only a used, tracked conversation of the tab's own CLI has.
+    pub close_shows_command: bool,
     /// What starting this tab does instead of continuing, when another agent in
     /// its folder makes it start a new conversation; `None` otherwise.
     pub start_note: Option<crate::prose::Prose>,
@@ -1730,6 +1733,7 @@ impl Engine {
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
             conversation_tracked: self.provider_is_tracked(provider),
+            close_shows_command: self.closing_shows_conversation_command(id, provider),
             start_note: self.stopped_tab_start_note(s, id),
             // Both halves come from the one recorded launch entry, never topped up
             // from current config: an edit after the launch does not reach a running

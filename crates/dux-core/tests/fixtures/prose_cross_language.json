@@ -2451,20 +2451,20 @@
       ]
     },
     {
-      "what": "closing a tab of a CLI whose conversations dux tracks",
+      "what": "closing a tab whose conversation dux will show the command for",
       "sentence": "close_tab_conversation",
       "args": {
-        "tracked": true
+        "command_shown": true
       },
       "segments": [
         "The conversation stays in the CLI: once the tab closes, dux shows the command that opens it again."
       ]
     },
     {
-      "what": "closing a tab of a CLI whose conversations dux does not track",
+      "what": "closing a tab with no conversation for dux to show a command for",
       "sentence": "close_tab_conversation",
       "args": {
-        "tracked": false
+        "command_shown": false
       },
       "segments": [
         "The conversation stays in the CLI's own history, and a new tab starts fresh, so use the CLI's own history command to get back to it."

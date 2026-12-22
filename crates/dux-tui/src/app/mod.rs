@@ -3435,6 +3435,9 @@ pub(crate) enum PromptState {
         /// The provider label of the tab that takes the session slot, set only
         /// when the tab being closed is the one holding it.
         promoted_label: Option<String>,
+        /// Whether closing the tab will show the command that opens its conversation,
+        /// read once when the dialog opens.
+        on_close: dux_core::conversation::ConversationOnClose,
         focus: ConfirmFocus, // Cancel (default) or Close
         /// Who confirming would cut off, named once the guard refuses it.
         attached: Vec<dux_core::attachments::Blocker>,
@@ -3638,7 +3641,7 @@ pub(crate) enum PromptState {
         /// Shown under the copy box while it is ticked: the agent would start from the
         /// local branch, behind origin, so the changes can be copied.
         copy_start_warning: Option<dux_core::prose::Prose>,
-        /// How many files the project checkout has uncommitted, which the copy box
+        /// How many files the copy would carry from the project checkout, which the copy box
         /// names; `None` until a worker has counted them, or when it could not.
         uncommitted_files: Option<u32>,
         /// Set when a pull-request create was refused for want of agreement to

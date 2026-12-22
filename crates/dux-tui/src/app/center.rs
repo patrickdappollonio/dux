@@ -2131,6 +2131,7 @@ mod tests {
             tab_id: "tab-1".to_string(),
             provider_label: "Codex".to_string(),
             promoted_label: None,
+            on_close: dux_core::conversation::ConversationOnClose::CliHistoryOnly,
             focus: ConfirmFocus::Confirm,
         };
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))

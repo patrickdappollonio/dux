@@ -387,25 +387,26 @@ impl Blocked {
     }
 }
 
-/// Whether dux keeps a tab's own conversation, as the close-tab confirmation tells it.
+/// What dux will do about a tab's conversation when the tab closes, as the close-tab
+/// confirmation tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConversationTracking {
-    /// dux keeps the tab's conversation, and names its command when the tab closes.
-    Tracked,
-    /// The conversation is only in the CLI's own history.
-    Untracked,
+pub enum ConversationOnClose {
+    /// dux shows the command that opens the conversation once the tab closes.
+    CommandShown,
+    /// dux has no command to show: the conversation is only in the CLI's own history.
+    CliHistoryOnly,
 }
 
 /// What the close-tab confirmation says becomes of the tab's conversation: one
-/// dux tracks is named, with the command that opens it, once the tab closes;
-/// any other stays only in the CLI's own history.
-pub fn close_tab_conversation_prose(tracking: ConversationTracking) -> crate::prose::Prose {
-    crate::prose::Prose::new().text(match tracking {
-        ConversationTracking::Tracked => {
+/// dux has a command for is named, with that command, once the tab closes; any
+/// other stays only in the CLI's own history.
+pub fn close_tab_conversation_prose(on_close: ConversationOnClose) -> crate::prose::Prose {
+    crate::prose::Prose::new().text(match on_close {
+        ConversationOnClose::CommandShown => {
             "The conversation stays in the CLI: once the tab closes, dux shows the command \
              that opens it again."
         }
-        ConversationTracking::Untracked => {
+        ConversationOnClose::CliHistoryOnly => {
             "The conversation stays in the CLI's own history, and a new tab starts fresh, so \
              use the CLI's own history command to get back to it."
         }

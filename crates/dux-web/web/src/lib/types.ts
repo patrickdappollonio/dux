@@ -156,6 +156,9 @@ export interface AgentTabView {
   last_run_verdict?: TabRunVerdict | null
   /** Whether dux keeps this tab's own conversation, so starting it reopens it. */
   conversation_tracked?: boolean
+  /** Whether closing this tab will show the command that opens its conversation:
+   * only a tracked, used conversation of the tab's own CLI has one. */
+  close_shows_command?: boolean
   /** What starting this tab does instead of continuing, when another agent in its
    * folder makes it start a new conversation; null/absent otherwise. */
   start_note?: Prose | null

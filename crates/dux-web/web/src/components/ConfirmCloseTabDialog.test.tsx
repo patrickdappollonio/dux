@@ -72,8 +72,8 @@ describe("ConfirmCloseTabDialog", () => {
     )
   })
 
-  // A tab of a CLI dux does not track leaves its conversation only in that
-  // CLI's history, and a new tab starts fresh.
+  // A tab with no conversation of its own to show leaves it only in the CLI's
+  // history, and a new tab starts fresh.
   it("points an untracked tab at the CLI's own history command", () => {
     seed("b2", [
       tab({ id: "s1", provider: "claude", has_live_process: true }),
@@ -85,11 +85,35 @@ describe("ConfirmCloseTabDialog", () => {
     expect(body).toContain("own history command")
   })
 
-  // A tracked tab's close names the command that opens its conversation.
-  it("tells a tracked tab's closer that dux shows the command afterwards", () => {
+  // A tracked CLI's tab whose conversation was never used has no command to show.
+  it("does not promise a command for a tracked tab dux has nothing to show for", () => {
     seed("b2", [
       tab({ id: "s1", provider: "claude", has_live_process: true }),
-      tab({ id: "b2", provider: "codex", has_live_process: true, conversation_tracked: true }),
+      tab({
+        id: "b2",
+        provider: "codex",
+        has_live_process: true,
+        conversation_tracked: true,
+        close_shows_command: false,
+      }),
+    ])
+    render(<ConfirmCloseTabDialog />)
+    const body = screen.getByText(/deletes the tab for good/).textContent
+    expect(body).not.toContain("dux shows the command")
+    expect(body).toContain("own history command")
+  })
+
+  // A used, tracked conversation's close names the command that opens it.
+  it("tells a closer of a used conversation that dux shows the command afterwards", () => {
+    seed("b2", [
+      tab({ id: "s1", provider: "claude", has_live_process: true }),
+      tab({
+        id: "b2",
+        provider: "codex",
+        has_live_process: true,
+        conversation_tracked: true,
+        close_shows_command: true,
+      }),
     ])
     render(<ConfirmCloseTabDialog />)
     const body = screen.getByText(/deletes the tab for good/).textContent
