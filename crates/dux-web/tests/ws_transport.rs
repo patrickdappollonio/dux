@@ -2044,6 +2044,10 @@ async fn rest_create_session_that_copies_from_a_diverged_project_starts_from_the
         ]),
         "{outlook}"
     );
+    assert_eq!(
+        outlook["uncommitted_files"], 1,
+        "the box names the file the copy will carry: {outlook}"
+    );
 
     let record = created_and_followed(
         addr,
@@ -2098,9 +2102,9 @@ async fn the_new_agent_outlook_has_no_warning_when_creates_do_not_pull() {
         .await
         .expect("outlook body");
     assert_eq!(
-        outlook["copy_changes_warning"],
-        serde_json::Value::Null,
-        "{outlook}"
+        outlook,
+        serde_json::json!({"copy_changes_warning": null, "uncommitted_files": 1}),
+        "the checkout holds one uncommitted file: {outlook}"
     );
 }
 
@@ -2127,8 +2131,8 @@ async fn the_new_agent_outlook_has_no_warning_without_uncommitted_changes() {
         .await
         .expect("outlook body");
     assert_eq!(
-        outlook["copy_changes_warning"],
-        serde_json::Value::Null,
+        outlook,
+        serde_json::json!({"copy_changes_warning": null, "uncommitted_files": 0}),
         "{outlook}"
     );
 }

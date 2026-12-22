@@ -73,8 +73,8 @@ struct NewAgentOutlook {
     /// copied; `null` when that is not so. See
     /// [`dux_core::agent_job::copy_start_warning`].
     copy_changes_warning: Option<Prose>,
-    /// How many files in the project's checkout are uncommitted, which the copy box
-    /// names; `null` when it could not be counted.
+    /// How many files copying the project's uncommitted changes would carry, which the
+    /// copy box names; `null` when it could not be counted.
     uncommitted_files: Option<u32>,
 }
 
@@ -82,10 +82,10 @@ struct NewAgentOutlook {
 /// leading branch a create pulls before starting from, which the copy warning is
 /// about; `None` when creates do not pull, so there is no warning. Blocking: it runs git.
 fn read_new_agent_outlook(path: &Path, pulled_leading: Option<&str>) -> NewAgentOutlook {
-    let uncommitted_files = dux_core::git::uncommitted_file_count(path)
+    let uncommitted_files = dux_core::git::uncommitted_files_to_copy(path)
         .map_err(|error| {
             dux_core::logger::debug(&format!(
-                "could not count the uncommitted files in {}: {error:#}",
+                "could not count the uncommitted files to copy in {}: {error:#}",
                 path.display()
             ));
         })

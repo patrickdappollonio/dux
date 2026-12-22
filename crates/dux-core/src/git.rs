@@ -4726,22 +4726,39 @@ pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
 /// Fails when the changes cannot be read, or `git status` does not answer within
 /// [`UNCOMMITTED_COUNT_TIMEOUT`].
 pub fn uncommitted_changes_to_copy(source: &Path) -> Result<bool> {
-    uncommitted_changes_to_copy_within(source, UNCOMMITTED_COUNT_TIMEOUT)
+    Ok(uncommitted_files_to_copy(source)? > 0)
 }
 
-fn uncommitted_changes_to_copy_within(source: &Path, timeout: std::time::Duration) -> Result<bool> {
+/// How many files copying `source`'s uncommitted changes into a worktree would carry: each
+/// changed or new file or link and each deletion, one per file. A change the copy skips, a
+/// submodule's content or a special file, is not counted, so this is the number the copy
+/// really carries, which [`uncommitted_file_count`] is not.
+///
+/// # Errors
+///
+/// Fails when the changes cannot be read, or `git status` does not answer within
+/// [`UNCOMMITTED_COUNT_TIMEOUT`].
+pub fn uncommitted_files_to_copy(source: &Path) -> Result<u32> {
+    uncommitted_files_to_copy_within(source, UNCOMMITTED_COUNT_TIMEOUT)
+}
+
+fn uncommitted_files_to_copy_within(source: &Path, timeout: std::time::Duration) -> Result<u32> {
     if !source.is_dir() {
-        return Ok(false);
+        return Ok(0);
     }
     let plan = classify_uncommitted_records(&uncommitted_status_within(source, timeout)?)?;
-    Ok(!plan.deletions.is_empty()
-        || plan.copies.iter().any(
+    let carried = plan
+        .copies
+        .iter()
+        .filter(
             |relative| match fs::symlink_metadata(source.join(relative)) {
                 Ok(metadata) => copy_carries(metadata.file_type()),
                 // Gone from the source: the copy removes it from the new worktree.
                 Err(_) => true,
             },
-        ))
+        )
+        .count();
+    Ok(u32::try_from(plan.deletions.len() + carried).unwrap_or(u32::MAX))
 }
 
 /// Whether the copy carries a path of this type: a file or a link; anything else, a
@@ -13280,6 +13297,44 @@ mod tests {
         assert_eq!(uncommitted_file_count(&wt).unwrap(), 3);
     }
 
+    /// The number the copy box names is the number of files the copy carries: it
+    /// leaves out a submodule's changes, which the whole-checkout count includes,
+    /// and counts a deletion the copy makes.
+    #[test]
+    fn the_files_to_copy_are_counted_as_the_copy_carries_them() {
+        let repo = init_test_repo();
+        std::fs::write(repo.path().join("kept"), "x").unwrap();
+        run_git(repo.path(), &["add", "kept"]);
+        run_git(repo.path(), &["commit", "-m", "kept"]);
+        assert_eq!(uncommitted_files_to_copy(repo.path()).unwrap(), 0);
+
+        test_support::add_dirty_submodule(repo.path());
+        assert_eq!(
+            uncommitted_file_count(repo.path()).unwrap(),
+            1,
+            "the checkout holds a submodule change"
+        );
+        assert_eq!(
+            uncommitted_files_to_copy(repo.path()).unwrap(),
+            0,
+            "the copy carries none of it"
+        );
+
+        std::fs::remove_file(repo.path().join("kept")).unwrap();
+        std::fs::write(repo.path().join("new.txt"), "x").unwrap();
+        std::fs::write(repo.path().join("other.txt"), "x").unwrap();
+        assert_eq!(
+            uncommitted_files_to_copy(repo.path()).unwrap(),
+            3,
+            "a deletion and two new files"
+        );
+        assert_eq!(
+            uncommitted_files_to_copy(&repo.path().join("not-there")).unwrap(),
+            0,
+            "a missing folder carries nothing"
+        );
+    }
+
     /// The copy carries files and deletions; a submodule's own changes are not its to carry,
     /// though they make the checkout dirty.
     #[test]
@@ -13418,7 +13473,7 @@ mod tests {
         );
         let cap = std::time::Duration::from_millis(500);
         let started = std::time::Instant::now();
-        let err = uncommitted_changes_to_copy_within(wedged.path(), cap)
+        let err = uncommitted_files_to_copy_within(wedged.path(), cap)
             .expect_err("a git that does not answer is a failed look");
         assert_eq!(unpushed_count_failure_reason(&err), "git timed out");
         assert!(started.elapsed() < cap + std::time::Duration::from_millis(1500));

@@ -3862,8 +3862,8 @@ fn local_start_for_copy_notice(
         .into()
 }
 
-/// The create dialog's copy box, with how many files in the project checkout are
-/// uncommitted when that count is known and above zero.
+/// The create dialog's copy box, with how many files the copy would carry when that
+/// count is known and above zero.
 pub fn copy_uncommitted_label(uncommitted_files: Option<u32>) -> Prose {
     let label = Prose::new().text("Copy uncommitted changes from the project checkout");
     match uncommitted_files {
