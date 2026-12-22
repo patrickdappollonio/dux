@@ -483,6 +483,14 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("cli_login", SIGN_IN),
     ("cli_logout", SIGN_IN),
     ("change_password", SIGN_IN),
+    (
+        "claim_hint",
+        Decision::Open("it counts a showing of a teaching hint and changes no row"),
+    ),
+    (
+        "reset_hints",
+        Decision::Open("it forgets how often the teaching hints showed and changes no row"),
+    ),
 ];
 
 /// The handlers the server's sources register under `post`, `put`, `patch` or
