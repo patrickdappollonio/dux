@@ -16,9 +16,8 @@ mod records;
 pub use records::{
     AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord,
     NewWorktreeRecord, RecordProject, RecordRecreate, RecordToRemove, Registration, RemovalMark,
-    UnsettledWorktree,
-    WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow,
-    WorktreeState, WorktreeStateReason,
+    UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId,
+    WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.

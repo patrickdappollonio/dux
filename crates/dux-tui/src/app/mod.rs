@@ -1920,7 +1920,9 @@ fn push_workspace_info_lines(
                 AgentInfoTone::Neutral,
             ));
             let gone = match working_copy {
-                WorkingCopy::Missing => Some(dux_core::working_copy::MISSING_WORKING_COPY_INFO_LINE),
+                WorkingCopy::Missing => {
+                    Some(dux_core::working_copy::MISSING_WORKING_COPY_INFO_LINE)
+                }
                 WorkingCopy::MissingReplaced => {
                     Some(dux_core::working_copy::REPLACED_WORKING_COPY_INFO_LINE)
                 }

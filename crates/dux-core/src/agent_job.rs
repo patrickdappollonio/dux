@@ -147,9 +147,9 @@ fn rollback_created_worktree(
                 "a failed agent create could not remove its worktree at {}: {told}",
                 worktree.display()
             ));
-            let _ = rollback
-                .worker_tx
-                .send(WorkerEvent::PollerStatus(crate::engine::StatusUpdate::warning(told)));
+            let _ = rollback.worker_tx.send(WorkerEvent::PollerStatus(
+                crate::engine::StatusUpdate::warning(told),
+            ));
         }
     }
 }

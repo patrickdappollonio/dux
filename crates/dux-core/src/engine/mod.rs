@@ -140,8 +140,9 @@ pub use events::{
 pub use events::{FolderFate, FolderOnDelete, KeptReason, KeptSaid, ProgramsKept};
 pub(crate) use events::{
     RemovalCoordinationInputs, RemovalPlace, cwd_keeps_reason, end_agent_processes_before_removal,
-    look_again_at_folders, occupant_after_wait, perform_deferred_removal_in, push_started_in_folders,
-    remove_after_last_look_with, strip_trailing_period, wait_then_last_look_in,
+    look_again_at_folders, occupant_after_wait, perform_deferred_removal_in,
+    push_started_in_folders, remove_after_last_look_with, strip_trailing_period,
+    wait_then_last_look_in,
 };
 #[cfg(test)]
 pub(crate) use events::{
@@ -4621,7 +4622,11 @@ impl Engine {
     /// worktree record says it was replaced, and forgets that once it is no longer missing.
     /// Reads the session database; a failed read is logged and offers the recreate, whose own
     /// read refuses then.
-    fn note_worktree_replaced_now(&mut self, session_id: &str, status: crate::git::FolderRepoStatus) {
+    fn note_worktree_replaced_now(
+        &mut self,
+        session_id: &str,
+        status: crate::git::FolderRepoStatus,
+    ) {
         let replaced = self.working_copy_missing(session_id)
             && status == crate::git::FolderRepoStatus::Missing
             && match self.session_store.agent_worktree_now(session_id) {
