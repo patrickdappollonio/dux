@@ -70,10 +70,10 @@ impl FolderCheck {
         }
     }
 
-    /// This check, refusing without asking git when `replaced`: a look found a folder other
-    /// than the one dux made at the agent's worktree.
-    pub(crate) fn refusing_if_replaced(mut self, replaced: bool) -> Self {
-        self.replaced = replaced;
+    /// This check, refusing without asking git: a look found a folder other than the one dux
+    /// made at the agent's worktree.
+    pub(crate) fn refusing_as_replaced(mut self) -> Self {
+        self.replaced = true;
         self
     }
 

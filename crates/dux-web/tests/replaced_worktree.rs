@@ -110,21 +110,9 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir, PathBuf) {
             .agent_worktree_now("s1")
             .expect("read the agent's worktree record")
             .expect("the agent's worktree record");
-        git(
-            &repo,
-            &["worktree", "remove", "--force", worktree.to_str().unwrap()],
-        );
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "mine",
-                worktree.to_str().unwrap(),
-            ],
-        );
+        let at = worktree.to_str().expect("a path git takes");
+        git(&repo, &["worktree", "remove", "--force", at]);
+        git(&repo, &["worktree", "add", "-q", "-b", "mine", at]);
         std::fs::write(worktree.join("theirs.txt"), "the person's\n").expect("their file");
         store
             .note_worktree_replaced(record.id, record.identity)

@@ -5317,15 +5317,8 @@ impl Engine {
         let mut identified = false;
         let mut verdict_changed = false;
         for update in updates {
-            if let Some((record, compared)) = update.replaced {
-                self.note_worktree_replaced(&update.session_id, record, compared);
-                verdict_changed |= self.learn_worktree_replaced(&update.session_id, true);
-                continue;
-            }
-            if let Some((record, compared)) = update.returned {
-                if self.note_worktree_returned(&update.session_id, record, compared) {
-                    verdict_changed |= self.learn_worktree_replaced(&update.session_id, false);
-                }
+            if let Some(changed) = self.take_worktree_verdict(&update) {
+                verdict_changed |= changed;
                 continue;
             }
             // Read before the verdict on its folder changed to one git may not run
@@ -5453,6 +5446,21 @@ impl Engine {
                 "could not record that the worktree of agent {session_id} was replaced: {err:#}"
             ));
         }
+    }
+
+    /// What a branch-sync pass found of the folder at an agent's worktree, recorded and learned:
+    /// another than the one dux made, or that one back. `None` when the pass read the branch
+    /// instead; otherwise whether what dux knows of the worktree changed.
+    fn take_worktree_verdict(&mut self, update: &crate::worker::BranchSyncUpdate) -> Option<bool> {
+        if let Some((record, compared)) = update.replaced {
+            self.note_worktree_replaced(&update.session_id, record, compared);
+            return Some(self.learn_worktree_replaced(&update.session_id));
+        }
+        let (record, compared) = update.returned?;
+        Some(
+            self.note_worktree_returned(&update.session_id, record, compared)
+                && self.learn_worktree_returned(&update.session_id),
+        )
     }
 
     /// Record that a branch-sync pass found the folder dux made for agent `session_id` back at
@@ -7046,10 +7054,10 @@ impl Engine {
             WorkerEvent::WorktreeVerdicts(verdicts) => {
                 let mut changed = false;
                 for session_id in &verdicts.replaced {
-                    changed |= self.learn_worktree_replaced(session_id, true);
+                    changed |= self.learn_worktree_replaced(session_id);
                 }
                 for session_id in &verdicts.returned {
-                    changed |= self.learn_worktree_replaced(session_id, false);
+                    changed |= self.learn_worktree_returned(session_id);
                 }
                 if changed {
                     EventReaction::RebuildLeftItems

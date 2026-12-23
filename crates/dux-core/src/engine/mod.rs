@@ -4724,23 +4724,36 @@ impl Engine {
         self.replaced_worktrees.contains(session_id)
     }
 
-    /// Learn whether managed agent `session_id`'s worktree is one a look found replaced by a
-    /// folder dux cannot confirm it made; on a change, the branch and pull-request plans and
-    /// the changes watch follow it. Answers whether it changed.
-    pub(crate) fn learn_worktree_replaced(&mut self, session_id: &str, replaced: bool) -> bool {
-        let changed = if replaced {
-            self.session_by_id(session_id)
-                .is_some_and(|session| session.workspace.as_managed().is_some())
-                && self.replaced_worktrees.insert(session_id.to_string())
-        } else {
-            self.replaced_worktrees.remove(session_id)
-        };
+    /// Learn that a look found a folder dux cannot confirm it made at managed agent
+    /// `session_id`'s worktree; on a change, the branch and pull-request plans and the changes
+    /// watch follow it. Answers whether it changed.
+    pub(crate) fn learn_worktree_replaced(&mut self, session_id: &str) -> bool {
+        let changed = self
+            .session_by_id(session_id)
+            .is_some_and(|session| session.workspace.as_managed().is_some())
+            && self.replaced_worktrees.insert(session_id.to_string());
         if changed {
-            self.update_branch_sync_sessions();
-            self.update_pr_sync_sessions();
-            self.rewatch_if_watched(session_id);
+            self.follow_worktree_verdict(session_id);
         }
         changed
+    }
+
+    /// Learn that the folder dux made is back at agent `session_id`'s worktree, as
+    /// [`Self::learn_worktree_replaced`] learns the opposite. Answers whether it changed.
+    pub(crate) fn learn_worktree_returned(&mut self, session_id: &str) -> bool {
+        let changed = self.replaced_worktrees.remove(session_id);
+        if changed {
+            self.follow_worktree_verdict(session_id);
+        }
+        changed
+    }
+
+    /// Rebuild the branch and pull-request plans and point the changes watch again, after
+    /// what dux knows of agent `session_id`'s worktree changed.
+    fn follow_worktree_verdict(&mut self, session_id: &str) {
+        self.update_branch_sync_sessions();
+        self.update_pr_sync_sessions();
+        self.rewatch_if_watched(session_id);
     }
 
     /// Whether an agent's project worktree is somewhere background git must not run: a
@@ -7398,9 +7411,13 @@ impl Engine {
     /// folder, before the command runs; a stale verdict it finds comes back here. For a
     /// worktree a look found replaced, it refuses without asking git.
     pub(crate) fn folder_check(&self, session: &AgentSession) -> FolderCheck {
-        FolderCheck::new(session, self.project_checkout(session))
-            .reporting_to(self.worker_tx.clone())
-            .refusing_if_replaced(self.worktree_replaced(&session.id))
+        let check = FolderCheck::new(session, self.project_checkout(session))
+            .reporting_to(self.worker_tx.clone());
+        if self.worktree_replaced(&session.id) {
+            check.refusing_as_replaced()
+        } else {
+            check
+        }
     }
 
     /// What git confirms before dux runs git in `directory` to `doing`: the
@@ -8297,14 +8314,30 @@ impl Engine {
         crate::config::effective_agent_tabs_max(self.config.ui.agent_tabs_max)
     }
 
+    /// Why no new tab starts for agent `session_id`: it is mid-deletion, so its worktree is
+    /// about to go and a fresh provider would race `git::remove_worktree`, or a look found a
+    /// folder dux cannot confirm it made at its worktree.
+    fn new_tab_refusal(&self, session_id: &str) -> Option<anyhow::Error> {
+        if self.closing_sessions.contains(session_id) {
+            return Some(anyhow::anyhow!(
+                "this agent is being deleted; cannot start a new tab"
+            ));
+        }
+        self.worktree_replaced(session_id)
+            .then(|| self.directory_out_of_reach_prose(session_id))
+            .flatten()
+            .map(|refusal| crate::answer::Refused::prose(refusal).into())
+    }
+
     /// Create a new extra tab for `session_id` running `provider`, persist its row and
     /// dispatch a fresh launch (extra tabs never resume). Returns the new tab id synchronously.
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown session, an agent being deleted, an unconfigured
-    /// provider, an agent at its tab cap, a session database failure, or a launch that
-    /// cannot be dispatched.
+    /// Returns an error for an unknown session, an agent being deleted or whose worktree a
+    /// look found replaced by a folder dux cannot confirm it made, an unconfigured provider,
+    /// an agent at its tab cap, a session database failure, or a launch that cannot be
+    /// dispatched.
     pub fn create_tab(
         &mut self,
         session_id: &str,
@@ -8316,15 +8349,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| unknown_session(session_id))?;
 
-        // Refuse if the agent is mid-deletion: its worktree is about to go, and a
-        // fresh provider would race `git::remove_worktree`.
-        if self.closing_sessions.contains(session_id) {
-            anyhow::bail!("this agent is being deleted; cannot start a new tab");
-        }
-        if self.worktree_replaced(session_id)
-            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
-        {
-            anyhow::bail!(crate::answer::Refused::prose(refusal));
+        if let Some(refused) = self.new_tab_refusal(session_id) {
+            return Err(refused);
         }
 
         if !self
