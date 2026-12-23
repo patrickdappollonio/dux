@@ -5016,7 +5016,6 @@ mod tests {
         );
     }
 
-    /// Initialize a throwaway git repo with a single commit on `main`.
     /// Records a worktree at `path`, as its create's claim does, and answers a
     /// read of its state and why it last changed.
     fn record_rolled_back_worktree(
@@ -5091,6 +5090,7 @@ mod tests {
         );
     }
 
+    /// Initialize a throwaway git repo with a single commit on `main`.
     fn init_test_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
