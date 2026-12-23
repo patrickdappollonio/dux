@@ -235,11 +235,7 @@ pub(crate) fn repo(root: &Path) -> PathBuf {
 /// an agent `s-<name>` pushed onto `engine`.
 pub(crate) fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
     let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
+    crate::test_git::add_dux_worktree(repo, name, &worktree, &engine.paths.sessions_db_path, "p1");
     let mut session = sample_session(&format!("s-{name}"), "p1", name);
     if let Some(managed) = session.workspace.as_managed_mut() {
         managed.worktree_path = worktree.to_string_lossy().into_owned();

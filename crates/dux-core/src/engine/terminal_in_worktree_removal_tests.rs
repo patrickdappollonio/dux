@@ -383,18 +383,13 @@ fn worktree_manager_refusal_chips_terminal_agent_and_folder_when_terminal_occupi
         .worktrees_root
         .join(&project_name)
         .join("free-wt");
-    std::fs::create_dir_all(wt_free.parent().unwrap()).unwrap();
-    crate::engine::test_support::git(
+    let wt_free = crate::test_git::add_dux_worktree(
         &repo,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "free-branch",
-            wt_free.to_str().unwrap(),
-        ],
+        "free-branch",
+        &wt_free,
+        &engine.paths.sessions_db_path,
+        "p1",
     );
-    let wt_free = wt_free.canonicalize().unwrap();
 
     let (term_id, term_label) = spawn_agent_terminal_in(&mut engine, "s-helper", &wt_free);
     let Some(RemovalAdmission::Admitted(ticket)) = engine.admit_manager_removal(

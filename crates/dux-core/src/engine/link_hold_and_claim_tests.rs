@@ -26,10 +26,12 @@ fn free_worktree(engine: &mut Engine, root: &Path) -> PathBuf {
         .projects
         .push(sample_project("p1", repo.to_str().unwrap()));
     let worktree = engine.paths.worktrees_root.join("p1-name").join("free");
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
+    crate::test_git::add_dux_worktree(
         &repo,
-        &["worktree", "add", "-b", "free", worktree.to_str().unwrap()],
+        "free",
+        &worktree,
+        &engine.paths.sessions_db_path,
+        "p1",
     );
     worktree
 }

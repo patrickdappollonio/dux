@@ -444,17 +444,12 @@ mod tests {
             repository.to_str().expect("a utf-8 path"),
         );
         let worktree = root.join("worktrees").join(&project.name).join("agent-one");
-        std::fs::create_dir_all(worktree.parent().expect("a parent")).expect("worktrees folder");
-        git(
+        crate::test_git::add_dux_worktree(
             &repository,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "agent-one",
-                worktree.to_str().expect("a utf-8 path"),
-            ],
+            "agent-one",
+            &worktree,
+            &root.join("sessions.sqlite3"),
+            &project.id,
         );
         let paths = crate::config::DuxPaths {
             root: root.to_path_buf(),

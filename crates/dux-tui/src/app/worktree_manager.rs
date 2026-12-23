@@ -1610,7 +1610,6 @@ mod tests {
     fn app_with_a_real_worktree(
         branch_removal: dux_core::worktree_manager::BranchRemoval,
     ) -> (App, PathBuf, PathBuf) {
-        use crate::app::test_support::run_git;
         let mut app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
         let repo = PathBuf::from(&project.path);
@@ -1620,16 +1619,12 @@ mod tests {
             .worktrees_root
             .join(&project.name)
             .join("free");
-        std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-        run_git(
+        dux_core::test_git::add_dux_worktree(
             &repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "free",
-                worktree.to_string_lossy().as_ref(),
-            ],
+            "free",
+            &worktree,
+            &app.engine.paths.sessions_db_path,
+            &project.id,
         );
 
         // Load the manager the way the palette command does, then wait for the

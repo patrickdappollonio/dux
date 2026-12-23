@@ -670,16 +670,12 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
         .projects
         .push(sample_project("p1", repo.to_str().unwrap()));
     let worktree = tmp.path().join("worktrees").join("p1-name").join("mounted");
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
+    crate::test_git::add_dux_worktree(
         &repo,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "mounted",
-            worktree.to_str().unwrap(),
-        ],
+        "mounted",
+        &worktree,
+        &engine.paths.sessions_db_path,
+        "p1",
     );
     // git names a worktree by its real path, and the temp folder can sit
     // behind a symbolic link (`/var` is one on macOS).

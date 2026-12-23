@@ -469,14 +469,13 @@ mod tests {
             .worktrees_root
             .join(&project.name)
             .join("kept");
-        let added = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["worktree", "add", "-b", "kept", "--"])
-            .arg(&worktree)
-            .output()
-            .expect("run git");
-        assert!(added.status.success(), "{added:?}");
+        dux_core::test_git::add_dux_worktree(
+            &root,
+            "kept",
+            &worktree,
+            &app.engine.paths.sessions_db_path,
+            &project.id,
+        );
         let ready = root.join("terminal-ready");
         app.engine.config.stop_programs_wait_seconds = 1;
         app.engine.config.terminal.command = "sh".to_string();

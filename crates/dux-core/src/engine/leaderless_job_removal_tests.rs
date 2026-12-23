@@ -119,14 +119,14 @@ fn the_manager_ends_a_job_started_through_a_link_it_learns_when_it_looks_again()
     engine.config.shutdown_timeout_seconds = 1;
     let repo = repo(tmp.path());
     let project = sample_project("p1", repo.to_str().unwrap());
-    let free = engine.paths.worktrees_root.join(&project.name).join("free");
-    engine.projects.push(project);
-    std::fs::create_dir_all(free.parent().unwrap()).unwrap();
-    git(
+    let free = crate::test_git::add_dux_worktree(
         &repo,
-        &["worktree", "add", "-b", "free", free.to_str().unwrap()],
+        "free",
+        &engine.paths.worktrees_root.join(&project.name).join("free"),
+        &engine.paths.sessions_db_path,
+        "p1",
     );
-    let free = free.canonicalize().unwrap();
+    engine.projects.push(project);
     let link = tmp.path().join("into-free");
     std::os::unix::fs::symlink(&free, &link).unwrap();
     let (session, job) = leaderless_job_in(&link, &tmp.path().join("job.pid"));
@@ -518,27 +518,15 @@ fn removals_of_a_folder_and_one_inside_it_both_finish() {
         .projects
         .push(sample_project("p1", repo.to_str().unwrap()));
     let base = tmp.path().join("worktrees").join("p1-name");
-    std::fs::create_dir_all(&base).unwrap();
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "a",
-            base.join("a").to_str().unwrap(),
-        ],
-    );
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "a-c",
-            base.join("a").join("c").to_str().unwrap(),
-        ],
-    );
+    for (branch, at) in [("a", base.join("a")), ("a-c", base.join("a").join("c"))] {
+        crate::test_git::add_dux_worktree(
+            &repo,
+            branch,
+            &at,
+            &engine.paths.sessions_db_path,
+            "p1",
+        );
+    }
     for (id, branch, path) in [
         ("s-inner", "a-c", base.join("a").join("c")),
         ("s-outer", "a", base.join("a")),

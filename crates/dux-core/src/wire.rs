@@ -17488,22 +17488,16 @@ mod tests {
         // Managed worktree under <worktrees_root>/<project.name>/<branch>.
         let managed_root = engine.paths.worktrees_root.join(&project.name);
         std::fs::create_dir_all(&managed_root).expect("managed root");
-        let worktree_path = managed_root.join(branch);
-        run(
+        let canonical = crate::test_git::add_dux_worktree(
             &repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                branch,
-                worktree_path.to_string_lossy().as_ref(),
-            ],
+            branch,
+            &managed_root.join(branch),
+            &engine.paths.sessions_db_path,
+            &project.id,
         );
 
         let mut project = project;
         project.path = repo.to_string_lossy().to_string();
-        let canonical = worktree_path.canonicalize().expect("canonicalize worktree");
         (project, canonical)
     }
 

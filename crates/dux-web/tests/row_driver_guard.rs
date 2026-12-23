@@ -2876,14 +2876,13 @@ async fn a_worktree_a_terminal_stands_in() -> KeptWorktree {
     )
     .await;
     let kept = tmp.path().join("worktrees").join("p1").join("kept");
-    let added = dux_core::test_git::fixture_git()
-        .args(["worktree", "add", "-q", "-b", "kept", "--"])
-        .arg(&kept)
-        .current_dir(tmp.path())
-        .status()
-        .expect("spawn git")
-        .success();
-    assert!(added, "git worktree add failed");
+    dux_core::test_git::add_dux_worktree(
+        tmp.path(),
+        "kept",
+        &kept,
+        &paths_in(tmp.path()).sessions_db_path,
+        "p1",
+    );
     let (terminal, _) = create_terminal_as(addr, "/api/v1/projects/p1/terminals", As::Nobody).await;
     let ready = kept.with_file_name("ready");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

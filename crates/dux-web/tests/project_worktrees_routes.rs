@@ -126,37 +126,32 @@ async fn boot_with_agents(
     git(&repo, &["config", "user.name", "Test"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    // Managed worktrees live under `<worktrees_root>/<project name>/`, which is
-    // exactly what `classify_project_worktrees` keys "managed" off.
+    // Worktrees dux made live under `<worktrees_root>/<project name>/`, each
+    // with its record; the external one is the person's.
+    let paths = paths_in(&root);
     let managed = root.join("worktrees").join("repo");
-    std::fs::create_dir_all(&managed).expect("create the test directory");
     let free = managed.join("free");
     let dirty = managed.join("dirty");
     let held = managed.join("held");
     let external = root.join("outside").join("ext");
-    for (path, branch) in [
-        (&free, "free"),
-        (&dirty, "dirty"),
-        (&held, "held"),
-        (&external, "ext"),
-    ] {
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                branch,
-                path.to_string_lossy().as_ref(),
-            ],
-        );
+    for (path, branch) in [(&free, "free"), (&dirty, "dirty"), (&held, "held")] {
+        dux_core::test_git::add_dux_worktree(&repo, branch, path, &paths.sessions_db_path, "p1");
     }
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "ext",
+            external.to_string_lossy().as_ref(),
+        ],
+    );
     std::fs::write(dirty.join("scratch.txt"), "unsaved work").expect("write the test file");
 
     let solo = make_solo_checkout(&root);
 
-    let paths = paths_in(&root);
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
         store
@@ -717,6 +712,12 @@ async fn deleting_a_detached_worktree_with_delete_branch_still_works() {
             "--detach",
             loose.to_string_lossy().as_ref(),
         ],
+    );
+    dux_core::test_git::record_dux_worktree(
+        &f.tmp.path().join("sessions.sqlite3"),
+        "p1",
+        &loose,
+        None,
     );
 
     let (status, body) = list(f.addr, "p1").await;
@@ -1809,16 +1810,12 @@ fn seed_occupied_worktree_and_leftover(
     let managed = root.join("worktrees").join("repo");
     std::fs::create_dir_all(&managed).expect("create managed dir");
     let wt = managed.join("busy-wt");
-    git(
+    dux_core::test_git::add_dux_worktree(
         &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "busy-wt",
-            wt.to_string_lossy().as_ref(),
-        ],
+        "busy-wt",
+        &wt,
+        &paths_in(root).sessions_db_path,
+        "p1",
     );
     let wt_sub = wt.join("sub");
     std::fs::create_dir_all(&wt_sub).expect("create worktree subdir");

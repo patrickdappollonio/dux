@@ -1622,10 +1622,12 @@ mod tests {
         for name in names {
             // Under dux's worktrees root for this project, as dux makes them.
             let worktree = root.join("worktrees").join("p1-name").join(name);
-            std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-            git(
+            crate::test_git::add_dux_worktree(
                 &repo,
-                &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
+                name,
+                &worktree,
+                &engine.paths.sessions_db_path,
+                "p1",
             );
             let mut session = sample_session(&format!("s-{name}"), "p1", name);
             if let Some(managed) = session.workspace.as_managed_mut() {

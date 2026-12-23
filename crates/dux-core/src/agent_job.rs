@@ -8674,8 +8674,13 @@ mod tests {
         let run = drive_create_job_run_built(
             repo.path(),
             |paths| {
-                let dux_made = paths.worktrees_root.join("repo").join("dux-made");
-                add(&dux_made, "dux-made");
+                let dux_made = crate::test_git::add_dux_worktree(
+                    repo.path(),
+                    "dux-made",
+                    &paths.worktrees_root.join("repo").join("dux-made"),
+                    &paths.sessions_db_path,
+                    "proj-1",
+                );
                 in_persons_worktree(test_project(repo.path()), &dux_made)
             },
             CreateJobRegistries::default(),
@@ -8706,8 +8711,13 @@ mod tests {
         let run = drive_create_job_run_built(
             repo.path(),
             |paths| {
-                let outer = paths.worktrees_root.join("repo").join("feature");
-                add(&outer, "feat");
+                let outer = crate::test_git::add_dux_worktree(
+                    repo.path(),
+                    "feat",
+                    &paths.worktrees_root.join("repo").join("feature"),
+                    &paths.sessions_db_path,
+                    "proj-1",
+                );
                 let legacy = outer.join("login");
                 add(&legacy, "feature-login/x");
                 in_persons_worktree(test_project(repo.path()), &legacy)
@@ -8726,8 +8736,13 @@ mod tests {
         let run = drive_create_job_run_built(
             repo.path(),
             |paths| {
-                let outer = paths.worktrees_root.join("repo").join("outer");
-                add(&outer, "outer");
+                let outer = crate::test_git::add_dux_worktree(
+                    repo.path(),
+                    "outer",
+                    &paths.worktrees_root.join("repo").join("outer"),
+                    &paths.sessions_db_path,
+                    "proj-1",
+                );
                 let nested = outer.join(".worktrees").join("nested");
                 add(&nested, "nested");
                 in_persons_worktree(test_project(repo.path()), &nested)

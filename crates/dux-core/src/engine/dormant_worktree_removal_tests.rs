@@ -14,10 +14,12 @@ fn agent_worktree(
     id: &str,
     branch: &str,
 ) -> PathBuf {
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
+    crate::test_git::add_dux_worktree(
         repo,
-        &["worktree", "add", "-b", branch, worktree.to_str().unwrap()],
+        branch,
+        worktree,
+        &engine.paths.sessions_db_path,
+        "p1",
     );
     let mut session = sample_session(id, "p1", branch);
     if let Some(managed) = session.workspace.as_managed_mut() {

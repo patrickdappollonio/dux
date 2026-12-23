@@ -58,6 +58,78 @@ fn ignore_developer_git_config(command: &mut Command) -> &mut Command {
         .env_remove("GIT_CONFIG_PARAMETERS")
 }
 
+/// Adds a worktree on a new `branch` at `at` to the repository at `repo`, as dux
+/// does for an agent of project `project_id`, and records in the session database
+/// at `db` that dux made it. Answers the worktree's real path.
+///
+/// # Panics
+///
+/// Panics when git or the record fails.
+pub fn add_dux_worktree(
+    repo: &std::path::Path,
+    branch: &str,
+    at: &std::path::Path,
+    db: &std::path::Path,
+    project_id: &str,
+) -> std::path::PathBuf {
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent).expect("create the worktree's parent folder");
+    }
+    let added = fixture_git()
+        .current_dir(repo)
+        .args(["worktree", "add", "-q", "-b", branch])
+        .arg(at)
+        .output()
+        .expect("run git worktree add");
+    assert!(
+        added.status.success(),
+        "git worktree add {} failed: {}",
+        at.display(),
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let real = at.canonicalize().expect("the new worktree's real path");
+    record_dux_worktree(db, project_id, &real, Some(branch));
+    real
+}
+
+/// Records in the session database at `db` that dux made the worktree at
+/// `path` for project `project_id`, on `branch`, for a fixture that lists a
+/// worktree git never made; [`add_dux_worktree`] makes one with git.
+///
+/// # Panics
+///
+/// Panics when the record fails.
+pub fn record_dux_worktree(
+    db: &std::path::Path,
+    project_id: &str,
+    path: &std::path::Path,
+    branch: Option<&str>,
+) {
+    use crate::storage::{
+        NewWorktreeRecord, RecordProject, SessionStore, WorktreeBranchOrigin, WorktreeOrigin,
+        WorktreeRecordedHow,
+    };
+    let path = path.to_string_lossy();
+    SessionStore::open(db)
+        .expect("open the session database")
+        .record_worktree(
+            &NewWorktreeRecord {
+                project: RecordProject {
+                    id: project_id,
+                    name: None,
+                    path: None,
+                },
+                path: &path,
+                path_in_root: None,
+                branch,
+                branch_origin: Some(WorktreeBranchOrigin::Created),
+            },
+            WorktreeOrigin::Created,
+            WorktreeRecordedHow::AtCreate,
+        )
+        .expect("record the worktree dux made");
+}
+
 /// Applies the fixture template to an already-built `git` command, for helpers
 /// that build their command some other way (see `git::test_support`).
 pub(crate) fn keep_fixture_unsigned(command: &mut Command) -> &mut Command {
