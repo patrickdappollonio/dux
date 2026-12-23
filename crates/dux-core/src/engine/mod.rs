@@ -8712,6 +8712,10 @@ fn env_variable_fault(name: &str, value: &str) -> Option<&'static str> {
     }
 }
 
+/// The environment a start in the person's worktree runs with, and why its
+/// project's variables were held back when they were.
+pub(crate) type HeldBackEnv = (Vec<(String, String)>, Option<crate::prose::Prose>);
+
 /// The global variables with `project`'s overlaid, which a launch of `session`
 /// in the person's worktree gets once git confirms its folder, or the refusal
 /// of that start naming the variable that cannot be resolved.

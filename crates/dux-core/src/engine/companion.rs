@@ -162,7 +162,7 @@ impl Engine {
                 None,
             ),
             crate::model::WorkspaceProbe::ProjectRepository => {
-                self.persons_worktree_terminal_env(&session, answered, deadline)?
+                self.persons_worktree_terminal_env(&session, answered.then_some(deadline))?
             }
         };
 
@@ -187,15 +187,15 @@ impl Engine {
 
     /// The environment a terminal of `session`, an agent in the person's own
     /// worktree, starts with: its project's variables only once git confirms by
-    /// `deadline`, in this start, that the folder is the project's worktree, and
-    /// git is asked only when the folder `answered`. Otherwise it is the global
-    /// variables alone, with why the project's were held back.
+    /// `git_by`, in this start, that the folder is the project's worktree; `None`
+    /// when the folder did not answer, which git is then not asked about.
+    /// Otherwise it is the global variables alone, with why the project's were
+    /// held back.
     fn persons_worktree_terminal_env(
         &self,
         session: &crate::model::AgentSession,
-        answered: bool,
-        deadline: std::time::Instant,
-    ) -> Result<(Vec<(String, String)>, Option<crate::prose::Prose>)> {
+        git_by: Option<std::time::Instant>,
+    ) -> Result<crate::engine::HeldBackEnv> {
         let overlay = self.project_env_overlay(session);
         let crate::engine::EnvOverlay::Project { name: project, .. } = overlay else {
             let global = crate::engine::resolve_env_or_refuse(
@@ -207,7 +207,7 @@ impl Engine {
         };
         let check = self.folder_check(session);
         let folder = crate::home_path::shorten_home(check.folder());
-        let why = if answered {
+        let why = if let Some(deadline) = git_by {
             match confirm_by(
                 check,
                 crate::engine::adding_project_variables(project),

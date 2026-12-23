@@ -2797,14 +2797,13 @@ impl Engine {
             self.spawn_pr_check_for_session(&session.id, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
         let startup_failed = startup_result.and_then(|r| r.ended().err());
-        let startup_result_error = startup_failed.as_ref().map(|failed| failed.said.clone());
 
         // Resolve the shared create op engine-side so both surfaces replace the
         // create busy with the SAME final (success line or startup-failure).
-        let create_outcome = match startup_failed {
+        let create_outcome = match &startup_failed {
             Some(failed) => CreateLaunchOutcome::StartupFailed {
                 branch_name: session.display_label(),
-                error: failed.said,
+                error: failed.said.clone(),
                 log_kept: failed.log_kept,
                 notes: status_notes.map(|notes| *notes),
             },
@@ -2826,7 +2825,7 @@ impl Engine {
                 status_quiet,
                 view: AgentLaunchReadyView::CreateCommitted {
                     status_message,
-                    startup_result_error,
+                    startup_result_error: startup_failed.map(|failed| failed.said),
                 },
             },
             create_final,

@@ -4433,7 +4433,7 @@ fn withhold_cli_variables(request: &mut AgentLaunchRequest) {
 /// has confirmed the folder.
 fn gated_launch_variables(
     request: &mut AgentLaunchRequest,
-) -> Result<(Vec<(String, String)>, Option<crate::prose::Prose>), crate::status_text::StatusText> {
+) -> Result<crate::engine::HeldBackEnv, crate::status_text::StatusText> {
     let held_back = open_project_env_gate(request)?;
     Ok((launch_variables(&request.env, &request.plan.env), held_back))
 }
@@ -4550,16 +4550,7 @@ fn run_agent_launch_job_with(
         },
     ) {
         Ok(client) => {
-            let held = client.held_back_variables();
-            if !held.is_empty() {
-                logger::info(&format!(
-                    "tab {} of {} started without {} inherited variables, by name: {}",
-                    request.tab_id,
-                    request.session.id,
-                    held.len(),
-                    held.join(", ")
-                ));
-            }
+            log_held_back_variables(&request, &client);
             client
         }
         Err(err) => {
@@ -4583,14 +4574,41 @@ fn run_agent_launch_job_with(
         }
     };
     logger::info(&format!("PTY session started for {}", request.session.id));
-    let agent = request.session.display_label();
-    let _ = worker_tx.send(WorkerEvent::AgentLaunchReady(Box::new(
+    announce_started(
+        worker_tx,
         AgentLaunchReadyData {
             request,
             client,
             spawn_ticket: Some(spawn_ticket),
         },
-    )));
+        held_back,
+    );
+}
+
+/// Write to dux.log, by name, the inherited variables `client`, the launch of
+/// `request`, started without.
+fn log_held_back_variables(request: &AgentLaunchRequest, client: &crate::pty::PtyClient) {
+    let held = client.held_back_variables();
+    if !held.is_empty() {
+        logger::info(&format!(
+            "tab {} of {} started without {} inherited variables, by name: {}",
+            request.tab_id,
+            request.session.id,
+            held.len(),
+            held.join(", ")
+        ));
+    }
+}
+
+/// Tell the engine the launch in `ready` started, and then, when its project's
+/// variables were held back, the person why it has the global ones only.
+fn announce_started(
+    worker_tx: &Sender<WorkerEvent>,
+    ready: AgentLaunchReadyData,
+    held_back: Option<crate::prose::Prose>,
+) {
+    let agent = ready.request.session.display_label();
+    let _ = worker_tx.send(WorkerEvent::AgentLaunchReady(Box::new(ready)));
     if let Some(why) = held_back {
         let said = crate::prose::Prose::new()
             .text("Agent ")
