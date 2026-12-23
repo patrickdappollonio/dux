@@ -3511,6 +3511,19 @@ impl Engine {
         {
             self.settle_stop_programs(crate::folder_programs::Settled::Project(gone.id.clone()));
         }
+        let kept = |project: &Project, among: &[Project]| {
+            among
+                .iter()
+                .any(|other| other.id == project.id && other.path == project.path)
+        };
+        for changed in self
+            .projects
+            .iter()
+            .filter(|old| !kept(old, &projects))
+            .chain(projects.iter().filter(|new| !kept(new, &self.projects)))
+        {
+            crate::known_repositories::forget(std::path::Path::new(&changed.path));
+        }
         self.projects = projects;
     }
 

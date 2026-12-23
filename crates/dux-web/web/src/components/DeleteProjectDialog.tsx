@@ -49,16 +49,16 @@ type PlanState =
   | { kind: "failed"; prose: Prose }
 
 // Asks git what the delete does with each worktree, once per open, again
-// when `agents` (the project's agents and their folders) change and when
+// when `question` (the digest of what dux would ask) changes and when
 // `retry` is called. The dialog shows nothing the answer did not give: until
 // it has come, and after a read that failed, the plan is not known.
-function useDeletePlan(open: boolean, projectId: string | null, agents: string) {
+function useDeletePlan(open: boolean, projectId: string | null, question: string) {
   // Counts the opens, so an answer of an earlier open never stands in for this one.
   const [seen, setSeen] = useState({ open, opening: 0 })
   if (seen.open !== open) setSeen({ open, opening: seen.opening + 1 })
   const [attempt, setAttempt] = useState(0)
   const [answer, setAnswer] = useState<{ for: string; state: PlanState } | null>(null)
-  const key = open && projectId !== null ? `${seen.opening}\n${attempt}\n${projectId}\n${agents}` : null
+  const key = open && projectId !== null ? `${seen.opening}\n${attempt}\n${projectId}\n${question}` : null
   useEffect(() => {
     if (key === null || projectId === null) return
     let live = true
@@ -180,16 +180,14 @@ export function DeleteProjectDialog() {
     ) ?? []
   const agentCount = projectSessions.length
   const worktrees = projectSessions.map((s) => agentWorktree(s.workspace))
-  // An agent's own delete starting or ending changes what this delete does
-  // with its branches, so git is asked again then too.
-  const agents = [
-    ...projectSessions.map((s, index) => {
-      const worktree = worktrees[index]
-      return `${s.id}:${worktree.kind === "none" ? "" : worktree.path}`
-    }),
-    `deleting:${(project?.deletes_under_way ?? []).join(",")}`,
-  ].join("\n")
-  const { state: planState, retry } = useDeletePlan(isOpen, deleteProjectTarget, agents)
+  // git is asked again whenever the question dux would ask about the delete
+  // changes: the project's agents and their folders, and every delete in the
+  // repository that may remove a branch.
+  const { state: planState, retry } = useDeletePlan(
+    isOpen,
+    deleteProjectTarget,
+    project?.delete_question ?? "",
+  )
   const plan = planState.kind === "ready" ? planState.plan : null
   const labelOf = (path: string) => {
     for (const w of worktrees) {

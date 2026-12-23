@@ -114,6 +114,7 @@ impl ProjectWorktrees {
     /// before it removes. Blocking: runs git and walks each folder.
     #[must_use]
     pub fn asking_git(mut self, repo: &std::path::Path) -> Self {
+        let _limit = crate::git::reads_limited_to(crate::branch_history::PROJECT_DELETE_LIMIT);
         let (holding, removed) =
             std::mem::take(&mut self.removed)
                 .into_iter()

@@ -3131,6 +3131,7 @@ impl Engine {
             } => {
                 let project_id = project.id.clone();
                 self.projects.push(Project::clone(project));
+                self.forget_repository_of(&project_id);
                 ProjectPersistenceView::Added {
                     project_id,
                     status_message: status_message.clone(),
@@ -3511,9 +3512,14 @@ impl Engine {
     /// removal waiting or running may delete, of any project's agent or of
     /// the worktree manager, which the project delete leaves to them and
     /// which [`crate::branch_history::project_lost_commits`] keeps to the
-    /// project's repository. Read from memory only; the plans are made off
-    /// this thread, from the agents' recorded branches, by
-    /// [`crate::branch_history::project_lost_commits`].
+    /// project's repository; with them the branches every other deletion dux
+    /// admitted and has not ended may delete, from the registry
+    /// [`crate::worktree_ops::WorktreeOps::admit_branch_delete`] keeps; and the
+    /// deletions under way that have not yet named the branches they remove,
+    /// in whose repository no count is certain. Read from memory only; the
+    /// plans are made off this thread, from the agents' recorded branches, by
+    /// [`crate::branch_history::project_lost_commits`], which asks git which
+    /// deletions are in the project's repository.
     pub fn project_delete_branches(
         &self,
         project_id: &str,
@@ -3530,10 +3536,8 @@ impl Engine {
             .running_in_project
             .values()
             .map(|running| running.leaving.clone());
-        let mut leaving: Vec<_> = parked
-            .chain(running)
-            .chain(self.removal_coordination.ops.branches_being_deleted())
-            .collect();
+        let (admitted, admitted_undecided) = self.removal_coordination.ops.branch_deletes();
+        let mut leaving: Vec<_> = parked.chain(running).chain(admitted).collect();
         // In one order whatever order the removals are kept in, so the same
         // removals make the same question.
         leaving.sort();
@@ -3574,45 +3578,65 @@ impl Engine {
                 })
             })
             .collect();
+        let mut undecided: Vec<crate::branch_history::Undecided> = self
+            .undecided_deletes_elsewhere(project_id)
+            .into_iter()
+            .map(|checkout| crate::branch_history::Undecided {
+                repo: checkout,
+                deciding: crate::branch_history::Deciding::Delete,
+            })
+            .chain(admitted_undecided)
+            .collect();
+        undecided.sort();
+        undecided.dedup();
         crate::branch_history::ProjectDeleteBranches {
             db_path: self.paths.sessions_db_path.clone(),
             agents,
             leaving,
+            undecided,
         }
     }
 
-    /// The ids of `project_id`'s agents whose own delete is under way: looking
-    /// for a mount, ending what runs in the worktree, or removing it. An agent
-    /// whose removal is waiting or running is no longer among the agents.
-    pub fn project_deletes_under_way(&self, project_id: &str) -> Vec<String> {
-        let listed = self
-            .sessions
+    /// What a look at git about a delete of `project_id` is asked about: each
+    /// of its agents with its folder, and [`Self::project_delete_branches`]
+    /// but for the deletions and creates in a repository dux learned lately
+    /// is not the project's. [`crate::known_repositories`] learns, off this
+    /// thread, which repository the project's checkout is of, and each
+    /// checkout other than it that has such a deletion or create. Both
+    /// surfaces ask git again when it changes. Read from memory only.
+    pub fn project_delete_question(
+        &self,
+        project_id: &str,
+    ) -> crate::branch_history::ProjectDeleteQuestion {
+        let mut branches = self.project_delete_branches(project_id);
+        let checkout = self
+            .projects
             .iter()
-            .filter(|session| {
-                session.project_id() == Some(project_id)
-                    && (self
-                        .removal_coordination
-                        .mount_checks
-                        .contains_key(&session.id)
-                        || self.delete_is_under_way(&session.id))
+            .find(|project| project.id == project_id)
+            .map(|project| std::path::Path::new(&project.path));
+        let elsewhere = |repo: &std::path::Path| {
+            checkout.is_some_and(|checkout| {
+                if repo.components().eq(checkout.components()) {
+                    return false;
+                }
+                crate::known_repositories::learn(checkout);
+                crate::known_repositories::learn(repo);
+                crate::known_repositories::known_apart(checkout, repo)
             })
-            .map(|session| session.id.clone());
-        let parked = self
-            .pending_group_removals
-            .iter()
-            .map(|group| &group.removal)
-            .filter(|removal| removal.managed.project_id == project_id)
-            .map(|removal| removal.session_id.clone());
-        let running = self
-            .removal_coordination
-            .running_in_project
-            .iter()
-            .filter(|(_, running)| running.project_id == project_id)
-            .map(|(session_id, _)| session_id.clone());
-        let mut ids: Vec<String> = listed.chain(parked).chain(running).collect();
-        ids.sort();
-        ids.dedup();
-        ids
+        };
+        branches.leaving.retain(|leaving| !elsewhere(&leaving.repo));
+        branches
+            .undecided
+            .retain(|undecided| !elsewhere(&undecided.repo));
+        crate::branch_history::ProjectDeleteQuestion {
+            folders: self
+                .sessions
+                .iter()
+                .filter(|session| session.project_id() == Some(project_id))
+                .map(|session| (session.id.clone(), session.directory().to_string()))
+                .collect(),
+            branches,
+        }
     }
 
     /// Record branches a delete dialog's offer found in the agent's HEAD reflog

@@ -5,9 +5,11 @@
 //! park a worker thread forever. Unlike `git::wait_child_or_kill`, it drains
 //! stdout, so it fits where the output is the answer.
 
+use rustix::process::{WaitId, WaitIdOptions, waitid};
 use std::collections::BTreeSet;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -114,6 +116,30 @@ pub(crate) fn run_command_with_timeout(
     reader_drain: Duration,
     label: &str,
 ) -> CommandOutcome {
+    run_with_timeout(&mut cmd, group, timeout, reader_drain, label)
+}
+
+/// [`run_command_with_timeout`], for a command the caller keeps.
+pub(crate) fn run_with_timeout(
+    cmd: &mut Command,
+    group: ChildGroup,
+    timeout: Duration,
+    reader_drain: Duration,
+    label: &str,
+) -> CommandOutcome {
+    run_with_poll_interval(cmd, group, timeout, reader_drain, label, POLL_INTERVAL)
+}
+
+/// [`run_with_timeout`], pausing `poll_interval` between looks at the child
+/// once nothing is left to wake the call as it exits.
+fn run_with_poll_interval(
+    cmd: &mut Command,
+    group: ChildGroup,
+    timeout: Duration,
+    reader_drain: Duration,
+    label: &str,
+    poll_interval: Duration,
+) -> CommandOutcome {
     match group {
         ChildGroup::New => {
             cmd.process_group(0);
@@ -135,22 +161,11 @@ pub(crate) fn run_command_with_timeout(
     let live = LiveChildGroup::register(&child);
 
     // Readers run on their own threads so a full pipe cannot wedge the child; the
-    // channels let us wait with a deadline and abandon them.
-    let (out_tx, out_rx) = std::sync::mpsc::channel();
-    let (err_tx, err_rx) = std::sync::mpsc::channel();
-    if let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = out.read_to_end(&mut buf);
-            let _ = out_tx.send(buf);
-        });
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = err.read_to_end(&mut buf);
-            let _ = err_tx.send(buf);
-        });
+    // channel lets us wait with a deadline and abandon them.
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) {
+        read_on_a_thread(out, Pipe::Out, tx.clone());
+        read_on_a_thread(err, Pipe::Err, tx);
     } else {
         // Unreachable with piped stdio, but the spawned child must not leak.
         kill_with_group(&mut child);
@@ -159,25 +174,21 @@ pub(crate) fn run_command_with_timeout(
         return CommandOutcome::Failed(format!("{label} stdout/stderr pipe unavailable"));
     }
 
+    let exited = watch_for_exit(&child);
     let start = Instant::now();
     let deadline = start + timeout;
-    // What is left of the cap, never less than the floor; both drains share one
-    // deadline, so two wedged pipes cost the floor once each on top of the cap.
-    let drain = |rx: &std::sync::mpsc::Receiver<Vec<u8>>| {
-        let wait = deadline
-            .saturating_duration_since(Instant::now())
-            .max(reader_drain);
-        rx.recv_timeout(wait).unwrap_or_default()
-    };
-
+    let pipes = Pipes::default();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 drop(live);
+                // What is left of the cap, never less than the floor.
+                let (stdout, stderr) =
+                    pipes.finish(&rx, deadline.max(Instant::now() + reader_drain));
                 return CommandOutcome::Completed(Output {
                     status,
-                    stdout: drain(&out_rx),
-                    stderr: drain(&err_rx),
+                    stdout,
+                    stderr,
                 });
             }
             Ok(None) => {
@@ -187,21 +198,91 @@ pub(crate) fn run_command_with_timeout(
                     drop(live);
                     // Best-effort drain; the readers unblock once the killed
                     // child's pipes close.
-                    let _ = drain(&out_rx);
-                    let _ = drain(&err_rx);
+                    let _ = pipes.finish(&rx, Instant::now() + reader_drain);
                     return CommandOutcome::TimedOut;
                 }
-                std::thread::sleep(POLL_INTERVAL);
+                let left = deadline.saturating_duration_since(Instant::now());
+                if let Err(RecvTimeoutError::Disconnected) = exited.recv_timeout(left) {
+                    std::thread::sleep(poll_interval.min(left));
+                }
             }
             Err(err) => {
                 kill_with_group(&mut child);
                 let _ = child.wait();
                 drop(live);
-                let _ = drain(&out_rx);
-                let _ = drain(&err_rx);
+                let _ = pipes.finish(&rx, Instant::now() + reader_drain);
                 return CommandOutcome::Failed(format!("waiting for {label} failed: {err}"));
             }
         }
+    }
+}
+
+/// A channel that hears once, as `child` can be reaped, then closes. The
+/// watcher's `waitid` passes `WNOWAIT`, so the child is left for
+/// [`std::process::Child::try_wait`] to reap and its pid stays its own until then.
+fn watch_for_exit(child: &std::process::Child) -> Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
+        std::thread::spawn(move || {
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            while let Err(rustix::io::Errno::INTR) = waitid(WaitId::Pid(pid), options) {}
+            let _ = tx.send(());
+        });
+    }
+    rx
+}
+
+/// Which of the child's pipes a reader drained.
+#[derive(Clone, Copy)]
+enum Pipe {
+    Out,
+    Err,
+}
+
+/// Read all of `pipe` on a thread of its own and send it on `tx` as `which`.
+fn read_on_a_thread(
+    mut pipe: impl std::io::Read + Send + 'static,
+    which: Pipe,
+    tx: std::sync::mpsc::Sender<(Pipe, Vec<u8>)>,
+) {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send((which, buf));
+    });
+}
+
+/// What the readers of the child's two pipes have sent so far.
+#[derive(Default)]
+struct Pipes {
+    out: Option<Vec<u8>>,
+    err: Option<Vec<u8>>,
+}
+
+impl Pipes {
+    /// Take what the readers send until both have, or `until` passes.
+    fn read_until(&mut self, rx: &std::sync::mpsc::Receiver<(Pipe, Vec<u8>)>, until: Instant) {
+        while self.out.is_none() || self.err.is_none() {
+            let Ok((which, buf)) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            else {
+                return;
+            };
+            match which {
+                Pipe::Out => self.out = Some(buf),
+                Pipe::Err => self.err = Some(buf),
+            }
+        }
+    }
+
+    /// Both pipes' output, waiting for the readers until `until` at most; a
+    /// pipe still held open by then counts as empty.
+    fn finish(
+        mut self,
+        rx: &std::sync::mpsc::Receiver<(Pipe, Vec<u8>)>,
+        until: Instant,
+    ) -> (Vec<u8>, Vec<u8>) {
+        self.read_until(rx, until);
+        (self.out.unwrap_or_default(), self.err.unwrap_or_default())
     }
 }
 
@@ -216,8 +297,8 @@ fn kill_with_group(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// How often the wait loop checks whether the child is gone: short enough not to
-/// delay a fast command, long enough that a long timeout costs few wakeups.
+/// The pause between two looks at a child once its exit watcher has stopped
+/// and it still runs: long enough that a long timeout costs few wakeups.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
@@ -337,6 +418,89 @@ mod tests {
         }
     }
 
+    /// A command returns as it exits, whether it held its pipes open to the
+    /// end or closed them early and ran on. The runner pauses far longer
+    /// between looks than any child here lives, so a call that sleeps a
+    /// pause instead of waking on the exit takes at least that pause.
+    #[test]
+    fn a_command_returns_as_it_exits_not_at_the_next_look() {
+        let pause = Duration::from_secs(30);
+        let lives = Duration::from_millis(300);
+        let sleep = format!("sleep {}", lives.as_secs_f64());
+        let closes_its_pipes_first = format!("exec >/dev/null 2>&1; {sleep}");
+        for script in [sleep.as_str(), closes_its_pipes_first.as_str()] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let start = Instant::now();
+            let outcome = run_with_poll_interval(
+                &mut cmd,
+                ChildGroup::New,
+                Duration::from_secs(60),
+                DEFAULT_READER_DRAIN,
+                "sh",
+                pause,
+            );
+            let took = start.elapsed();
+            assert!(
+                matches!(&outcome, CommandOutcome::Completed(output) if output.status.success()),
+                "{script}: {outcome:?}"
+            );
+            assert!(
+                took >= lives,
+                "{script}: returned after {took:?}, before the child exited"
+            );
+            assert!(took < pause / 3, "{script}: returned after {took:?}");
+        }
+    }
+
+    /// The cap still ends a call, and the child's whole group, when the
+    /// pause between looks is far longer than the cap.
+    #[test]
+    fn the_cap_ends_the_call_and_the_group_however_long_the_pause() {
+        let pause = Duration::from_secs(30);
+        let dir = crate::test_scratch::ScratchDir::new();
+        let pid_file = dir.path().join("grandchild.pid");
+        for script in [
+            format!("sleep 60 & echo $! > '{}'; wait", pid_file.display()),
+            format!(
+                "exec >/dev/null 2>&1; sleep 60 & echo $! > '{}'; wait",
+                pid_file.display()
+            ),
+        ] {
+            let _ = std::fs::remove_file(&pid_file);
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c").arg(&script);
+            let start = Instant::now();
+            let outcome = run_with_poll_interval(
+                &mut cmd,
+                ChildGroup::New,
+                Duration::from_millis(300),
+                DEFAULT_READER_DRAIN,
+                "sh",
+                pause,
+            );
+            let took = start.elapsed();
+            assert!(
+                matches!(outcome, CommandOutcome::TimedOut),
+                "{script}: {outcome:?}"
+            );
+            assert!(took < pause / 3, "{script}: returned after {took:?}");
+            let pid: u32 = std::fs::read_to_string(&pid_file)
+                .expect("the grandchild started")
+                .trim()
+                .parse()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while crate::file_drop::process_can_answer(pid) {
+                assert!(
+                    Instant::now() < deadline,
+                    "{script}: the grandchild outlived the command's group"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
     #[test]
     fn a_command_that_outlives_the_cap_times_out_and_is_reaped() {
         // A real sleeping child, killed by the cap. Deliberately a genuine
@@ -446,10 +610,11 @@ mod tests {
 
     #[test]
     fn a_grandchild_holding_the_pipe_open_cannot_outlast_the_cap_plus_the_floor() {
-        // The child exits at once, so the wait loop is done immediately, but a
-        // background grandchild keeps stdout open for far longer than either
-        // bound. Spending the cap's leftover on the readers must not turn into
-        // waiting for the pipe: the call returns with what it has.
+        // The child exits at once, but a background grandchild keeps stdout
+        // open for far longer than either bound, so the pipes do not close as
+        // the child exits: the call waits for them until the cap, then at
+        // most the floor once it sees the child gone, and returns with what
+        // it has.
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "printf hello; sleep 30 &"]);
         let start = Instant::now();

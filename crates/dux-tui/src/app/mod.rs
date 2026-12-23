@@ -3118,14 +3118,7 @@ impl DeleteBranchOffer {
     }
 }
 
-/// What a look at git about a delete of a project was asked about: each of
-/// its agents with its folder, and what the delete would do with each agent's
-/// branches, which an agent's own delete changes.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectDeleteQuestion {
-    pub(crate) folders: Vec<(String, String)>,
-    pub(crate) branches: dux_core::branch_history::ProjectDeleteBranches,
-}
+pub(crate) use dux_core::branch_history::ProjectDeleteQuestion;
 
 /// What git said a delete of a project does: which of its agents' worktrees
 /// go and stay, and the commits the branches that go with them hold alone.

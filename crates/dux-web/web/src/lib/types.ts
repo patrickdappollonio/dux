@@ -34,9 +34,10 @@ export interface ProjectView {
   /** RFC 3339 timestamp of when the project was added, or "" when no store row
    * exists yet. */
   created_at: string
-  /** The ids of its agents whose own delete is under way, sorted; absent when
-   * none is. A delete of the project is asked about again when it changes. */
-  deletes_under_way?: string[]
+  /** A digest of the whole question a delete of the project asks git, the
+   * same for the same question while the server runs. A delete of the project
+   * is asked about again when it changes. */
+  delete_question?: string
 }
 
 /** One branch "Change base branch" could move a project to

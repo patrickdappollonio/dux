@@ -69,6 +69,7 @@ pub mod home_path;
 pub mod ids;
 pub mod io_retry;
 pub mod known_cli;
+pub(crate) mod known_repositories;
 pub mod leftover_folders;
 pub mod lockfile;
 pub mod logger;

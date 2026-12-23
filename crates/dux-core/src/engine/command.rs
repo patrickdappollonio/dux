@@ -1257,7 +1257,11 @@ impl Engine {
         let op_id_panic = op_id.clone();
         let pending = op.pending_status();
         self.pending_create_ops.insert(op_id.clone(), op);
-        self.note_create_started(&op_id, request.project_id());
+        self.note_create_started(
+            &op_id,
+            request.project_id(),
+            request.branches_a_failure_deletes(),
+        );
         let paths = self.paths.clone();
         let config = self.config.clone();
         let identity = self.resolved_identity();
@@ -2255,8 +2259,21 @@ impl Engine {
             project_id.to_string(),
         ));
         self.begin_close_project_terminals(project_id);
+        self.forget_repository_of(project_id);
         self.projects.retain(|project| project.id != project_id);
         self.sync_missing_provider_warning();
+    }
+
+    /// Forget which repository dux learned is checked out at project
+    /// `project_id`'s folder, as it is added or removed.
+    pub(crate) fn forget_repository_of(&self, project_id: &str) {
+        if let Some(project) = self
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+        {
+            crate::known_repositories::forget(std::path::Path::new(&project.path));
+        }
     }
 
     fn apply_project_persistence(
@@ -2343,6 +2360,7 @@ impl Engine {
         let project_id = project.id.clone();
         let previous_config_projects = self.config.projects.clone();
         self.projects.push(project.clone());
+        self.forget_repository_of(&project_id);
         match self.persist_project_change(
             crate::engine::ProjectChange::Added(&project_id),
             crate::status_text!["project ", q(project.name.clone())],
@@ -2369,6 +2387,7 @@ impl Engine {
         previous_config_projects: Vec<crate::config::ProjectConfig>,
         config_error: &anyhow::Error,
     ) -> EventReaction {
+        self.forget_repository_of(project_id);
         self.projects.retain(|project| project.id != project_id);
         self.config.projects = previous_config_projects;
         if let Err(database_error) = self.session_store.delete_project(project_id) {
@@ -3664,7 +3683,7 @@ mod tests {
         assert!(still_there(&engine));
         engine.clear_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1-slot")));
 
-        engine.note_create_started("op-c", Some("p1"));
+        engine.note_create_started("op-c", Some("p1"), None);
         let reaction = remove(&mut engine);
         let EventReaction::Status(status) = reaction else {
             panic!("a refusal status")

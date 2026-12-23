@@ -513,11 +513,11 @@ pub struct ProjectView {
     /// When the project was first added, RFC 3339, empty when no store row exists
     /// yet.
     pub created_at: String,
-    /// The ids of its agents whose own delete is under way, sorted; one whose
-    /// removal is waiting or running is no longer among the agents. A client
-    /// asks again what a delete of the project would lose when this changes.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub deletes_under_way: Vec<String>,
+    /// A digest of the whole question a delete of the project asks git, as
+    /// [`crate::branch_history::ProjectDeleteQuestion::digest`] makes it; empty
+    /// in a view made from the project alone. A client asks again what a
+    /// delete of the project would lose when this changes.
+    pub delete_question: String,
 }
 
 /// The serialized workspace of an agent: a tagged union mirroring
@@ -1446,7 +1446,7 @@ impl ProjectView {
             path_missing: p.path_missing,
             leading_branch: p.leading_branch.clone(),
             created_at: p.created_at.map_or_default(|dt| dt.to_rfc3339()),
-            deletes_under_way: Vec::new(),
+            delete_question: String::new(),
         }
     }
 }
@@ -1511,7 +1511,7 @@ impl Engine {
                 .projects
                 .iter()
                 .map(|project| ProjectView {
-                    deletes_under_way: self.project_deletes_under_way(&project.id),
+                    delete_question: self.project_delete_question(&project.id).digest(),
                     ..ProjectView::from_project(project)
                 })
                 .collect(),

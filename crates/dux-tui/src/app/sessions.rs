@@ -5052,15 +5052,14 @@ impl App {
         let worktrees =
             dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, &project.id);
         let asked_for = self.project_delete_question(&project.id);
-        let branches = asked_for.branches.clone();
+        let branches = self.engine.project_delete_branches(&project.id);
         self.project_delete_asked = Some((project.id.clone(), asked_for.clone()));
         let (project_id, repo) = (project.id.clone(), PathBuf::from(&project.path));
         let started = std::thread::Builder::new()
             .name("project-delete-look".to_string())
             .spawn(move || {
-                let worktrees = worktrees.asking_git(&repo);
-                let lost_commits =
-                    dux_core::branch_history::project_lost_commits(&repo, &branches, &worktrees);
+                let (worktrees, lost_commits) =
+                    dux_core::branch_history::project_delete_look(&repo, worktrees, &branches);
                 let _ = tx.send(crate::app::ProjectDeleteLook {
                     project_id,
                     asked_for,
@@ -5079,16 +5078,7 @@ impl App {
         &self,
         project_id: &str,
     ) -> crate::app::ProjectDeleteQuestion {
-        crate::app::ProjectDeleteQuestion {
-            folders: self
-                .engine
-                .sessions
-                .iter()
-                .filter(|s| s.project_id() == Some(project_id))
-                .map(|s| (s.id.clone(), s.directory().to_string()))
-                .collect(),
-            branches: self.engine.project_delete_branches(project_id),
-        }
+        self.engine.project_delete_question(project_id)
     }
 
     /// Git's answer about a delete of `project_id`, while it still speaks of

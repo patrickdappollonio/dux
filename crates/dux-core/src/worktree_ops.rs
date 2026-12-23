@@ -354,8 +354,6 @@ struct Removal {
     slot: Arc<OutcomeSlot>,
     /// Renames recorded while this removal was pending: old name to new name.
     renames: Vec<(String, String)>,
-    /// The branch it deletes, for a removal that says so.
-    deleting: Option<crate::branch_history::Leaving>,
 }
 
 /// A path as the registry compares it: every spelling (see [`spellings`]), or
@@ -456,6 +454,9 @@ struct State {
     /// Owner-keyed holds point back at their path so a release by owner needs
     /// no path.
     owners: HashMap<HoldOwner, PathBuf>,
+    /// Every deletion admitted and not yet ended that may delete branches, by
+    /// the id of its ticket.
+    branch_deletes: HashMap<u64, (PathBuf, BranchesGoing)>,
     next_id: u64,
 }
 
@@ -818,13 +819,52 @@ impl WorktreeOps {
         }
     }
 
-    /// The branches the removals under way said they delete.
-    pub(crate) fn branches_being_deleted(&self) -> Vec<crate::branch_history::Leaving> {
-        self.lock()
-            .paths
-            .values()
-            .filter_map(|entry| entry.removal.as_ref()?.deleting.clone())
-            .collect()
+    /// Record that a deletion admitted now may delete branches of the
+    /// repository checked out at `repo`, `going`, until the returned ticket
+    /// drops: from its admission until it has ended, a delete of a project of
+    /// that repository counts those branches as going, or says it cannot
+    /// count while they are not named.
+    pub(crate) fn admit_branch_delete(
+        &self,
+        repo: &Path,
+        going: BranchesGoing,
+    ) -> BranchDeleteTicket {
+        let mut state = self.lock();
+        let id = state.mint();
+        state.branch_deletes.insert(id, (repo.to_path_buf(), going));
+        BranchDeleteTicket {
+            ops: self.clone(),
+            id,
+        }
+    }
+
+    /// What the deletions admitted and not yet ended may delete: the branches
+    /// of those that named them, and those that have not yet, each in one
+    /// order whatever order they were admitted in.
+    pub(crate) fn branch_deletes(
+        &self,
+    ) -> (
+        Vec<crate::branch_history::Leaving>,
+        Vec<crate::branch_history::Undecided>,
+    ) {
+        let (mut named, mut undecided) = (Vec::new(), Vec::new());
+        for (repo, going) in self.lock().branch_deletes.values() {
+            match going {
+                BranchesGoing::Named(branches) => named.push(crate::branch_history::Leaving {
+                    repo: repo.clone(),
+                    branches: branches.clone(),
+                }),
+                BranchesGoing::Unnamed(deciding) => {
+                    undecided.push(crate::branch_history::Undecided {
+                        repo: repo.clone(),
+                        deciding: *deciding,
+                    });
+                }
+            }
+        }
+        named.sort();
+        undecided.sort();
+        (named, undecided)
     }
 
     /// The operations holding `path`, or any folder inside it, right now: a
@@ -896,7 +936,6 @@ impl WorktreeOps {
             id,
             slot: Arc::clone(&slot),
             renames: Vec::new(),
-            deleting: None,
         });
         RemovalClaim::Lead(RemovalLease {
             ops: self.clone(),
@@ -1097,6 +1136,40 @@ impl Drop for WorktreeOpGuard {
     }
 }
 
+/// Which branches a deletion admitted in a repository may delete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BranchesGoing {
+    /// These, by name.
+    Named(Vec<String>),
+    /// Some it has not named yet; it is this kind of deletion.
+    Unnamed(crate::branch_history::Deciding),
+}
+
+/// A deletion's record of the branches it may delete, from its admission
+/// until this drops; see [`WorktreeOps::admit_branch_delete`].
+#[derive(Debug)]
+#[must_use = "the deletion's branches count as going only while the ticket lives"]
+pub(crate) struct BranchDeleteTicket {
+    ops: WorktreeOps,
+    id: u64,
+}
+
+impl BranchDeleteTicket {
+    /// Say that the deletion deletes `branch`, and no other; `None` when it
+    /// deletes none.
+    pub(crate) fn names(&self, branch: Option<&str>) {
+        if let Some((_, going)) = self.ops.lock().branch_deletes.get_mut(&self.id) {
+            *going = BranchesGoing::Named(branch.map(str::to_string).into_iter().collect());
+        }
+    }
+}
+
+impl Drop for BranchDeleteTicket {
+    fn drop(&mut self) {
+        self.ops.lock().branch_deletes.remove(&self.id);
+    }
+}
+
 /// What announcing a removal gave the caller.
 pub enum RemovalClaim {
     /// This removal runs git.
@@ -1184,24 +1257,6 @@ impl RemovalLease {
     pub(crate) fn wait_for_overlapping_removals(&self, timeout: Duration) -> bool {
         self.ops
             .wait_for_older_overlapping(&self.spelled, self.id, timeout)
-    }
-
-    /// Say that this removal deletes `branch` of the repository checked out
-    /// at `repo`, so a delete of a project of that repository counts it as
-    /// going until the removal ends.
-    pub(crate) fn note_deleting_branch(&self, repo: &Path, branch: &str) {
-        let mut state = self.ops.lock();
-        if let Some(removal) = state
-            .paths
-            .get_mut(&self.key)
-            .and_then(|entry| entry.removal.as_mut())
-            .filter(|removal| removal.id == self.id)
-        {
-            removal.deleting = Some(crate::branch_history::Leaving {
-                repo: repo.to_path_buf(),
-                branches: vec![branch.to_string()],
-            });
-        }
     }
 
     /// `branch` as it is called now, following every rename recorded while

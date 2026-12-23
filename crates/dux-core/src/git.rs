@@ -39,12 +39,138 @@ pub fn as_folder_read<T>(read: impl FnOnce() -> T) -> T {
     listing_child::with_purpose(listing_child::Purpose::Neutral, read)
 }
 
-/// The git program, as this module starts it: no thread that asks no folder
-/// anything (see [`crate::folder_wait::ask_nothing`]) may. Other modules that
+/// The git program, started with a check: no thread that asks no folder
+/// anything (see [`crate::folder_wait::ask_nothing`]) may. Some modules that
 /// run git start it themselves, without this check.
-fn git_program() -> Command {
+pub(crate) fn git_program() -> Command {
     crate::folder_wait::may_reach_disk("git");
     Command::new("git")
+}
+
+/// When the git reads through [`read_output`] on a thread must have answered,
+/// and the limit that set it, which a failure names.
+#[derive(Clone, Copy, Debug)]
+struct ReadDeadline {
+    at: std::time::Instant,
+    limit: std::time::Duration,
+}
+
+thread_local! {
+    /// The deadline the marks from [`reads_limited_to`] on this thread set.
+    static READ_DEADLINE: std::cell::Cell<Option<ReadDeadline>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// While the returned mark lives, the git reads on this thread that go through
+/// [`read_output`] must all have answered within `limit` from now, in all: one
+/// still running then is stopped, and none starts after it, each failing with
+/// [`did_not_finish_looking`], so work that must answer cannot hang on git
+/// without end. A mark taken while another lives keeps the earlier deadline.
+#[must_use = "the reads are limited only while the mark lives"]
+pub(crate) fn reads_limited_to(limit: std::time::Duration) -> ReadLimit {
+    let asked = ReadDeadline {
+        at: std::time::Instant::now() + limit,
+        limit,
+    };
+    let before = READ_DEADLINE.get();
+    let deadline = match before {
+        Some(outer) if outer.at <= asked.at => outer,
+        _ => asked,
+    };
+    READ_DEADLINE.set(Some(deadline));
+    ReadLimit {
+        before,
+        _thread: std::marker::PhantomData,
+    }
+}
+
+/// How long the git reads on this thread have left under the mark of
+/// [`reads_limited_to`], or `None` when no mark lives.
+pub(crate) fn read_time_left() -> Option<std::time::Duration> {
+    READ_DEADLINE.get().map(|deadline| {
+        deadline
+            .at
+            .saturating_duration_since(std::time::Instant::now())
+    })
+}
+
+/// The mark [`reads_limited_to`] returns; dropping it puts back the deadline
+/// that was before it.
+#[derive(Debug)]
+pub(crate) struct ReadLimit {
+    before: Option<ReadDeadline>,
+    // The deadline is the thread's, so it cannot be dropped on another one.
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Drop for ReadLimit {
+    fn drop(&mut self) {
+        READ_DEADLINE.set(self.before);
+    }
+}
+
+/// Why a git read under the mark of [`reads_limited_to`] failed when the
+/// mark's `limit` ran out: true whatever took the time, the read itself or
+/// what the thread did before it, such as walking a slow disk.
+pub(crate) fn did_not_finish_looking(limit: std::time::Duration) -> String {
+    format!(
+        "dux did not finish looking within {} seconds",
+        limit.as_secs()
+    )
+}
+
+/// Run the git read `command` and answer what it printed, stopped at the
+/// deadline [`reads_limited_to`] set on this thread, if any.
+///
+/// # Errors
+///
+/// Fails when git cannot be run, or does not answer by the deadline.
+pub(crate) fn read_output(command: &mut Command) -> Result<std::process::Output> {
+    let Some(deadline) = READ_DEADLINE.get() else {
+        return command
+            .output()
+            .map_err(|err| anyhow!("git could not be run: {err}"));
+    };
+    let left = deadline
+        .at
+        .saturating_duration_since(std::time::Instant::now());
+    let outcome = if left.is_zero() {
+        crate::bounded_command::CommandOutcome::TimedOut
+    } else {
+        crate::bounded_command::run_with_timeout(
+            command,
+            crate::bounded_command::ChildGroup::New,
+            left,
+            crate::bounded_command::DEFAULT_READER_DRAIN,
+            "git",
+        )
+    };
+    match outcome {
+        crate::bounded_command::CommandOutcome::Completed(output) => Ok(output),
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            let mut args = command.get_args();
+            let folder = args
+                .by_ref()
+                .find(|arg| *arg == "-C")
+                .and_then(|_| args.next())
+                .map_or_default(PathBuf::from);
+            let lead = if left.is_zero() {
+                "git was not run, as the time to look had run out"
+            } else {
+                "git did not answer in time"
+            };
+            Err(crate::command_output::CommandFailed::new(
+                lead,
+                folder,
+                &did_not_finish_looking(deadline.limit),
+            )
+            .into())
+        }
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            Err(anyhow!("git could not be run: {err}"))
+        }
+    }
 }
 
 /// One entry of `git worktree list`: a working tree and what it has checked out.
@@ -156,17 +282,18 @@ pub(crate) const UNTRACKED_STATS_MAX_FILES: usize = 2000;
 /// `git symbolic-ref --quiet HEAD`, the full ref; callers derive the name with
 /// [`branch_name_from_head_ref`], because `--short` misnames a tag of that name.
 fn symbolic_head(repo_path: &Path) -> Result<std::process::Output> {
-    git_program()
-        .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "symbolic-ref",
-            "--quiet",
-            "HEAD",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("failed to inspect {}", repo_path.display()))
+    read_output(
+        git_program()
+            .args([
+                "-C",
+                repo_path.to_string_lossy().as_ref(),
+                "symbolic-ref",
+                "--quiet",
+                "HEAD",
+            ])
+            .stdin(Stdio::null()),
+    )
+    .with_context(|| format!("failed to inspect {}", repo_path.display()))
 }
 
 /// The branch name in a full `refs/heads/` ref, whole when HEAD points elsewhere
@@ -577,18 +704,52 @@ pub fn top_level_common_dir(path: &Path) -> Option<PathBuf> {
 /// not name both, as for a folder in no work tree, a bare repository or git's
 /// own internals.
 pub fn work_tree_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let out = git_program()
-        .arg("-C")
-        .arg(path)
-        .args([
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-        ])
+    let out = work_tree_identity_command(path)
         .stdin(Stdio::null())
         .output()
         .ok()?;
+    work_tree_identity_from(&out)
+}
+
+/// Git did not answer a question in time, or could not be run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GitDidNotAnswer;
+
+/// [`work_tree_identity`], with git stopped at `timeout`.
+///
+/// # Errors
+///
+/// When git did not answer by then or could not be run.
+pub(crate) fn work_tree_identity_within(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Result<Option<(PathBuf, PathBuf)>, GitDidNotAnswer> {
+    match crate::bounded_command::run_command_with_timeout(
+        work_tree_identity_command(path),
+        crate::bounded_command::ChildGroup::New,
+        timeout,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(out) => Ok(work_tree_identity_from(&out)),
+        crate::bounded_command::CommandOutcome::TimedOut
+        | crate::bounded_command::CommandOutcome::Failed(_)
+        | crate::bounded_command::CommandOutcome::NotFound(_) => Err(GitDidNotAnswer),
+    }
+}
+
+fn work_tree_identity_command(path: &Path) -> Command {
+    let mut command = git_program();
+    command.arg("-C").arg(path).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ]);
+    command
+}
+
+fn work_tree_identity_from(out: &std::process::Output) -> Option<(PathBuf, PathBuf)> {
     if !out.status.success() {
         return None;
     }
@@ -1031,17 +1192,15 @@ fn run_git_capture(
 ///
 /// Fails when git cannot be run or `git worktree list` fails.
 pub fn list_worktrees(repo_path: &Path) -> Result<Vec<GitWorktree>> {
-    let output = git_program()
-        .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "worktree",
-            "list",
-            "--porcelain",
-            "-z",
-        ])
-        .output()
-        .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
+    let output = read_output(git_program().args([
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "worktree",
+        "list",
+        "--porcelain",
+        "-z",
+    ]))
+    .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
     if !output.status.success() {
         return Err(git_failed(
             format!("git worktree list failed for {}", repo_path.display()),
@@ -2081,19 +2240,28 @@ pub struct UnpushedCommits {
 
 /// Whether the repository has any remote-tracking refs at all: `for-each-ref`
 /// prints nothing for an empty namespace, so no output is the whole answer.
-pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> bool {
-    let repo = repo_path.to_string_lossy();
-    git_program()
-        .args([
-            "-C",
-            repo.as_ref(),
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
-            "refs/remotes/",
-        ])
-        .output()
-        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+///
+/// # Errors
+///
+/// When git could not be run, did not answer in time or failed: no answer
+/// that there is no remote.
+pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> Result<bool> {
+    let output = read_output(git_program().args([
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "refs/remotes/",
+    ]))?;
+    if !output.status.success() {
+        return Err(git_failed(
+            "git for-each-ref failed",
+            repo_path,
+            &output.stderr,
+        ));
+    }
+    Ok(!output.stdout.is_empty())
 }
 
 /// How many commits on `branches` are reachable from no remote-tracking ref,
@@ -2134,13 +2302,21 @@ pub fn unpushed_commits_at(
     count_unpushed(repo_path, &revisions)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test has [`count_unpushed`] do on this thread between its read
+    /// of the commits and its read of whether there is a remote.
+    static BETWEEN_COUNT_READS: std::cell::Cell<Option<fn()>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedCommits> {
     // No branches means nothing would be deleted, so nothing is at risk; git
     // refuses an empty revision list and an error would answer an unasked question.
     if revisions.is_empty() {
         return Ok(UnpushedCommits {
             count: 0,
-            has_remote_refs: has_remote_tracking_refs(repo_path),
+            has_remote_refs: has_remote_tracking_refs(repo_path)?,
         });
     }
     let repo = repo_path.to_string_lossy();
@@ -2154,10 +2330,7 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
     args.push("--not".to_string());
     args.push("--remotes".to_string());
     args.push("--".to_string());
-    let output = git_program()
-        .args(&args)
-        .output()
-        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    let output = read_output(git_program().args(&args))?;
     // The caller names the branches; the error says only what git said.
     if !output.status.success() {
         return Err(if stderr_said(&output.stderr).is_empty() {
@@ -2171,9 +2344,13 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
         .trim()
         .parse::<u32>()
         .map_err(|_| anyhow!("git rev-list printed an unexpected count: {}", text.trim()))?;
+    #[cfg(test)]
+    if let Some(between) = BETWEEN_COUNT_READS.get() {
+        between();
+    }
     Ok(UnpushedCommits {
         count,
-        has_remote_refs: has_remote_tracking_refs(repo_path),
+        has_remote_refs: has_remote_tracking_refs(repo_path)?,
     })
 }
 
@@ -4227,16 +4404,14 @@ pub(crate) fn delete_created_branch_best_effort(repo_path: &Path, branch_name: &
 /// never "no such branch".
 pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<String>> {
     let reference = format!("refs/heads/{branch_name}");
-    let output = git_program()
-        .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "for-each-ref",
-            "--format=%(objectname) %(refname)",
-            &reference,
-        ])
-        .output()
-        .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
+    let output = read_output(git_program().args([
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        &reference,
+    ]))
+    .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
     if !output.status.success() {
         return Err(git_failed(
             format!("git could not resolve {reference}"),
@@ -9720,6 +9895,80 @@ mod tests {
     /// matter, so a test that hangs still ends.
     const TEST_NETWORK_TIMEOUT: Option<std::time::Duration> =
         Some(std::time::Duration::from_secs(60));
+
+    /// Once the deadline of the reads has passed, a read fails saying dux did
+    /// not finish looking in time and starts nothing; a mark taken inside
+    /// keeps that deadline.
+    #[test]
+    fn no_read_starts_once_the_deadline_has_passed() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        let ran = dir.path().join("ran");
+        let _outer = reads_limited_to(std::time::Duration::ZERO);
+        let _inner = reads_limited_to(std::time::Duration::from_secs(60));
+
+        let read = read_output(
+            Command::new("sh")
+                .arg("-c")
+                .arg("touch \"$1\"")
+                .arg("sh")
+                .arg(&ran),
+        );
+
+        let err = read.expect_err("the deadline has passed");
+        assert_eq!(
+            unpushed_count_failure_text(&err),
+            "dux did not finish looking within 0 seconds"
+        );
+        assert!(!ran.exists(), "a read started after the deadline");
+    }
+
+    /// A repository with a remote-tracking ref, whose read of whether it has
+    /// one was never started as the time to look had run out: the count of no
+    /// branches says it could not count, never that the repository has no
+    /// remote.
+    #[test]
+    fn a_remote_read_that_never_ran_is_no_answer_that_there_is_no_remote() {
+        let repo = init_test_repo();
+        run_git(
+            repo.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        let _limit = reads_limited_to(std::time::Duration::ZERO);
+
+        let counted = unpushed_commit_count(repo.path(), &[]);
+
+        assert!(counted.is_err(), "{counted:?}");
+    }
+
+    thread_local! {
+        static COMMITS_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A count of commits that are on branches, whose read of the commits
+    /// answered and whose time to look then ran out before its read of
+    /// whether the repository has a remote: the count says it could not
+    /// count, never that the repository has no remote.
+    #[test]
+    fn a_remote_read_skipped_after_the_commits_were_read_leaves_the_count_open() {
+        let repo = init_test_repo();
+        let head = rev_parse(repo.path(), "HEAD");
+        let limit = std::time::Duration::from_secs(2);
+        let _limit = reads_limited_to(limit);
+        BETWEEN_COUNT_READS.set(Some(|| {
+            COMMITS_READ.set(true);
+            std::thread::sleep(read_time_left().expect("a deadline"));
+        }));
+
+        let counted = unpushed_commits_at(repo.path(), &[head.as_str()], &[]);
+
+        BETWEEN_COUNT_READS.set(None);
+        assert!(COMMITS_READ.get(), "the commits were never read");
+        let err = counted.expect_err("the count says there is no remote");
+        assert_eq!(
+            unpushed_count_failure_text(&err),
+            did_not_finish_looking(limit)
+        );
+    }
 
     #[test]
     fn display_path_relative_strips_the_base_dir() {

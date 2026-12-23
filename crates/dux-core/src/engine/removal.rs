@@ -39,6 +39,9 @@ pub struct RemovalCoordination {
     pub(crate) cascade_members: HashMap<String, String>,
     /// Agents being created, by create op id, and the project each is for.
     pub(crate) creating: HashMap<String, Option<String>>,
+    /// The record of the branches each create in a project may delete when it
+    /// fails, by create op id, until the create has ended.
+    pub(crate) creates_may_delete: HashMap<String, crate::worktree_ops::BranchDeleteTicket>,
     /// The agent's label by session id, kept while its removal runs so a
     /// waiting status can name an agent whose record is already gone.
     pub(crate) labels: HashMap<String, String>,
@@ -639,11 +642,39 @@ impl Engine {
             .hold_as(HoldOwner::InFlight(key.clone()), path, kind)
     }
 
-    /// Record an agent create starting, for the project-delete wait.
-    pub(crate) fn note_create_started(&mut self, op_id: &str, project_id: Option<&str>) {
+    /// Record an agent create starting, for the project-delete wait, with the
+    /// branches its failure deletes, `going`, or `None` when they are not
+    /// known yet.
+    pub(crate) fn note_create_started(
+        &mut self,
+        op_id: &str,
+        project_id: Option<&str>,
+        going: Option<Vec<String>>,
+    ) {
         self.removal_coordination
             .creating
             .insert(op_id.to_string(), project_id.map(str::to_string));
+        // The branch the create makes holds what it was made from, and a create
+        // that fails deletes it: until the create ends, no count in its
+        // repository takes it for a branch that stays.
+        if let Some(project) = project_id.and_then(|project_id| {
+            self.projects
+                .iter()
+                .find(|project| project.id == project_id)
+        }) {
+            let ticket = self.removal_coordination.ops.admit_branch_delete(
+                Path::new(&project.path),
+                going.map_or(
+                    crate::worktree_ops::BranchesGoing::Unnamed(
+                        crate::branch_history::Deciding::Create,
+                    ),
+                    crate::worktree_ops::BranchesGoing::Named,
+                ),
+            );
+            self.removal_coordination
+                .creates_may_delete
+                .insert(op_id.to_string(), ticket);
+        }
     }
 
     /// Record an agent create ending, however it ended: release the path the
@@ -659,6 +690,7 @@ impl Engine {
             ops: self.removal_coordination.ops.clone(),
             owner: HoldOwner::CreateOp(op_id.to_string()),
         };
+        self.removal_coordination.creates_may_delete.remove(op_id);
         let Some(Some(project_id)) = self.removal_coordination.creating.remove(op_id) else {
             return release;
         };
@@ -1154,6 +1186,49 @@ impl Engine {
             || self.pending_deletions.contains(session_id)
     }
 
+    /// The project checkouts of other projects' agents whose delete, or whose
+    /// project's, has not yet decided which branches it removes.
+    pub(crate) fn undecided_deletes_elsewhere(&self, project_id: &str) -> Vec<std::path::PathBuf> {
+        self.sessions
+            .iter()
+            .filter_map(|session| {
+                let managed = session.workspace.as_managed()?;
+                if managed.project_id == project_id {
+                    return None;
+                }
+                let own = self
+                    .removal_coordination
+                    .mount_checks
+                    .contains_key(&session.id)
+                    || (self.delete_is_under_way(&session.id)
+                        && !self
+                            .removal_coordination
+                            .running_in_project
+                            .contains_key(&session.id)
+                        && !self
+                            .pending_group_removals
+                            .iter()
+                            .any(|group| group.removal.session_id == session.id));
+                let projects = self
+                    .removal_coordination
+                    .project_deletions
+                    .get(&managed.project_id)
+                    .is_some_and(|deletion| deletion.phase != DeletionPhase::Removing);
+                if !own && !projects {
+                    return None;
+                }
+                let checkout = self
+                    .projects
+                    .iter()
+                    .find(|project| project.id == managed.project_id)
+                    .map_or(managed.worktree_path.as_str(), |project| {
+                        project.path.as_str()
+                    });
+                Some(std::path::PathBuf::from(checkout))
+            })
+            .collect()
+    }
+
     /// Save the project list without the project being deleted.
     fn persist_project_removal(&mut self, project_id: &str) -> crate::engine::ProjectSave {
         let subject = self
@@ -1404,8 +1479,9 @@ impl Engine {
         }
     }
 
-    /// Decides a worktree-manager removal against live state and, when admitted,
-    /// announces it; an occupant, a create or a removal under way refuses it.
+    /// Decides a worktree-manager removal against live state; an occupant, a
+    /// create or a removal under way refuses it. An admitted removal is
+    /// announced on the worker, once git has listed the worktree.
     /// What the person was asked, `asked`, is held against who made the
     /// worktree once git has listed it.
     pub fn admit_manager_removal(
@@ -1454,8 +1530,20 @@ impl Engine {
         self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
             requested.to_string_lossy().into_owned(),
         ));
+        // From here until the removal ends, the branch it may delete counts as
+        // going for a delete of a project of the same repository.
+        let branch =
+            (asked.branch() == crate::worktree_manager::BranchRemoval::Delete).then(|| {
+                self.removal_coordination.ops.admit_branch_delete(
+                    Path::new(&project.path),
+                    crate::worktree_ops::BranchesGoing::Unnamed(
+                        crate::branch_history::Deciding::Delete,
+                    ),
+                )
+            });
         Some(RemovalAdmission::Admitted(Box::new(AdmittedRemoval {
             ops: self.removal_coordination.ops.clone(),
+            branch,
             project,
             paths: self.paths.clone(),
             requested: requested.to_path_buf(),
@@ -1522,9 +1610,18 @@ impl Engine {
         self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
             requested.to_string_lossy().into_owned(),
         ));
+        // The ticked branches count as going for a delete of a project of the
+        // same repository from here until the delete ends.
+        let branches = (!delete_branches.is_empty()).then(|| {
+            self.removal_coordination.ops.admit_branch_delete(
+                Path::new(&project.path),
+                crate::worktree_ops::BranchesGoing::Named(delete_branches.clone()),
+            )
+        });
         Some(LeftoverAdmission::Admitted(Box::new(
             AdmittedLeftoverRemoval {
                 ops: self.removal_coordination.ops.clone(),
+                _branches: branches,
                 project,
                 paths: self.paths.clone(),
                 requested: requested.to_path_buf(),
@@ -2844,7 +2941,7 @@ mod tests {
         let (_repo, worktrees) = world(&mut engine, tmp.path(), &["old", "new"]);
         // `s-new` is the agent being created: not listed yet.
         let created = engine.sessions.pop().unwrap();
-        engine.note_create_started("op-1", Some("p1"));
+        engine.note_create_started("op-1", Some("p1"), None);
         engine.mark_in_flight(InFlightKey::CreateAgent);
 
         let reaction = engine
@@ -2903,7 +3000,7 @@ mod tests {
     fn no_agent_is_created_in_a_project_being_deleted() {
         let (mut engine, tmp) = test_engine();
         world(&mut engine, tmp.path(), &[]);
-        engine.note_create_started("op-1", Some("p1"));
+        engine.note_create_started("op-1", Some("p1"), None);
         engine.mark_in_flight(InFlightKey::CreateAgent);
         engine
             .apply(Command::DeleteProject {
