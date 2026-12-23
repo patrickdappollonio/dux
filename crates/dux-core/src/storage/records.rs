@@ -167,6 +167,15 @@ impl WorktreeBranchOrigin {
             Self::Adopted => "adopted",
         }
     }
+
+    fn of(provenance: crate::model::BranchProvenance) -> Option<Self> {
+        match provenance {
+            crate::model::BranchProvenance::CreatedByDux => Some(Self::Created),
+            crate::model::BranchProvenance::AttachedExisting => Some(Self::Attached),
+            crate::model::BranchProvenance::Adopted => Some(Self::Adopted),
+            crate::model::BranchProvenance::Unknown => None,
+        }
+    }
 }
 
 /// The row id of a worktree record.
@@ -534,6 +543,325 @@ pub(super) fn settle_created_folder(
         params![agent_id, fate.as_str()],
     )
     .with_context(|| format!("failed to record the folder of agent {agent_id}"))?;
+    Ok(())
+}
+
+/// Brings the records in line with the agents and removals the database holds, on
+/// every open, in one transaction: it closes the record of an agent whose row went
+/// without it, and writes one for each agent, pending removal and left-over folder
+/// that has none. Writes nothing the second time.
+pub(super) fn repair(conn: &Connection, open: RecordsOpen) -> Result<()> {
+    let tx = immediate_tx(conn).context("failed to start mending the records")?;
+    let vanished: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "select agent_id from agent_records where deleted_at is null \
+             and agent_id not in (select id from agent_sessions) order by seq",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for agent_id in vanished {
+        close_agent_record(&tx, &agent_id, AgentDeletedHow::NotRecorded)?;
+    }
+    record_pending_worktree_removals(&tx)?;
+    record_pending_folder_removals(&tx)?;
+    record_leftover_folders(&tx)?;
+    record_unrecorded_agents(&tx, open)?;
+    tx.commit().context("failed to commit the mended records")?;
+    Ok(())
+}
+
+/// The condition that a removal's agent has no row and no record at all.
+const AGENT_UNKNOWN: &str = "session_id not in (select id from agent_sessions) \
+     and not exists (select 1 from agent_records a where a.agent_id = session_id)";
+
+/// A worktree removal whose agent has no record: an older dux deleted the agent.
+fn record_pending_worktree_removals(conn: &Connection) -> Result<()> {
+    let removals: Vec<[Option<String>; 8]> = {
+        let mut stmt = conn.prepare(&format!(
+            "select session_id, label, project_id, project_path, worktree_path, \
+             initial_branch, branch_name, created_at \
+             from pending_worktree_removals where {AGENT_UNKNOWN} order by created_at"
+        ))?;
+        let rows = stmt.query_map([], |row| {
+            let mut fields: [Option<String>; 8] = Default::default();
+            for (at, field) in fields.iter_mut().enumerate() {
+                *field = row.get(at)?;
+            }
+            Ok(fields)
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for [
+        agent_id,
+        label,
+        project_id,
+        project_path,
+        path,
+        first,
+        last,
+        deleted_at,
+    ] in removals
+    {
+        let path = path.unwrap_or_default();
+        let project_name = project_name_of(conn, project_id.as_deref())?;
+        let new = NewWorktreeRecord {
+            project: RecordProject {
+                id: project_id.as_deref().unwrap_or_default(),
+                name: project_name.as_deref(),
+                path: project_path.as_deref(),
+            },
+            path: &path,
+            path_in_root: None,
+            branch: first.as_deref(),
+            branch_origin: Some(WorktreeBranchOrigin::Created),
+        };
+        let worktree = match live_worktree_at(conn, &path)? {
+            Some(id) => id,
+            None => {
+                let id = insert_worktree(
+                    conn,
+                    &new,
+                    WorktreeOrigin::Created,
+                    WorktreeRecordedHow::UpdateFromPendingRemoval,
+                    WorktreeState::Removing,
+                )?;
+                conn.execute(
+                    "update worktree_records set branch_last = ?2, state_reason = ?3 \
+                     where id = ?1",
+                    params![id.0, last, WorktreeStateReason::AgentDelete.as_str()],
+                )?;
+                id
+            }
+        };
+        conn.execute(
+            "insert into agent_records \
+             (agent_id, recorded_how, names, project_id, project_name, project_path, \
+              workspace_kind, worktree_id, directory, deleted_at, deleted_how) \
+             values (?1, 'update_from_pending_removal', json_array(?2), ?3, ?4, ?5, \
+              'managed', ?6, ?7, ?8, ?9)",
+            params![
+                agent_id,
+                label,
+                project_id,
+                project_name,
+                project_path,
+                worktree.0,
+                path,
+                deleted_at,
+                AgentDeletedHow::AgentDelete.as_str(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// A removal of a folder dux created whose agent has no record.
+fn record_pending_folder_removals(conn: &Connection) -> Result<()> {
+    conn.execute(
+        &format!(
+            "insert into agent_records \
+             (agent_id, recorded_how, names, workspace_kind, directory, folder_origin, \
+              folder_fate, deleted_at, deleted_how) \
+             select session_id, 'update_from_pending_folder_removal', json_array(label), \
+              'folder', folder_path, 'created', 'removing', created_at, ?1 \
+             from pending_folder_removals where {AGENT_UNKNOWN} order by created_at"
+        ),
+        params![AgentDeletedHow::AgentDelete.as_str()],
+    )?;
+    Ok(())
+}
+
+/// A folder a removal left behind with no record saying so; dux made it when the
+/// row holds the branch provenance of an agent.
+fn record_leftover_folders(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "insert into worktree_records \
+         (origin, recorded_how, project_id, project_name, project_path, path, \
+          first_known_at, state, state_changed_at, folder_left_behind, dev, ino, birth_ns) \
+         select case when l.branch_provenance is null then 'unknown' else 'created' end, \
+          'update_from_leftover', l.project_id, p.name, p.path, l.path, ?1, 'removed', \
+          l.created_at, 1, l.dev, l.ino, l.birth_ns \
+         from leftover_worktree_folders l left join projects p on p.id = l.project_id \
+         where not exists (select 1 from worktree_records w \
+                           where w.path = l.path and w.folder_left_behind = 1) \
+         order by l.created_at",
+        params![Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
+fn project_name_of(conn: &Connection, project_id: Option<&str>) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "select name from projects where id = ?1",
+            params![project_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// An agent row as the repair reads it.
+struct StoredAgent {
+    id: String,
+    title: Option<String>,
+    kind: crate::model::AgentWorkspaceKind,
+    project_id: String,
+    project_name: Option<String>,
+    project_path: Option<String>,
+    branch_first: String,
+    branch_last: String,
+    provenance: crate::model::BranchProvenance,
+    directory: String,
+    folder_origin: String,
+    created_at: String,
+    recorded: bool,
+}
+
+impl StoredAgent {
+    fn name(&self) -> String {
+        if let Some(title) = &self.title {
+            return title.clone();
+        }
+        match self.kind {
+            crate::model::AgentWorkspaceKind::Folder => {
+                crate::git::standalone_agent_name_from_folder(std::path::Path::new(&self.directory))
+            }
+            crate::model::AgentWorkspaceKind::Managed
+            | crate::model::AgentWorkspaceKind::External => self.branch_last.clone(),
+        }
+    }
+
+    /// The worktree it runs in, as a record would describe it.
+    fn worktree(
+        &self,
+        open: RecordsOpen,
+    ) -> Option<(NewWorktreeRecord<'_>, WorktreeOrigin, WorktreeRecordedHow)> {
+        let origin = match self.kind {
+            crate::model::AgentWorkspaceKind::Managed => WorktreeOrigin::Created,
+            crate::model::AgentWorkspaceKind::External => WorktreeOrigin::Imported,
+            crate::model::AgentWorkspaceKind::Folder => return None,
+        };
+        if self.directory.trim().is_empty() {
+            return None;
+        }
+        let how = match (open, origin, self.provenance) {
+            (RecordsOpen::Later, _, _) => WorktreeRecordedHow::FoundAtStart,
+            (
+                RecordsOpen::First,
+                WorktreeOrigin::Created,
+                crate::model::BranchProvenance::Adopted,
+            ) => WorktreeRecordedHow::UpdateFromAdoptingAgent,
+            (RecordsOpen::First, _, _) => WorktreeRecordedHow::UpdateFromAgent,
+        };
+        let new = NewWorktreeRecord {
+            project: RecordProject {
+                id: &self.project_id,
+                name: self.project_name.as_deref(),
+                path: self.project_path.as_deref(),
+            },
+            path: &self.directory,
+            path_in_root: None,
+            branch: Some(&self.branch_first),
+            branch_origin: match origin {
+                WorktreeOrigin::Created => WorktreeBranchOrigin::of(self.provenance),
+                WorktreeOrigin::Imported | WorktreeOrigin::Unknown => None,
+            },
+        };
+        Some((new, origin, how))
+    }
+}
+
+/// Every agent row: its worktree gets a record when it has no live one, and an
+/// agent with no live record gets one, linked to that worktree.
+fn record_unrecorded_agents(conn: &Connection, open: RecordsOpen) -> Result<()> {
+    let agents: Vec<StoredAgent> = {
+        let mut stmt = conn.prepare(
+            "select s.id, s.title, s.workspace_kind, s.project_id, p.name, \
+              coalesce(s.project_path, p.path), s.initial_branch, s.branch_name, \
+              s.branch_provenance, \
+              case s.workspace_kind when 'managed' then s.worktree_path else s.folder_path end, \
+              s.folder_origin, s.created_at, \
+              exists (select 1 from agent_records a \
+                      where a.agent_id = s.id and a.deleted_at is null) \
+             from agent_sessions s left join projects p on p.id = s.project_id \
+             order by s.rowid",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredAgent {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                kind: crate::model::AgentWorkspaceKind::from_str(&row.get::<_, String>(2)?),
+                project_id: row.get(3)?,
+                project_name: row.get(4)?,
+                project_path: row.get(5)?,
+                branch_first: row.get(6)?,
+                branch_last: row.get(7)?,
+                provenance: crate::model::BranchProvenance::from_str(&row.get::<_, String>(8)?),
+                directory: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                folder_origin: row.get(10)?,
+                created_at: row.get(11)?,
+                recorded: row.get(12)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for agent in &agents {
+        let worktree = match agent.worktree(open) {
+            Some((new, origin, how)) => {
+                let id = record_worktree_in(conn, &new, origin, how)?;
+                conn.execute(
+                    "update worktree_records set branch_last = ?2 \
+                     where id = ?1 and branch_last is not ?2",
+                    params![id.0, agent.branch_last],
+                )?;
+                Some(id)
+            }
+            None => None,
+        };
+        if agent.recorded {
+            if let Some(worktree) = worktree {
+                conn.execute(
+                    "update agent_records set worktree_id = ?2 \
+                     where agent_id = ?1 and deleted_at is null and worktree_id is null",
+                    params![agent.id, worktree.0],
+                )?;
+            }
+            continue;
+        }
+        let folder = agent.kind == crate::model::AgentWorkspaceKind::Folder;
+        conn.execute(
+            "insert into agent_records \
+             (agent_id, recorded_how, names, project_id, project_name, project_path, \
+              workspace_kind, worktree_id, directory, folder_origin, created_at) \
+             values (?1, ?2, json_array(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                agent.id,
+                match open {
+                    RecordsOpen::First => "update_from_agent",
+                    RecordsOpen::Later => "found_at_start",
+                },
+                agent.name(),
+                (!folder).then_some(&agent.project_id),
+                if folder {
+                    None
+                } else {
+                    agent.project_name.as_ref()
+                },
+                if folder {
+                    None
+                } else {
+                    agent.project_path.as_ref()
+                },
+                agent.kind.as_str(),
+                worktree.map(|id| id.0),
+                agent.directory,
+                folder.then_some(&agent.folder_origin),
+                agent.created_at,
+            ],
+        )?;
+    }
     Ok(())
 }
 

@@ -1089,3 +1089,405 @@ fn a_running_agents_first_tab_is_marked_running_once() {
         "a second open copies nothing"
     );
 }
+
+/// Every row of `table`, each column as text, in rowid order: what a second
+/// open must leave exactly as it was.
+fn dump(conn: &Connection, table: &str, columns: &str) -> Vec<Vec<Option<String>>> {
+    let mut stmt = conn
+        .prepare(&format!("select {columns} from {table} order by rowid"))
+        .expect("prepare");
+    let width = stmt.column_count();
+    stmt.query_map([], |row| {
+        (0..width)
+            .map(|at| {
+                row.get::<_, rusqlite::types::Value>(at)
+                    .map(|value| match value {
+                        rusqlite::types::Value::Null => None,
+                        rusqlite::types::Value::Integer(n) => Some(n.to_string()),
+                        rusqlite::types::Value::Text(text) => Some(text),
+                        other => Some(format!("{other:?}")),
+                    })
+            })
+            .collect()
+    })
+    .expect("query")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("rows")
+}
+
+const AGENT_RECORD_COLUMNS: &str = "agent_id, recorded_how, names, project_id, project_name, \
+    project_path, provider_first, workspace_kind, (select path from worktree_records w \
+    where w.id = worktree_id), directory, folder_origin, folder_fate, created_at, \
+    deleted_at, deleted_how";
+
+const WORKTREE_RECORD_COLUMNS: &str = "origin, recorded_how, project_id, project_name, \
+    project_path, path, branch_first, branch_last, branch_origin, made_at, state, \
+    state_reason, folder_left_behind, dev, ino, birth_ns";
+
+/// A database the dux before records wrote: today's schema without the record
+/// tables, holding one of each thing the first open can rebuild a record from.
+fn database_before_records() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("sessions.sqlite3");
+    drop(SessionStore::open(&path).expect("create"));
+    let conn = Connection::open(&path).expect("open raw");
+    conn.execute_batch(
+        r"
+        drop view worktree_records_now;
+        drop table agent_records;
+        drop table worktree_records;
+        insert into projects (id, path, name, created_at, updated_at)
+        values ('p1', '/home/ada/code/widget', 'widget', 'x', 'x');
+        insert into agent_sessions
+          (id, project_id, provider, source_branch, branch_name, initial_branch,
+           branch_provenance, worktree_path, title, project_path, status, created_at,
+           updated_at, workspace_kind, folder_path, folder_origin)
+        values
+          ('made', 'p1', 'claude', 'main', 'dux/otter-2', 'dux/otter', 'created',
+           '/w/otter', 'Otter', '/home/ada/code/widget', 'active',
+           '2024-01-01T00:00:00Z', '2024-01-02T00:00:00Z', 'managed', null, 'chosen'),
+          ('adopted', 'p1', 'codex', 'main', 'old-work', 'old-work', 'adopted',
+           '/w/old-work', null, '/home/ada/code/widget', 'active',
+           '2024-01-03T00:00:00Z', '2024-01-03T00:00:00Z', 'managed', null, 'chosen'),
+          ('theirs', 'p1', 'claude', 'main', 'mine', 'mine', 'attached',
+           '', 'Theirs', '/home/ada/code/widget', 'active',
+           '2024-01-04T00:00:00Z', '2024-01-04T00:00:00Z', 'external', '/home/ada/mine',
+           'chosen'),
+          ('notes', '', 'claude', '', '', '', 'created', '', null, null, 'active',
+           '2024-01-05T00:00:00Z', '2024-01-05T00:00:00Z', 'folder', '/home/ada/notes',
+           'chosen');
+        insert into pending_worktree_removals
+          (session_id, label, project_id, project_path, worktree_path, source_branch,
+           branch_name, initial_branch, branch_provenance, created_at)
+        values ('removing', 'Ferret', 'p1', '/home/ada/code/widget', '/w/ferret', 'main',
+                'dux/ferret-2', 'dux/ferret', 'created', '2024-02-01T00:00:00Z');
+        insert into pending_folder_removals
+          (session_id, label, folder_path, folder_device, folder_inode, created_at)
+        values ('scratch', 'scratch', '/home/ada/.config/dux/agents/scratch', 1, 2,
+                '2024-02-02T00:00:00Z');
+        insert into leftover_worktree_folders
+          (path, project_id, branches, branch_provenance, dev, ino, birth_ns, created_at)
+        values ('/w/left', 'p1', '', 'created', 3, 4, 5, '2024-02-03T00:00:00Z'),
+               ('/w/managers', 'p1', '', null, 6, 7, null, '2024-02-04T00:00:00Z');
+        ",
+    )
+    .expect("the database before records");
+    drop(conn);
+    (tmp, path)
+}
+
+/// The first open by a dux that keeps records rebuilds one from each thing the
+/// database holds, marked as rebuilt, and a second open adds and changes none.
+#[test]
+fn the_first_open_with_records_rebuilds_them_from_what_is_stored_and_the_second_adds_none() {
+    let (_tmp, path) = database_before_records();
+
+    drop(SessionStore::open(&path).expect("first open"));
+
+    let conn = Connection::open(&path).expect("read");
+    let text = |value: &str| Some(value.to_string());
+    let agents = dump(&conn, "agent_records", AGENT_RECORD_COLUMNS);
+    assert_eq!(
+        agents,
+        vec![
+            vec![
+                text("removing"),
+                text("update_from_pending_removal"),
+                text("[\"Ferret\"]"),
+                text("p1"),
+                text("widget"),
+                text("/home/ada/code/widget"),
+                None,
+                text("managed"),
+                text("/w/ferret"),
+                text("/w/ferret"),
+                None,
+                None,
+                None,
+                text("2024-02-01T00:00:00Z"),
+                text("agent_delete"),
+            ],
+            vec![
+                text("scratch"),
+                text("update_from_pending_folder_removal"),
+                text("[\"scratch\"]"),
+                None,
+                None,
+                None,
+                None,
+                text("folder"),
+                None,
+                text("/home/ada/.config/dux/agents/scratch"),
+                text("created"),
+                text("removing"),
+                None,
+                text("2024-02-02T00:00:00Z"),
+                text("agent_delete"),
+            ],
+            vec![
+                text("made"),
+                text("update_from_agent"),
+                text("[\"Otter\"]"),
+                text("p1"),
+                text("widget"),
+                text("/home/ada/code/widget"),
+                None,
+                text("managed"),
+                text("/w/otter"),
+                text("/w/otter"),
+                None,
+                None,
+                text("2024-01-01T00:00:00Z"),
+                None,
+                None,
+            ],
+            vec![
+                text("adopted"),
+                text("update_from_agent"),
+                text("[\"old-work\"]"),
+                text("p1"),
+                text("widget"),
+                text("/home/ada/code/widget"),
+                None,
+                text("managed"),
+                text("/w/old-work"),
+                text("/w/old-work"),
+                None,
+                None,
+                text("2024-01-03T00:00:00Z"),
+                None,
+                None,
+            ],
+            vec![
+                text("theirs"),
+                text("update_from_agent"),
+                text("[\"Theirs\"]"),
+                text("p1"),
+                text("widget"),
+                text("/home/ada/code/widget"),
+                None,
+                text("external"),
+                text("/home/ada/mine"),
+                text("/home/ada/mine"),
+                None,
+                None,
+                text("2024-01-04T00:00:00Z"),
+                None,
+                None,
+            ],
+            vec![
+                text("notes"),
+                text("update_from_agent"),
+                text("[\"notes\"]"),
+                None,
+                None,
+                None,
+                None,
+                text("folder"),
+                None,
+                text("/home/ada/notes"),
+                text("chosen"),
+                None,
+                text("2024-01-05T00:00:00Z"),
+                None,
+                None,
+            ],
+        ]
+    );
+    let worktrees = dump(&conn, "worktree_records", WORKTREE_RECORD_COLUMNS);
+    let project = [text("p1"), text("widget"), text("/home/ada/code/widget")];
+    let row = |head: [Option<String>; 2], tail: Vec<Option<String>>| {
+        head.into_iter()
+            .chain(project.clone())
+            .chain(tail)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        worktrees,
+        vec![
+            row(
+                [text("created"), text("update_from_pending_removal")],
+                vec![
+                    text("/w/ferret"),
+                    text("dux/ferret"),
+                    text("dux/ferret-2"),
+                    text("created"),
+                    None,
+                    text("removing"),
+                    text("agent_delete"),
+                    text("0"),
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+            row(
+                [text("created"), text("update_from_leftover")],
+                vec![
+                    text("/w/left"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    text("removed"),
+                    None,
+                    text("1"),
+                    text("3"),
+                    text("4"),
+                    text("5"),
+                ],
+            ),
+            row(
+                [text("unknown"), text("update_from_leftover")],
+                vec![
+                    text("/w/managers"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    text("removed"),
+                    None,
+                    text("1"),
+                    text("6"),
+                    text("7"),
+                    None,
+                ],
+            ),
+            row(
+                [text("created"), text("update_from_agent")],
+                vec![
+                    text("/w/otter"),
+                    text("dux/otter"),
+                    text("dux/otter-2"),
+                    text("created"),
+                    None,
+                    text("present"),
+                    None,
+                    text("0"),
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+            row(
+                [text("created"), text("update_from_adopting_agent")],
+                vec![
+                    text("/w/old-work"),
+                    text("old-work"),
+                    text("old-work"),
+                    text("adopted"),
+                    None,
+                    text("present"),
+                    None,
+                    text("0"),
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+            row(
+                [text("imported"), text("update_from_agent")],
+                vec![
+                    text("/home/ada/mine"),
+                    text("mine"),
+                    text("mine"),
+                    None,
+                    None,
+                    text("present"),
+                    None,
+                    text("0"),
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+        ]
+    );
+    let everything = |conn: &Connection| {
+        (
+            dump(conn, "agent_records", "*"),
+            dump(conn, "worktree_records", "*"),
+        )
+    };
+    let before = everything(&conn);
+    drop(conn);
+
+    drop(SessionStore::open(&path).expect("second open"));
+
+    let conn = Connection::open(&path).expect("read again");
+    assert_eq!(everything(&conn), before);
+}
+
+/// An older dux run on the file deletes an agent's row without closing its
+/// record, and adds one with no record: the next open closes the first as not
+/// recorded, keeping what is left of it, and records the second as found.
+#[test]
+fn what_an_older_dux_did_to_the_agents_is_mended_at_the_next_open() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("sessions.sqlite3");
+    {
+        let store = SessionStore::open(&path).expect("create");
+        let now = Utc::now();
+        store
+            .create_session(&AgentSession {
+                id: "s1".to_string(),
+                slot_tab_id: "s1-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                title: Some("Otter".to_string()),
+                started_providers: vec!["claude".to_string()],
+                desired_running: false,
+                auto_reopen_enabled: true,
+                status: SessionStatus::Active,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: AgentWorkspace::Folder(FolderWorkspace::chosen(
+                    "/home/ada/notes".to_string(),
+                )),
+            })
+            .expect("create");
+    }
+    let conn = Connection::open(&path).expect("an older dux");
+    conn.execute_batch(
+        "delete from agent_sessions where id = 's1';
+         insert into agent_sessions
+           (id, project_id, provider, source_branch, branch_name, worktree_path, status,
+            created_at, updated_at)
+         values ('s2', 'p1', 'claude', 'main', 'dux/new', '/w/new', 'active',
+                 '2024-03-01T00:00:00Z', '2024-03-01T00:00:00Z');",
+    )
+    .expect("what an older dux writes");
+    drop(conn);
+
+    drop(SessionStore::open(&path).expect("reopen"));
+
+    let conn = Connection::open(&path).expect("read");
+    let agents = dump(
+        &conn,
+        "agent_records",
+        "agent_id, recorded_how, deleted_at is not null, deleted_how, tabs ->> '$[0].id', \
+         (select recorded_how from worktree_records w where w.id = worktree_id)",
+    );
+    let text = |value: &str| Some(value.to_string());
+    assert_eq!(
+        agents,
+        vec![
+            vec![
+                text("s1"),
+                text("at_create"),
+                text("1"),
+                text("not_recorded"),
+                text("s1-slot"),
+                None,
+            ],
+            vec![
+                text("s2"),
+                text("found_at_start"),
+                text("0"),
+                None,
+                None,
+                text("found_at_start"),
+            ],
+        ]
+    );
+}

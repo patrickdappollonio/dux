@@ -371,7 +371,8 @@ impl SessionStore {
         self.migrate_housekeeping_tables()?;
         self.migrate_branch_history()?;
         self.migrate_session_pull_requests()?;
-        records::migrate(&self.conn)?;
+        let records_open = records::migrate(&self.conn)?;
+        records::repair(&self.conn, records_open)?;
         // The slot-tab passes run last, after `agent_tabs` exists; a failure in one
         // aborts the open rather than leaving the workspace unaddressable.
         self.sweep_orphan_agent_tabs()?;
