@@ -8771,8 +8771,9 @@ impl App {
             }
         };
         let session_suffix = entry
-            .existing_session_id()
-            .map_or_default(|id| format!("  agent {id}"));
+            .holder
+            .as_ref()
+            .map_or_default(|holder| format!("  agent {}", holder.name));
         let kind_style = if !entry.is_selectable() {
             Style::default().fg(self.theme.hint_dim_desc_fg)
         } else if !entry.is_external() {

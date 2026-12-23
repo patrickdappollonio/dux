@@ -2033,6 +2033,43 @@ fn the_worktree_picker_says_why_a_worktree_no_agent_holds_cannot_be_picked() {
     assert_chipped_as(&buf, "proj-other", app.theme.name_style_in(dim));
 }
 
+/// The row of a worktree an agent holds names that agent as the person knows
+/// it, never by its id.
+#[test]
+fn the_worktree_picker_names_the_agent_that_holds_a_worktree() {
+    let mut app = test_app(default_bindings());
+    let project = named_project(&app, "proj-pw", "/srv/repo-pw");
+    let entries = vec![crate::app::ProjectWorktreeEntry {
+        path: std::path::PathBuf::from("/srv/held-pw"),
+        branch_name: "feature".to_string(),
+        branch: Some("feature".to_string()),
+        made_by: dux_core::worker::WorktreeMaker::Dux,
+        checkout: None,
+        holder: Some(dux_core::worker::WorktreeHolder {
+            session_id: "7ad645bb-e470".to_string(),
+            name: "retry-review".to_string(),
+        }),
+        in_project_folder: true,
+        folder_gone: false,
+        locked: false,
+    }];
+
+    let buf = open(
+        &mut app,
+        PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries,
+            loading: false,
+            selected: None,
+            error: None,
+        }),
+    );
+
+    let shown = screen(&buf);
+    assert!(shown.contains("retry-review"), "{shown}");
+    assert!(!shown.contains("7ad645bb"), "{shown}");
+}
+
 #[test]
 fn the_pull_request_dialog_chips_the_project() {
     let mut app = test_app(default_bindings());

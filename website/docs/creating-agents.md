@@ -808,15 +808,16 @@ Each surface keeps your own worktrees apart from dux's:
   `dux projects worktrees ls` lists only the worktrees dux made and the ones it cannot tell
   who made; `git worktree list` in the project folder lists yours too.
 
-![The terminal UI's New Agent From Worktree picker for demo-api: docs-pass labelled managed and retry-budget labelled external among the available worktrees, and below them, greyed out, cache-warmup, which an agent already works in, and the project's own checkout.](/screens/tui-new-agent-from-worktree.png)
+![The terminal UI's New Agent From Worktree picker for demo-api: docs-pass labelled managed and retry-budget labelled external among the available worktrees, and below them, greyed out, cache-warmup with the name of the agent that works in it, old-spike, whose folder is gone, under Unavailable, and the project's own checkout.](/screens/tui-new-agent-from-worktree.png)
 
-The project's own checkout is never selectable; dux keeps that for you. Neither is a
-worktree an agent already works in, one whose folder is gone, or one with no branch checked
-out. Both surfaces still list those three, greyed out: the browser says on the row or in
-its tooltip why it cannot be picked, and the terminal UI lists them below the ones you can
-pick, the ones no agent works in under a heading of their own, each saying on its row why.
-The terminal UI lists the checkout too, under a heading of its own; the browser leaves it
-out.
+The project's own checkout is never selectable; dux keeps that for you. You can't pick a
+worktree an agent already works in either, nor one dux can't start a new agent in, such
+as one whose folder is gone, one with no branch checked out, another project's checkout,
+or one dux can't tell who made. Both surfaces still list them, greyed out. The browser gives the
+reason on the row or in its tooltip. The terminal UI puts them below the ones you can pick:
+the worktrees agents hold under a heading of their own, each naming its agent, and the rest
+under another heading, each with its reason on the row. The terminal UI lists the project's
+checkout last, under its own heading; the browser leaves it out.
 
 ### A worktree dux made
 
