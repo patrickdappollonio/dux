@@ -843,7 +843,16 @@ fn worktree_of_new_agent(
         return Ok(id);
     }
     if let Some(id) = live_worktree_at(conn, root, worktree.worktree_path)? {
-        return Ok(id);
+        match &session.workspace {
+            crate::model::AgentWorkspace::External(_) if !is_imported(conn, id)? => {
+                // git and the person's folder say the worktree there is theirs: the record
+                // that says otherwise names one that is no longer there.
+                note_worktree_gone_in(conn, id, WorktreeStateReason::Replaced)?;
+            }
+            crate::model::AgentWorkspace::External(_)
+            | crate::model::AgentWorkspace::Managed(_)
+            | crate::model::AgentWorkspace::Folder(_) => return Ok(id),
+        }
     }
     let (origin, how, branch_origin) = match &session.workspace {
         crate::model::AgentWorkspace::Managed(managed) => match managed.branch_provenance {
@@ -1458,6 +1467,15 @@ fn live_worktree_at(
         )
         .optional()?
         .map(WorktreeRecordId))
+}
+
+/// Whether record `id` is of a worktree the person made that dux was pointed at.
+fn is_imported(conn: &Connection, id: WorktreeRecordId) -> Result<bool> {
+    Ok(conn.query_row(
+        "select origin = ?2 from worktree_records where id = ?1",
+        params![id.0, WorktreeOrigin::Imported.as_str()],
+        |row| row.get(0),
+    )?)
 }
 
 /// Inserts a worktree record in `state`, answering its id.

@@ -273,6 +273,138 @@ fn an_agent_adopted_into_a_kept_worktree_shares_its_record() {
     );
 }
 
+/// The adopt picker listed a kept worktree as dux's, and the person swapped it for one of
+/// their own before the create ran: the create asks again who made it, refuses with a
+/// sentence, and starts no agent.
+#[test]
+fn an_adopt_refuses_a_worktree_swapped_for_the_persons_since_the_listing() {
+    let fx = Fixture::new();
+    let first = fx.new_agent("otter").unwrap();
+    let store = fx.store();
+    store.create_session(&first).unwrap();
+    store.delete_session(&first.id).unwrap();
+    let kept = PathBuf::from(managed_path(&first));
+    let listed = crate::project_browser::classify_project_worktrees(
+        &fx.project,
+        &fx.paths,
+        &[],
+        &[],
+        crate::git::list_worktrees(&fx.repo).unwrap(),
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|entry| entry.path == kept && entry.made_by == crate::worker::WorktreeMaker::Dux),
+        "{listed:?}"
+    );
+    git(
+        &fx.repo,
+        &["worktree", "remove", "--force", kept.to_str().unwrap()],
+    );
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "mine", kept.to_str().unwrap()],
+    );
+
+    let events = fx.run(CreateAgentRequest::ExistingManagedWorktree {
+        project: fx.project.clone(),
+        worktree_path: kept.clone(),
+        branch_name: "otter".to_string(),
+        custom_name: None,
+    });
+
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, WorkerEvent::AgentLaunchReady(_))),
+        "no agent is started"
+    );
+    let said = events
+        .iter()
+        .find_map(|event| match event {
+            WorkerEvent::CreateAgentFailed { message, .. } => Some(message.message().to_string()),
+            _ => None,
+        })
+        .expect("the create says why it refused");
+    assert!(
+        said.contains("dux cannot tell whether it made it"),
+        "{said}"
+    );
+    assert!(
+        kept.join(".git").exists(),
+        "the person's worktree is left as it was"
+    );
+}
+
+/// The person's own worktree at a path where dux's record says its own worktree is, which
+/// the person swapped in between two looks, gets a record of its own when an agent starts
+/// in it: dux's record ends, and the worktree stays the person's.
+#[test]
+fn an_agent_in_the_persons_worktree_where_duxs_was_gets_its_own_record() {
+    let fx = Fixture::new();
+    let theirs = fx.repo.parent().unwrap().join("theirs");
+    let store = fx.store();
+    let claim = store
+        .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+            project: crate::storage::RecordProject {
+                id: "p1",
+                name: None,
+                path: fx.repo.to_str(),
+            },
+            path: theirs.to_str().unwrap(),
+            path_in_root: None,
+            branch: Some("duxs"),
+            branch_origin: Some(crate::storage::WorktreeBranchOrigin::Created),
+        })
+        .unwrap();
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "duxs", theirs.to_str().unwrap()],
+    );
+    let made = theirs.canonicalize().unwrap();
+    store
+        .worktree_record_made(
+            claim,
+            made.to_str().unwrap(),
+            crate::leftover_folders::folder_identity(&made).unwrap(),
+        )
+        .unwrap();
+    git(
+        &fx.repo,
+        &["worktree", "remove", "--force", theirs.to_str().unwrap()],
+    );
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "mine", theirs.to_str().unwrap()],
+    );
+
+    let agent = fx
+        .create(CreateAgentRequest::ExternalWorktree {
+            project: fx.project.clone(),
+            worktree_path: theirs.clone(),
+            branch_name: "mine".to_string(),
+            custom_name: Some("mine".to_string()),
+            agents: Vec::new(),
+            projects: Vec::new(),
+        })
+        .expect("the agent started in the person's worktree");
+    store.create_session(&agent).unwrap();
+
+    let [duxs, imported] = worktrees(&store).try_into().expect("two worktree records");
+    assert_eq!(
+        (duxs.origin.as_str(), duxs.state.as_str()),
+        ("created", "gone")
+    );
+    assert_eq!(
+        (imported.origin.as_str(), imported.state.as_str()),
+        ("imported", "present")
+    );
+    assert_eq!(
+        agents(&store),
+        [(agent.id.clone(), Some(imported.id), false)]
+    );
+}
+
 /// An agent started in the person's own worktree records it as imported; a
 /// second agent there after the first is deleted shares that record, and the
 /// worktree stays the person's.

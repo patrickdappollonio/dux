@@ -2897,6 +2897,9 @@ impl CreatePlanContext<'_> {
         _requested_branch: String,
         custom_name: Option<String>,
     ) -> Option<ManagedCreatePlan> {
+        if !self.made_by_dux_now(project, &worktree_path) {
+            return None;
+        }
         // The branch is what the worktree has checked out, never the name the
         // surface sent: a listing's `detached <sha>` row label is not a branch,
         // and a detached worktree has none to name an agent after.
@@ -2964,6 +2967,47 @@ impl CreatePlanContext<'_> {
             worktree: PlannedWorktree::Managed(BranchProvenance::Adopted),
             moved_forward: None,
         })
+    }
+
+    /// Whether dux made the worktree at `worktree_path` of `project`, as git and dux's records
+    /// have it now, right before an agent is started in it as dux's own; anything else is
+    /// refused with a sentence. The listing the request came from may be older than a swap.
+    fn made_by_dux_now(&self, project: &crate::model::Project, worktree_path: &Path) -> bool {
+        let spelled = worktree_path.to_string_lossy();
+        let refusal = match crate::route_checks::check_adopt_worktree(
+            project,
+            self.paths,
+            &[],
+            &[],
+            &spelled,
+        ) {
+            Ok(entry) => match entry.made_by {
+                crate::worker::WorktreeMaker::Dux => return true,
+                crate::worker::WorktreeMaker::Person => crate::status_text![
+                    "Worktree ",
+                    n(entry.path.display()),
+                    " is not one dux made, so dux did not start an agent in it as its own. \
+                     Refresh the list and start the agent in it as one of your own."
+                ],
+                crate::worker::WorktreeMaker::Unknown(doubt) => {
+                    crate::status_text::StatusText::from(
+                        crate::project_browser::worktree_unavailable_prose(
+                            &crate::worker::WorktreeUnavailable::MakerUnknown(doubt),
+                            &entry.path,
+                            &project.name,
+                        ),
+                    )
+                }
+            },
+            Err(refused) => crate::status_text::StatusText::from_error(&refused),
+        };
+        logger::info(&format!(
+            "refused adopting worktree {}: {}",
+            worktree_path.display(),
+            refusal.message()
+        ));
+        self.send_unnamed_failure(refusal);
+        false
     }
 
     /// The plan for an agent in the person's own worktree at `worktree_path`, run
@@ -5308,6 +5352,39 @@ mod tests {
         _paths_root: tempfile::TempDir,
     }
 
+    /// A request to adopt a worktree dux made in its folder for `repo`'s project, on a new
+    /// branch `name`, made and recorded under `paths`.
+    fn adopt_duxs_worktree_named(
+        repo: &Path,
+        paths: &DuxPaths,
+        name: &str,
+        custom_name: Option<&str>,
+    ) -> CreateAgentRequest {
+        let project = test_project(repo);
+        let worktree = crate::test_git::add_dux_worktree(
+            repo,
+            name,
+            &paths.worktrees_root.join(&project.name).join(name),
+            &paths.sessions_db_path,
+            &project.id,
+        );
+        CreateAgentRequest::ExistingManagedWorktree {
+            project,
+            worktree_path: worktree,
+            branch_name: name.to_string(),
+            custom_name: custom_name.map(str::to_string),
+        }
+    }
+
+    /// [`adopt_duxs_worktree_named`] on branch `adopted`.
+    fn adopt_duxs_worktree(
+        repo: &Path,
+        paths: &DuxPaths,
+        custom_name: Option<&str>,
+    ) -> CreateAgentRequest {
+        adopt_duxs_worktree_named(repo, paths, "adopted", custom_name)
+    }
+
     /// Drive `run_create_agent_job` for an arbitrary request against `repo`
     /// and collect every event the job emitted.
     fn drive_create_job_run(repo: &Path, request: CreateAgentRequest) -> JobRun {
@@ -6063,8 +6140,6 @@ mod tests {
     #[test]
     fn a_create_in_a_worktree_with_no_branch_checked_out_is_refused() {
         let repo = init_test_repo();
-        let root = tempfile::tempdir().unwrap();
-        let worktree = root.path().join("agent-one");
         let run_git = |dir: &Path, args: &[&str]| {
             let out = crate::git::test_support::git_command()
                 .args(args)
@@ -6073,24 +6148,35 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "git {args:?} failed: {out:?}");
         };
-        let spelled = worktree.to_str().expect("a utf-8 path");
-        run_git(
-            repo.path(),
-            &["worktree", "add", "-q", "-b", "agent-one", spelled],
-        );
-        run_git(&worktree, &["checkout", "-q", "--detach"]);
+        let detached = |paths: &DuxPaths, branch_name: &str, custom_name: Option<&str>| {
+            let request = adopt_duxs_worktree(repo.path(), paths, custom_name);
+            let CreateAgentRequest::ExistingManagedWorktree { worktree_path, .. } = &request else {
+                unreachable!()
+            };
+            run_git(worktree_path, &["checkout", "-q", "--detach"]);
+            match request {
+                CreateAgentRequest::ExistingManagedWorktree {
+                    project,
+                    worktree_path,
+                    custom_name,
+                    ..
+                } => CreateAgentRequest::ExistingManagedWorktree {
+                    project,
+                    worktree_path,
+                    branch_name: branch_name.to_string(),
+                    custom_name,
+                },
+                _ => unreachable!(),
+            }
+        };
 
-        let run = drive_create_job_run(
+        let run = drive_create_job_run_built(
             repo.path(),
-            CreateAgentRequest::ExistingManagedWorktree {
-                project: test_project(repo.path()),
-                worktree_path: worktree.clone(),
-                branch_name: "detached deadbee".to_string(),
-                custom_name: Some("agent-one".to_string()),
-            },
+            |paths| detached(paths, "detached deadbee", Some("agent-one")),
+            CreateJobRegistries::default(),
         );
         let failure = run.failure.expect("a worktree with no branch is refused");
-        assert!(failure.contains(spelled), "{failure}");
+        assert!(failure.contains("adopted"), "{failure}");
         assert!(failure.contains("no branch checked out"), "{failure}");
         assert!(
             failure.contains("Check out a branch in it, then try again"),
@@ -6101,18 +6187,30 @@ mod tests {
 
         // On a branch, the create takes the branch the worktree has, not the
         // name the request carried, so no agent is named after a non-branch.
-        run_git(&worktree, &["checkout", "-q", "agent-one"]);
-        let session = drive_create_job(
+        let run = drive_create_job_run_built(
             repo.path(),
-            CreateAgentRequest::ExistingManagedWorktree {
-                project: test_project(repo.path()),
-                worktree_path: worktree.clone(),
-                branch_name: "detached deadbee".to_string(),
-                custom_name: None,
+            |paths| {
+                let request = adopt_duxs_worktree_named(repo.path(), paths, "on-a-branch", None);
+                match request {
+                    CreateAgentRequest::ExistingManagedWorktree {
+                        project,
+                        worktree_path,
+                        custom_name,
+                        ..
+                    } => CreateAgentRequest::ExistingManagedWorktree {
+                        project,
+                        worktree_path,
+                        branch_name: "detached deadbee".to_string(),
+                        custom_name,
+                    },
+                    _ => unreachable!(),
+                }
             },
+            CreateJobRegistries::default(),
         );
-        assert_eq!(session.branch_name(), Some("agent-one"));
-        assert_eq!(session.initial_branch(), Some("agent-one"));
+        let session = run.session.expect("the agent on a branch is created");
+        assert_eq!(session.branch_name(), Some("on-a-branch"));
+        assert_eq!(session.initial_branch(), Some("on-a-branch"));
     }
 
     #[test]
@@ -8092,13 +8190,12 @@ mod tests {
     #[test]
     fn adopting_an_existing_worktree_adopts_its_branch_too() {
         let repo = init_test_repo();
-        let request = CreateAgentRequest::ExistingManagedWorktree {
-            project: test_project(repo.path()),
-            worktree_path: repo.path().to_path_buf(),
-            branch_name: "main".to_string(),
-            custom_name: None,
-        };
-        let session = drive_create_job(repo.path(), request);
+        let run = drive_create_job_run_built(
+            repo.path(),
+            |paths| adopt_duxs_worktree(repo.path(), paths, None),
+            CreateJobRegistries::default(),
+        );
+        let session = run.session.expect("the adopted worktree's agent");
         assert_eq!(
             session.branch_provenance().unwrap(),
             crate::model::BranchProvenance::Adopted,
@@ -8111,13 +8208,11 @@ mod tests {
     #[test]
     fn adopting_an_existing_worktree_resumes_the_conversation_in_it() {
         let repo = init_test_repo();
-        let request = CreateAgentRequest::ExistingManagedWorktree {
-            project: test_project(repo.path()),
-            worktree_path: repo.path().to_path_buf(),
-            branch_name: "main".to_string(),
-            custom_name: None,
-        };
-        let run = drive_create_job_run(repo.path(), request);
+        let run = drive_create_job_run_built(
+            repo.path(),
+            |paths| adopt_duxs_worktree(repo.path(), paths, None),
+            CreateJobRegistries::default(),
+        );
         assert!(run.failure.is_none(), "{:?}", run.failure);
         assert!(run.resume, "the adopted worktree's conversation continues");
     }
@@ -8128,14 +8223,10 @@ mod tests {
     fn the_dispatch_starts_an_adopted_worktree_in_resume_mode() {
         let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
         let repo = init_test_repo();
-        let mut project = test_project(repo.path());
-        project.default_provider = ProviderKind::new("claude");
-        let request = CreateAgentRequest::ExistingManagedWorktree {
-            project,
-            worktree_path: repo.path().to_path_buf(),
-            branch_name: "main".to_string(),
-            custom_name: None,
-        };
+        let mut request = adopt_duxs_worktree(repo.path(), &engine.paths, None);
+        if let CreateAgentRequest::ExistingManagedWorktree { project, .. } = &mut request {
+            project.default_provider = ProviderKind::new("claude");
+        }
         let (_reactions, launch) = drive_create_through_engine_launch(&mut engine, request);
         let launch = launch.expect("the create launches the project's provider");
         assert!(
@@ -8153,14 +8244,10 @@ mod tests {
     fn adopting_a_worktree_whose_provider_cannot_resume_starts_fresh() {
         let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
         let repo = init_test_repo();
-        let mut project = test_project(repo.path());
-        project.default_provider = ProviderKind::new("copilot");
-        let request = CreateAgentRequest::ExistingManagedWorktree {
-            project,
-            worktree_path: repo.path().to_path_buf(),
-            branch_name: "main".to_string(),
-            custom_name: None,
-        };
+        let mut request = adopt_duxs_worktree(repo.path(), &engine.paths, None);
+        if let CreateAgentRequest::ExistingManagedWorktree { project, .. } = &mut request {
+            project.default_provider = ProviderKind::new("copilot");
+        }
         let (_reactions, launch) = drive_create_through_engine_launch(&mut engine, request);
         let launch = launch.expect("the create launches the project's provider");
         assert!(
@@ -8359,14 +8446,10 @@ mod tests {
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::WEB);
 
         let repo = init_test_repo();
-        let run = drive_create_job_run(
+        let run = drive_create_job_run_built(
             repo.path(),
-            CreateAgentRequest::ExistingManagedWorktree {
-                project: test_project(repo.path()),
-                worktree_path: repo.path().to_path_buf(),
-                branch_name: "main".to_string(),
-                custom_name: None,
-            },
+            |paths| adopt_duxs_worktree(repo.path(), paths, None),
+            CreateJobRegistries::default(),
         );
         assert!(run.failure.is_none(), "creation must succeed");
         assert!(

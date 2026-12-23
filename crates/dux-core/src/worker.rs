@@ -1041,6 +1041,9 @@ pub enum WorkerEvent {
     WorkingCopyRecreated {
         /// The agent whose working copy was recreated.
         session_id: String,
+        /// The identity of the folder the checkout made, read on the worker; `None`
+        /// when it failed or the folder could not be read.
+        identity: Option<crate::leftover_folders::FolderIdentity>,
         /// The branch arm the checkout took, or the sentence explaining what
         /// stopped it. The in-flight guard is released either way.
         outcome: Result<crate::working_copy::RecreatedBranch, String>,

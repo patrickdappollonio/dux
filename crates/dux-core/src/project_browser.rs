@@ -687,7 +687,7 @@ pub fn classify_project_worktrees(
     use crate::worker::{WorktreeCheckout, WorktreeHolder};
 
     let folders = DuxFolders::of(paths, &project.name);
-    let dux_made = DuxMadeWorktrees::read(paths, sessions);
+    let dux_made = DuxMadeWorktrees::read(paths, sessions, &project.id);
     let dux_folder = &folders.dux;
     let project_checkout_path = canonical_or_original(Path::new(&project.path));
     let holder_by_path = sessions
@@ -804,67 +804,143 @@ enum Nesting {
 
 /// The worktrees dux has a record of making, where each really is: its agents'
 /// worktrees in memory, and those the session database records dux created
-/// that are still there or left their folder behind.
+/// that are present or being removed, while the folder there is still the one
+/// dux recorded.
 struct DuxMadeWorktrees {
-    /// The real paths.
-    paths: std::collections::HashSet<PathBuf>,
+    /// The real paths, each with the project dux made it for.
+    paths: HashMap<PathBuf, MadeFor>,
     /// Whether the session database could be read; without it, a worktree that
     /// looks like the person's may still be one dux made.
     complete: bool,
 }
 
+/// The project dux made a worktree for, as the one a listing is of sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MadeFor {
+    /// The project listed, or one dux no longer has.
+    ThisProject,
+    /// Another project dux has, by its name.
+    OtherProject(String),
+}
+
+/// A worktree dux has a record of making: where, and for which project.
+struct MadeRecord {
+    path: PathBuf,
+    project_id: String,
+    project_name: Option<String>,
+}
+
 impl DuxMadeWorktrees {
-    /// The records of `sessions` and the session database at `paths`; no
-    /// database file means nothing was recorded there. Blocking.
-    fn read(paths: &DuxPaths, sessions: &[AgentSession]) -> Self {
-        let mut recorded: Vec<PathBuf> = sessions
+    /// The records of `sessions` and the session database at `paths`, as the
+    /// listing of project `project_id` sees them; no database file means nothing
+    /// was recorded there. Blocking.
+    fn read(paths: &DuxPaths, sessions: &[AgentSession], project_id: &str) -> Self {
+        let mut recorded: Vec<MadeRecord> = sessions
             .iter()
             .filter_map(|session| session.workspace.as_managed())
-            .map(|managed| PathBuf::from(&managed.worktree_path))
+            .map(|managed| MadeRecord {
+                path: PathBuf::from(&managed.worktree_path),
+                project_id: managed.project_id.clone(),
+                project_name: None,
+            })
             .collect();
-        let complete = match recorded_in_database(paths) {
-            Ok(stored) => {
+        let (complete, projects) = match recorded_in_database(paths) {
+            Ok((stored, projects)) => {
                 recorded.extend(stored);
-                true
+                (true, projects)
             }
             Err(err) => {
                 crate::logger::warn(&format!(
                     "could not read the worktrees dux made from {}: {err:#}",
                     paths.sessions_db_path.display()
                 ));
-                false
+                (false, HashMap::new())
             }
         };
         Self {
             paths: recorded
-                .iter()
-                .filter(|path| !path.as_os_str().is_empty())
-                .map(|path| canonical_or_original(path))
+                .into_iter()
+                .filter(|made| !made.path.as_os_str().is_empty())
+                .map(|made| {
+                    let made_for = match projects.get(&made.project_id) {
+                        Some(name) if made.project_id != project_id => MadeFor::OtherProject(
+                            name.clone()
+                                .or(made.project_name)
+                                .unwrap_or(made.project_id),
+                        ),
+                        Some(_) | None => MadeFor::ThisProject,
+                    };
+                    (canonical_or_original(&made.path), made_for)
+                })
                 .collect(),
             complete,
         }
     }
 }
 
-/// Every worktree the session database at `paths` records dux created and
-/// still holds or left behind, by its path and by its place in dux's worktree
-/// folder, which still leads to it after that folder moved.
-fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<Vec<PathBuf>> {
+/// Every worktree the session database at `paths` records dux created and is
+/// present or being removed, by its path and by its place in dux's worktree
+/// folder, which still leads to it after that folder moved, leaving out a path
+/// whose folder is not the one dux recorded or cannot be read; and the name of
+/// each project the database has, by id. Blocking: it looks at each folder.
+fn recorded_in_database(
+    paths: &DuxPaths,
+) -> anyhow::Result<(Vec<MadeRecord>, HashMap<String, Option<String>>)> {
     let db = &paths.sessions_db_path;
     if !db.try_exists()? {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), HashMap::new()));
     }
     let store = crate::storage::SessionStore::open_live(db)?;
-    Ok(store
+    let projects = store
+        .load_projects()?
+        .into_iter()
+        .map(|project| {
+            let name = project.name.clone().or_else(|| {
+                Path::new(&project.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+            });
+            (project.id, name)
+        })
+        .collect();
+    let made = store
         .dux_made_worktrees()?
         .into_iter()
         .flat_map(|made| {
             let place = made
                 .path_in_root
+                .as_ref()
                 .map(|place| paths.worktrees_root.join(place));
-            std::iter::once(PathBuf::from(made.path)).chain(place)
+            std::iter::once(PathBuf::from(&made.path))
+                .chain(place)
+                .filter(|path| still_the_recorded_folder(path, made.identity))
+                .map(|path| MadeRecord {
+                    path,
+                    project_id: made.project_id.clone(),
+                    project_name: made.project_name.clone(),
+                })
+                .collect::<Vec<_>>()
         })
-        .collect())
+        .collect();
+    Ok((made, projects))
+}
+
+/// Whether the folder at `path` is the one dux recorded as `identity`: one with no recorded
+/// identity is trusted, and nothing there is a worktree whose folder is gone; a folder of
+/// another identity, or one that cannot be read, is not. Blocking.
+fn still_the_recorded_folder(
+    path: &Path,
+    identity: Option<crate::leftover_folders::FolderIdentity>,
+) -> bool {
+    let Some(identity) = identity else {
+        return true;
+    };
+    match crate::leftover_folders::folder_identity(&canonical_or_original(path)) {
+        Ok(Some(now)) => identity.is(&now),
+        Ok(None) => true,
+        Err(_) => false,
+    }
 }
 
 /// Who made the worktree git records at `listed`, which really is at `canonical`
@@ -892,7 +968,7 @@ fn worktree_maker(
     if named_in_dux != really_in_dux {
         return WorktreeMaker::Unknown(MakerDoubt::ThroughLink);
     }
-    if dux_made.paths.contains(canonical) {
+    if dux_made.paths.contains_key(canonical) {
         return WorktreeMaker::Dux;
     }
     let persons = if dux_made.complete {

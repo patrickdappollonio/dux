@@ -12581,6 +12581,7 @@ mod tests {
         app.engine
             .process_worker_event(dux_core::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                identity: None,
                 outcome: Ok(dux_core::working_copy::RecreatedBranch::CheckedOut),
             });
         assert!(!app.engine.providers.contains_key(slot.as_ref_id()));

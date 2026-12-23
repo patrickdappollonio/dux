@@ -2204,6 +2204,7 @@ impl Engine {
                 panic_event: Some(Box::new(move |reason| {
                     crate::worker::WorkerEvent::WorkingCopyRecreated {
                         session_id: panic_session,
+                        identity: None,
                         outcome: Err(reason),
                     }
                 })),
@@ -2216,8 +2217,15 @@ impl Engine {
                     &source_branch,
                 )
                 .map_err(|err| format!("{err:#}"));
+                // Read here, on the worker, so the record names the folder the checkout made.
+                let identity = outcome
+                    .is_ok()
+                    .then(|| crate::leftover_folders::folder_identity(&checkout_path).ok())
+                    .flatten()
+                    .flatten();
                 let _ = tx.send(crate::worker::WorkerEvent::WorkingCopyRecreated {
                     session_id: completed_session,
+                    identity,
                     outcome,
                 });
             },
@@ -3201,6 +3209,7 @@ mod recreate_tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                identity: None,
                 outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
             });
         let crate::engine::EventReaction::Status(status) = reaction else {
@@ -3232,6 +3241,7 @@ mod recreate_tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                identity: None,
                 outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
             });
         let crate::engine::EventReaction::Status(status) = reaction else {
@@ -3268,6 +3278,7 @@ mod recreate_tests {
         // press works.
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            identity: None,
             outcome: Err("the checkout failed".to_string()),
         });
         assert!(
@@ -3303,6 +3314,7 @@ mod recreate_tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
                 session_id: "s1".to_string(),
+                identity: None,
                 outcome: Ok(crate::working_copy::RecreatedBranch::RecreatedFrom(
                     "main".to_string(),
                 )),
@@ -3356,6 +3368,7 @@ mod recreate_tests {
 
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
 
@@ -3438,6 +3451,7 @@ mod recreate_tests {
     fn checkout_lands(engine: &mut Engine) -> crate::engine::EventReaction {
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         })
     }
@@ -3446,6 +3460,7 @@ mod recreate_tests {
     fn checkout_fails(engine: &mut Engine) -> crate::engine::EventReaction {
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            identity: None,
             outcome: Err("the checkout failed".to_string()),
         })
     }
@@ -7416,6 +7431,7 @@ mod tests {
 
         engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
             session_id: "s1".to_string(),
+            identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
 

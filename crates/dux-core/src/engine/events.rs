@@ -6283,6 +6283,7 @@ impl Engine {
     fn process_working_copy_recreated(
         &mut self,
         session_id: &str,
+        identity: Option<crate::leftover_folders::FolderIdentity>,
         outcome: Result<crate::working_copy::RecreatedBranch, String>,
     ) -> EventReaction {
         self.clear_in_flight(&InFlightKey::RecreateWorkingCopy(session_id.to_string()));
@@ -6301,7 +6302,7 @@ impl Engine {
             self.record_branch_minted_by_recreate(session_id);
         }
         if outcome.is_ok() {
-            self.record_recreated_worktree(session_id);
+            self.record_recreated_worktree(session_id, identity);
         }
         let Some(pending) = self.pending_recreate_ops.remove(session_id) else {
             // No op means no spinner is waiting on this checkout, which only a
@@ -6332,13 +6333,19 @@ impl Engine {
     }
 
     /// Record that the working copy of `session_id` was recreated on its worktree's record,
-    /// with no identity, which a look on this thread cannot read. A failure is logged.
-    fn record_recreated_worktree(&self, session_id: &str) {
+    /// with `identity`, its folder's as the worker read it. A failure is logged.
+    fn record_recreated_worktree(
+        &self,
+        session_id: &str,
+        identity: Option<crate::leftover_folders::FolderIdentity>,
+    ) {
         let recorded = self
             .session_store
             .agent_worktree_record(session_id)
             .and_then(|record| match record {
-                Some(record) => self.session_store.worktree_record_recreated(record, None),
+                Some(record) => self
+                    .session_store
+                    .worktree_record_recreated(record, identity),
                 None => Ok(()),
             });
         if let Err(err) = recorded {
@@ -6456,8 +6463,9 @@ impl Engine {
             }
             WorkerEvent::WorkingCopyRecreated {
                 session_id,
+                identity,
                 outcome,
-            } => self.process_working_copy_recreated(&session_id, outcome),
+            } => self.process_working_copy_recreated(&session_id, identity, outcome),
             WorkerEvent::CreateAgentProgress {
                 status_op_id,
                 message,

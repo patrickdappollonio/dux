@@ -1830,6 +1830,7 @@ mod tests {
         );
         engine.process_worker_event(WorkerEvent::WorkingCopyRecreated {
             session_id: "s-agent".into(),
+            identity: None,
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
 
