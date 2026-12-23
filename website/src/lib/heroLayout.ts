@@ -34,7 +34,7 @@ export interface Placement {
  * How much shows of the windows on the left, which the scrim dims further: enough that the
  * scene reads as running past the left edge too, never enough to compete with the words.
  */
-export const LEFT_WINDOWS_OPACITY = 0.65;
+export const LEFT_WINDOWS_OPACITY = 0.78;
 
 /**
  * The terminal UI window's top, as a fraction of the stage's height: the lower, the more shows
