@@ -812,7 +812,7 @@ Each surface keeps your own worktrees apart from dux's:
   `dux projects worktrees ls` lists every one of them, tells them apart in its `MADE BY`
   column and says whether an agent can be started in each.
 
-![The terminal UI's New Agent From Worktree picker for demo-api: docs-pass labelled managed and retry-budget labelled external among the available worktrees, and below them, greyed out, cache-warmup with the name of the agent that works in it, old-spike, whose folder is gone, under Unavailable, and the project's own checkout.](/screens/tui-new-agent-from-worktree.png)
+![The terminal UI's New Agent From Worktree picker for demo-api: docs-pass labelled managed and retry-budget labelled external under Available Worktrees, then, greyed out, cache-warmup under Already Has Agent with the name of the agent that works in it, old-spike under Unavailable with the reason that its folder is gone, and the project's own checkout under Project Checkout.](/screens/tui-new-agent-from-worktree.png)
 
 The project's own checkout is never selectable; dux keeps that for you. You can't pick a
 worktree an agent already works in either, nor one dux can't start a new agent in, such
