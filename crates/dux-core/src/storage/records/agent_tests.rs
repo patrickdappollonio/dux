@@ -254,7 +254,7 @@ fn a_created_folder_has_its_fate_recorded_with_its_agent() {
         only(&store, "kept").folder_origin.as_deref(),
         Some("created")
     );
-    assert!(store.load_pending_folder_removals().unwrap().is_empty());
+    assert_eq!(store.load_pending_folder_removals().unwrap(), Vec::new());
 }
 
 /// An id used again is a new agent: it gets a row of its own, and the first
@@ -296,7 +296,7 @@ fn a_refused_write_leaves_the_records_as_they_were() {
 
     assert_eq!(store.load_sessions().unwrap().len(), 1);
     assert!(!only(&store, "s1").deleted);
-    assert!(rows(&store, "s2").is_empty());
+    assert_eq!(rows(&store, "s2"), Vec::new());
 }
 
 /// Deleted through the engine, keeping its worktree, an agent leaves every list

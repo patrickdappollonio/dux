@@ -1185,222 +1185,39 @@ fn the_first_open_with_records_rebuilds_them_from_what_is_stored_and_the_second_
     drop(SessionStore::open(&path).expect("first open"));
 
     let conn = Connection::open(&path).expect("read");
-    let text = |value: &str| Some(value.to_string());
-    let agents = dump(&conn, "agent_records", AGENT_RECORD_COLUMNS);
     assert_eq!(
-        agents,
-        vec![
-            vec![
-                text("removing"),
-                text("update_from_pending_removal"),
-                text("[\"Ferret\"]"),
-                text("p1"),
-                text("widget"),
-                text("/home/ada/code/widget"),
-                None,
-                text("managed"),
-                text("/w/ferret"),
-                text("/w/ferret"),
-                None,
-                None,
-                None,
-                text("2024-02-01T00:00:00Z"),
-                text("agent_delete"),
-            ],
-            vec![
-                text("scratch"),
-                text("update_from_pending_folder_removal"),
-                text("[\"scratch\"]"),
-                None,
-                None,
-                None,
-                None,
-                text("folder"),
-                None,
-                text("/home/ada/.config/dux/agents/scratch"),
-                text("created"),
-                text("removing"),
-                None,
-                text("2024-02-02T00:00:00Z"),
-                text("agent_delete"),
-            ],
-            vec![
-                text("made"),
-                text("update_from_agent"),
-                text("[\"Otter\"]"),
-                text("p1"),
-                text("widget"),
-                text("/home/ada/code/widget"),
-                None,
-                text("managed"),
-                text("/w/otter"),
-                text("/w/otter"),
-                None,
-                None,
-                text("2024-01-01T00:00:00Z"),
-                None,
-                None,
-            ],
-            vec![
-                text("adopted"),
-                text("update_from_agent"),
-                text("[\"old-work\"]"),
-                text("p1"),
-                text("widget"),
-                text("/home/ada/code/widget"),
-                None,
-                text("managed"),
-                text("/w/old-work"),
-                text("/w/old-work"),
-                None,
-                None,
-                text("2024-01-03T00:00:00Z"),
-                None,
-                None,
-            ],
-            vec![
-                text("theirs"),
-                text("update_from_agent"),
-                text("[\"Theirs\"]"),
-                text("p1"),
-                text("widget"),
-                text("/home/ada/code/widget"),
-                None,
-                text("external"),
-                text("/home/ada/mine"),
-                text("/home/ada/mine"),
-                None,
-                None,
-                text("2024-01-04T00:00:00Z"),
-                None,
-                None,
-            ],
-            vec![
-                text("notes"),
-                text("update_from_agent"),
-                text("[\"notes\"]"),
-                None,
-                None,
-                None,
-                None,
-                text("folder"),
-                None,
-                text("/home/ada/notes"),
-                text("chosen"),
-                None,
-                text("2024-01-05T00:00:00Z"),
-                None,
-                None,
-            ],
+        lines(&dump(&conn, "agent_records", AGENT_RECORD_COLUMNS)),
+        [
+            "removing|update_from_pending_removal|[\"Ferret\"]|p1|widget|/home/ada/code/widget|-|\
+             managed|/w/ferret|/w/ferret|-|-|-|2024-02-01T00:00:00Z|agent_delete",
+            "scratch|update_from_pending_folder_removal|[\"scratch\"]|-|-|-|-|folder|-|\
+             /home/ada/.config/dux/agents/scratch|created|removing|-|2024-02-02T00:00:00Z|\
+             agent_delete",
+            "made|update_from_agent|[\"Otter\"]|p1|widget|/home/ada/code/widget|-|managed|\
+             /w/otter|/w/otter|-|-|2024-01-01T00:00:00Z|-|-",
+            "adopted|update_from_agent|[\"old-work\"]|p1|widget|/home/ada/code/widget|-|managed|\
+             /w/old-work|/w/old-work|-|-|2024-01-03T00:00:00Z|-|-",
+            "theirs|update_from_agent|[\"Theirs\"]|p1|widget|/home/ada/code/widget|-|external|\
+             /home/ada/mine|/home/ada/mine|-|-|2024-01-04T00:00:00Z|-|-",
+            "notes|update_from_agent|[\"notes\"]|-|-|-|-|folder|-|/home/ada/notes|chosen|-|\
+             2024-01-05T00:00:00Z|-|-",
         ]
     );
-    let worktrees = dump(&conn, "worktree_records", WORKTREE_RECORD_COLUMNS);
-    let project = [text("p1"), text("widget"), text("/home/ada/code/widget")];
-    let row = |head: [Option<String>; 2], tail: Vec<Option<String>>| {
-        head.into_iter()
-            .chain(project.clone())
-            .chain(tail)
-            .collect::<Vec<_>>()
-    };
     assert_eq!(
-        worktrees,
-        vec![
-            row(
-                [text("created"), text("update_from_pending_removal")],
-                vec![
-                    text("/w/ferret"),
-                    text("dux/ferret"),
-                    text("dux/ferret-2"),
-                    text("created"),
-                    None,
-                    text("removing"),
-                    text("agent_delete"),
-                    text("0"),
-                    None,
-                    None,
-                    None,
-                ],
-            ),
-            row(
-                [text("created"), text("update_from_leftover")],
-                vec![
-                    text("/w/left"),
-                    None,
-                    None,
-                    None,
-                    None,
-                    text("removed"),
-                    None,
-                    text("1"),
-                    text("3"),
-                    text("4"),
-                    text("5"),
-                ],
-            ),
-            row(
-                [text("unknown"), text("update_from_leftover")],
-                vec![
-                    text("/w/managers"),
-                    None,
-                    None,
-                    None,
-                    None,
-                    text("removed"),
-                    None,
-                    text("1"),
-                    text("6"),
-                    text("7"),
-                    None,
-                ],
-            ),
-            row(
-                [text("created"), text("update_from_agent")],
-                vec![
-                    text("/w/otter"),
-                    text("dux/otter"),
-                    text("dux/otter-2"),
-                    text("created"),
-                    None,
-                    text("present"),
-                    None,
-                    text("0"),
-                    None,
-                    None,
-                    None,
-                ],
-            ),
-            row(
-                [text("created"), text("update_from_adopting_agent")],
-                vec![
-                    text("/w/old-work"),
-                    text("old-work"),
-                    text("old-work"),
-                    text("adopted"),
-                    None,
-                    text("present"),
-                    None,
-                    text("0"),
-                    None,
-                    None,
-                    None,
-                ],
-            ),
-            row(
-                [text("imported"), text("update_from_agent")],
-                vec![
-                    text("/home/ada/mine"),
-                    text("mine"),
-                    text("mine"),
-                    None,
-                    None,
-                    text("present"),
-                    None,
-                    text("0"),
-                    None,
-                    None,
-                    None,
-                ],
-            ),
+        lines(&dump(&conn, "worktree_records", WORKTREE_RECORD_COLUMNS)),
+        [
+            "created|update_from_pending_removal|p1|widget|/home/ada/code/widget|/w/ferret|\
+             dux/ferret|dux/ferret-2|created|-|removing|agent_delete|0|-|-|-",
+            "created|update_from_leftover|p1|widget|/home/ada/code/widget|/w/left|-|-|-|-|\
+             removed|-|1|3|4|5",
+            "unknown|update_from_leftover|p1|widget|/home/ada/code/widget|/w/managers|-|-|-|-|\
+             removed|-|1|6|7|-",
+            "created|update_from_agent|p1|widget|/home/ada/code/widget|/w/otter|dux/otter|\
+             dux/otter-2|created|-|present|-|0|-|-|-",
+            "created|update_from_adopting_agent|p1|widget|/home/ada/code/widget|/w/old-work|\
+             old-work|old-work|adopted|-|present|-|0|-|-|-",
+            "imported|update_from_agent|p1|widget|/home/ada/code/widget|/home/ada/mine|mine|mine|\
+             -|-|present|-|0|-|-|-",
         ]
     );
     let everything = |conn: &Connection| {
@@ -1416,6 +1233,18 @@ fn the_first_open_with_records_rebuilds_them_from_what_is_stored_and_the_second_
 
     let conn = Connection::open(&path).expect("read again");
     assert_eq!(everything(&conn), before);
+}
+
+/// Each row of a [`dump`] as its columns joined by `|`, a null written `-`.
+fn lines(rows: &[Vec<Option<String>>]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|value| value.as_deref().unwrap_or("-"))
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
 }
 
 /// An older dux run on the file deletes an agent's row without closing its
@@ -1468,26 +1297,11 @@ fn what_an_older_dux_did_to_the_agents_is_mended_at_the_next_open() {
         "agent_id, recorded_how, deleted_at is not null, deleted_how, tabs ->> '$[0].id', \
          (select recorded_how from worktree_records w where w.id = worktree_id)",
     );
-    let text = |value: &str| Some(value.to_string());
     assert_eq!(
-        agents,
-        vec![
-            vec![
-                text("s1"),
-                text("at_create"),
-                text("1"),
-                text("not_recorded"),
-                text("s1-slot"),
-                None,
-            ],
-            vec![
-                text("s2"),
-                text("found_at_start"),
-                text("0"),
-                None,
-                None,
-                text("found_at_start"),
-            ],
+        lines(&agents),
+        [
+            "s1|at_create|1|not_recorded|s1-slot|-",
+            "s2|found_at_start|0|-|-|found_at_start",
         ]
     );
 }

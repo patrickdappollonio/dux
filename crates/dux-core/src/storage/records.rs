@@ -577,14 +577,14 @@ const AGENT_UNKNOWN: &str = "session_id not in (select id from agent_sessions) \
 
 /// A worktree removal whose agent has no record: an older dux deleted the agent.
 fn record_pending_worktree_removals(conn: &Connection) -> Result<()> {
-    let removals: Vec<[Option<String>; 8]> = {
+    let removals: Vec<[Option<String>; 9]> = {
         let mut stmt = conn.prepare(&format!(
             "select session_id, label, project_id, project_path, worktree_path, \
-             initial_branch, branch_name, created_at \
+             initial_branch, branch_name, created_at, branch_provenance \
              from pending_worktree_removals where {AGENT_UNKNOWN} order by created_at"
         ))?;
         let rows = stmt.query_map([], |row| {
-            let mut fields: [Option<String>; 8] = Default::default();
+            let mut fields: [Option<String>; 9] = Default::default();
             for (at, field) in fields.iter_mut().enumerate() {
                 *field = row.get(at)?;
             }
@@ -601,6 +601,7 @@ fn record_pending_worktree_removals(conn: &Connection) -> Result<()> {
         first,
         last,
         deleted_at,
+        provenance,
     ] in removals
     {
         let path = path.unwrap_or_default();
@@ -614,25 +615,27 @@ fn record_pending_worktree_removals(conn: &Connection) -> Result<()> {
             path: &path,
             path_in_root: None,
             branch: first.as_deref(),
-            branch_origin: Some(WorktreeBranchOrigin::Created),
+            branch_origin: provenance
+                .as_deref()
+                .map(crate::model::BranchProvenance::from_str)
+                .and_then(WorktreeBranchOrigin::of),
         };
-        let worktree = match live_worktree_at(conn, &path)? {
-            Some(id) => id,
-            None => {
-                let id = insert_worktree(
-                    conn,
-                    &new,
-                    WorktreeOrigin::Created,
-                    WorktreeRecordedHow::UpdateFromPendingRemoval,
-                    WorktreeState::Removing,
-                )?;
-                conn.execute(
-                    "update worktree_records set branch_last = ?2, state_reason = ?3 \
-                     where id = ?1",
-                    params![id.0, last, WorktreeStateReason::AgentDelete.as_str()],
-                )?;
-                id
-            }
+        let worktree = if let Some(id) = live_worktree_at(conn, &path)? {
+            id
+        } else {
+            let id = insert_worktree(
+                conn,
+                &new,
+                WorktreeOrigin::Created,
+                WorktreeRecordedHow::UpdateFromPendingRemoval,
+                WorktreeState::Removing,
+            )?;
+            conn.execute(
+                "update worktree_records set branch_last = ?2, state_reason = ?3 \
+                 where id = ?1",
+                params![id.0, last, WorktreeStateReason::AgentDelete.as_str()],
+            )?;
+            id
         };
         conn.execute(
             "insert into agent_records \
