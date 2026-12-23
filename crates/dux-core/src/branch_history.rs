@@ -1082,14 +1082,6 @@ pub struct BranchOutcome {
 }
 
 impl BranchOutcome {
-    /// Whether the branch is still there for the user to deal with.
-    pub fn still_there(&self) -> bool {
-        match self.fate {
-            BranchFate::Deleted | BranchFate::AlreadyGone => false,
-            BranchFate::Moved | BranchFate::Refused { .. } | BranchFate::Kept(_) => true,
-        }
-    }
-
     /// Whether the branch is still there though the person ticked it for deletion or the plan
     /// was to delete it: one kept because its box was unticked or nobody asked is not.
     pub fn stayed_though_asked(&self) -> bool {

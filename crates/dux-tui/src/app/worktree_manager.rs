@@ -621,7 +621,7 @@ impl App {
         if let Some(editor) = editor
             && let Err(e) = self.open_worktree_in_editor(&worktree, &label, &editor)
         {
-            self.set_error(format!("{e:#}"));
+            self.set_engine_error(&e);
         }
     }
 

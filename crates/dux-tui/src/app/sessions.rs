@@ -2862,6 +2862,10 @@ impl App {
                 self.set_warning(dux_core::working_copy::REPLACED_WORKING_COPY_INFO_LINE);
                 return;
             }
+            if let Some(unconfirmed) = self.engine.worktree_unconfirmed_prose(&session.id) {
+                self.set_warning(unconfirmed);
+                return;
+            }
             self.set_warning(dux_core::status_text![
                 "There is nothing to recreate for ",
                 q(&session.display_label()),
@@ -5839,7 +5843,7 @@ impl App {
 
         let configured_default = self.engine.config.editor.default.trim().to_string();
         if let Err(e) = self.open_worktree_in_editor(directory, session_label, &selected_editor) {
-            self.set_error(format!("{e:#}"));
+            self.set_engine_error(&e);
             return;
         }
 
@@ -5942,7 +5946,7 @@ impl App {
             .filter(|session| session.directory() == worktree_path)
             .find_map(|session| self.engine.worktree_unconfirmed_prose(&session.id))
         {
-            anyhow::bail!("{}", refusal.plain());
+            anyhow::bail!(dux_core::answer::Refused::prose(refusal));
         }
         editor::launch_editor(editor_choice, Path::new(worktree_path))?;
         self.set_info(dux_core::status_text![
@@ -9284,6 +9288,48 @@ mod tests {
 
         let said = format!("{:#}", opened.expect_err("no editor opens"));
         assert!(said.contains("cannot confirm the folder at"), "{said}");
+    }
+
+    /// The refusal to open an editor in a worktree dux cannot confirm it made keeps the folder
+    /// as a name chip.
+    #[test]
+    fn the_editor_refusal_names_the_folder_as_a_chip() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let session = app.engine.sessions[0].clone();
+        app.engine.replaced_worktrees.insert(session.id.clone());
+        let editors = crate::editor::detect_installed_editors();
+
+        app.open_in_preferred_editor(session.directory(), &session.display_label(), &editors);
+
+        assert!(
+            crate::app::test_support::status_chip_names(&app, "the editor refusal")
+                .contains(&session.directory().to_string())
+        );
+    }
+
+    /// A recreate asked for an agent whose worktree record dux could not read says so, not
+    /// that there is nothing to recreate.
+    #[test]
+    fn a_recreate_while_the_record_is_unread_says_so() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        let id = app.engine.sessions[0].id.clone();
+        app.engine
+            .folder_repo_statuses
+            .insert(id.clone(), dux_core::git::FolderRepoStatus::Missing);
+        app.engine.unread_worktrees.insert(id);
+
+        app.confirm_recreate_selected_working_copy();
+
+        let said = app.status.message().clone();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(!said.contains("nothing to recreate"), "{said}");
+        assert!(
+            said.contains("could not read its record of this agent's worktree"),
+            "{said}"
+        );
     }
 
     /// A recreate asked for an agent whose worktree holds a folder dux cannot confirm it made

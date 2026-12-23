@@ -1558,6 +1558,9 @@ mod tests {
 
     use super::*;
 
+    use crate::config::Config;
+    use crate::model::{ProviderKind, SessionStatus};
+
     /// A worktree whose folder is gone is cleared from git's list alone, by the command that
     /// names its path, quoted for a shell, never by a prune of every worktree whose folder is
     /// not there at that moment.
@@ -1576,8 +1579,6 @@ mod tests {
         );
         assert!(!said.contains("prune"), "{said}");
     }
-    use crate::config::Config;
-    use crate::model::{ProviderKind, SessionStatus};
 
     /// A database the reload cannot read its projects from hands back no list:
     /// the terminal UI keeps the list on screen and asks for another reload,
