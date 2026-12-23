@@ -2186,12 +2186,12 @@ fn a_rebuild_that_learns_a_replaced_worktree_redraws_the_agents_list() {
         engine.process_worker_event(crate::worker::WorkerEvent::BranchSyncReady(Vec::new()));
 
     assert!(engine.worktree_replaced("s-agent"));
-    let redraws = |reaction: &crate::engine::EventReaction| {
+    let is_redraw = |reaction: &crate::engine::EventReaction| {
         matches!(reaction, crate::engine::EventReaction::RebuildLeftItems)
     };
     let redrawn = match &reaction {
-        crate::engine::EventReaction::Multi(reactions) => reactions.iter().any(redraws),
-        reaction => redraws(reaction),
+        crate::engine::EventReaction::Multi(reactions) => reactions.iter().any(is_redraw),
+        reaction => is_redraw(reaction),
     };
     assert!(redrawn, "{reaction:?}");
 }

@@ -3014,11 +3014,14 @@ fn uncommitted_answer(
 /// Test builds only: the uncommitted-files answer the command line reads from `body`, an answer
 /// of the server's `uncommitted-files` route.
 ///
+/// # Errors
+///
+/// Why the server did not count, as the command line reads it.
+///
 /// # Panics
 ///
 /// Panics when `body` is not such an answer.
 #[cfg(any(test, feature = "test-support"))]
-#[must_use]
 pub fn uncommitted_files_reply_for_tests(
     body: &str,
 ) -> crate::delete_agent_prose::UncommittedAnswer {
@@ -3029,11 +3032,14 @@ pub fn uncommitted_files_reply_for_tests(
 /// Test builds only: the uncommitted-files answer the command line reads from `body`, an answer
 /// of the server's `branch-unpushed` route.
 ///
+/// # Errors
+///
+/// Why the server did not count, as the command line reads it.
+///
 /// # Panics
 ///
 /// Panics when `body` is not such an answer.
 #[cfg(any(test, feature = "test-support"))]
-#[must_use]
 pub fn branch_offer_uncommitted_files_for_tests(
     body: &str,
 ) -> crate::delete_agent_prose::UncommittedAnswer {
