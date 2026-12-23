@@ -59,10 +59,11 @@ A handful of subcommands handle the file without you hunting for it:
     dotfiles repository is a link: the reset unlinks it, the file it points at stays, and it
     tells you to remove that file yourself.
   - `dux config reset --all` is the full factory reset: all of that, plus the session
-    database, every worktree dux made, and every folder dux created for a standalone agent
-    that it still has a record of. A folder you kept when you deleted its agent stays. Of
-    its own records it keeps one, the note that you have
-    already seen the welcome screen, so the next start does not greet you as a stranger.
+    database, every worktree dux made for an agent it still lists, and every folder dux
+    created for a standalone agent that it still has a record of. A worktree or a folder
+    you kept when you deleted its agent stays. Of its own records it keeps one, the note
+    that you have already seen the welcome screen, so the next start does not greet you as
+    a stranger.
     The `reporters/` folder stays too, since conversations you started in dux still use it.
     Browser tabs and saved remotes that knew it treat the reset dux as a different one.
     See the warning below.
@@ -244,8 +245,8 @@ the comments around them.
 ### Factory reset in detail
 
 > [!WARNING]
-> A factory reset (`dux config reset --all`) deletes every worktree dux made and every
-> folder dux created for a standalone agent that it still has a record of, **uncommitted
+> A factory reset (`dux config reset --all`) deletes every worktree dux made for an agent it
+> still lists and every folder dux created for a standalone agent that it still has a record of, **uncommitted
 > work and everything in them included**. It never deletes inside another filesystem
 > mounted there: when it reaches a worktree with one, it stops, lists what it already
 > removed and names the folder, so unmount that and run the reset again. Its checks are all
@@ -286,6 +287,11 @@ Some things to know:
 - **A worktree you made is never removed,** even one an agent of dux ran in: the reset
   keeps it, its files and its branch, and names each one that still has an agent among
   what it kept.
+- **A worktree no agent works in stays,** whoever made it, one you kept when you deleted
+  its agent included: the reset keeps the whole folder of its project inside dux's
+  `worktrees/` directory and names one worktree it found there. Move that worktree out with
+  `git worktree move` or remove it with `git worktree remove`, then reset again. Its record
+  goes with the database, so afterwards dux cannot tell who made it.
 - **Branches kept with a left-over folder go too,** when dux created them and they still
   point where they did when the folder was left behind. A branch that existed before its
   agent is kept, as a delete keeps it.
