@@ -986,8 +986,8 @@ fn a_working_copy_whose_worktree_was_replaced_is_not_recreated() {
     std::fs::remove_dir_all(worktree).unwrap();
     crate::engine::test_support::git(&repo, &["worktree", "prune"]);
     engine.sessions = engine.session_store.load_sessions().unwrap();
-    // A start learns from the records what the looks found.
-    engine.learn_replaced_worktrees();
+    // A start's branch-sync plan learns from the records what the looks found.
+    engine.update_branch_sync_sessions();
 
     found_missing(&mut engine, "s-swapped");
 
@@ -1725,6 +1725,59 @@ fn a_terminal_opens_for(
     Ok(())
 }
 
+/// A start that cannot read one agent's worktree record leaves that agent alone, saying why
+/// and that dux reads the record again by itself, while the other agent works; once the record
+/// reads, the next branch-sync pass puts the agent back in reach.
+#[test]
+fn one_agent_whose_record_cannot_be_read_is_out_of_reach_alone_until_it_reads() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["unread", "other"]);
+    let unreadable = record_id_at(&engine.session_store, &worktrees[0]);
+    engine
+        .session_store
+        .conn
+        .execute(
+            "update worktree_records set dev = 'not a number' where id = ?1",
+            rusqlite::params![unreadable],
+        )
+        .unwrap();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+
+    engine.normalize_restored_sessions();
+    let unread = a_terminal_opens_for(&mut engine, "s-unread");
+    let other = a_terminal_opens_for(&mut engine, "s-other");
+
+    engine
+        .session_store
+        .conn
+        .execute(
+            "update worktree_records set dev = null where id = ?1",
+            rusqlite::params![unreadable],
+        )
+        .unwrap();
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.spawn_branch_sync_worker();
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::BranchSyncReady(_))
+    });
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    let unread = unread.expect_err("the agent whose record cannot be read is out of reach");
+    assert!(
+        unread.contains("could not read its record of this agent's worktree")
+            && unread.contains("it will read it again by itself, and dux.log says why")
+            && !unread.contains("restart"),
+        "{unread}"
+    );
+    assert_eq!(other, Ok(()));
+    assert_eq!(a_terminal_opens_for(&mut engine, "s-unread"), Ok(()));
+}
+
 /// Two agents in the one worktree dux made: once a branch-sync pass found another folder at
 /// its path, neither is in reach, and once the folder dux made is back, both are again.
 #[test]
@@ -1953,19 +2006,20 @@ fn a_branch_sync_plan_forgets_a_replaced_worktree_the_records_say_is_present() {
     assert_eq!(a_terminal_opens(&mut engine), Ok(()));
 }
 
-/// A start that cannot read which worktrees were found replaced says so once in dux.log and
-/// leaves every agent in a working copy dux made out of reach, each refusal saying why, until
-/// a branch-sync plan reads the records.
+/// A branch-sync plan that cannot read the records says so once in dux.log however often it is
+/// rebuilt, and leaves each agent in a working copy dux made out of reach, each refusal saying
+/// why, until a plan reads them.
 #[test]
-fn a_start_that_cannot_read_the_records_leaves_every_managed_agent_out_of_reach_until_it_can() {
+fn a_plan_that_cannot_read_the_records_leaves_each_managed_agent_out_of_reach_until_one_can() {
     let (mut engine, _tmp, _repo, _worktrees) = engine_with_records(&["agent"]);
     engine.sessions = engine.session_store.load_sessions().unwrap();
     let _reads = engine.session_store.refuse_every_read_for_tests();
 
-    let ((), logged) = crate::logger::capture_for_test(|| engine.learn_replaced_worktrees());
+    let ((), logged) = crate::logger::capture_for_test(|| {
+        engine.update_branch_sync_sessions();
+        engine.update_branch_sync_sessions();
+    });
     let refused = [a_terminal_opens(&mut engine), a_terminal_opens(&mut engine)];
-    engine.update_branch_sync_sessions();
-    let still = a_terminal_opens(&mut engine);
     engine.session_store.conn.flush_prepared_statement_cache();
     engine
         .session_store
@@ -1976,13 +2030,13 @@ fn a_start_that_cannot_read_the_records_leaves_every_managed_agent_out_of_reach_
 
     let about = logged
         .iter()
-        .filter(|line| line.contains("could not read"))
+        .filter(|line| line.contains("could not read the record"))
         .count();
     assert_eq!(about, 1, "{logged:?}");
-    for said in refused.iter().chain([&still]) {
+    for said in &refused {
         assert!(
             said.as_ref()
-                .is_err_and(|said| said.contains("could not read its records")),
+                .is_err_and(|said| said.contains("could not read its record of this agent")),
             "{said:?}"
         );
     }

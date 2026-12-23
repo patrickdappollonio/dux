@@ -1781,7 +1781,9 @@ impl Engine {
     /// folder does not answer in time is `Detached` until it does; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
         let _quiet = crate::folder_wait::ask_nothing();
-        self.learn_replaced_worktrees();
+        // Reads each agent's worktree record, so an agent whose folder dux cannot confirm is
+        // out of reach before anything reopens it.
+        self.update_branch_sync_sessions();
         let moved = self.look_at_start_folders();
         // ONCE, after the whole workspace has been normalized. A rebuild per
         // agent would read the pull-request table once per agent at every boot.
@@ -7527,6 +7529,48 @@ mod tests {
             .output()
             .expect("git remote add");
         assert!(out.status.success(), "git remote add failed");
+    }
+
+    /// The repository an agent's checkout belongs to, as dux last learned it, still finds the
+    /// agent while its worktree is one dux cannot confirm it made, and is read again once the
+    /// folder dux made is back.
+    #[test]
+    fn a_worktree_back_in_reach_has_its_repository_read_again() {
+        let (mut engine, tmp) = test_engine();
+        let checkout = tmp.path().join("managed");
+        std::fs::create_dir_all(&checkout).expect("managed worktree");
+        init_repo_with_origin(&checkout, "git@forge.invalid:acme/infra.git");
+        let mut session = sample_session("s1", "p1", "b1");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = checkout.to_string_lossy().into_owned();
+        engine.sessions.push(session);
+        engine.spawn_checkout_repository_read("s1");
+        assert_eq!(pump_checkout_repository_reads(&mut engine, "s1"), ["s1"]);
+        engine.replaced_worktrees.insert("s1".to_string());
+        let while_replaced = engine.search_repository("s1").cloned();
+        let out = crate::git::test_support::git_command()
+            .args(["remote", "set-url", "origin", "git@forge.invalid:acme/moved.git"])
+            .current_dir(&checkout)
+            .output()
+            .expect("git remote set-url");
+        assert!(out.status.success(), "git remote set-url failed");
+
+        assert!(engine.learn_worktree_returned("s1"));
+
+        assert_eq!(
+            while_replaced.map(|r| r.owner_repo),
+            Some("acme/infra".to_string())
+        );
+        assert_eq!(pump_checkout_repository_reads(&mut engine, "s1"), ["s1"]);
+        assert_eq!(
+            engine
+                .search_repository("s1")
+                .map(|r| r.owner_repo.as_str()),
+            Some("acme/moved")
+        );
     }
 
     /// A recreated working copy has its repository read again.

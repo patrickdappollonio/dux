@@ -7553,6 +7553,64 @@ mod tests {
         );
     }
 
+    /// The server's start reads each agent's worktree record before it reopens anything: an
+    /// agent whose record reads reopens, and one whose record cannot be read is left alone,
+    /// alone, saying why.
+    #[test]
+    fn startup_auto_reopen_leaves_alone_only_an_agent_whose_record_cannot_be_read() {
+        let (_tmp, paths) = temp_paths();
+        std::fs::write(&paths.config_path, "[ui]\nauto_reopen_agents = true\n").unwrap();
+        {
+            let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+            for id in ["s-read", "s-unread"] {
+                let folder = paths.root.join(id);
+                std::fs::create_dir_all(&folder).unwrap();
+                let mut session =
+                    sample_session(id, "p1", id, folder.to_string_lossy().as_ref());
+                session.auto_reopen_enabled = true;
+                store.create_session(&session).unwrap();
+                store
+                    .set_tab_desired_running(
+                        session.slot_tab_id().as_str(),
+                        dux_core::model::DesiredRunning::Running,
+                    )
+                    .unwrap();
+            }
+        }
+        let unreadable = rusqlite::Connection::open(&paths.sessions_db_path)
+            .unwrap()
+            .execute(
+                "update worktree_records set dev = 'not a number' where id = \
+                 (select worktree_id from agent_records where agent_id = 's-unread')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(unreadable, 1, "the agent's worktree has a record");
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+
+        let launched = auto_reopen_agents_on_startup(&mut engine);
+
+        let in_flight = |engine: &Engine, id: &str| {
+            engine.is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(
+                engine
+                    .slot_tab_id_of(dux_core::ids::SessionIdRef::new(id))
+                    .to_owned(),
+            ))
+        };
+        assert_eq!(launched, 1);
+        assert!(in_flight(&engine, "s-read"));
+        assert!(!in_flight(&engine, "s-unread"));
+        assert_eq!(engine.worktree_unconfirmed_prose("s-read"), None);
+        let said = engine
+            .worktree_unconfirmed_prose("s-unread")
+            .expect("the agent whose record cannot be read is out of reach")
+            .plain();
+        assert!(
+            said.contains("could not read its record of this agent's worktree"),
+            "{said}"
+        );
+    }
+
     /// A config with auto-reopen on and the projects `p-alive` and `p-dead`,
     /// each a repository on `trunk`, and an auto-reopening agent in each folder,
     /// `s-alive` and `s-dead`; answers the folder of the `dead` pair.

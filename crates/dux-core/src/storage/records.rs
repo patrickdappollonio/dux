@@ -2663,26 +2663,6 @@ impl SessionStore {
         Ok(agents)
     }
 
-    /// The live agents whose worktree record a look found replaced by a folder dux cannot
-    /// confirm it made, which a start learns once.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the read fails.
-    pub fn agents_with_replaced_worktrees(&self) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare(
-            "select a.agent_id from agent_records a join worktree_records w \
-             on w.id = a.worktree_id where a.deleted_at is null and w.state = 'gone' \
-             and w.state_reason = ?1 order by a.seq",
-        )?;
-        let agents = stmt
-            .query_map(params![WorktreeStateReason::Replaced.as_str()], |row| {
-                row.get(0)
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(agents)
-    }
-
     /// The record of the worktree the newest record of agent `agent_id` names, if any, the
     /// agent deleted included.
     ///

@@ -778,7 +778,7 @@ impl Engine {
     ///
     /// Refuses an unknown agent and a standalone one.
     pub fn pull_request_branches(&self, session_id: &str) -> anyhow::Result<PrBranchesView> {
-        let managed = self.branch_git_workspace(
+        let managed = self.branch_workspace(
             session_id,
             PR_BRANCHES_FEATURE,
             STANDALONE_ADD_AS_PROJECT_REMEDY,

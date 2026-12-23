@@ -3778,9 +3778,11 @@ impl Engine {
         // no withdrawal of a warning about a repository nobody is watching.
         self.changed_files_failures.forget(&session.id);
         // And branch sync's answer about its worktree's checkout, and whether its worktree was
-        // found replaced, which a later agent reusing the id must not inherit.
+        // found replaced or its record unread, which a later agent reusing the id must not
+        // inherit.
         self.no_branch_checked_out.remove(&session.id);
         self.replaced_worktrees.remove(&session.id);
+        self.unread_worktrees.remove(&session.id);
         // The detach state goes with the session too, so a later session that
         // reuses the id does not inherit a detach it never asked for.
         self.pr_prefs.remove(&session.id);
@@ -5407,8 +5409,12 @@ impl Engine {
         if verdict_changed && moved.is_empty() {
             reactions.push(EventReaction::RebuildLeftItems);
         }
-        if identified && moved.is_empty() {
+        if (identified || !self.unread_worktrees.is_empty()) && moved.is_empty() {
+            let unread = self.unread_worktrees.clone();
             self.update_branch_sync_sessions();
+            if self.unread_worktrees != unread {
+                reactions.push(EventReaction::RebuildLeftItems);
+            }
         }
         if !moved.is_empty() {
             self.update_branch_sync_sessions();

@@ -217,30 +217,6 @@ impl Engine {
         self.start_folders.holds = holds;
     }
 
-    /// Learn, once at start, which agents' worktrees were found replaced; a read that fails
-    /// leaves every managed agent out of reach until a branch-sync plan reads the records.
-    pub(crate) fn learn_replaced_worktrees(&mut self) {
-        match self.session_store.agents_with_replaced_worktrees() {
-            Ok(agents) => {
-                for agent in agents {
-                    if self
-                        .session_by_id(&agent)
-                        .is_some_and(|session| session.workspace.as_managed().is_some())
-                    {
-                        self.replaced_worktrees.insert(agent);
-                    }
-                }
-            }
-            Err(err) => {
-                self.replaced_worktrees_read = super::ReplacedRecords::Unread;
-                crate::logger::warn(&format!(
-                    "could not read which agents' worktrees a look found replaced, so dux works \
-                     in no agent's worktree it made until a branch-sync plan reads them: {err:#}"
-                ));
-            }
-        }
-    }
-
     /// Begin settling each worktree record a create or a removal left unsettled: a
     /// create's by asking git what it lists at its path, a removal's by looking at its
     /// folder; the tick records what each finds.

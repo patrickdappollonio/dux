@@ -7427,7 +7427,7 @@ mod tests {
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             replaced_worktrees: std::collections::HashSet::new(),
-            replaced_worktrees_read: dux_core::engine::ReplacedRecords::Read,
+            unread_worktrees: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
             deletion_busy_messages: std::collections::HashMap::new(),
@@ -7957,7 +7957,7 @@ mod tests {
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             replaced_worktrees: std::collections::HashSet::new(),
-            replaced_worktrees_read: dux_core::engine::ReplacedRecords::Read,
+            unread_worktrees: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
             deletion_busy_messages: std::collections::HashMap::new(),
@@ -17281,6 +17281,75 @@ mod tests {
 
         assert!(app.engine.providers.contains_key(TabIdRef::new(&slot_tab)));
         assert_eq!(app.engine.sessions[0].status, SessionStatus::Active);
+    }
+
+    /// The terminal UI's start reads each agent's worktree record before it reopens anything:
+    /// an agent whose record reads reopens, and one whose record cannot be read is left alone,
+    /// alone, saying why.
+    #[test]
+    fn startup_reopens_all_but_an_agent_whose_record_cannot_be_read() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.providers.commands.insert(
+            "codex".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "/bin/sh".to_string(),
+                resume_args: Some(vec!["-c".to_string(), "sleep 5".to_string()]),
+                ..Default::default()
+            },
+        );
+        app.engine.config.ui.auto_reopen_agents = true;
+        let template = app.engine.sessions[0].clone();
+        let mut sessions = Vec::new();
+        for id in ["s-read", "s-unread"] {
+            let folder = app.engine.paths.root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut session = template.clone();
+            session.id = id.to_string();
+            session.slot_tab_id = format!("{id}-slot");
+            session.desired_running = true;
+            session
+                .workspace
+                .as_managed_mut()
+                .expect("managed test session")
+                .worktree_path = folder.to_string_lossy().into_owned();
+            app.engine.session_store.create_session(&session).unwrap();
+            app.engine
+                .tabs_wanted_running
+                .insert(TabId::new(session.slot_tab_id.clone()));
+            sessions.push(session);
+        }
+        app.engine.sessions = sessions;
+        let unreadable = rusqlite::Connection::open(&app.engine.paths.sessions_db_path)
+            .unwrap()
+            .execute(
+                "update worktree_records set dev = 'not a number' where id = \
+                 (select worktree_id from agent_records where agent_id = 's-unread')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(unreadable, 1, "the agent's worktree has a record");
+        let running =
+            |app: &App, slot: &str| app.engine.providers.contains_key(TabIdRef::new(slot));
+
+        app.restore_sessions();
+        drain_until(&mut app, "the readable agent's reopen", |app| {
+            running(app, "s-read-slot")
+                && !app
+                    .engine
+                    .is_in_flight(&InFlightKey::AgentLaunch(TabId::new("s-read-slot")))
+        });
+
+        assert!(!running(&app, "s-unread-slot"));
+        assert_eq!(app.engine.worktree_unconfirmed_prose("s-read"), None);
+        let said = app
+            .engine
+            .worktree_unconfirmed_prose("s-unread")
+            .expect("the agent whose record cannot be read is out of reach")
+            .plain();
+        assert!(
+            said.contains("could not read its record of this agent's worktree"),
+            "{said}"
+        );
     }
 
     /// The terminal UI starts while one agent's worktree sits on a drive that

@@ -72,7 +72,7 @@ fn only_the_records_module_names_the_record_tables_outside_tests() {
 
 /// Each public function of the records module that answers what the records
 /// hold, with the one production file that may call it and why.
-const RECORD_READERS: [(&str, &str, &str); 4] = [
+const RECORD_READERS: [(&str, &str, &str); 3] = [
     (
         "unsettled_worktree_records",
         "dux-core/src/engine/start_folders.rs",
@@ -82,11 +82,6 @@ const RECORD_READERS: [(&str, &str, &str); 4] = [
         "dux_made_worktrees",
         "dux-core/src/project_browser.rs",
         "whether dux made a worktree is read from the records",
-    ),
-    (
-        "agents_with_replaced_worktrees",
-        "dux-core/src/engine/start_folders.rs",
-        "a start learns once which agents' worktrees a look found replaced",
     ),
     (
         "worktree_record_to_remove",

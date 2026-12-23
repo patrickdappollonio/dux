@@ -1690,10 +1690,21 @@ pub struct BranchSyncEntry {
         crate::storage::WorktreeRecordId,
         crate::leftover_folders::FolderIdentity,
     )>,
-    /// Whether a look found a folder other than the one `recorded_folder` names at the
-    /// worktree, so the pass reads nothing there and only watches for the folder dux made to
-    /// come back.
-    pub(crate) awaits_return: bool,
+    /// What the pass does at the worktree.
+    pub(crate) watch: PassWatch,
+}
+
+/// What a branch-sync pass does at one agent's worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PassWatch {
+    /// It reads the branch checked out there.
+    Branch,
+    /// A look found a folder other than the one `recorded_folder` names at the worktree, so
+    /// the pass reads nothing there and only watches for the folder dux made to come back.
+    Return,
+    /// The record of the worktree could not be read, so the pass looks at nothing there and
+    /// asks the engine to read the record again.
+    Record,
 }
 
 /// What one branch-sync pass learned about one agent.

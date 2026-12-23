@@ -336,7 +336,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         folder_looks: dux_core::engine::FolderLooks::default(),
         no_branch_checked_out: std::collections::HashSet::new(),
         replaced_worktrees: std::collections::HashSet::new(),
-        replaced_worktrees_read: dux_core::engine::ReplacedRecords::Read,
+        unread_worktrees: std::collections::HashSet::new(),
         changed_files_failures: ChangedFilesFailures::default(),
         closing_sessions: std::collections::HashSet::new(),
         deletion_busy_messages: std::collections::HashMap::new(),

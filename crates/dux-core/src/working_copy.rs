@@ -437,12 +437,11 @@ pub(crate) fn replaced_working_copy_prose(agent_name: &str, folder: &Path) -> Pr
         .text(REPLACED_WORKING_COPY_REMEDY)
 }
 
-/// What the person can do while dux cannot read its records of the worktrees it made.
-const RECORDS_UNREAD_REMEDY: &str = "; see dux.log, and restart dux once its session database \
-     can be read.";
+/// What happens next while dux cannot read its record of an agent's worktree.
+const RECORD_UNREAD_NEXT: &str = "; it will read it again by itself, and dux.log says why.";
 
 /// The refusal of `doing` ("stage the file", "push") in agent `agent_name`'s working copy at
-/// `folder` while dux could not read its records of the worktrees it made: it cannot confirm
+/// `folder` while dux could not read its record of that agent's worktree: it cannot confirm
 /// the folder is its own, so it writes nothing there until it can.
 pub(crate) fn records_unread_write_refusal(agent_name: &str, doing: Prose, folder: &Path) -> Prose {
     Prose::new()
@@ -451,24 +450,24 @@ pub(crate) fn records_unread_write_refusal(agent_name: &str, doing: Prose, folde
         .text(" for agent ")
         .quoted(agent_name)
         .text(
-            " because it could not read its records of the worktrees it made, so it cannot \
+            " because it could not read its record of this agent's worktree, so it cannot \
                confirm the folder at ",
         )
         .name(shorten_home(folder))
         .text(" is the one it made")
-        .text(RECORDS_UNREAD_REMEDY)
+        .text(RECORD_UNREAD_NEXT)
 }
 
 /// Why nothing dux does reaches agent `agent_name`'s working copy at `folder` while dux could
-/// not read its records of the worktrees it made.
+/// not read its record of that agent's worktree.
 pub(crate) fn records_unread_prose(agent_name: &str, folder: &Path) -> Prose {
     Prose::new()
         .text("dux leaves the working copy of agent ")
         .quoted(agent_name)
         .text(" at ")
         .name(shorten_home(folder))
-        .text(" alone because it could not read its records of the worktrees it made")
-        .text(RECORDS_UNREAD_REMEDY)
+        .text(" alone because it could not read its record of this agent's worktree")
+        .text(RECORD_UNREAD_NEXT)
 }
 
 /// What dux says, once, when it finds a folder it cannot confirm it made at agent `label`'s

@@ -5544,7 +5544,7 @@ impl App {
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             replaced_worktrees: std::collections::HashSet::new(),
-            replaced_worktrees_read: dux_core::engine::ReplacedRecords::Read,
+            unread_worktrees: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: HashSet::new(),
             deletion_busy_messages: HashMap::new(),
