@@ -53,4 +53,23 @@ describe("DialogCallout", () => {
     expect(hidden?.textContent).toBe("Danger: ")
     expect(red.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
   })
+
+  // The lead is the callout's first sentence, in the kind's colour and bold,
+  // spoken after the kind; the rest keeps its own paragraphs.
+  it("opens with a bold lead sentence in the kind's colour, spoken after the kind", () => {
+    render(
+      <DialogCallout kind="caution" lead="3 worktrees go.">
+        <p>The others stay.</p>
+      </DialogCallout>,
+    )
+    const lead = screen.getByText("3 worktrees go.")
+    expect(lead.tagName).toBe("STRONG")
+    expect(lead.className).toContain("text-dux-warning")
+    const callout = calloutAround(lead)!.element
+    expect(callout.textContent).toBe("Caution: 3 worktrees go.The others stay.")
+    expect([...callout.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "3 worktrees go.",
+      "The others stay.",
+    ])
+  })
 })

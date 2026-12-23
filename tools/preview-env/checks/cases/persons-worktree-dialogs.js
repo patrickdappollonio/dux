@@ -81,10 +81,13 @@ async function manager(H, dev, what) {
     `Agent ${AGENT} already works in it.`,
     "It has no branch checked out.",
     "Its folder is gone.",
-    "This is the project's own checkout.",
   ]) {
     H.expect(after("Your own worktrees", caption), `on ${what} the person's worktrees should include a row saying "${caption}"; the manager reads "${seen.text}"`)
   }
+  H.expect(
+    !seen.text.includes("This is the project's own checkout."),
+    `on ${what} the project's own checkout is not one of the person's worktrees and should not be listed; the manager reads "${seen.text}"`,
+  )
   H.expect(
     after("dux cannot tell who made these", "checks-inner"),
     `on ${what} the worktree inside ${HOLDING} should be listed under "dux cannot tell who made these"; the manager reads "${seen.text}"`,
@@ -164,14 +167,18 @@ async function deleteProject(H, dev, what, agentHash, going, takeOver) {
     "Delete project to say what stays and what is lost",
   )
   H.expect(
-    seen.text.includes(`its ${going + 2} agents, and ${going} worktrees on disk from dux`),
-    `on ${what} Delete project should count ${going} worktrees that go among its ${going + 2} agents; it reads "${seen.text}"`,
+    seen.text.includes(`its ${going + 2} agents, and the worktrees dux made for them on disk from dux`),
+    `on ${what} Delete project should say its ${going + 2} agents and the worktrees dux made go, without a count; it reads "${seen.text}"`,
   )
   const [kept] = one(seen, "caution")
   H.expect(
-    kept && /The worktree you made at .*api-hotfix stays as it is\./.test(kept.said) && kept.said.includes(`${HOLDING}, which holds another worktree, is kept too.`),
-    `on ${what} the yellow callout should say the person's worktree and ${HOLDING} stay; it reads "${kept && kept.said}"`,
+    kept &&
+      kept.said.startsWith(`Caution: ${going} worktrees dux made are deleted.`) &&
+      /The worktree you made at .*api-hotfix stays as it is\./.test(kept.said) &&
+      kept.said.includes(`${HOLDING}, which holds another worktree, is kept too.`),
+    `on ${what} the one yellow callout should count the ${going} worktrees that go and say the person's worktree and ${HOLDING} stay; it reads "${kept && kept.said}"`,
   )
+  H.expect(one(seen, "caution").length === 1, `on ${what} Delete project should have one yellow callout; it has ${one(seen, "caution").length}`)
   const [lost] = one(seen, "danger")
   H.expect(
     new RegExp(`in ${DIRTY} (aren't|isn't) committed and will be deleted`).test(lost.said) && !lost.said.includes(HOLDING) && !lost.said.includes(AGENT),

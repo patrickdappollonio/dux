@@ -165,13 +165,6 @@ describe("WorktreesDialog", () => {
           branch: null,
           unavailable: { kind: "no_branch" },
         }),
-        persons({
-          worktree_path: "/srv/code/acme",
-          worktree_label: "~/code/acme",
-          branch_name: "main",
-          branch: "main",
-          unavailable: { kind: "project_checkout" },
-        }),
       ],
     } as Partial<DuxState>)
     render(<WorktreesDialog />)
@@ -179,7 +172,7 @@ describe("WorktreesDialog", () => {
     // dux's free row keeps its menu; none of the person's rows has one.
     expect(screen.getAllByRole("button", { name: "Worktree actions" })).toHaveLength(1)
     expect(screen.getByRole("button", { name: /api-hotfix/ })).toBeTruthy()
-    for (const unavailable of [/api-spike/, /loose/, /code\/acme/]) {
+    for (const unavailable of [/api-spike/, /loose/]) {
       expect(screen.queryByRole("button", { name: unavailable })).toBeNull()
     }
     const caption = (text: string) =>
@@ -188,8 +181,16 @@ describe("WorktreesDialog", () => {
       "tidy-otter",
     )
     expect(caption("It has no branch checked out.").length).toBeGreaterThan(0)
-    expect(caption("This is the project's own checkout.").length).toBeGreaterThan(0)
     expect(screen.queryByText(/Delete worktree/)).toBeNull()
+  })
+
+  // The server never lists the project's own checkout among the person's
+  // worktrees, so a project with only that has nothing here.
+  it("shows the empty state for a project with no worktree to list", () => {
+    seed([])
+    render(<WorktreesDialog />)
+    expect(screen.getByText(/no worktrees dux manages yet/)).toBeTruthy()
+    expect(screen.queryByText("Your own worktrees")).toBeNull()
   })
 
   it("cautions above Create agent that the worktree picked is the person's own, in the engine's words", () => {
@@ -1010,11 +1011,22 @@ describe("WorktreesDialog", () => {
     it("leaves a branch that predates its agent unticked, warns, and keeps it", () => {
       confirmFor(leftover({ branch_provenance: "attached" }))
       expect(branchBox().getAttribute("aria-checked")).toBe("false")
-      expect(
-        screen.getByTestId("delete-leftover-branch-warning").textContent,
-      ).toBe("This branch existed before the agent.")
+      const warning = () => screen.getByTestId("delete-leftover-branch-warning")
+      expect(warning().textContent).toBe("This branch existed before the agent.")
+      // The branch is kept, so the line is not part of what the red callout loses.
+      expect(warning().closest("[role=note]")).toBeNull()
       fireEvent.click(confirmButton())
       expect(deleteLeftoverFolder).toHaveBeenCalledWith("p1", "/wt/acme/stuck", [])
+    })
+
+    it("puts the warning that the branch predates its agent in the red callout only while ticking the box loses the branch", () => {
+      confirmFor(leftover({ branch_provenance: "attached" }))
+      const warning = () => screen.getByTestId("delete-leftover-branch-warning")
+      fireEvent.click(branchBox())
+      expect(branchBox().getAttribute("aria-checked")).toBe("true")
+      expect(warning().closest("[role=note]")?.textContent).toContain("Danger:")
+      fireEvent.click(branchBox())
+      expect(warning().closest("[role=note]")).toBeNull()
     })
 
     it("says what is lost, and offers no branch box when no branch was kept", () => {
@@ -1059,6 +1071,9 @@ describe("WorktreesDialog", () => {
       expect(screen.getByTestId("delete-leftover-branch-warning").textContent).toBe(
         "feat-old existed before the agent.",
       )
+      expect(
+        screen.getByTestId("delete-leftover-branch-warning").closest("[role=note]"),
+      ).not.toBeNull()
       // The delete IS the branches, so there is no box to untick.
       expect(screen.queryByRole("checkbox", { hidden: true })).toBeNull()
       fireEvent.click(

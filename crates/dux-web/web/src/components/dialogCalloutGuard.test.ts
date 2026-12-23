@@ -108,7 +108,7 @@ const ROW_TAG = "a tag on a list row, a fact about that row and not a statement 
 const FIELD_HELP = "a note under a field about that field, not the dialog's action"
 const PROVIDER_ICON = "the warning icon beside a provider's name, a fact about that provider that its tooltip explains"
 const ALLOWED: Allowed[] = [
-  { owner: "components/DeleteSessionDialog.tsx", file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: "what a branch box of Delete agent loses while it is ticked, the box's own field text" },
+  { owner: "components/DeleteSessionDialog.tsx", file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: "what the folder box or a branch box of Delete agent loses while it is ticked, the box's own field text" },
   { owner: "components/DeleteSessionDialog.tsx", file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "what the worktree box of Delete agent loses while it is ticked, the box's own field text" },
   { owner: "components/DeleteSessionDialog.tsx", file: "components/StatusPill.tsx", line: "text-dux-warning", reason: "the icon of a status pill, a fact about an agent's state that Delete agent shows in its list" },
   { owner: "components/AgentInfoDialog.tsx", file: "components/AgentInfoDialog.tsx", line: '<p className="flex items-center gap-1.5 text-xs text-dux-warning">', reason: "a status fact the info dialog reports (the folder is missing), not a statement about an action" },

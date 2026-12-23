@@ -486,7 +486,7 @@ function ConfirmDeleteLeftoverFolder() {
               )}
             </p>
           ) : null}
-          {warning !== null ? (
+          {warning !== null && deleteBranches ? (
             <p data-testid="delete-leftover-branch-warning">{renderProse(warning)}</p>
           ) : null}
         </DialogCallout>
@@ -495,6 +495,11 @@ function ConfirmDeleteLeftoverFolder() {
             {renderProse(
               leftoverBranchFateProse(branches, deleteBranches, folderPresent),
             )}
+          </p>
+        ) : null}
+        {warning !== null && !deleteBranches ? (
+          <p data-testid="delete-leftover-branch-warning" className="text-sm text-muted-foreground">
+            {renderProse(warning)}
           </p>
         ) : null}
         {undeletable.map((branch) => (
@@ -614,7 +619,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
           Worktrees in <InlineCode>{projectName}</InlineCode>
         </>
       }
-      description="This project's worktrees, dux's and your own. Pick one no agent works in to start an agent on its branch, or remove one of dux's you are done with."
+      description="This project's worktrees, whoever made them. Pick one that dux or you made and no agent works in to start an agent on its branch. Remove one dux made, or one whose maker dux cannot tell, when you are done with it."
       back={attachWorktreeFromPicker ? { label: "Projects", onSelect: handleBack } : undefined}
       submit={{
         label: "Create agent",

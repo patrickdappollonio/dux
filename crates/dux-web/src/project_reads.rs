@@ -446,7 +446,9 @@ impl UnavailableView {
 }
 
 /// The project's worktrees the person made, from the classification the
-/// create route checks a worktree against. Blocking: it runs git.
+/// create route checks a worktree against, without the project's own checkout:
+/// nobody can start an agent in it from the manager, and the person did not add
+/// it as a worktree. Blocking: it runs git.
 fn persons_worktree_views(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
 ) -> Result<Vec<PersonsWorktreeView>, String> {
@@ -460,7 +462,7 @@ fn persons_worktree_views(
         worktrees,
     )
     .into_iter()
-    .filter(dux_core::worker::ProjectWorktreeEntry::is_external)
+    .filter(|entry| entry.is_external() && !entry.is_project_checkout())
     .map(|entry| PersonsWorktreeView {
         agent_id: entry.existing_session_id().map(str::to_string),
         unavailable: entry.unavailable().map(UnavailableView::of),

@@ -304,8 +304,10 @@ async fn listing_reports_dirtiness_and_the_holding_agent() {
 
 /// The project's worktrees dux did not make come in a list of their own, never
 /// among dux's, each with its home-shortened path, its branch and, when it
-/// cannot take an agent, why: the checkout itself, a worktree with no branch,
-/// one whose folder is gone, and one an agent already works in.
+/// cannot take an agent, why: a worktree with no branch, one whose folder is
+/// gone, and one an agent already works in. The project's own checkout is not
+/// among them: nobody can start an agent in it there, and it is not a worktree
+/// the person added.
 #[tokio::test]
 async fn the_persons_own_worktrees_are_listed_apart_with_why_one_cannot_take_an_agent() {
     let f = boot_with_agents(None, ProjectTerminal::Default, |root| {
@@ -375,7 +377,12 @@ async fn the_persons_own_worktrees_are_listed_apart_with_why_one_cannot_take_an_
         f.external.to_string_lossy().as_ref(),
         "outside any home, the label is the path"
     );
-    assert_eq!(row(&repo)["unavailable"]["kind"], "project_checkout");
+    assert!(
+        persons
+            .iter()
+            .all(|row| row["worktree_path"] != repo.to_string_lossy().as_ref()),
+        "the project's own checkout is not one of the person's worktrees: {body}"
+    );
     assert!(row(&detached)["branch"].is_null());
     assert_eq!(row(&detached)["unavailable"]["kind"], "no_branch");
     assert_eq!(row(&gone)["unavailable"]["kind"], "folder_gone");

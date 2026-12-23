@@ -40,8 +40,8 @@ export function redLines(source: string): string[] {
     })
 }
 
-const BRANCH_WARNING =
-  "a warning drawn beside the branch checkbox it is about; not an error of a sent request, and not announced"
+const BOX_WARNING =
+  "a warning drawn beside the checkbox it is about, the folder's files or a branch's commits; not an error of a sent request, and not announced"
 
 interface Allowed {
   file: string
@@ -53,7 +53,8 @@ const ALLOWED: Allowed[] = [
   { file: "components/ErrorLine.tsx", line: "`${text} text-destructive`", reason: "the component's own sentence" },
   { file: "components/Notice.tsx", line: 'icon: "text-destructive"', reason: "the notice's icon colour" },
   { file: "components/Notice.tsx", line: 'heading: "text-destructive"', reason: "the notice's heading colour" },
-  { file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: BRANCH_WARNING },
+  { file: "components/DialogCallout.tsx", line: 'destroys: "text-destructive"', reason: "the colour of the callout's lead sentence, the same as its icon" },
+  { file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: BOX_WARNING },
   { file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "what a delete would lose once git has answered, a standing warning; a failed look for uncommitted files is drawn as the error block instead" },
   { file: "components/CustomizeWebappDialog.tsx", line: 'below && "text-destructive"', reason: "one word of the strength meter's label, not a sentence" },
   { file: "components/ChangedFiles.tsx", line: "TriangleAlert", reason: "the icon of a failed-load row in the changes list, beside its own Retry: an error inside a list row" },

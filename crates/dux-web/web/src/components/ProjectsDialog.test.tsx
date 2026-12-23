@@ -64,6 +64,15 @@ function installBootStubs() {
           new Response(JSON.stringify({ entries: [WORKTREE], persons: [] }), { status: 200 }),
         )
       }
+      // Delete project's question to git: no worktree of any agent goes or stays.
+      if (String(url).endsWith("/delete-worktrees")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ removed: [], holding: [], holding_others: [], persons: [] }),
+            { status: 200 },
+          ),
+        )
+      }
       if (String(url).endsWith("/branches")) {
         return Promise.resolve(
           new Response(

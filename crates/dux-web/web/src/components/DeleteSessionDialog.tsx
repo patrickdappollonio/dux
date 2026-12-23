@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { renderNotice } from "@/components/renderNotice"
 import { StatusPill } from "@/components/StatusPill"
 import { CheckboxRow } from "@/components/CheckboxRow"
-import { DialogCallout } from "@/components/DialogCallout"
 import { ErrorLine } from "@/components/ErrorLine"
 import { WorktreeFilesNote } from "@/components/WorktreeFilesNote"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -286,7 +285,8 @@ function BranchCheckPill({ check }: { check: BranchCheck }) {
   )
 }
 
-function BranchWarning({ prose }: { prose: Prose | null }) {
+// What a box of the dialog loses while it is ticked, as the box's own text.
+function BoxWarning({ prose }: { prose: Prose | null }) {
   if (prose === null || prose.length === 0) return null
   return <p className="text-sm text-destructive">{renderProse(prose)}</p>
 }
@@ -470,11 +470,7 @@ export function DeleteSessionDialog() {
           >
             {renderProse(folderBoxLabelProse(createdFolder.folder_label))}
           </CheckboxRow>
-          {filesWarning !== null && (
-            <DialogCallout kind="destroys">
-              <p>{renderProse(filesWarning)}</p>
-            </DialogCallout>
-          )}
+          <BoxWarning prose={filesWarning} />
           {filesError !== null && (
             <ErrorLine shape="block" announce="silent">
               {renderNotice(filesError)}
@@ -528,7 +524,7 @@ export function DeleteSessionDialog() {
               </CheckboxRow>
             )}
             {ready && current && (
-              <BranchWarning prose={currentBranchWarningProse(current.origin)} />
+              <BoxWarning prose={currentBranchWarningProse(current.origin)} />
             )}
             {ready && others.length > 0 && (
               <>
@@ -542,13 +538,13 @@ export function DeleteSessionDialog() {
                     otherBranchesLabelProse(others.map((o) => o.name)),
                   )}
                 </CheckboxRow>
-                <BranchWarning
+                <BoxWarning
                   prose={otherBranchesWarningProse(others, deleteOthers)}
                 />
               </>
             )}
             {ready && (
-              <BranchWarning
+              <BoxWarning
                 prose={lossProse(ready, deleteCurrent, deleteOthers)}
               />
             )}

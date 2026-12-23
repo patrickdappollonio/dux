@@ -46,6 +46,14 @@ function keepsAny(worktrees: ProjectWorktreeLabels): boolean {
   )
 }
 
+function deletesProse(name: string | undefined, cascade: string): Prose {
+  return [
+    "This deletes ",
+    ...project(name),
+    `${cascade} from dux. This is irreversible. The source checkout is kept.`,
+  ]
+}
+
 /** The first sentences of the "delete project?" body: what goes, and that the source checkout stays. */
 export function deleteProjectLeadProse(
   name: string | undefined,
@@ -62,11 +70,33 @@ export function deleteProjectLeadProse(
         : removed === 0
           ? ` and its ${agents}`
           : `, its ${agents}, and ${formatRegularCount(removed, "worktree")} on disk`
-  return [
-    "This deletes ",
-    ...project(name),
-    `${cascade} from dux. This is irreversible. The source checkout is kept.`,
-  ]
+  return deletesProse(name, cascade)
+}
+
+/** The browser's description of the delete: what goes from dux, with the
+ * count of worktrees left to the callout (`deleteProjectGoingProse`). With
+ * `worktrees` null, git has not answered, so no worktree is claimed. */
+export function deleteProjectDescriptionProse(
+  name: string | undefined,
+  agentCount: number,
+  worktrees: ProjectWorktreeLabels | null,
+): Prose {
+  const agents = formatRegularCount(agentCount, "agent")
+  const cascade =
+    agentCount === 0
+      ? ""
+      : worktrees === null || worktrees.removed.length === 0
+        ? ` and its ${agents}`
+        : !keepsAny(worktrees)
+          ? `, its ${agents}, and ${agentCount === 1 ? "its worktree" : "their worktrees"} on disk`
+          : `, its ${agents}, and the worktrees dux made for them on disk`
+  return deletesProse(name, cascade)
+}
+
+/** The callout's lead: how many of dux's worktrees the delete removes, or null when none. */
+export function deleteProjectGoingProse(removed: number): Prose | null {
+  if (removed === 0) return null
+  return [`${formatRegularCount(removed, "worktree")} dux made ${removed === 1 ? "is" : "are"} deleted.`]
 }
 
 /** The sentences of the "delete project?" body that name the worktrees the delete keeps, one each. */

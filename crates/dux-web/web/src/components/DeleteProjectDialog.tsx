@@ -10,10 +10,10 @@ import {
 } from "@/hooks/use-agent-active-elsewhere"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { Modal } from "@/components/modal"
+import { RetryButton } from "@/components/ui/retry-button"
 import { useEffect, useRef, useState } from "react"
 import { closeDeleteProject, deleteProject, useDux } from "@/lib/store"
 import {
-  type AgentWorktree,
   agentWorktree,
   sessionLabel,
   workspaceProjectId,
@@ -28,8 +28,9 @@ import { errorNotice } from "@/lib/jsonRequest"
 import { type DeleteWorktreesPlan, projectsApi } from "@/lib/projectsApi"
 import { sessionsApi } from "@/lib/sessionsApi"
 import {
+  deleteProjectDescriptionProse,
+  deleteProjectGoingProse,
   deleteProjectKeptProse,
-  deleteProjectLeadProse,
 } from "@/lib/projectConfirm"
 import { type Prose, proseText, renderProse } from "@/lib/prose"
 
@@ -37,42 +38,49 @@ type WorktreeFilesState =
   | { kind: "answer"; answer: UncommittedAnswer }
   | { kind: "failed"; prose: Prose }
 
-/** What the delete does with each worktree before dux has asked git: the
- * person's stay, one of dux's with one of theirs inside stays, the rest go. */
-function planFromRecords(worktrees: readonly AgentWorktree[]): DeleteWorktreesPlan {
-  const once = (kind: "duxs" | "persons") => [
-    ...new Set(worktrees.flatMap((w) => (w.kind === kind ? [w.path] : []))),
-  ]
-  const persons = once("persons")
-  const holds = (path: string) => persons.some((inner) => inner.startsWith(`${path}/`))
-  const duxs = once("duxs")
-  return {
-    removed: duxs.filter((path) => !holds(path)),
-    holding: duxs.filter(holds),
-    holding_others: [],
-    persons,
-  }
-}
+/** What git has said about this open: not yet, a plan, or why it could not. */
+type PlanState =
+  | { kind: "looking" }
+  | { kind: "ready"; plan: DeleteWorktreesPlan }
+  | { kind: "failed"; prose: Prose }
 
-// The plan git answers for this open, or null until it has; a failed read
-// leaves the plan from dux's records.
-function useDeletePlan(open: boolean, projectId: string | null) {
-  const [answer, setAnswer] = useState<{ for: string; plan: DeleteWorktreesPlan } | null>(null)
-  const key = open ? projectId : null
+// Asks git what the delete does with each worktree, once per open, again
+// when `agents` (the project's agents and their folders) change and when
+// `retry` is called. The dialog shows nothing the answer did not give: until
+// it has come, and after a read that failed, the plan is not known.
+function useDeletePlan(open: boolean, projectId: string | null, agents: string) {
+  // Counts the opens, so an answer of an earlier open never stands in for this one.
+  const [seen, setSeen] = useState({ open, opening: 0 })
+  if (seen.open !== open) setSeen({ open, opening: seen.opening + 1 })
+  const [attempt, setAttempt] = useState(0)
+  const [answer, setAnswer] = useState<{ for: string; state: PlanState } | null>(null)
+  const key = open && projectId !== null ? `${seen.opening}\n${attempt}\n${projectId}\n${agents}` : null
   useEffect(() => {
-    if (key === null) return
+    if (key === null || projectId === null) return
     let live = true
-    projectsApi.deleteWorktreesPlan(key).then(
+    projectsApi.deleteWorktreesPlan(projectId).then(
       (plan) => {
-        if (live) setAnswer({ for: key, plan })
+        if (live) setAnswer({ for: key, state: { kind: "ready", plan } })
       },
-      () => {},
+      (e: unknown) => {
+        if (!live) return
+        const notice = errorNotice(
+          e,
+          "dux could not ask git which worktrees this delete removes.",
+        )
+        setAnswer({
+          for: key,
+          state: { kind: "failed", prose: typeof notice === "string" ? [notice] : notice },
+        })
+      },
     )
     return () => {
       live = false
     }
-  }, [key])
-  return answer !== null && answer.for === key ? answer.plan : null
+  }, [key, projectId])
+  const state: PlanState =
+    answer !== null && answer.for === key ? answer.state : { kind: "looking" }
+  return { state, retry: () => setAttempt((n) => n + 1) }
 }
 
 // Advisory per-worktree uncommitted-file notes, re-queried on each open without blocking confirm.
@@ -165,25 +173,37 @@ export function DeleteProjectDialog() {
     ) ?? []
   const agentCount = projectSessions.length
   const worktrees = projectSessions.map((s) => agentWorktree(s.workspace))
-  const plan = useDeletePlan(isOpen, deleteProjectTarget) ?? planFromRecords(worktrees)
+  const agents = projectSessions
+    .map((s, index) => {
+      const worktree = worktrees[index]
+      return `${s.id}:${worktree.kind === "none" ? "" : worktree.path}`
+    })
+    .join("\n")
+  const { state: planState, retry } = useDeletePlan(isOpen, deleteProjectTarget, agents)
+  const plan = planState.kind === "ready" ? planState.plan : null
   const labelOf = (path: string) => {
     for (const w of worktrees) {
       if (w.kind !== "none" && w.path === path && w.label !== "") return w.label
     }
     return path
   }
-  const labels = {
-    removed: plan.removed.map(labelOf),
-    holding: plan.holding.map(labelOf),
-    persons: plan.persons.map(labelOf),
-    holding_others: plan.holding_others.map(labelOf),
-  }
-  const kept = deleteProjectKeptProse(labels)
+  const labels =
+    plan === null
+      ? null
+      : {
+          removed: plan.removed.map(labelOf),
+          holding: plan.holding.map(labelOf),
+          persons: plan.persons.map(labelOf),
+          holding_others: plan.holding_others.map(labelOf),
+        }
+  const kept = labels === null ? [] : deleteProjectKeptProse(labels)
+  const goingLead = deleteProjectGoingProse(plan?.removed.length ?? 0)
   // One agent per worktree that goes: its uncommitted files go with it.
   const asked = new Set<string>()
   const going = projectSessions.flatMap((s, index) => {
     const worktree = worktrees[index]
-    if (worktree.kind !== "duxs" || !plan.removed.includes(worktree.path)) return []
+    if (worktree.kind !== "duxs" || plan === null || !plan.removed.includes(worktree.path))
+      return []
     if (asked.has(worktree.path)) return []
     asked.add(worktree.path)
     return [{ id: s.id, name: sessionLabel(s) }]
@@ -191,7 +211,7 @@ export function DeleteProjectDialog() {
   const notes = useProjectWorktreeNotes(isOpen, going)
   const losses = notes.filter(({ note }) => note.tone !== "quiet")
   const looking = notes.filter(({ note }) => note.tone === "quiet")
-  const removedCount = plan.removed.length
+  const removedCount = plan?.removed.length ?? 0
 
   async function handleConfirm() {
     if (!deleteProjectTarget) return
@@ -200,7 +220,33 @@ export function DeleteProjectDialog() {
     if (done) closeDeleteProject()
   }
 
+  // The confirm waits for git's answer, so its words say what git said and
+  // never change under a pointer that could press it.
+  const guarded = guardedConfirmAction({
+    verb:
+      removedCount > 0
+        ? `Delete project and ${formatRegularCount(removedCount, "worktree")}`
+        : "Delete project",
+    drivenHint: drivenElsewhereHint(driven),
+    blockers,
+    pending,
+    onConfirm: () => void handleConfirm(),
+  })
+  const confirmAction =
+    planState.kind === "ready"
+      ? guarded
+      : {
+          ...guarded,
+          disabledReason:
+            guarded.disabledReason ??
+            (planState.kind === "looking"
+              ? "dux is still asking git which worktrees this delete removes."
+              : "dux could not ask git which worktrees this delete removes. Retry first."),
+        }
+
   const body =
+    planState.kind !== "ready" ||
+    goingLead !== null ||
     kept.length > 0 ||
     notes.length > 0 ||
     driven.length > 0 ||
@@ -213,24 +259,36 @@ export function DeleteProjectDialog() {
       vanished={!present}
       onClose={closeDeleteProject}
       title="Delete project?"
-      description={renderProse(deleteProjectLeadProse(name, agentCount, labels))}
+      description={renderProse(deleteProjectDescriptionProse(name, agentCount, labels))}
       cancelLabel="Cancel"
       safeRef={cancelRef}
-      confirm={guardedConfirmAction({
-        verb:
-          removedCount > 0
-            ? `Delete project and ${formatRegularCount(removedCount, "worktree")}`
-            : "Delete project",
-        drivenHint: drivenElsewhereHint(driven),
-        blockers,
-        pending,
-        onConfirm: () => void handleConfirm(),
-      })}
+      confirm={confirmAction}
     >
       {body ? (
         <>
-          {kept.length > 0 && (
-            <DialogCallout kind="caution" data-testid="delete-project-kept">
+          {planState.kind === "looking" && (
+            <p className="text-sm text-muted-foreground">
+              Asking git which worktrees this delete removes…
+            </p>
+          )}
+          {planState.kind === "failed" && (
+            <div className="flex flex-col items-start gap-3">
+              <DialogCallout
+                kind="caution"
+                announce="alert"
+                data-testid="delete-project-plan-failed"
+              >
+                <p>{renderProse(planState.prose)}</p>
+              </DialogCallout>
+              <RetryButton onRetry={retry} />
+            </div>
+          )}
+          {(goingLead !== null || kept.length > 0) && (
+            <DialogCallout
+              kind="caution"
+              lead={goingLead === null ? undefined : renderProse(goingLead)}
+              data-testid="delete-project-worktrees"
+            >
               {kept.map((sentence, index) => (
                 <p key={index}>{renderProse(sentence)}</p>
               ))}

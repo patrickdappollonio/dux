@@ -1312,9 +1312,12 @@ describe("DeleteSessionDialog", () => {
     folderFiles.mockResolvedValue({ created_by_dux: true, files: { state: "counted", count: 7 } })
     seed("sa2", [madeFolder])
     render(<DeleteSessionDialog />)
-    expect(
-      await screen.findByText("The folder holds 7 files. They will be deleted with it."),
-    ).toBeTruthy()
+    const warning = await screen.findByText("The folder holds 7 files. They will be deleted with it.")
+    // Like the other two warnings that hang on a box, the worktree's files and
+    // the branch's commits, it is the box's own red text, not a callout.
+    expect(warning.tagName).toBe("P")
+    expect(warning.className).toContain("text-destructive")
+    expect(warning.closest("[role=note]")).toBeNull()
     fireEvent.click(screen.getByRole("checkbox", { name: /Also delete its folder/ }))
     expect(screen.queryByText(/The folder holds/)).toBeNull()
   })

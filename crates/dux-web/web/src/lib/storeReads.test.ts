@@ -759,7 +759,6 @@ describe("missing subjects vs passing failures", () => {
         }
         return new Response(
           JSON.stringify({
-            persons: [],
             entries: [{ name: "gone.log", modified_at: null }],
             selected: { name: "gone.log", content: "ok" },
           }),
