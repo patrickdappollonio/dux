@@ -244,6 +244,36 @@ pub struct DuxMadeWorktree {
     pub path_in_root: Option<String>,
 }
 
+/// dux's worktrees folder, which dux keeps beside its database: as the database's
+/// folder spells it and as that folder resolves.
+#[derive(Clone, Debug, Default)]
+pub(super) struct WorktreesRoot(Vec<std::path::PathBuf>);
+
+impl WorktreesRoot {
+    /// The worktrees folder beside the database at `db_path`. Reads the disk.
+    pub(super) fn beside(db_path: &std::path::Path) -> Self {
+        let Some(folder) = db_path.parent() else {
+            return Self::default();
+        };
+        let mut roots = vec![folder.join("worktrees")];
+        if let Ok(real) = folder.canonicalize()
+            && real != folder
+        {
+            roots.push(real.join("worktrees"));
+        }
+        Self(roots)
+    }
+
+    /// Where `path` lies under the worktrees folder, when it is inside it.
+    fn place_of(&self, path: &str) -> Option<String> {
+        self.0.iter().find_map(|root| {
+            let place = std::path::Path::new(path).strip_prefix(root).ok()?;
+            let place = place.to_str()?;
+            (!place.is_empty()).then(|| place.to_string())
+        })
+    }
+}
+
 /// What became of a folder dux created for a standalone agent once its agent
 /// was deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,7 +526,11 @@ fn in_savepoint(
 
 /// Writes the record of `session`, linked to its worktree's live record, after closing any
 /// live record under its id: a reused id is a new agent with a record of its own.
-pub(super) fn record_created_agent(conn: &Connection, session: &AgentSession) -> Result<()> {
+pub(super) fn record_created_agent(
+    conn: &Connection,
+    root: &WorktreesRoot,
+    session: &AgentSession,
+) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "update agent_records set deleted_at = ?2, deleted_how = ?3 \
@@ -506,7 +540,7 @@ pub(super) fn record_created_agent(conn: &Connection, session: &AgentSession) ->
     let worktree = session.workspace.project_worktree();
     let worktree_id = match worktree {
         Some(worktree) if !worktree.worktree_path.trim().is_empty() => {
-            Some(worktree_of_new_agent(conn, session, worktree)?)
+            Some(worktree_of_new_agent(conn, root, session, worktree)?)
         }
         _ => None,
     };
@@ -544,6 +578,7 @@ pub(super) fn record_created_agent(conn: &Connection, session: &AgentSession) ->
 /// made a worktree it adopted, and an external one is the person's.
 fn worktree_of_new_agent(
     conn: &Connection,
+    root: &WorktreesRoot,
     session: &AgentSession,
     worktree: crate::model::ProjectWorktree<'_>,
 ) -> Result<WorktreeRecordId> {
@@ -585,7 +620,7 @@ fn worktree_of_new_agent(
         branch: Some(worktree.branch_name),
         branch_origin,
     };
-    insert_worktree(conn, &new, origin, how, WorktreeState::Present)
+    insert_worktree(conn, root, &new, origin, how, WorktreeState::Present)
 }
 
 /// Adds `title` to the names of `agent_id`'s live record when it differs from the last; no
@@ -718,7 +753,7 @@ pub(super) fn settle_created_folder(
 
 /// Closes the record of each agent whose row went without it, and records each agent,
 /// pending removal and left-over folder that has none; a second run writes nothing.
-pub(super) fn repair(conn: &Connection) -> Result<()> {
+pub(super) fn repair(conn: &Connection, root: &WorktreesRoot) -> Result<()> {
     let tx = immediate_tx(conn).context("failed to start mending the records")?;
     let open = if tx
         .query_row(
@@ -749,10 +784,11 @@ pub(super) fn repair(conn: &Connection) -> Result<()> {
          and agent_id not in (select session_id from pending_folder_removals)",
         params![CreatedFolderFate::Unknown.as_str()],
     )?;
-    record_pending_worktree_removals(&tx)?;
+    record_pending_worktree_removals(&tx, root)?;
     record_pending_folder_removals(&tx)?;
     record_leftover_folders(&tx)?;
-    record_unrecorded_agents(&tx, open)?;
+    record_unrecorded_agents(&tx, root, open)?;
+    record_places(&tx, root)?;
     if open == RecordsOpen::First {
         tx.execute(
             "insert or ignore into app_state (key, value) values (?1, '1')",
@@ -768,7 +804,7 @@ const AGENT_UNKNOWN: &str = "session_id not in (select id from agent_sessions) \
      and not exists (select 1 from agent_records a where a.agent_id = session_id)";
 
 /// A worktree removal whose agent has no record: an older dux deleted the agent.
-fn record_pending_worktree_removals(conn: &Connection) -> Result<()> {
+fn record_pending_worktree_removals(conn: &Connection, root: &WorktreesRoot) -> Result<()> {
     let removals: Vec<[Option<String>; 9]> = {
         let mut stmt = conn.prepare(&format!(
             "select session_id, label, project_id, project_path, worktree_path, \
@@ -817,6 +853,7 @@ fn record_pending_worktree_removals(conn: &Connection) -> Result<()> {
         } else {
             let id = insert_worktree(
                 conn,
+                root,
                 &new,
                 WorktreeOrigin::Created,
                 WorktreeRecordedHow::UpdateFromPendingRemoval,
@@ -883,6 +920,25 @@ fn record_leftover_folders(conn: &Connection) -> Result<()> {
          order by l.created_at",
         params![Utc::now().to_rfc3339()],
     )?;
+    Ok(())
+}
+
+/// Fills the place under the worktrees folder of each record inside it that has none.
+fn record_places(conn: &Connection, root: &WorktreesRoot) -> Result<()> {
+    let unplaced: Vec<(i64, String)> = {
+        let mut stmt =
+            conn.prepare("select id, path from worktree_records where path_in_root is null")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, path) in unplaced {
+        if let Some(place) = root.place_of(&path) {
+            conn.execute(
+                "update worktree_records set path_in_root = ?2 where id = ?1",
+                params![id, place],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -983,7 +1039,11 @@ impl StoredAgent {
 
 /// Every agent row: its worktree gets a record when it has no live one, and an
 /// agent with no live record gets one, linked to that worktree.
-fn record_unrecorded_agents(conn: &Connection, open: RecordsOpen) -> Result<()> {
+fn record_unrecorded_agents(
+    conn: &Connection,
+    root: &WorktreesRoot,
+    open: RecordsOpen,
+) -> Result<()> {
     let agents: Vec<StoredAgent> = {
         let mut stmt = conn.prepare(
             "select s.id, s.title, s.workspace_kind, s.project_id, p.name, \
@@ -1025,7 +1085,7 @@ fn record_unrecorded_agents(conn: &Connection, open: RecordsOpen) -> Result<()> 
         }
         let worktree = match agent.worktree(open) {
             Some((new, origin, how)) => {
-                let id = record_worktree_in(conn, &new, origin, how)?;
+                let id = record_worktree_in(conn, root, &new, origin, how)?;
                 follow_worktree_branch_in(conn, id, &agent.branch_last)?;
                 Some(id)
             }
@@ -1091,6 +1151,7 @@ fn live_worktree_at(conn: &Connection, path: &str) -> Result<Option<WorktreeReco
 /// Inserts a worktree record in `state`, answering its id.
 fn insert_worktree(
     conn: &Connection,
+    root: &WorktreesRoot,
     new: &NewWorktreeRecord<'_>,
     origin: WorktreeOrigin,
     how: WorktreeRecordedHow,
@@ -1109,7 +1170,9 @@ fn insert_worktree(
             new.project.name,
             new.project.path,
             new.path,
-            new.path_in_root,
+            new.path_in_root
+                .map(str::to_string)
+                .or_else(|| root.place_of(new.path)),
             new.branch,
             new.branch_origin.map(WorktreeBranchOrigin::as_str),
             now,
@@ -1123,6 +1186,7 @@ fn insert_worktree(
 /// [`SessionStore::record_worktree`] on `conn`, for a caller inside a transaction.
 pub(super) fn record_worktree_in(
     conn: &Connection,
+    root: &WorktreesRoot,
     new: &NewWorktreeRecord<'_>,
     origin: WorktreeOrigin,
     how: WorktreeRecordedHow,
@@ -1130,7 +1194,7 @@ pub(super) fn record_worktree_in(
     if let Some(id) = live_worktree_at(conn, new.path)? {
         return Ok(id);
     }
-    insert_worktree(conn, new, origin, how, WorktreeState::Present)
+    insert_worktree(conn, root, new, origin, how, WorktreeState::Present)
 }
 
 /// Ends every live record at `path` but `keep`: git makes a worktree only where
@@ -1158,11 +1222,13 @@ fn end_live_records_at(
 /// [`SessionStore::claim_worktree_record`] on `conn`, for a caller inside a transaction.
 pub(super) fn claim_worktree_record_in(
     conn: &Connection,
+    root: &WorktreesRoot,
     new: &NewWorktreeRecord<'_>,
 ) -> Result<WorktreeRecordId> {
     end_live_records_at(conn, new.path, None)?;
     insert_worktree(
         conn,
+        root,
         new,
         WorktreeOrigin::Created,
         WorktreeRecordedHow::AtCreate,
@@ -1392,7 +1458,7 @@ impl SessionStore {
     /// not make the worktree.
     pub fn claim_worktree_record(&self, new: &NewWorktreeRecord<'_>) -> Result<WorktreeRecordId> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a new worktree")?;
-        let id = claim_worktree_record_in(&tx, new)?;
+        let id = claim_worktree_record_in(&tx, &self.worktrees_root, new)?;
         tx.commit()
             .context("failed to commit the record of a new worktree")?;
         Ok(id)
@@ -1451,7 +1517,7 @@ impl SessionStore {
         origin: WorktreeOrigin,
         how: WorktreeRecordedHow,
     ) -> Result<WorktreeRecordId> {
-        record_worktree_in(&self.conn, new, origin, how)
+        record_worktree_in(&self.conn, &self.worktrees_root, new, origin, how)
     }
 
     /// Sets the state of record `id`, and why it changed.
@@ -2243,7 +2309,7 @@ mod tests {
             .unwrap();
 
         let tx = immediate_tx(&store.conn).unwrap();
-        claim_worktree_record_in(&tx, &worktree("/w/b", "p1")).unwrap();
+        claim_worktree_record_in(&tx, &store.worktrees_root, &worktree("/w/b", "p1")).unwrap();
         note_worktree_look_in(&tx, id, WorktreeLook::Missing).unwrap();
         set_worktree_state_in(&tx, id, WorktreeState::Removed, None).unwrap();
         drop(tx);

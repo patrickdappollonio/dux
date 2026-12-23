@@ -133,6 +133,8 @@ pub(crate) struct ConversationStamp {
 #[derive(Debug)]
 pub struct SessionStore {
     conn: Connection,
+    /// dux's worktrees folder, where the records place each worktree inside it.
+    worktrees_root: records::WorktreesRoot,
     /// How many rows of `tab_conversations` this connection has changed.
     tab_conversation_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -298,7 +300,8 @@ impl SessionStore {
         ] {
             crate::file_modes::restrict_to_owner_best_effort(&path, "session database");
         }
-        let store = Self::with_connection(conn);
+        let mut store = Self::with_connection(conn);
+        store.worktrees_root = records::WorktreesRoot::beside(path);
         store.migrate()?;
         Ok(store)
     }
@@ -313,7 +316,9 @@ impl SessionStore {
         let conn =
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self::with_connection(conn))
+        let mut store = Self::with_connection(conn);
+        store.worktrees_root = records::WorktreesRoot::beside(path);
+        Ok(store)
     }
 
     /// The store over `conn`, counting the changes it makes to `tab_conversations`.
@@ -331,6 +336,7 @@ impl SessionStore {
         ));
         Self {
             conn,
+            worktrees_root: records::WorktreesRoot::default(),
             tab_conversation_changes,
         }
     }
@@ -373,7 +379,9 @@ impl SessionStore {
         self.migrate_session_pull_requests()?;
         // The records are for later questions: a failure to keep them is logged
         // and the open goes on.
-        if let Err(err) = records::migrate(&self.conn).and_then(|()| records::repair(&self.conn)) {
+        if let Err(err) = records::migrate(&self.conn)
+            .and_then(|()| records::repair(&self.conn, &self.worktrees_root))
+        {
             crate::logger::warn(&format!(
                 "could not bring the worktree and agent records up to date; dux went on \
                  without them: {err:#}"
@@ -3598,7 +3606,7 @@ impl SessionStore {
         .with_context(|| format!("failed to write the first tab of agent {}", session.id))?;
         Self::upsert_session_in(&tx, session)?;
         records::keep_going(&tx, "record a new agent", |tx| {
-            records::record_created_agent(tx, session)
+            records::record_created_agent(tx, &self.worktrees_root, session)
         })?;
         if let Some(managed) = session.workspace.as_managed()
             && !managed.initial_branch.is_empty()

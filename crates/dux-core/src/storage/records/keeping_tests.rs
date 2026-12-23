@@ -161,6 +161,87 @@ fn a_record_write_that_ends_the_transaction_leaves_a_delete_and_a_create_undone(
     assert_eq!(rows_of("new"), 0);
 }
 
+/// A session at `place` under the worktrees folder beside the database at `db`,
+/// on a branch it was adopted with or one dux created.
+fn in_worktrees_folder(
+    id: &str,
+    db: &std::path::Path,
+    place: &str,
+    provenance: crate::model::BranchProvenance,
+) -> AgentSession {
+    let mut session = sample_session(id, "p1", id);
+    if let AgentWorkspace::Managed(managed) = &mut session.workspace {
+        managed.worktree_path = db
+            .with_file_name("worktrees")
+            .join(place)
+            .to_string_lossy()
+            .into_owned();
+        managed.branch_provenance = provenance;
+    }
+    session
+}
+
+/// Every worktree record inside dux's worktrees folder holds its place there: one
+/// an adopted agent writes, which dux cannot say it made, and one rebuilt at an open.
+#[test]
+fn a_worktree_in_the_worktrees_folder_is_recorded_with_its_place_there() {
+    let (_dir, path, store) = store();
+    let adopted = in_worktrees_folder(
+        "adopted",
+        &path,
+        "widget/adopted",
+        crate::model::BranchProvenance::Adopted,
+    );
+    store.create_session(&adopted).unwrap();
+    store.run_sql_for_tests(REFUSE_RECORD_WRITES);
+    store
+        .create_session(&in_worktrees_folder(
+            "older",
+            &path,
+            "widget/older",
+            crate::model::BranchProvenance::CreatedByDux,
+        ))
+        .unwrap();
+    store.run_sql_for_tests(
+        "drop trigger refuse_agent_insert; drop trigger refuse_agent_update; \
+         drop trigger refuse_worktree_insert; drop trigger refuse_worktree_update;",
+    );
+    drop(store);
+
+    let store = SessionStore::open(&path).unwrap();
+
+    let rows: Vec<(String, String, String, Option<String>)> = {
+        let mut stmt = store
+            .conn
+            .prepare(
+                "select origin, recorded_how, branch_origin, path_in_root \
+                 from worktree_records order by id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    let row = |origin: &str, how: &str, branch: &str, place: &str| {
+        (
+            origin.to_string(),
+            how.to_string(),
+            branch.to_string(),
+            Some(place.to_string()),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("unknown", "at_adopt", "adopted", "widget/adopted"),
+            row("created", "found_at_start", "created", "widget/older"),
+        ]
+    );
+}
+
 /// An open of a database whose records are up to date changes no schema: the
 /// view is not dropped and made again.
 #[test]
