@@ -61,7 +61,7 @@ pub struct LeftoverFolderRecord {
 
 /// The folder's identity, `None` when the path is not a real directory (gone,
 /// a symbolic link, a file). Not followed through a link at the path itself.
-fn folder_identity(path: &Path) -> std::io::Result<Option<FolderIdentity>> {
+pub(crate) fn folder_identity(path: &Path) -> std::io::Result<Option<FolderIdentity>> {
     use std::os::unix::fs::MetadataExt;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => Ok(Some(FolderIdentity {

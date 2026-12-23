@@ -1569,6 +1569,9 @@ impl SessionStore {
 mod agent_tests;
 
 #[cfg(test)]
+mod create_tests;
+
+#[cfg(test)]
 mod keeping_tests;
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use crate::folder_wait::{FolderLead, Late, Look, Looks, Place, SILENT_AFTER, STA
 use crate::model::SessionStatus;
 use crate::project_browser::{LateProject, ProjectLook};
 use crate::prose::Prose;
-use crate::storage::UntippedBranch;
+use crate::storage::{UnsettledWorktree, UntippedBranch, WorktreeLook};
 use crate::worker::WorkerEvent;
 
 use super::auto_reopen::AutoReopenTab;
@@ -62,6 +62,9 @@ pub struct StartFolders {
     removals: Vec<Awaited>,
     /// The branch tips an upgrade of the database still needs.
     tips: Vec<Look<BranchTips>>,
+    /// The worktree records a create or a removal left without saying how it
+    /// ended, each with the look at its folder that settles it.
+    unsettled: Vec<(UnsettledWorktree, Look<Place>)>,
     /// The tabs of agents whose folder answered late that the startup reopen
     /// brings back, for the surface to start as its own start does.
     reopens: Vec<AutoReopenTab>,
@@ -181,7 +184,57 @@ impl Engine {
             }
         }
         self.read_branch_tips();
+        self.look_at_unsettled_worktrees();
         moved
+    }
+
+    /// Begin looking at the folder of each worktree record a create or a
+    /// removal left unsettled; the tick records what each look finds.
+    fn look_at_unsettled_worktrees(&mut self) {
+        match self.session_store.unsettled_worktree_records() {
+            Ok(records) => {
+                self.start_folders.unsettled = records
+                    .into_iter()
+                    .map(|record| {
+                        let look = crate::folder_wait::look(Path::new(&record.path));
+                        (record, look)
+                    })
+                    .collect();
+            }
+            Err(err) => crate::logger::warn(&format!(
+                "could not read which worktree records a create or removal left unsettled: \
+                 {err:#}"
+            )),
+        }
+    }
+
+    /// Settle each unsettled worktree record whose folder answered: a folder
+    /// there makes it present, nothing there never made or removed.
+    fn take_unsettled_worktrees(&mut self) {
+        let mut answered = Vec::new();
+        self.start_folders
+            .unsettled
+            .retain(|(record, look)| match look.take() {
+                Late::Waiting => true,
+                Late::Answered(place) if place.is_unheard() => false,
+                Late::Answered(place) => {
+                    let found = if place.is_gone() {
+                        WorktreeLook::Missing
+                    } else {
+                        WorktreeLook::There
+                    };
+                    answered.push((record.id, found));
+                    false
+                }
+                Late::Never => false,
+            });
+        for (id, found) in answered {
+            if let Err(err) = self.session_store.settle_worktree_record(id, found) {
+                crate::logger::warn(&format!(
+                    "could not settle a worktree record left unsettled: {err:#}"
+                ));
+            }
+        }
     }
 
     fn await_agent_folder(&mut self, session_id: &str, look: Look<Place>) {
@@ -426,6 +479,7 @@ impl Engine {
     pub fn poll_start_folders(&mut self) {
         let _quiet = crate::folder_wait::ask_nothing();
         self.take_branch_tips();
+        self.take_unsettled_worktrees();
         self.take_removal_folders();
         self.take_agent_folders();
         self.take_project_folders();

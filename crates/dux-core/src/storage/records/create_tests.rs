@@ -1,0 +1,350 @@
+//! Worktree records written by the create jobs, with real git: a create claims
+//! the worktree's record before git makes it, an adopted worktree keeps its one
+//! record, and the person's worktree gets a record of its own.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use rusqlite::params;
+
+use crate::engine::test_support::{git, repo, sample_project};
+use crate::model::AgentSession;
+use crate::storage::SessionStore;
+use crate::worker::{CreateAgentRequest, WorkerEvent};
+
+/// A repository with one commit, dux's folders beside it, and an opened database.
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    repo: PathBuf,
+    paths: crate::config::DuxPaths,
+    project: crate::model::Project,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo(tmp.path());
+        let root = tmp.path().join("dux");
+        let paths = crate::config::DuxPaths {
+            root: root.clone(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        drop(SessionStore::open(&paths.sessions_db_path).unwrap());
+        let project = sample_project("p1", repo.to_str().unwrap());
+        Self {
+            _tmp: tmp,
+            repo,
+            paths,
+            project,
+        }
+    }
+
+    fn store(&self) -> SessionStore {
+        SessionStore::open_live(&self.paths.sessions_db_path).unwrap()
+    }
+
+    /// Runs `request` as the create job does, answering the agent it made, or
+    /// `None` when the create failed.
+    fn create(&self, request: CreateAgentRequest) -> Option<AgentSession> {
+        let (tx, rx) = mpsc::channel();
+        crate::agent_job::run_create_agent_job(
+            request,
+            self.paths.clone(),
+            &crate::test_provider::harmless_config(),
+            &tx,
+            (80, 24),
+            "op".to_string(),
+            crate::term_identity::TerminalIdentity::default(),
+            crate::agent_job::CreateJobRegistries::default(),
+            crate::model::ConversationStart::Fresh,
+        );
+        rx.try_iter().find_map(|event| match event {
+            WorkerEvent::AgentLaunchReady(ready) => Some(ready.request.session.clone()),
+            _ => None,
+        })
+    }
+
+    fn new_agent(&self, name: &str) -> Option<AgentSession> {
+        self.create(CreateAgentRequest::NewProject {
+            project: self.project.clone(),
+            custom_name: Some(name.to_string()),
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        })
+    }
+}
+
+/// One `worktree_records` row, as the columns these tests read.
+#[derive(Debug, PartialEq)]
+struct Worktree {
+    id: i64,
+    origin: String,
+    recorded_how: String,
+    path: String,
+    path_in_root: Option<String>,
+    branch_first: Option<String>,
+    branch_origin: Option<String>,
+    state: String,
+    made: bool,
+    identity: bool,
+}
+
+fn worktrees(store: &SessionStore) -> Vec<Worktree> {
+    let mut stmt = store
+        .conn
+        .prepare(
+            "select id, origin, recorded_how, path, path_in_root, branch_first, branch_origin, \
+             state, made_at is not null, dev is not null from worktree_records order by id",
+        )
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok(Worktree {
+            id: row.get(0)?,
+            origin: row.get(1)?,
+            recorded_how: row.get(2)?,
+            path: row.get(3)?,
+            path_in_root: row.get(4)?,
+            branch_first: row.get(5)?,
+            branch_origin: row.get(6)?,
+            state: row.get(7)?,
+            made: row.get(8)?,
+            identity: row.get(9)?,
+        })
+    })
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+/// Each agent record's id, worktree record and whether it is deleted, in order.
+fn agents(store: &SessionStore) -> Vec<(String, Option<i64>, bool)> {
+    let mut stmt = store
+        .conn
+        .prepare(
+            "select agent_id, worktree_id, deleted_at is not null from agent_records order by seq",
+        )
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn managed_path(session: &AgentSession) -> String {
+    session
+        .workspace
+        .as_managed()
+        .unwrap()
+        .worktree_path
+        .clone()
+}
+
+/// A create records the worktree dux makes, at the path git names it, under
+/// dux's worktrees folder, with when it was made and the folder's identity;
+/// the agent's record names it in the create's own transaction.
+#[test]
+fn a_created_worktree_is_recorded_and_its_agent_links_to_it() {
+    let fx = Fixture::new();
+    let session = fx.new_agent("otter").expect("the create made the agent");
+    let store = fx.store();
+
+    store.create_session(&session).unwrap();
+
+    let [made] = worktrees(&store).try_into().expect("one worktree record");
+    assert_eq!(
+        made,
+        Worktree {
+            id: made.id,
+            origin: "created".to_string(),
+            recorded_how: "at_create".to_string(),
+            path: managed_path(&session),
+            path_in_root: Some("p1-name/otter".to_string()),
+            branch_first: Some("otter".to_string()),
+            branch_origin: Some("created".to_string()),
+            state: "present".to_string(),
+            made: true,
+            identity: true,
+        }
+    );
+    assert_eq!(agents(&store), [(session.id.clone(), Some(made.id), false)]);
+}
+
+/// A create whose worktree record cannot be written makes no worktree.
+#[test]
+fn a_create_whose_worktree_record_cannot_be_written_makes_no_worktree() {
+    let fx = Fixture::new();
+    fx.store().run_sql_for_tests(
+        "create trigger refuse before insert on worktree_records \
+         begin select raise(abort, 'records refused'); end;",
+    );
+
+    assert!(fx.new_agent("otter").is_none());
+
+    assert!(!fx.paths.worktrees_root.join("p1-name/otter").exists());
+    assert!(
+        crate::git::branch_exists(&fx.repo, "otter").is_none(),
+        "no branch was made either"
+    );
+}
+
+/// An agent started in a worktree dux made and kept after deleting its agent
+/// shares that worktree's one record: one worktree, two agents.
+#[test]
+fn an_agent_adopted_into_a_kept_worktree_shares_its_record() {
+    let fx = Fixture::new();
+    let first = fx.new_agent("otter").unwrap();
+    let store = fx.store();
+    store.create_session(&first).unwrap();
+    store.delete_session(&first.id).unwrap();
+
+    let second = fx
+        .create(CreateAgentRequest::ExistingManagedWorktree {
+            project: fx.project.clone(),
+            worktree_path: PathBuf::from(managed_path(&first)),
+            branch_name: "otter".to_string(),
+            custom_name: None,
+        })
+        .expect("the adopt made the agent");
+    store.create_session(&second).unwrap();
+
+    let [kept] = worktrees(&store).try_into().expect("one worktree record");
+    assert_eq!(
+        (kept.origin.as_str(), kept.state.as_str()),
+        ("created", "present")
+    );
+    assert_eq!(
+        agents(&store),
+        [
+            (first.id.clone(), Some(kept.id), true),
+            (second.id.clone(), Some(kept.id), false)
+        ]
+    );
+}
+
+/// An agent started in the person's own worktree records it as imported; a
+/// second agent there after the first is deleted shares that record, and the
+/// worktree stays the person's.
+#[test]
+fn agents_in_the_persons_worktree_share_one_imported_record() {
+    let fx = Fixture::new();
+    let theirs = fx.repo.parent().unwrap().join("theirs");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "mine", theirs.to_str().unwrap()],
+    );
+    let start = |name: &str| {
+        fx.create(CreateAgentRequest::ExternalWorktree {
+            project: fx.project.clone(),
+            worktree_path: theirs.clone(),
+            branch_name: "mine".to_string(),
+            custom_name: Some(name.to_string()),
+            agents: Vec::new(),
+            projects: Vec::new(),
+        })
+        .expect("the agent started in the person's worktree")
+    };
+    let store = fx.store();
+    let first = start("first");
+    store.create_session(&first).unwrap();
+    store.delete_session(&first.id).unwrap();
+    let second = start("second");
+    store.create_session(&second).unwrap();
+
+    let [imported] = worktrees(&store).try_into().expect("one worktree record");
+    assert_eq!(
+        (
+            imported.origin.as_str(),
+            imported.recorded_how.as_str(),
+            imported.state.as_str()
+        ),
+        ("imported", "at_import", "present")
+    );
+    assert_eq!(
+        agents(&store),
+        [
+            (first.id.clone(), Some(imported.id), true),
+            (second.id.clone(), Some(imported.id), false)
+        ]
+    );
+    assert!(theirs.is_dir());
+}
+
+/// A create whose agent row the database refuses leaves the worktree it made
+/// recorded as present, which is true, and no agent record.
+#[test]
+fn a_create_whose_agent_cannot_be_saved_leaves_its_worktree_recorded_present() {
+    let fx = Fixture::new();
+    let session = fx.new_agent("otter").unwrap();
+    let store = fx.store();
+    store.run_sql_for_tests(
+        "create trigger refuse before insert on agent_sessions \
+         begin select raise(abort, 'disk full'); end;",
+    );
+
+    assert!(store.create_session(&session).is_err());
+
+    let [made] = worktrees(&store).try_into().expect("one worktree record");
+    assert_eq!(made.state, "present");
+    assert_eq!(agents(&store), []);
+}
+
+/// A create that stopped between its claim and git's answer leaves a record
+/// still creating: the next start looks at its folder, and a worktree there is
+/// present while nothing there was never made.
+#[test]
+fn a_start_settles_a_create_that_never_said_how_it_ended() {
+    let (mut engine, tmp) = crate::engine::test_support::test_engine();
+    let made = tmp.path().join("worktrees/made");
+    std::fs::create_dir_all(&made).unwrap();
+    let missing = tmp.path().join("worktrees/missing");
+    let claim = |path: &Path| {
+        engine
+            .session_store
+            .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+                project: crate::storage::RecordProject {
+                    id: "p1",
+                    name: None,
+                    path: None,
+                },
+                path: path.to_str().unwrap(),
+                path_in_root: None,
+                branch: None,
+                branch_origin: None,
+            })
+            .unwrap()
+    };
+    let made_id = claim(&made);
+    let missing_id = claim(&missing);
+
+    engine.normalize_restored_sessions();
+    let state = |engine: &crate::engine::Engine, id: crate::storage::WorktreeRecordId| -> String {
+        engine
+            .session_store
+            .conn
+            .query_row(
+                "select state from worktree_records where id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state(&engine, made_id) == "creating" || state(&engine, missing_id) == "creating" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start never settled them"
+        );
+        engine.poll_start_folders();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    assert_eq!(state(&engine, made_id), "present");
+    assert_eq!(state(&engine, missing_id), "not_made");
+}

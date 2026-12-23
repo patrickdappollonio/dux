@@ -104,6 +104,7 @@ fn rollback_created_worktree(
             db_path: rollback.db_path.clone(),
         },
     );
+    settle_rolled_back_worktree(&rollback.db_path, worktree);
     match result {
         // Ended, and the folder is gone: nothing of the create's is left to
         // follow.
@@ -138,6 +139,61 @@ fn rollback_created_worktree(
                 ]),
             ));
         }
+    }
+}
+
+/// Settles the record claimed at `claimed` once git answered: by where git made it, else by a
+/// look at the folder, since git can fail after making it. A failure is logged.
+fn settle_claimed_worktree(
+    db_path: &Path,
+    id: crate::storage::WorktreeRecordId,
+    claimed: &Path,
+    made: Option<&Path>,
+) {
+    let settled = crate::storage::SessionStore::open_live(db_path).and_then(|store| match made {
+        Some(path) => store.worktree_record_made(
+            id,
+            &path.to_string_lossy(),
+            crate::leftover_folders::folder_identity(path)
+                .ok()
+                .flatten(),
+        ),
+        None => match look_at_folder(claimed) {
+            Some(look) => store.settle_worktree_record(id, look),
+            // Left creating: the next start looks again.
+            None => Ok(()),
+        },
+    });
+    if let Err(err) = settled {
+        logger::warn(&format!(
+            "could not record how the worktree at {} was made: {err:#}",
+            claimed.display()
+        ));
+    }
+}
+
+/// Records whether the worktree a failed create made is gone after taking it
+/// back, by looking at its folder. A failure is logged.
+fn settle_rolled_back_worktree(db_path: &Path, worktree: &Path) {
+    let Some(look) = look_at_folder(worktree) else {
+        return;
+    };
+    let settled = crate::storage::SessionStore::open_live(db_path)
+        .and_then(|store| store.worktree_record_rolled_back(&worktree.to_string_lossy(), look));
+    if let Err(err) = settled {
+        logger::warn(&format!(
+            "could not record what became of the worktree at {}: {err:#}",
+            worktree.display()
+        ));
+    }
+}
+
+/// Whether a folder is at `path`, or `None` when the look failed. Blocking.
+fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook> {
+    match git::directory_presence(path) {
+        git::DirectoryPresence::Present => Some(crate::storage::WorktreeLook::There),
+        git::DirectoryPresence::Missing => Some(crate::storage::WorktreeLook::Missing),
+        git::DirectoryPresence::Indeterminate => None,
     }
 }
 
@@ -1107,6 +1163,75 @@ impl CreatePlanContext<'_> {
             })
     }
 
+    /// Makes the agent's worktree with `make`, whose claim holds the path and records the
+    /// worktree before git runs; a record that cannot be written refuses the claim.
+    fn make_worktree(
+        &self,
+        project: &crate::model::Project,
+        branch: &str,
+        branch_origin: crate::storage::WorktreeBranchOrigin,
+        make: impl FnOnce(&dyn Fn(&Path) -> anyhow::Result<()>) -> anyhow::Result<(String, PathBuf)>,
+    ) -> anyhow::Result<(String, PathBuf)> {
+        let claimed = std::cell::Cell::new(None);
+        let claim = |path: &Path| -> anyhow::Result<()> {
+            self.claim_worktree_path(path)?;
+            let store = crate::storage::SessionStore::open_live(&self.paths.sessions_db_path)?;
+            let path_text = path.to_string_lossy();
+            let in_root = path
+                .strip_prefix(&self.paths.worktrees_root)
+                .ok()
+                .map(|rest| rest.to_string_lossy().into_owned());
+            let id = store.claim_worktree_record(&crate::storage::NewWorktreeRecord {
+                project: crate::storage::RecordProject {
+                    id: &project.id,
+                    name: Some(&project.name),
+                    path: Some(&project.path),
+                },
+                path: &path_text,
+                path_in_root: in_root.as_deref(),
+                branch: Some(branch),
+                branch_origin: Some(branch_origin),
+            })?;
+            claimed.set(Some((id, path.to_path_buf())));
+            Ok(())
+        };
+        let answer = make(&claim);
+        if let Some((id, path)) = claimed.take() {
+            settle_claimed_worktree(
+                &self.paths.sessions_db_path,
+                id,
+                &path,
+                answer.as_ref().ok().map(|(_, made_at)| made_at.as_path()),
+            );
+        }
+        answer
+    }
+
+    /// A fork's worktree, on a new branch `name` at the source's `head`.
+    fn make_fork_worktree(
+        &self,
+        project: &crate::model::Project,
+        repo_path: &Path,
+        head: &str,
+        name: &str,
+    ) -> anyhow::Result<(String, PathBuf)> {
+        self.make_worktree(
+            project,
+            name,
+            crate::storage::WorktreeBranchOrigin::Created,
+            |claim| {
+                git::create_worktree_from_start_point_claimed(
+                    repo_path,
+                    &self.paths.worktrees_root,
+                    &project.name,
+                    Some(head),
+                    Some(name),
+                    claim,
+                )
+            },
+        )
+    }
+
     fn refuse_standalone_plan(&mut self) -> Option<ManagedCreatePlan> {
         logger::error("standalone create reached managed provisioning");
         self.send_failure(
@@ -1431,25 +1556,31 @@ impl CreatePlanContext<'_> {
         start_commit: Option<&str>,
     ) -> Option<(String, PathBuf)> {
         let attach_existing = branch == BranchAttach::AttachExisting;
-        let claim = |path: &Path| self.claim_worktree_path(path);
-        let result = if attach_existing {
-            git::create_worktree_existing_branch_claimed(
-                repo_path,
-                &self.paths.worktrees_root,
-                &project.name,
-                resolved_name,
-                &claim,
-            )
+        let branch_origin = if attach_existing {
+            crate::storage::WorktreeBranchOrigin::Attached
         } else {
-            git::create_worktree_from_start_point_claimed(
-                repo_path,
-                &self.paths.worktrees_root,
-                &project.name,
-                Some(start_commit.unwrap_or(leading_branch)),
-                Some(resolved_name),
-                &claim,
-            )
+            crate::storage::WorktreeBranchOrigin::Created
         };
+        let result = self.make_worktree(project, resolved_name, branch_origin, |claim| {
+            if attach_existing {
+                git::create_worktree_existing_branch_claimed(
+                    repo_path,
+                    &self.paths.worktrees_root,
+                    &project.name,
+                    resolved_name,
+                    claim,
+                )
+            } else {
+                git::create_worktree_from_start_point_claimed(
+                    repo_path,
+                    &self.paths.worktrees_root,
+                    &project.name,
+                    Some(start_commit.unwrap_or(leading_branch)),
+                    Some(resolved_name),
+                    claim,
+                )
+            }
+        });
         match result {
             Ok(worktree) => Some(worktree),
             Err(err) => {
@@ -2230,7 +2361,7 @@ impl CreatePlanContext<'_> {
     fn create_pr_worktree(
         &self,
         fetch: PrFetch<'_>,
-        project_name: &str,
+        project: &crate::model::Project,
         resolved_name: &str,
         provenance: BranchProvenance,
     ) -> Option<(String, PathBuf)> {
@@ -2239,14 +2370,18 @@ impl CreatePlanContext<'_> {
             owner_repo,
             number,
         } = fetch;
-        let claim = |path: &Path| self.claim_worktree_path(path);
-        match git::create_worktree_existing_branch_claimed(
-            repo_path,
-            &self.paths.worktrees_root,
-            project_name,
-            resolved_name,
-            &claim,
-        ) {
+        let project_name = project.name.as_str();
+        let branch_origin = crate::storage::WorktreeBranchOrigin::of(provenance)
+            .unwrap_or(crate::storage::WorktreeBranchOrigin::Attached);
+        match self.make_worktree(project, resolved_name, branch_origin, |claim| {
+            git::create_worktree_existing_branch_claimed(
+                repo_path,
+                &self.paths.worktrees_root,
+                project_name,
+                resolved_name,
+                claim,
+            )
+        }) {
             Ok(result) => Some(result),
             Err(err) => {
                 logger::error(&format!(
@@ -2309,6 +2444,7 @@ impl CreatePlanContext<'_> {
                         worktree_path.display()
                     ));
                 }
+                settle_rolled_back_worktree(&self.paths.sessions_db_path, worktree_path);
                 self.send_failure(sentence);
                 Err(FailureSent)
             }
@@ -2381,7 +2517,7 @@ impl CreatePlanContext<'_> {
         let (branch_provenance, branch_name, worktree_path, moved_forward) = self
             .provision_pr_worktree(
                 fetch,
-                &project.name,
+                project,
                 &resolved_name,
                 branch_for_reuse,
                 &judgement,
@@ -2431,7 +2567,7 @@ impl CreatePlanContext<'_> {
     fn provision_pr_worktree(
         &mut self,
         fetch: PrFetch<'_>,
-        project_name: &str,
+        project: &crate::model::Project,
         resolved_name: &str,
         branch_for_reuse: Option<BranchAttach>,
         judgement: &LocalBranchJudgement,
@@ -2444,7 +2580,7 @@ impl CreatePlanContext<'_> {
             }
             _ => BranchAttach::CreateNew,
         };
-        if !self.announce_or_fetch_pr_branch(fetch, project_name, resolved_name, attach) {
+        if !self.announce_or_fetch_pr_branch(fetch, &project.name, resolved_name, attach) {
             return None;
         }
         // Whether the fetch minted the local branch or the worktree add did, dux made
@@ -2455,7 +2591,7 @@ impl CreatePlanContext<'_> {
             BranchProvenance::CreatedByDux
         };
         let (branch_name, worktree_path) =
-            self.create_pr_worktree(fetch, project_name, resolved_name, branch_provenance)?;
+            self.create_pr_worktree(fetch, project, resolved_name, branch_provenance)?;
         // A branch the user had is used only as it was judged, inside the worktree that
         // now holds it, so what is read there is what the agent gets.
         let moved_forward = if attach == BranchAttach::AttachExisting && branch_for_reuse.is_some()
@@ -2550,30 +2686,23 @@ impl CreatePlanContext<'_> {
                 return None;
             }
             let repo_path = PathBuf::from(&project.path);
-            let claim = |path: &Path| self.claim_worktree_path(path);
-            let (branch_name, worktree_path) = match git::create_worktree_from_start_point_claimed(
-                &repo_path,
-                &self.paths.worktrees_root,
-                &project.name,
-                Some(&source_head),
-                Some(&custom_name),
-                &claim,
-            ) {
-                Ok(result) => result,
-                Err(err) => {
-                    logger::error(&format!(
-                        "fork worktree creation failed for {}: {err}",
-                        project.path
-                    ));
-                    self.send_unnamed_failure(crate::status_text![
-                        "Failed to create a forked worktree from agent ",
-                        q(source_label),
-                        ": ",
-                        git::failure_reason(&err)
-                    ]);
-                    return None;
-                }
-            };
+            let (branch_name, worktree_path) =
+                match self.make_fork_worktree(&project, &repo_path, &source_head, &custom_name) {
+                    Ok(result) => result,
+                    Err(err) => {
+                        logger::error(&format!(
+                            "fork worktree creation failed for {}: {err}",
+                            project.path
+                        ));
+                        self.send_unnamed_failure(crate::status_text![
+                            "Failed to create a forked worktree from agent ",
+                            q(source_label),
+                            ": ",
+                            git::failure_reason(&err)
+                        ]);
+                        return None;
+                    }
+                };
             let resolved_provider =
                 crate::config::resolve_provider(self.config, &source_session.provider);
             let status_message = forked_status(
@@ -4835,9 +4964,11 @@ mod tests {
             worker_tx: tx,
             db_path,
         };
+        let record = record_rolled_back_worktree(&rollback.db_path, &managed.worktree_path);
         let mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
         rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
         drop(mounted);
+        assert_eq!(record(), ("present".to_string(), None));
 
         let event = rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -4886,6 +5017,80 @@ mod tests {
     }
 
     /// Initialize a throwaway git repo with a single commit on `main`.
+    /// Records a worktree at `path`, as its create's claim does, and answers a
+    /// read of its state and why it last changed.
+    fn record_rolled_back_worktree(
+        db_path: &Path,
+        path: &str,
+    ) -> impl Fn() -> (String, Option<String>) {
+        let store = crate::storage::SessionStore::open_live(db_path).unwrap();
+        let id = store
+            .record_worktree(
+                &crate::storage::NewWorktreeRecord {
+                    project: crate::storage::RecordProject {
+                        id: "p1",
+                        name: None,
+                        path: None,
+                    },
+                    path,
+                    path_in_root: None,
+                    branch: None,
+                    branch_origin: None,
+                },
+                crate::storage::WorktreeOrigin::Created,
+                crate::storage::WorktreeRecordedHow::AtCreate,
+            )
+            .unwrap();
+        move || store.worktree_record_state_for_tests(id)
+    }
+
+    /// A create that fails takes back the worktree it made, and its record
+    /// says it was removed by that rollback.
+    #[test]
+    fn a_failed_create_records_its_worktree_removed() {
+        let dir = init_test_repo();
+        let repo = dir.path().to_path_buf();
+        let worktree = repo.join("wt-taken-back");
+        let out = crate::git::test_support::git_command()
+            .args([
+                "-C",
+                repo.to_string_lossy().as_ref(),
+                "worktree",
+                "add",
+                "-b",
+                "taken-back",
+            ])
+            .arg(&worktree)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut session = crate::engine::test_support::sample_session("s-1", "p1", "taken-back");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            worktree.to_string_lossy().into_owned();
+        let managed = session.workspace.as_managed().unwrap().clone();
+        let (tx, _rx) = mpsc::channel();
+        let db_path = repo.join("sessions.sqlite3");
+        drop(crate::storage::SessionStore::open(&db_path).expect("session store"));
+        let rollback = Rollback {
+            moved_forward: None,
+            registries: CreateJobRegistries::default(),
+            create_key: "create-1".to_string(),
+            grace: std::time::Duration::ZERO,
+            wait: std::time::Duration::from_secs(1),
+            worker_tx: tx,
+            db_path,
+        };
+        let record = record_rolled_back_worktree(&rollback.db_path, &managed.worktree_path);
+
+        rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
+
+        assert!(!worktree.exists());
+        assert_eq!(
+            record(),
+            ("removed".to_string(), Some("create_rollback".to_string()))
+        );
+    }
+
     fn init_test_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
