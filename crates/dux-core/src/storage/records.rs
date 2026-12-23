@@ -393,19 +393,12 @@ impl RootBeside {
         }
         let look = ROOT_LOOKS.ask(&spelled, {
             let spelled = spelled.clone();
-            move || {
-                let root = WorktreesRoot::read(&spelled);
-                read_roots()
-                    .get_or_insert_with(HashMap::new)
-                    .insert(spelled, root.clone());
-                root
-            }
+            move || read_root_once(&spelled)
         });
-        if !matches!(
-            look.wait_within(crate::folder_wait::short_wait()),
-            crate::folder_wait::Late::Answered(_)
-        ) {
-            say_slow_root(&spelled);
+        match look.wait_within(crate::folder_wait::short_wait()) {
+            crate::folder_wait::Late::Answered(_) => {}
+            crate::folder_wait::Late::Waiting => say_slow_root(&spelled, RootRead::Late),
+            crate::folder_wait::Late::Never => say_slow_root(&spelled, RootRead::Never),
         }
         Self {
             spelled: Some(spelled),
@@ -428,9 +421,37 @@ impl RootBeside {
     }
 }
 
+/// The worktrees folder spelled `spelled` as this run read it, read from disk only when no
+/// read of it answered yet: a read that ended between a caller's check and its ask is not
+/// made twice. Blocking.
+fn read_root_once(spelled: &std::path::Path) -> WorktreesRoot {
+    if let Some(root) = read_roots()
+        .as_ref()
+        .and_then(|read| read.get(spelled))
+        .cloned()
+    {
+        return root;
+    }
+    let root = WorktreesRoot::read(spelled);
+    read_roots()
+        .get_or_insert_with(HashMap::new)
+        .insert(spelled.to_path_buf(), root.clone());
+    root
+}
+
+/// How the read of a worktrees folder stood when an open stopped waiting for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootRead {
+    /// It is still under way.
+    Late,
+    /// It ended without an answer, and none will come in this run.
+    Never,
+}
+
 /// Says in dux.log, once per run, that the read of the worktrees folder `spelled` has not
-/// answered, so records match by its spelling alone until it does.
-fn say_slow_root(spelled: &std::path::Path) {
+/// answered, so records match by its spelling alone until it does, or for the run when it
+/// never will.
+fn say_slow_root(spelled: &std::path::Path, read: RootRead) {
     let mut said = SLOW_ROOTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -438,11 +459,18 @@ fn say_slow_root(spelled: &std::path::Path) {
         return;
     }
     said.push(spelled.to_path_buf());
-    crate::logger::warn(&format!(
-        "the worktrees folder {} did not answer in time, so dux matches its worktree records \
-         by the folder as it is spelled until it does",
-        spelled.display()
-    ));
+    crate::logger::warn(&match read {
+        RootRead::Late => format!(
+            "the worktrees folder {} did not answer in time, so dux matches its worktree \
+             records by the folder as it is spelled until it does",
+            spelled.display()
+        ),
+        RootRead::Never => format!(
+            "dux could not read the worktrees folder {}, so it matches its worktree records by \
+             the folder as it is spelled for as long as it runs",
+            spelled.display()
+        ),
+    });
 }
 
 impl WorktreesRoot {
@@ -3414,6 +3442,9 @@ mod tests {
         drop(SessionStore::open(&db).unwrap());
 
         let spelled = dir.path().join("worktrees");
+        // A read asked for after another ended, as when it ends between an open's check
+        // and its ask, takes the answer the first one gave.
+        read_root_once(&spelled);
         let reads = ROOT_READS
             .lock()
             .unwrap()
@@ -3421,6 +3452,20 @@ mod tests {
             .filter(|read| **read == spelled)
             .count();
         assert_eq!(reads, 1);
+    }
+
+    /// A read of the worktrees folder that ends with no answer, which no later open in the run
+    /// gets either, is said in dux.log without promising one.
+    #[test]
+    fn a_read_of_the_worktrees_folder_that_never_answers_promises_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let spelled = dir.path().join("worktrees");
+        let ((), logged) = crate::logger::capture_for_test(|| {
+            say_slow_root(&spelled, RootRead::Never);
+        });
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(!logged[0].contains("until it does"), "{logged:?}");
+        assert!(logged[0].contains("for as long as it runs"), "{logged:?}");
     }
 
     /// A removal of a worktree whose only record is a claim still creating never says dux

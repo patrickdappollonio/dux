@@ -3,7 +3,7 @@
 module.exports = async ({ createAgent, palette, seedLooseWorktree, sendKeys, sendText, sleep, waitFor }) => {
   await createAgent(0, "retry-budget")
   await createAgent(0, "cache-warmup")
-  seedLooseWorktree("demo-api", "docs-pass")
+  await seedLooseWorktree("demo-api", "docs-pass")
   await palette("manage-worktrees")
   // The command asks which project first; demo-api is searched by name rather than
   // trusted to be the row the chooser opens on, which is the app's call.

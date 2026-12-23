@@ -2073,14 +2073,32 @@ mod tests {
             .unwrap_or_else(|| panic!("{} is listed: {entries:?}", path.display()))
     }
 
+    /// A worktree dux made at `path` for project `demo`, recorded as its creates record one.
+    fn add_duxs_worktree(
+        project: &Project,
+        paths: &DuxPaths,
+        branch: &str,
+        path: &Path,
+    ) -> PathBuf {
+        crate::test_git::add_dux_worktree(
+            Path::new(&project.path),
+            branch,
+            path,
+            &paths.sessions_db_path,
+            &project.id,
+        )
+    }
+
     /// A worktree the person made inside one of dux's own worktrees lies under
     /// dux's folder, yet it is the person's own and not dux's to remove.
     #[test]
     fn a_worktree_nested_inside_a_dux_worktree_is_the_persons_own() {
+        use crate::worker::WorktreeMaker as Maker;
         let scratch = crate::test_scratch::ScratchDir::new();
         let (project, paths) = demo_repository(scratch.path());
-        let outer = add_worktree(
+        let outer = add_duxs_worktree(
             &project,
+            &paths,
             "agent-one",
             &paths.worktrees_root.join("demo").join("agent-one"),
         );
@@ -2089,8 +2107,8 @@ mod tests {
         let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
         let entries = classify_project_worktrees(&project, &paths, &[], &[], worktrees);
 
-        assert!(!entry_at(&entries, &outer).is_external());
-        assert!(entry_at(&entries, &nested).is_external());
+        assert_eq!(entry_at(&entries, &outer).made_by, Maker::Dux);
+        assert_eq!(entry_at(&entries, &nested).made_by, Maker::Person);
     }
 
     /// An agent of dux's in `worktree` on `branch`, as dux records it.
@@ -2111,8 +2129,9 @@ mod tests {
         use crate::worker::{MakerDoubt, WorktreeMaker as Maker, WorktreeUnavailable as Why};
         let scratch = crate::test_scratch::ScratchDir::new();
         let (project, paths) = demo_repository(scratch.path());
-        let outer = add_worktree(
+        let outer = add_duxs_worktree(
             &project,
+            &paths,
             "feat",
             &paths.worktrees_root.join("demo").join("feature"),
         );
@@ -2223,6 +2242,99 @@ mod tests {
         let entry = entry_at(&entries, &kept);
         assert_eq!(entry.made_by, Maker::Dux);
         assert_eq!(entry.unavailable(), Some(Why::OutsideProjectFolder));
+    }
+
+    /// A record whose path no longer names the worktree, as after dux's folder moved,
+    /// still makes it dux's by its place under the worktrees folder.
+    #[test]
+    fn a_worktree_is_duxs_by_its_records_place_under_the_worktrees_folder() {
+        use crate::worker::{MakerDoubt, WorktreeMaker as Maker};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (project, paths) = demo_repository(scratch.path());
+        let moved = add_worktree(
+            &project,
+            "moved",
+            &paths.worktrees_root.join("demo").join("moved"),
+        );
+        let maker = || {
+            let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+            entry_at(
+                &classify_project_worktrees(&project, &paths, &[], &[], worktrees),
+                &moved,
+            )
+            .made_by
+        };
+        assert_eq!(maker(), Maker::Unknown(MakerDoubt::InDuxFolder));
+
+        crate::storage::SessionStore::open(&paths.sessions_db_path)
+            .unwrap()
+            .record_worktree(
+                &crate::storage::NewWorktreeRecord {
+                    project: crate::storage::RecordProject {
+                        id: &project.id,
+                        name: None,
+                        path: None,
+                    },
+                    path: "/where/dux/kept/its/worktrees/demo/moved",
+                    path_in_root: Some("demo/moved"),
+                    branch: Some("moved"),
+                    branch_origin: Some(crate::storage::WorktreeBranchOrigin::Created),
+                },
+                crate::storage::WorktreeOrigin::Created,
+                crate::storage::WorktreeRecordedHow::AtCreate,
+            )
+            .unwrap();
+
+        assert_eq!(maker(), Maker::Dux);
+    }
+
+    /// A worktree dux recorded with its folder's identity stops being dux's once the person
+    /// removed it and put a worktree of their own at its path between two looks.
+    #[test]
+    fn a_worktree_put_in_place_of_duxs_between_two_looks_is_not_duxs() {
+        use crate::worker::{MakerDoubt, WorktreeMaker as Maker};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (project, paths) = demo_repository(scratch.path());
+        let path = paths.worktrees_root.join("demo").join("swapped");
+        let store = crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+        let claim = store
+            .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+                project: crate::storage::RecordProject {
+                    id: &project.id,
+                    name: None,
+                    path: Some(&project.path),
+                },
+                path: path.to_str().unwrap(),
+                path_in_root: None,
+                branch: Some("dux-one"),
+                branch_origin: Some(crate::storage::WorktreeBranchOrigin::Created),
+            })
+            .unwrap();
+        let made = add_worktree(&project, "dux-one", &path);
+        store
+            .worktree_record_made(
+                claim,
+                made.to_str().unwrap(),
+                crate::leftover_folders::folder_identity(&made).unwrap(),
+            )
+            .unwrap();
+        let maker = || {
+            let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+            entry_at(
+                &classify_project_worktrees(&project, &paths, &[], &[], worktrees),
+                &made,
+            )
+            .made_by
+        };
+        assert_eq!(maker(), Maker::Dux);
+
+        crate::engine::test_support::git(
+            Path::new(&project.path),
+            &["worktree", "remove", "--force", made.to_str().unwrap()],
+        );
+        assert_eq!(add_worktree(&project, "mine", &path), made);
+
+        assert_eq!(maker(), Maker::Unknown(MakerDoubt::InDuxFolder));
     }
 
     /// A worktree git records at a path that is now a link into dux's folder is
