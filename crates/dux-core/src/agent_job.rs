@@ -3675,14 +3675,14 @@ fn create_launch_env(
     repo_path: &Path,
     config: &Config,
 ) -> anyhow::Result<LaunchEnv> {
-    let with_project = crate::config::resolve_agent_env(&config.env, &project.env)?;
     if session.workspace.persons_worktree().is_none() {
+        let with_project = crate::config::resolve_agent_env(&config.env, &project.env)?;
         return Ok((with_project, None));
     }
     let global = crate::config::resolve_agent_env(&config.env, &std::collections::BTreeMap::new())?;
     let gate = crate::worker::ProjectEnvGate {
         check: crate::engine::FolderCheck::new(session, Some(repo_path.to_path_buf())),
-        env: with_project,
+        env: crate::engine::project_env_or_refusal(&config.env, project, session),
         project: project.name.clone(),
     };
     Ok((global, Some(Box::new(gate))))
@@ -4424,37 +4424,43 @@ fn withhold_cli_variables(request: &mut AgentLaunchRequest) {
 }
 
 /// The variables a launch runs with, once [`open_project_env_gate`] has
-/// decided whether its project's are among them.
+/// decided whether its project's are among them, and why they are not when
+/// they were held back.
+///
+/// # Errors
+///
+/// The refusal naming the project's variable that cannot be resolved, once git
+/// has confirmed the folder.
 fn gated_launch_variables(
     request: &mut AgentLaunchRequest,
-    worker_tx: &Sender<WorkerEvent>,
-) -> Vec<(String, String)> {
-    open_project_env_gate(request, worker_tx);
-    launch_variables(&request.env, &request.plan.env)
+) -> Result<(Vec<(String, String)>, Option<crate::prose::Prose>), crate::status_text::StatusText> {
+    let held_back = open_project_env_gate(request)?;
+    Ok((launch_variables(&request.env, &request.plan.env), held_back))
 }
 
 /// Give the launch the project's variables once git confirms, here in the
 /// launch's own work, that the agent's folder is the project's worktree;
-/// otherwise it keeps the global variables alone and the person is told why.
-fn open_project_env_gate(request: &mut AgentLaunchRequest, worker_tx: &Sender<WorkerEvent>) {
+/// otherwise it keeps the global variables alone, and this answers why.
+///
+/// # Errors
+///
+/// The refusal naming the project's variable that cannot be resolved, once git
+/// has confirmed the folder: the agent never starts without them.
+fn open_project_env_gate(
+    request: &mut AgentLaunchRequest,
+) -> Result<Option<crate::prose::Prose>, crate::status_text::StatusText> {
     let Some(gate) = request.project_env.take() else {
-        return;
+        return Ok(None);
     };
     match gate
         .check
         .confirm(crate::engine::adding_project_variables(&gate.project))
     {
-        Ok(()) => request.env = gate.env,
-        Err(refused) => {
-            let said = crate::prose::Prose::new()
-                .text("Agent ")
-                .quoted(request.session.display_label())
-                .text(" started with the global environment variables only. ")
-                .then(refused.into_prose());
-            let _ = worker_tx.send(WorkerEvent::PollerStatus(
-                crate::engine::StatusUpdate::warning(said),
-            ));
+        Ok(()) => {
+            request.env = gate.env?;
+            Ok(None)
         }
+        Err(refused) => Ok(Some(refused.into_prose())),
     }
 }
 
@@ -4466,7 +4472,6 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let mut launch_env = gated_launch_variables(&mut request, worker_tx);
     withhold_cli_variables(&mut request);
 
     // Every failure ends the same way: take back what the create made, then
@@ -4476,6 +4481,14 @@ fn run_agent_launch_job_with(
         let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
             AgentLaunchFailedData { request, message },
         )));
+    };
+
+    let (mut launch_env, held_back) = match gated_launch_variables(&mut request) {
+        Ok(gated) => gated,
+        Err(message) => {
+            fail(request, message);
+            return;
+        }
     };
 
     if let Err(message) = check_provider_available(&request.provider_config) {
@@ -4570,6 +4583,7 @@ fn run_agent_launch_job_with(
         }
     };
     logger::info(&format!("PTY session started for {}", request.session.id));
+    let agent = request.session.display_label();
     let _ = worker_tx.send(WorkerEvent::AgentLaunchReady(Box::new(
         AgentLaunchReadyData {
             request,
@@ -4577,6 +4591,16 @@ fn run_agent_launch_job_with(
             spawn_ticket: Some(spawn_ticket),
         },
     )));
+    if let Some(why) = held_back {
+        let said = crate::prose::Prose::new()
+            .text("Agent ")
+            .quoted(agent)
+            .text(" started with the global environment variables only. ")
+            .then(why);
+        let _ = worker_tx.send(WorkerEvent::PollerStatus(
+            crate::engine::StatusUpdate::warning(said),
+        ));
+    }
 }
 
 /// The status for a pull before a create that dux's own guard refused, worded for what

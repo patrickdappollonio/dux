@@ -7124,10 +7124,6 @@ impl Engine {
                 (self.session_env(session), None)
             }
             crate::model::WorkspaceProbe::ProjectRepository => {
-                let resolve = |project_env| {
-                    crate::config::resolve_agent_env(&self.config.env, project_env)
-                        .unwrap_or_default()
-                };
                 let gate = session
                     .workspace
                     .project_worktree()
@@ -7139,11 +7135,16 @@ impl Engine {
                     .map(|project| {
                         Box::new(crate::worker::ProjectEnvGate {
                             check: self.folder_check(session),
-                            env: resolve(&project.env),
+                            env: project_env_or_refusal(&self.config.env, project, session),
                             project: project.name.clone(),
                         })
                     });
-                (resolve(&std::collections::BTreeMap::new()), gate)
+                let global = crate::config::resolve_agent_env(
+                    &self.config.env,
+                    &std::collections::BTreeMap::new(),
+                )
+                .unwrap_or_default();
+                (global, gate)
             }
         }
     }
@@ -7179,9 +7180,17 @@ impl Engine {
     /// The refusal a launch of `session` gets when its environment cannot be
     /// resolved, or `None` when it can.
     pub(crate) fn launch_env_refusal(&self, session: &AgentSession) -> Option<StatusText> {
+        // An agent in the person's worktree starts with the global variables,
+        // and its project's are resolved only once git confirms its folder.
+        let overlay = match session.workspace.probe() {
+            crate::model::WorkspaceProbe::Presence | crate::model::WorkspaceProbe::Folder => {
+                self.session_env_overlay(session)
+            }
+            crate::model::WorkspaceProbe::ProjectRepository => EnvOverlay::GlobalOnly,
+        };
         resolve_env_or_refuse(
             &self.config.env,
-            self.session_env_overlay(session),
+            overlay,
             status_text!["start agent ", q(session.display_label())],
         )
         .err()
@@ -8686,6 +8695,25 @@ fn env_variable_fault(name: &str, value: &str) -> Option<&'static str> {
         Some(expanded) if expanded.contains('\0') => Some("its value contains a NUL byte"),
         Some(_) => None,
     }
+}
+
+/// The global variables with `project`'s overlaid, which a launch of `session`
+/// in the person's worktree gets once git confirms its folder, or the refusal
+/// of that start naming the variable that cannot be resolved.
+pub(crate) fn project_env_or_refusal(
+    global_env: &std::collections::BTreeMap<String, String>,
+    project: &crate::model::Project,
+    session: &AgentSession,
+) -> Result<Vec<(String, String)>, StatusText> {
+    resolve_env_or_refuse(
+        global_env,
+        EnvOverlay::Project {
+            name: &project.name,
+            env: &project.env,
+        },
+        status_text!["start agent ", q(session.display_label())],
+    )
+    .map_err(|refusal| StatusText::from_error(&refusal))
 }
 
 /// The environment a process dux starts runs with, or a refusal rather than a start with no

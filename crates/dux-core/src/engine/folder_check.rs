@@ -40,6 +40,16 @@ impl PartialEq for FolderCheck {
 
 impl Eq for FolderCheck {}
 
+impl std::hash::Hash for FolderCheck {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.session_id.hash(state);
+        self.agent.hash(state);
+        self.folder.hash(state);
+        self.kind.hash(state);
+        self.project.hash(state);
+    }
+}
+
 impl FolderCheck {
     /// The check for `session`'s folder; `project` is the checkout of its
     /// project, which only a worktree the person made is compared with.

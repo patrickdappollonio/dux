@@ -641,7 +641,7 @@ pub enum SessionSurface {
 /// Which shape an [`AgentWorkspace`] is, persisted in its own SQLite column and
 /// carried on the wire, so a reader can decide how to read the row before believing
 /// any git field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentWorkspaceKind {
     /// A working copy dux created and owns.
     Managed,

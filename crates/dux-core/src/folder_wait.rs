@@ -1035,6 +1035,12 @@ impl GitHangs {
         }
     }
 
+    /// Whether a git has the config open or waits to open it now. A git found
+    /// there is handed the end of the pipe and reads an empty config.
+    pub(crate) fn git_has_it_open(&self) -> bool {
+        matches!(Self::reader_at(&self.pipe), Reader::There(_))
+    }
+
     /// Hand the text to whoever has the pipe open, through `writer`, an open of
     /// the pipe to write that a reader allowed. The text is written only when
     /// nothing written before is still unread, and `writer` is held until all

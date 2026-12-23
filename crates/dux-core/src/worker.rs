@@ -654,8 +654,9 @@ pub struct AgentLaunchRequest {
 pub struct ProjectEnvGate {
     /// What git must find at the agent's folder.
     pub check: crate::engine::FolderCheck,
-    /// The global variables with the project's overlaid.
-    pub env: Vec<(String, String)>,
+    /// The global variables with the project's overlaid, or the refusal
+    /// naming the one that cannot be resolved.
+    pub env: Result<Vec<(String, String)>, crate::status_text::StatusText>,
     /// The project's name, for the sentence when its variables are held back.
     pub project: String,
 }

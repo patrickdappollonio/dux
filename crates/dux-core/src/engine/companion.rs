@@ -43,24 +43,25 @@ enum FolderNow {
     NotYet,
 }
 
-/// What a fresh look at `folder` finds before it is [`crate::folder_wait::short_wait`]
-/// old, so the engine's thread may ask it; asked again meanwhile, it waits no longer.
-fn folder_for_a_terminal(folder: &Path) -> FolderNow {
+/// What a fresh look at `folder` finds by `deadline`, which is at most
+/// [`crate::folder_wait::short_wait`] away, so the engine's thread may ask it.
+fn folder_for_a_terminal(folder: &Path, deadline: std::time::Instant) -> FolderNow {
     if let Some(silent) = crate::folder_wait::silent_folder_holding(folder) {
         return FolderNow::Silent(silent);
     }
-    match crate::folder_wait::look(folder).wait_within(crate::folder_wait::short_wait()) {
+    match crate::folder_wait::look(folder).wait_until(deadline) {
         crate::folder_wait::Late::Answered(place) if place.is_gone() => FolderNow::Gone,
         crate::folder_wait::Late::Answered(_) => FolderNow::Answers,
         crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => FolderNow::NotYet,
     }
 }
 
-/// The refusal to open a terminal in `cwd` when a fresh look finds it gone or
-/// silent; see [`folder_for_a_terminal`].
-fn refuse_a_folder_that_does_not_answer(cwd: &Path) -> Result<()> {
-    match folder_for_a_terminal(cwd) {
-        FolderNow::Answers | FolderNow::NotYet => {}
+/// The refusal to open a terminal in `cwd` when a fresh look by `deadline`
+/// finds it gone or silent; otherwise whether the folder answered in time.
+fn refuse_a_folder_that_does_not_answer(cwd: &Path, deadline: std::time::Instant) -> Result<bool> {
+    match folder_for_a_terminal(cwd, deadline) {
+        FolderNow::Answers => Ok(true),
+        FolderNow::NotYet => Ok(false),
         FolderNow::Gone => bail!(crate::answer::Refused::prose(
             crate::prose::Prose::new()
                 .text("The folder ")
@@ -83,24 +84,31 @@ fn refuse_a_folder_that_does_not_answer(cwd: &Path) -> Result<()> {
                 )
         )),
     }
-    Ok(())
 }
 
+/// The confirmations under way, one for each agent's folder: a terminal asked
+/// for while git still answers the last one's waits for that answer rather
+/// than starting another git.
+static CONFIRMS: crate::folder_wait::Looks<
+    crate::engine::FolderCheck,
+    Result<(), crate::prose::Prose>,
+> = crate::folder_wait::Looks::new();
+
 /// Ask git through `check`, on a thread of its own, whether the folder is what
-/// it must be, for at most the wait the engine's thread may give a folder;
-/// `None` when git has not answered by then or the thread could not start.
-fn confirm_within_short_wait(
+/// it must be, waiting for the answer until `deadline`.
+fn confirm_by(
     check: crate::engine::FolderCheck,
     doing: crate::prose::Prose,
-) -> Option<Result<(), crate::engine::FolderRefused>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("dux-terminal-folder-check".to_string())
-        .spawn(move || {
-            let _ = tx.send(check.confirm(doing));
+    deadline: std::time::Instant,
+) -> crate::folder_wait::Late<Result<(), crate::prose::Prose>> {
+    let asked = check.clone();
+    CONFIRMS
+        .ask(&asked, move || {
+            check
+                .confirm(doing)
+                .map_err(crate::engine::FolderRefused::into_prose)
         })
-        .ok()?;
-    rx.recv_timeout(crate::folder_wait::short_wait()).ok()
+        .wait_until(deadline)
 }
 
 impl Engine {
@@ -136,72 +144,107 @@ impl Engine {
             anyhow::bail!("{}", refused.sentence("open a terminal there"));
         }
 
+        // The look at the folder and git's confirmation share one short wait.
+        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
+        let cwd = Path::new(session.directory());
+        let answered = refuse_a_folder_that_does_not_answer(cwd, deadline)?;
+
         // An agent's terminal runs with its agent's environment: the project's
         // overlaid on the global one, or the global one alone for a standalone
         // agent or a project record that is gone, never an empty one.
-        let env = match session.workspace.probe() {
-            crate::model::WorkspaceProbe::Presence | crate::model::WorkspaceProbe::Folder => {
+        let (env, held_back) = match session.workspace.probe() {
+            crate::model::WorkspaceProbe::Presence | crate::model::WorkspaceProbe::Folder => (
                 crate::engine::resolve_env_or_refuse(
                     &self.config.env,
                     self.session_env_overlay(&session),
                     "open the terminal",
-                )?
-            }
+                )?,
+                None,
+            ),
             crate::model::WorkspaceProbe::ProjectRepository => {
-                self.persons_worktree_terminal_env(&session)?
+                self.persons_worktree_terminal_env(&session, answered, deadline)?
             }
         };
 
-        self.spawn_terminal(
+        let opened = self.spawn_terminal_in(
             TerminalOwner::Session(session_id.to_string()),
-            Path::new(session.directory()),
+            cwd,
             &env,
             (rows, cols),
             None,
-        )
+        )?;
+        if let Some(why) = held_back {
+            self.post_status(crate::engine::StatusUpdate::warning(
+                crate::prose::Prose::new()
+                    .text("The terminal of agent ")
+                    .quoted(session.display_label())
+                    .text(" opened with the global environment variables only. ")
+                    .then(why),
+            ));
+        }
+        Ok(opened)
     }
 
     /// The environment a terminal of `session`, an agent in the person's own
-    /// worktree, starts with: its project's variables only once git confirms,
-    /// in this start, that the folder is the project's worktree. Otherwise it is
-    /// the global variables alone, and the person is told why.
+    /// worktree, starts with: its project's variables only once git confirms by
+    /// `deadline`, in this start, that the folder is the project's worktree, and
+    /// git is asked only when the folder `answered`. Otherwise it is the global
+    /// variables alone, with why the project's were held back.
     fn persons_worktree_terminal_env(
         &self,
         session: &crate::model::AgentSession,
-    ) -> Result<Vec<(String, String)>> {
+        answered: bool,
+        deadline: std::time::Instant,
+    ) -> Result<(Vec<(String, String)>, Option<crate::prose::Prose>)> {
         let overlay = self.project_env_overlay(session);
-        let with_project =
-            crate::engine::resolve_env_or_refuse(&self.config.env, overlay, "open the terminal")?;
         let crate::engine::EnvOverlay::Project { name: project, .. } = overlay else {
-            return Ok(with_project);
+            let global = crate::engine::resolve_env_or_refuse(
+                &self.config.env,
+                overlay,
+                "open the terminal",
+            )?;
+            return Ok((global, None));
         };
         let check = self.folder_check(session);
-        let folder = check.folder().to_path_buf();
-        let why = match confirm_within_short_wait(
-            check,
-            crate::engine::adding_project_variables(project),
-        ) {
-            Some(Ok(())) => return Ok(with_project),
-            Some(Err(refused)) => refused.into_prose(),
-            None => crate::prose::Prose::new()
-                .text("git did not answer in time whether ")
-                .name(crate::home_path::shorten_home(&folder))
-                .text(" is a worktree of project ")
-                .quoted(project)
-                .text(". Open another terminal once the folder answers."),
-        };
-        self.post_status(crate::engine::StatusUpdate::warning(
+        let folder = crate::home_path::shorten_home(check.folder());
+        let why = if answered {
+            match confirm_by(
+                check,
+                crate::engine::adding_project_variables(project),
+                deadline,
+            ) {
+                crate::folder_wait::Late::Answered(Ok(())) => {
+                    let with_project = crate::engine::resolve_env_or_refuse(
+                        &self.config.env,
+                        overlay,
+                        "open the terminal",
+                    )?;
+                    return Ok((with_project, None));
+                }
+                crate::folder_wait::Late::Answered(Err(refused)) => refused,
+                crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => {
+                    crate::prose::Prose::new()
+                        .text("git did not answer in time whether ")
+                        .name(folder)
+                        .text(" is a worktree of project ")
+                        .quoted(project)
+                        .text(". Open another terminal once the folder answers.")
+                }
+            }
+        } else {
             crate::prose::Prose::new()
-                .text("The terminal of agent ")
-                .quoted(session.display_label())
-                .text(" opened with the global environment variables only. ")
-                .then(why),
-        ));
-        crate::engine::resolve_env_or_refuse(
+                .text("The folder ")
+                .name(folder)
+                .text(" did not answer in time for git to confirm it is a worktree of project ")
+                .quoted(project)
+                .text(". Open another terminal once the folder answers.")
+        };
+        let global = crate::engine::resolve_env_or_refuse(
             &self.config.env,
             crate::engine::EnvOverlay::GlobalOnly,
             "open the terminal",
-        )
+        )?;
+        Ok((global, Some(why)))
     }
 
     /// Spawn a project terminal at the project's repo root in a new row of the
@@ -326,7 +369,8 @@ impl Engine {
                 crate::answer::Refused::unknown(crate::answer::Subject::Project, "unknown project")
             })?;
 
-        if folder_for_a_terminal(Path::new(&project.path)) == FolderNow::Gone {
+        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
+        if folder_for_a_terminal(Path::new(&project.path), deadline) == FolderNow::Gone {
             bail!(crate::answer::Refused::status(crate::status_text![
                 "the project's path ",
                 q(&project.path),
@@ -364,6 +408,20 @@ impl Engine {
         owner: TerminalOwner,
         cwd: &Path,
         env: &[(String, String)],
+        size: (u16, u16),
+        join: Option<&str>,
+    ) -> Result<(String, String)> {
+        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
+        refuse_a_folder_that_does_not_answer(cwd, deadline)?;
+        self.spawn_terminal_in(owner, cwd, env, size, join)
+    }
+
+    /// [`Self::spawn_terminal`] in `cwd`, which a fresh look has just found.
+    fn spawn_terminal_in(
+        &mut self,
+        owner: TerminalOwner,
+        cwd: &Path,
+        env: &[(String, String)],
         (rows, cols): (u16, u16),
         join: Option<&str>,
     ) -> Result<(String, String)> {
@@ -371,7 +429,6 @@ impl Engine {
         // tracking; `rows` and `cols` come from the caller to match a visible pane,
         // and the label is chosen before the spawn so the registry names the row.
         let label = self.default_terminal_label(&owner);
-        refuse_a_folder_that_does_not_answer(cwd)?;
         // Held until the session is registered below, so a removal claiming the
         // folder either refuses this spawn or waits to see its session.
         let _spawning = self

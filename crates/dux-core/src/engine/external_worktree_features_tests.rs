@@ -996,26 +996,10 @@ fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
             |env: &[(String, String)]| env.iter().any(|(name, _)| name == "PROJECT_ONLY");
         assert!(!has_secret(&request.env), "nothing before git confirms");
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
-        let mut told = Vec::new();
-        let env = loop {
-            match rx
-                .recv_timeout(Duration::from_secs(10))
-                .expect("a launch answer")
-            {
-                WorkerEvent::AgentLaunchReady(ready) => {
-                    ready.client.terminate();
-                    break ready.request.env;
-                }
-                WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
-                WorkerEvent::PollerStatus(status) => told.push(status.message),
-                _ => {}
-            }
-        };
+        let (env, said) = launched(&engine, request);
+        let env = env.unwrap_or_else(|failed| panic!("{failed}"));
 
         assert_eq!(has_secret(&env), !swapped, "swapped: {swapped}");
-        let said = told.join(" ");
         assert_eq!(
             said.contains("started with the global environment variables only"),
             swapped,
@@ -1023,6 +1007,113 @@ fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
         );
         if swapped {
             assert!(said.contains("no longer a worktree of"), "{said}");
+        }
+    }
+}
+
+/// Run the launch `request` to its end: the environment its agent started
+/// with, or the sentence it failed with, and everything posted meanwhile.
+fn launched(
+    engine: &Engine,
+    request: crate::worker::AgentLaunchRequest,
+) -> (Result<Vec<(String, String)>, String>, String) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+    let mut told = Vec::new();
+    let mut ended = None;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            WorkerEvent::AgentLaunchReady(ready) => {
+                ready.client.terminate();
+                ended = Some(Ok(ready.request.env));
+            }
+            WorkerEvent::AgentLaunchFailed(failed) => {
+                ended = Some(Err(failed.message.message().to_string()));
+            }
+            WorkerEvent::PollerStatus(status) => told.push(status.message),
+            _ => {}
+        }
+    }
+    (ended.expect("a launch answer"), told.join(" "))
+}
+
+/// A launch that fails after git did not confirm the folder, here because
+/// its provider's command is not there, is never said to have started.
+#[test]
+fn a_launch_that_fails_is_never_said_to_have_started() {
+    let persons = nested();
+    let (mut engine, _tmp) = persons.engine();
+    crate::test_provider::defuse_config(&mut engine.config);
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "a secret".to_string());
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    swap_for_a_plain_folder(&persons);
+    let session = engine.session_by_id("x1").unwrap().clone();
+    let mut request = engine.build_agent_launch_request(
+        session,
+        crate::model::ConversationStart::Fresh,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    request.provider_config.command = "dux-test-no-such-provider".to_string();
+
+    let (ended, said) = launched(&engine, request);
+
+    assert!(ended.is_err(), "the agent started");
+    assert!(!said.contains("started with"), "{said}");
+}
+
+/// A project variable that cannot be resolved stops only a launch that would
+/// give it to the agent: once git confirms the folder the start is refused
+/// and the variable named; with a plain folder in the worktree's place the
+/// agent starts with the global variables, never with none, and the person
+/// is told why.
+#[test]
+fn a_broken_project_variable_stops_only_a_launch_that_would_get_it() {
+    for swapped in [false, true] {
+        let persons = nested();
+        let (mut engine, _tmp) = persons.engine();
+        crate::test_provider::defuse_config(&mut engine.config);
+        engine.projects[0]
+            .env
+            .insert("BROKEN_ONE".to_string(), "${".to_string());
+        engine
+            .config
+            .env
+            .insert("GLOBAL_ONE".to_string(), "global".to_string());
+        assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+        if swapped {
+            swap_for_a_plain_folder(&persons);
+        }
+        let session = engine.session_by_id("x1").unwrap().clone();
+        assert!(
+            engine.launch_env_refusal(&session).is_none(),
+            "refused before git was asked"
+        );
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            crate::worker::AgentLaunchKind::StartupAutoReopen,
+        );
+
+        let (ended, said) = launched(&engine, request);
+
+        if swapped {
+            let env = ended.expect("the agent starts with the global variables");
+            assert!(
+                env.iter()
+                    .any(|(name, value)| name == "GLOBAL_ONE" && value == "global"),
+                "{env:?}"
+            );
+            assert!(
+                said.contains("started with the global environment variables only"),
+                "{said}"
+            );
+        } else {
+            let refused = ended.expect_err("the agent started without its project's variables");
+            assert!(refused.contains("BROKEN_ONE"), "{refused}");
         }
     }
 }
@@ -1212,6 +1303,136 @@ fn an_agent_terminal_gets_the_projects_environment_only_once_git_confirms_its_fo
         said.iter()
             .any(|said| said.contains("global environment variables only")
                 && said.contains("no longer a git worktree")),
+        "{said:?}"
+    );
+}
+
+/// The warnings and other statuses the engine has posted so far.
+fn posted(engine: &Engine) -> Vec<String> {
+    let mut said = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatus(status) = event {
+            said.push(status.message);
+        }
+    }
+    said
+}
+
+/// A terminal dux refuses to open after git did not confirm the folder, here
+/// because the folder is gone, gets the refusal alone: nothing says it opened.
+#[test]
+fn a_refused_terminal_is_never_said_to_have_opened() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec!["-c".to_string(), "sleep 5".to_string()];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+
+    let refused = engine
+        .create_companion_terminal("x1", 24, 80)
+        .expect_err("a terminal opened in a folder that is gone");
+
+    assert!(refused.to_string().contains("is gone"), "{refused}");
+    let said = posted(&engine);
+    assert!(
+        !said.iter().any(|said| said.contains("opened with")),
+        "{said:?}"
+    );
+}
+
+/// A worktree on a drive that does not answer holds the terminal's start no
+/// longer than the engine's thread may wait for a folder, the folder's look
+/// and git's confirmation together, and git is not asked at all.
+#[test]
+fn a_terminal_in_a_persons_worktree_that_does_not_answer_waits_once_and_runs_no_git() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        "echo \"project=[$PROJECT_ONLY]\"; sleep 5".to_string(),
+    ];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+    let hangs = crate::folder_wait::GitHangs::at(&persons.repo);
+    let silenced = crate::folder_wait::silence(&persons.worktree);
+
+    let began = Instant::now();
+    let opened = {
+        // As on the engine's thread, which asks no folder anything itself.
+        let _engine_thread = crate::folder_wait::ask_nothing();
+        engine.create_companion_terminal("x1", 24, 80)
+    };
+    let took = began.elapsed();
+    let git_asked = hangs.git_has_it_open();
+    drop(silenced);
+
+    assert!(
+        !git_asked,
+        "git was asked about a folder that does not answer"
+    );
+    let wait = crate::folder_wait::short_wait();
+    assert!(took < wait + wait / 2, "the start waited {took:?}");
+    let (id, _) = opened.expect("the terminal opens with the global variables");
+    let screen = terminal_text_once(&engine, &id, "project=[");
+    assert!(screen.contains("project=[]"), "{screen}");
+    let said = posted(&engine);
+    assert!(
+        said.iter()
+            .any(|said| said.contains("global environment variables only")
+                && said.contains("did not answer")),
+        "{said:?}"
+    );
+}
+
+/// A project variable that cannot be resolved stops only a terminal that
+/// would get it: once git confirms the folder the terminal is refused and the
+/// variable named; with a plain folder in the worktree's place the terminal
+/// opens with the global variables and the person is told why.
+#[test]
+fn a_broken_project_variable_stops_only_a_terminal_that_would_get_it() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("BROKEN_ONE".to_string(), "${".to_string());
+    engine
+        .config
+        .env
+        .insert("GLOBAL_ONE".to_string(), "global".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        "echo \"global=[$GLOBAL_ONE]\"; sleep 5".to_string(),
+    ];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+
+    let refused = engine
+        .create_companion_terminal("x1", 24, 80)
+        .expect_err("the project's variables do not resolve");
+    assert!(refused.to_string().contains("BROKEN_ONE"), "{refused}");
+
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    let (id, _) = engine
+        .create_companion_terminal("x1", 24, 80)
+        .expect("the terminal opens with the global variables");
+    let screen = terminal_text_once(&engine, &id, "global=[");
+    assert!(screen.contains("global=[global]"), "{screen}");
+    let said = posted(&engine);
+    assert!(
+        said.iter()
+            .any(|said| said.contains("global environment variables only")),
         "{said:?}"
     );
 }
