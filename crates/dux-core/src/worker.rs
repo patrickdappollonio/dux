@@ -1104,6 +1104,9 @@ pub enum WorkerEvent {
         session_id: String,
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
+        /// When the look that found it began: a verdict from a look older than
+        /// the one behind the verdict held is dropped.
+        looked: std::time::Instant,
     },
     /// Where an agent's folder leads, sent by the folder probe before it asks
     /// git about the folder.

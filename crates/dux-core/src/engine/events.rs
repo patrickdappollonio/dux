@@ -3340,6 +3340,7 @@ impl Engine {
         // later is dropped by the `FolderRepoStatusReady` handler's own
         // still-exists check; this clears the one already stored.
         self.folder_repo_statuses.remove(&session.id);
+        self.folder_looks.forget(&session.id);
         // And where its folder led, unless another agent writes it the same way.
         self.forget_real_folder_of(&session);
         // So does the changed-files failure streak: an agent that is gone owes
@@ -6181,7 +6182,6 @@ impl Engine {
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> EventReaction {
-        self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.to_string()));
         let changed = self.apply_folder_repo_status(session_id, status);
         if !changed || self.watched_session_id.as_deref() != Some(session_id) {
             return EventReaction::Nothing;
@@ -6297,7 +6297,23 @@ impl Engine {
                 worktree,
                 read,
             } => self.process_changed_files_ready(outcome, &worktree, read),
-            WorkerEvent::FolderRepoStatusReady { session_id, status } => {
+            WorkerEvent::FolderRepoStatusReady {
+                session_id,
+                status,
+                looked,
+            } => {
+                let heard = self.folder_looks.heard(&session_id, looked);
+                if heard.ends_probe || self.session_by_id(&session_id).is_none() {
+                    self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.clone()));
+                }
+                if heard.probe_again {
+                    self.spawn_folder_repo_probe(&session_id);
+                }
+                // A look that began before the one behind the verdict held
+                // says nothing newer about the folder.
+                if !heard.newest {
+                    return EventReaction::Nothing;
+                }
                 // A look that finds the folder gone ends what was known of
                 // where it led.
                 let gone = (status == crate::git::FolderRepoStatus::Missing)
@@ -9878,6 +9894,7 @@ mod tests {
         let reaction = engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
             session_id: "deleted".into(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            looked: std::time::Instant::now(),
         });
 
         assert!(matches!(reaction, EventReaction::Nothing));

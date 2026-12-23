@@ -127,13 +127,18 @@ fn pump_until(engine: &mut Engine, mut done: impl FnMut(&mut Engine, &WorkerEven
     panic!("the awaited worker event never came");
 }
 
-/// Run the engine's own probe of agent `x1`'s folder and apply its verdict.
+/// Run the engine's own probe of agent `x1`'s folder and apply its verdict,
+/// waiting for the probe's own answer, not another look's.
 fn probe(engine: &mut Engine) -> FolderRepoStatus {
     engine.spawn_folder_repo_probe("x1");
-    pump_until(
-        engine,
-        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
-    );
+    let probing = crate::engine::InFlightKey::FolderRepoProbe("x1".to_string());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while engine.is_in_flight(&probing) {
+        assert!(Instant::now() < deadline, "the probe never answered");
+        if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+            let _ = engine.process_worker_event(event);
+        }
+    }
     engine.folder_repo_status("x1")
 }
 
@@ -299,6 +304,81 @@ fn a_persons_worktree_that_is_gone_or_not_the_projects_is_left_alone() {
             "{case}: pull-request sync"
         );
     }
+}
+
+/// A verdict another look reports while the engine's probe runs does not
+/// end the probe: whoever waits for the fresh look asked for gets the probe's
+/// answer, not the answer of a look that began before it was asked for.
+#[test]
+fn another_looks_verdict_does_not_end_the_probe() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    let session = engine.session_by_id("x1").unwrap().clone();
+    assert!(engine.folder_check(&session).confirm("push").is_err());
+
+    engine.spawn_folder_repo_probe("x1");
+    let reported = engine
+        .worker_rx
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert!(
+        matches!(reported, WorkerEvent::FolderRepoStatusReady { .. }),
+        "{reported:?}"
+    );
+    engine.process_worker_event(reported);
+
+    assert!(engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
+        "x1".to_string()
+    )));
+}
+
+/// A verdict from a look that began before the one behind the verdict held,
+/// arriving after it, is dropped: the folder is never judged by the older look.
+#[test]
+fn a_late_verdict_from_an_older_look_is_dropped() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let older = Instant::now();
+    let newer = older + Duration::from_millis(1);
+
+    for (status, looked) in [
+        (FolderRepoStatus::NoRepo, newer),
+        (FolderRepoStatus::WorkingRepo, older),
+    ] {
+        engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+            session_id: "x1".to_string(),
+            status,
+            looked,
+        });
+    }
+
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
+}
+
+/// A probe asked for while one runs is followed by another once that one
+/// answers, so the ask is answered by a look that began after it.
+#[test]
+fn a_probe_asked_for_while_one_runs_is_followed_by_another() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.spawn_folder_repo_probe("x1");
+    engine.spawn_folder_repo_probe("x1");
+
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+    );
+
+    assert!(engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
+        "x1".to_string()
+    )));
 }
 
 /// The browser's own look at the folder may record what it found; a look
@@ -488,7 +568,14 @@ fn stage_and_discard_touch_only_the_file_asked_for() {
     std::fs::write(persons.worktree.join("a.txt"), "a changed\n").unwrap();
     std::fs::write(persons.worktree.join("b.txt"), "b changed\n").unwrap();
     std::fs::write(persons.worktree.join("c.txt"), "untracked\n").unwrap();
-    let status = |worktree: &Path| git(worktree, &["status", "--porcelain=v1"]);
+    // Without the index lock git status takes to refresh the index, which
+    // would make the stage it waits on fail.
+    let status = |worktree: &Path| {
+        git(
+            worktree,
+            &["--no-optional-locks", "status", "--porcelain=v1"],
+        )
+    };
 
     engine
         .apply_wire(WireCommand::StageFile {

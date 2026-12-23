@@ -4377,11 +4377,13 @@ fn folder_to_start_in(
 ) -> Result<(), crate::status_text::StatusText> {
     let session = &request.session;
     let comes_back = request.kind.comes_back();
+    let looked = std::time::Instant::now();
     match crate::folder_wait::place_now(Path::new(session.directory())) {
         Some(place) if place.is_gone() && comes_back => {
             let _ = worker_tx.send(WorkerEvent::FolderRepoStatusReady {
                 session_id: session.id.clone(),
                 status: git::FolderRepoStatus::Missing,
+                looked,
             });
             Err(crate::engine::reconnect_directory_missing_message(session))
         }

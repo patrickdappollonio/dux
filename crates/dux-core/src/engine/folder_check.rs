@@ -74,6 +74,7 @@ impl FolderCheck {
     ///
     /// The refusal, when git finds anything else at the folder.
     pub fn confirm(&self, doing: impl Into<Prose>) -> Result<(), FolderRefused> {
+        let looked = std::time::Instant::now();
         if self.holds() {
             return Ok(());
         }
@@ -82,6 +83,7 @@ impl FolderCheck {
             let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                 session_id: self.session_id.clone(),
                 status: verdict,
+                looked,
             });
         }
         Err(FolderRefused(self.refusal(doing.into(), status)))

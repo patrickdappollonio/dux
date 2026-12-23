@@ -139,6 +139,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         start_folders: super::StartFolders::default(),
         pending_deletions: HashSet::new(),
         folder_repo_statuses: HashMap::new(),
+        folder_looks: crate::engine::FolderLooks::default(),
         no_branch_checked_out: std::collections::HashSet::new(),
         changed_files_failures: crate::changes_status::ChangedFilesFailures::default(),
         closing_sessions: HashSet::new(),

@@ -333,6 +333,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         start_folders: dux_core::engine::StartFolders::default(),
         pending_deletions: std::collections::HashSet::new(),
         folder_repo_statuses: std::collections::HashMap::new(),
+        folder_looks: dux_core::engine::FolderLooks::default(),
         no_branch_checked_out: std::collections::HashSet::new(),
         changed_files_failures: ChangedFilesFailures::default(),
         closing_sessions: std::collections::HashSet::new(),

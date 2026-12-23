@@ -15,6 +15,7 @@ mod conversations;
 pub mod destructive_guard;
 mod events;
 mod folder_check;
+mod folder_looks;
 mod folder_removal;
 mod followup;
 mod in_flight;
@@ -144,6 +145,7 @@ pub(crate) use events::{
 pub(crate) use events::{remove_after_last_look, wait_then_last_look};
 pub(crate) use folder_check::adding_project_variables;
 pub use folder_check::{FolderCheck, FolderRefused};
+pub use folder_looks::FolderLooks;
 pub use folder_removal::program_working_in;
 pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_reaction};
 pub use in_flight::{
@@ -560,6 +562,7 @@ fn read_plain_folder_event_with(
         max_bytes,
         read,
     } = target;
+    let looked = Instant::now();
     let status = repo_status(&path);
     if status != crate::git::FolderRepoStatus::NoRepo {
         if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
@@ -578,7 +581,11 @@ fn read_plain_folder_event_with(
                 );
             }
         }
-        return WorkerEvent::FolderRepoStatusReady { session_id, status };
+        return WorkerEvent::FolderRepoStatusReady {
+            session_id,
+            status,
+            looked,
+        };
     }
     let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
         .map(|files| {
@@ -1071,6 +1078,8 @@ pub struct Engine {
     /// The live repository verdict for each standalone agent's folder, by session id; absent
     /// means "not probed yet". Read it through [`Engine::folder_repo_status`], never directly.
     pub folder_repo_statuses: HashMap<String, crate::git::FolderRepoStatus>,
+    /// When the looks behind those verdicts began, and the probe under way.
+    pub folder_looks: FolderLooks,
     /// Agents whose worktree branch sync last found with no branch checked out (a
     /// detached checkout, rebase or bisect). Runtime only; read through [`Engine::no_branch_checked_out`].
     pub no_branch_checked_out: HashSet<String>,
@@ -4003,12 +4012,14 @@ fn report_missing_directory(
     session_id: &str,
     directory: &Path,
 ) {
+    let looked = Instant::now();
     if crate::git::directory_presence(directory) != crate::git::DirectoryPresence::Missing {
         return;
     }
     let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
         session_id: session_id.to_string(),
         status: crate::git::FolderRepoStatus::Missing,
+        looked,
     });
 }
 
@@ -4645,9 +4656,12 @@ impl Engine {
         let session_id = session_id.to_string();
         let key = InFlightKey::FolderRepoProbe(session_id.clone());
         if self.is_in_flight(&key) {
+            // The probe under way began before this ask, so another follows it.
+            self.folder_looks.ask_again(&session_id);
             return;
         }
         self.mark_in_flight(key);
+        let looked = self.folder_looks.begin_probe(&session_id);
         let label = format!("folder-repo-probe:{session_id}");
         let probed_session = session_id.clone();
         let started = self.spawn_loop_worker(
@@ -4694,6 +4708,7 @@ impl Engine {
                 let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
                     session_id: session_id.clone(),
                     status,
+                    looked,
                 });
                 // One-shot: the next question about the folder asks again, and
                 // the in-flight key above is what stops that becoming a loop.
@@ -9780,6 +9795,7 @@ mod tests {
         let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
             session_id: "s1".to_string(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
+            looked: std::time::Instant::now(),
         });
         assert_eq!(engine.branch_sync_sessions.lock().expect("lock").len(), 1);
         assert_eq!(engine.pr_sync_sessions.lock().expect("lock").len(), 1);

@@ -304,6 +304,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         start_folders,
         pending_deletions: HashSet::new(),
         folder_repo_statuses: HashMap::new(),
+        folder_looks: dux_core::engine::FolderLooks::default(),
         no_branch_checked_out: std::collections::HashSet::new(),
         changed_files_failures: dux_core::changes_status::ChangedFilesFailures::default(),
         closing_sessions: HashSet::new(),
