@@ -476,19 +476,30 @@ mod tests {
         Value::Array(out)
     }
 
-    /// The "delete project?" body; a case that lists no worktrees removes
-    /// and keeps none by path.
-    fn delete_project_confirm(args: &Value) -> Prose {
-        crate::project_prose::delete_project_confirm_prose(
+    /// The "delete project?" description; `worktrees` null is git not having
+    /// answered, and a list it leaves out is empty.
+    fn delete_project_description(args: &Value) -> Prose {
+        let worktrees = &args["worktrees"];
+        let worktrees = (!worktrees.is_null()).then(|| crate::project_prose::ProjectWorktrees {
+            removed: strings(&worktrees["removed"]),
+            holding: strings(&worktrees["holding"]),
+            persons: strings(&worktrees["persons"]),
+            holding_others: strings(&worktrees["holding_others"]),
+        });
+        crate::project_prose::delete_project_description_prose(
             args["project_name"].as_str(),
             crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),
-            &crate::project_prose::ProjectWorktrees {
-                removed: strings(&args["removed"]),
-                holding: strings(&args["holding"]),
-                persons: strings(&args["persons"]),
-                holding_others: strings(&args["holding_others"]),
-            },
+            worktrees.as_ref(),
         )
+    }
+
+    /// What a project delete loses in commits with one agent's branches.
+    fn delete_project_lost_commits(args: &Value) -> Prose {
+        crate::project_prose::project_lost_commits_prose(
+            args["agent"].as_str().expect("agent"),
+            &fixture_unpushed(&args["lost"]).expect("a count or a failure"),
+        )
+        .unwrap_or_default()
     }
 
     /// The confirmation of a worktree whose maker dux cannot tell.
@@ -807,7 +818,9 @@ mod tests {
                 crate::add_project_prose::worktree_base_note_prose(&s("branch"))
             }
             "add_project_heuristic_note" => crate::add_project_prose::heuristic_branch_note_prose(),
-            "delete_project_confirm" => delete_project_confirm(args),
+            "delete_project_description" => delete_project_description(args),
+            "delete_project_asking_git" => crate::project_prose::delete_project_asking_git_prose(),
+            "delete_project_lost_commits" => delete_project_lost_commits(args),
             "remove_project_confirm" => crate::project_prose::remove_project_confirm_prose(
                 args["project_name"].as_str(),
                 crate::numeric::u64_to_usize(args["agent_count"].as_u64().expect("agent_count")),

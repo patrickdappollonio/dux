@@ -1155,6 +1155,23 @@ mod tests {
         }
     }
 
+    /// A dialog says what a delete destroys in `button_danger_border`, the
+    /// destructive confirm's colour, and cautions in `warning_fg`; in a theme
+    /// where the two match, a person cannot tell a loss from a caution.
+    #[test]
+    fn a_loss_and_a_caution_differ_in_every_loadable_theme() {
+        let (_dir, paths) = scratch_paths();
+        for listing in discover_available(&paths) {
+            let theme = load(&listing.id, &paths)
+                .unwrap_or_else(|err| panic!("theme {} failed to load: {err}", listing.id));
+            assert_ne!(
+                theme.button_danger_border, theme.warning_fg,
+                "theme {} paints a loss like a caution",
+                listing.id
+            );
+        }
+    }
+
     /// The cursor on a picker row that cannot be picked has to read as a
     /// cursor (it stands off the modal surface) and as not a pick (it is not
     /// the selection bar), in every theme dux can load.

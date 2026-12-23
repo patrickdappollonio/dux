@@ -272,6 +272,23 @@ struct DeleteWorktreesPlan {
     holding_others: Vec<String>,
     /// The worktrees the person made that the project's agents run in.
     persons: Vec<String>,
+    /// For each agent whose worktree goes and whose branches go with it, the
+    /// commits only those branches hold.
+    lost_commits: Vec<LostCommitsView>,
+}
+
+/// What a project delete loses in commits with one agent's branches, as
+/// [`dux_core::branch_history::AgentLostCommits`] says it.
+#[derive(Serialize)]
+struct LostCommitsView {
+    session_id: String,
+    /// How many commits are on no branch that stays and no remote, `null` when
+    /// git could not count them.
+    count: Option<u32>,
+    /// Whether the repository has anything to have pushed them to.
+    has_remote_refs: Option<bool>,
+    /// git's reason when it could not count, `null` when it could.
+    error: Option<String>,
 }
 
 /// `GET /api/v1/projects/{id}/delete-worktrees`: which of the project's agents'
@@ -284,22 +301,45 @@ async fn delete_worktrees_plan(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    let inputs = match state.engine.project_worktree_inputs(id).await {
+    let inputs = match state.engine.project_worktree_inputs(id.clone()).await {
         Err(unanswered) => return unanswered.into_response(),
         Ok(None) => return unknown_project(),
         Ok(Some(inputs)) => inputs,
     };
+    let branches = match state.engine.project_delete_branches(id).await {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(branches) => branches,
+    };
     let planned = tokio::task::spawn_blocking(move || {
-        dux_core::project_prose::ProjectWorktrees::of(&inputs.sessions, &inputs.project.id)
-            .asking_git(Path::new(&inputs.project.path))
+        let repo = Path::new(&inputs.project.path);
+        let planned =
+            dux_core::project_prose::ProjectWorktrees::of(&inputs.sessions, &inputs.project.id)
+                .asking_git(repo);
+        let lost = dux_core::branch_history::project_lost_commits(repo, &branches, &planned);
+        (planned, lost)
     })
     .await;
     match planned {
-        Ok(planned) => Json(DeleteWorktreesPlan {
+        Ok((planned, lost)) => Json(DeleteWorktreesPlan {
             removed: planned.removed,
             holding: planned.holding,
             holding_others: planned.holding_others,
             persons: planned.persons,
+            lost_commits: lost
+                .into_iter()
+                .map(|agent| {
+                    let (count, has_remote_refs, error) = match agent.lost {
+                        Ok(lost) => (Some(lost.count), Some(lost.has_remote_refs), None),
+                        Err(reason) => (None, None, Some(reason)),
+                    };
+                    LostCommitsView {
+                        session_id: agent.session_id,
+                        count,
+                        has_remote_refs,
+                        error,
+                    }
+                })
+                .collect(),
         })
         .into_response(),
         Err(error) => {
@@ -1364,6 +1404,74 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&dirty).unwrap(),
             serde_json::json!({"copy_changes_warning": null, "uncommitted_files": 2})
+        );
+    }
+
+    /// The delete question names each agent whose branch goes with its
+    /// worktree and how many commits only that branch holds.
+    #[tokio::test]
+    async fn the_delete_question_counts_the_commits_each_agent_s_branch_loses() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let worktree = tmp.path().join("w-feat");
+        let git = |dir: &Path, args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        for message in ["one", "two"] {
+            git(&worktree, &["commit", "-q", "--allow-empty", "-m", message]);
+        }
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.projects.push(dux_core::model::Project {
+            id: "p1".to_string(),
+            name: "alpha".to_string(),
+            path: repo.to_string_lossy().into_owned(),
+            explicit_default_provider: None,
+            default_provider: dux_core::model::ProviderKind::new("claude"),
+            leading_branch: Some("main".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+            current_branch: "main".to_string(),
+            branch_status: dux_core::model::ProjectBranchStatus::Leading,
+            path_missing: false,
+            created_at: None,
+        });
+        let mut agent = crate::test_support::sample_agent("s1");
+        if let Some(managed) = agent.workspace.as_managed_mut() {
+            managed.worktree_path = worktree.to_string_lossy().into_owned();
+        }
+        engine.sessions.push(agent);
+        let app = crate::server::router(crate::test_support::spawn_test_engine(engine, &tmp));
+
+        let (status, _, body) = get_answer(app, "/api/v1/projects/p1/delete-worktrees").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["lost_commits"],
+            serde_json::json!([{
+                "session_id": "s1",
+                "count": 2,
+                "has_remote_refs": false,
+                "error": null,
+            }])
         );
     }
 

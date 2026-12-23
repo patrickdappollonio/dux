@@ -3427,6 +3427,34 @@ impl Engine {
         })
     }
 
+    /// What a delete of project `project_id` plans for the branches of each of
+    /// its agents in a worktree dux made, as the delete itself plans them: no
+    /// dialog asks about branches, so their provenance decides. Git resolves
+    /// the plans, off this thread, through
+    /// [`crate::branch_history::project_lost_commits`].
+    pub fn project_delete_branches(
+        &self,
+        project_id: &str,
+    ) -> Vec<crate::branch_history::AgentDeleteBranches> {
+        self.sessions
+            .iter()
+            .filter(|session| session.project_id() == Some(project_id))
+            .filter_map(|session| {
+                let managed = session.workspace.as_managed()?;
+                Some(crate::branch_history::AgentDeleteBranches {
+                    session_id: session.id.clone(),
+                    agent: session.display_label(),
+                    worktree: managed.worktree_path.clone(),
+                    plan: self.branch_plan_for(
+                        &session.id,
+                        managed,
+                        &crate::branch_history::BranchDeleteRequest::unasked(),
+                    ),
+                })
+            })
+            .collect()
+    }
+
     /// Record branches a delete dialog's offer found in the agent's HEAD reflog
     /// that its list did not have yet, so the delete decides over them too.
     pub fn record_offered_branches(

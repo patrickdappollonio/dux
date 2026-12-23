@@ -5041,18 +5041,53 @@ impl App {
     }
 
     /// Ask git, off the UI thread, which of `project`'s agents' worktrees hold
-    /// another worktree, which the delete keeps; the dialog says so once it
-    /// knows.
+    /// another worktree, which the delete keeps, and how many commits the
+    /// branches that go with the others hold alone; the dialog says so once
+    /// it knows.
     fn ask_git_about_project_worktrees(&mut self, project: &Project) {
         self.project_delete_worktrees = None;
         let (tx, rx) = mpsc::channel();
         self.project_delete_worktrees_rx = Some(rx);
         let worktrees =
             dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, &project.id);
+        let branches = self.engine.project_delete_branches(&project.id);
+        let asked_for = self.project_agent_folders(&project.id);
+        self.project_delete_asked = Some((project.id.clone(), asked_for.clone()));
         let (project_id, repo) = (project.id.clone(), PathBuf::from(&project.path));
         std::thread::spawn(move || {
-            let _ = tx.send((project_id, worktrees.asking_git(&repo)));
+            let worktrees = worktrees.asking_git(&repo);
+            let lost_commits =
+                dux_core::branch_history::project_lost_commits(&repo, &branches, &worktrees);
+            let _ = tx.send(crate::app::ProjectDeleteLook {
+                project_id,
+                asked_for,
+                worktrees,
+                lost_commits,
+            });
         });
+    }
+
+    /// Each agent of `project_id` with its folder, which a look at git about
+    /// the project's delete was asked for.
+    pub(crate) fn project_agent_folders(&self, project_id: &str) -> Vec<(String, String)> {
+        self.engine
+            .sessions
+            .iter()
+            .filter(|s| s.project_id() == Some(project_id))
+            .map(|s| (s.id.clone(), s.directory().to_string()))
+            .collect()
+    }
+
+    /// Git's answer about a delete of `project_id`, while it still speaks of
+    /// the project's agents as they are.
+    pub(crate) fn project_delete_look(
+        &self,
+        project_id: &str,
+    ) -> Option<&crate::app::ProjectDeleteLook> {
+        self.project_delete_worktrees.as_ref().filter(|look| {
+            look.project_id == project_id
+                && look.asked_for == self.project_agent_folders(project_id)
+        })
     }
 
     /// Fold git's answer about the Delete Project dialog's worktrees into the
@@ -5081,12 +5116,10 @@ impl App {
         &self,
         project_id: &str,
     ) -> dux_core::project_prose::ProjectWorktrees {
-        match &self.project_delete_worktrees {
-            Some((asked, worktrees)) if asked == project_id => worktrees.clone(),
-            Some(_) | None => {
-                dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id)
-            }
-        }
+        self.project_delete_look(project_id).map_or_else(
+            || dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id),
+            |look| look.worktrees.clone(),
+        )
     }
 
     /// Every agent worktree a delete of `project_id` removes, with its agent;
@@ -5108,16 +5141,31 @@ impl App {
     /// Keep the open Delete Project dialog's worktree lines in step with the
     /// project's agents, keeping answers already in.
     fn follow_project_worktrees(&mut self) {
-        let PromptState::ConfirmDeleteProject {
-            project_id,
-            worktree_files,
-            ..
-        } = &self.prompt
-        else {
+        let PromptState::ConfirmDeleteProject { project_id, .. } = &self.prompt else {
             return;
         };
         let project_id = project_id.clone();
+        // The agents changed since git was asked: ask again, about them.
+        let asked = self
+            .project_delete_asked
+            .as_ref()
+            .is_some_and(|(asked, agents)| {
+                *asked == project_id && *agents == self.project_agent_folders(&project_id)
+            });
+        if !asked
+            && let Some(project) = self
+                .engine
+                .projects
+                .iter()
+                .find(|project| project.id == project_id)
+                .cloned()
+        {
+            self.ask_git_about_project_worktrees(&project);
+        }
         let worktrees = self.project_worktrees(&project_id);
+        let PromptState::ConfirmDeleteProject { worktree_files, .. } = &self.prompt else {
+            return;
+        };
         let unchanged = worktree_files
             .iter()
             .map(|entry| entry.session_id.as_str())
@@ -7448,6 +7496,7 @@ mod tests {
             project_worktree_files: None,
             project_delete_worktrees: None,
             project_delete_worktrees_rx: None,
+            project_delete_asked: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
             uncommitted_files_rx: None,
@@ -12720,10 +12769,9 @@ mod tests {
             app.drain_project_delete_worktrees();
         }
 
+        app.drain_project_worktree_files();
         let PromptState::ConfirmDeleteProject {
             project_id,
-            project_name,
-            agent_count,
             worktree_files,
             ..
         } = &app.prompt
@@ -12737,16 +12785,69 @@ mod tests {
             worktree_files.is_empty(),
             "no files are said to go: {worktree_files:?}"
         );
-        let body = dux_core::project_prose::delete_project_confirm_prose(
-            Some(project_name),
-            *agent_count,
+        let kept: Vec<String> = dux_core::project_prose::delete_project_kept_entries(
             &app.delete_project_worktrees(project_id),
         )
-        .plain();
+        .iter()
+        .map(Prose::plain)
+        .collect();
         assert!(
-            body.contains("which holds another worktree, is kept too"),
-            "{body}"
+            kept.iter()
+                .any(|entry| entry.ends_with(", which holds another worktree")),
+            "{kept:?}"
         );
+    }
+
+    /// The commits only the agent's branch holds go with it: the dialog
+    /// counts them once git has answered, in the colour of what is lost.
+    #[test]
+    fn the_delete_project_dialog_counts_the_commits_the_agents_branch_loses() {
+        let (_root, mut app, worktree) = project_with_a_real_agent();
+        crate::app::test_support::run_git(
+            &worktree,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "only here",
+            ],
+        );
+
+        app.execute_command("delete-project")
+            .expect("open the confirmation");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.project_delete_worktrees.is_none() {
+            assert!(std::time::Instant::now() < deadline, "git never answered");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.drain_project_delete_worktrees();
+        }
+
+        let look = app.project_delete_worktrees.as_ref().expect("git answered");
+        let counted: Vec<u32> = look
+            .lost_commits
+            .iter()
+            .map(|agent| agent.lost.as_ref().expect("git counted").count)
+            .collect();
+        assert_eq!(counted, [1], "{look:?}");
+        let buf = crate::app::test_support::render_at(&mut app, 120, 40);
+        let shown = crate::app::test_support::screen(&buf);
+        let row = (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("1 commit in")
+            })
+            .unwrap_or_else(|| panic!("no commits line:\n{shown}"));
+        let at = (0..buf.area.width)
+            .find(|&x| buf[(x, row)].symbol() == "1" && buf[(x + 2, row)].symbol() == "c")
+            .expect("on the row");
+        assert_eq!(buf[(at, row)].fg, app.theme.button_danger_border, "{shown}");
     }
 
     /// Cancelling the dialog stops its counter on the next drain, so nothing

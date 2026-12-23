@@ -1672,6 +1672,88 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
     }
 }
 
+/// One agent of a project, with what a delete of the project, which asks
+/// nobody about branches, plans for its branches; read on the engine's thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentDeleteBranches {
+    /// The agent's id.
+    pub session_id: String,
+    /// The agent's name as the dialogs show it.
+    pub agent: String,
+    /// The worktree dux made for it.
+    pub worktree: String,
+    pub(crate) plan: BranchPlan,
+}
+
+/// The commits a project delete loses with one agent's branches: those on no
+/// branch that stays and no remote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentLostCommits {
+    /// The agent's id.
+    pub session_id: String,
+    /// The agent's name as the dialogs show it.
+    pub agent: String,
+    /// The branches the delete removes with the agent's worktree.
+    pub branches: Vec<String>,
+    /// How many commits only they hold, or why git could not count them.
+    pub lost: crate::delete_agent_prose::UnpushedAnswer,
+}
+
+/// For each worktree in `worktrees` that a project delete removes, the
+/// branches git says the delete removes with it, as `agents` plan them, and
+/// the commits on them that no branch that stays and no remote holds. An
+/// agent whose delete removes no branch is left out; each worktree is counted
+/// once, for its first agent. Blocking: runs git in `repo`.
+pub fn project_lost_commits(
+    repo: &Path,
+    agents: &[AgentDeleteBranches],
+    worktrees: &crate::project_prose::ProjectWorktrees,
+) -> Vec<AgentLostCommits> {
+    let mut counted: Vec<&str> = Vec::new();
+    let mut going: Vec<(&AgentDeleteBranches, Vec<PinnedBranch>)> = Vec::new();
+    for agent in agents {
+        if !worktrees.removes(&agent.worktree) || counted.contains(&agent.worktree.as_str()) {
+            continue;
+        }
+        counted.push(&agent.worktree);
+        let resolved = resolve_plan(repo, Path::new(&agent.worktree), &agent.plan);
+        let branches: Vec<PinnedBranch> = resolved
+            .delete
+            .into_iter()
+            .map(|planned| planned.branch)
+            .collect();
+        if !branches.is_empty() {
+            going.push((agent, branches));
+        }
+    }
+    let local = local_branches(repo);
+    if let Err(err) = &local {
+        crate::logger::warn(&format!(
+            "could not list the branches for the delete project dialog: {err:#}"
+        ));
+    }
+    // A commit on two branches that both go is lost with each.
+    let all_going: Vec<&str> = going
+        .iter()
+        .flat_map(|(_, branches)| branches.iter().map(|branch| branch.name.as_str()))
+        .collect();
+    going
+        .iter()
+        .map(|(agent, branches)| {
+            let oids: Vec<&str> = branches.iter().map(|branch| branch.oid.as_str()).collect();
+            AgentLostCommits {
+                session_id: agent.session_id.clone(),
+                agent: agent.agent.clone(),
+                branches: branches.iter().map(|branch| branch.name.clone()).collect(),
+                lost: match &local {
+                    Ok(local) => count_at(repo, &oids, &all_going, local),
+                    Err(err) => Err(crate::git::unpushed_count_failure_reason(err)),
+                },
+            }
+        })
+        .collect()
+}
+
 /// Counts uncommitted files in `worktree` without resolving or recording
 /// branches. Blocking (shells out to git); call on a background worker.
 ///
