@@ -106,6 +106,61 @@ fn a_record_that_cannot_be_written_stops_nothing_dux_does() {
     );
 }
 
+/// Triggers that end the whole transaction when a record is written, as SQLite
+/// does on a full disk, an I/O error or a busy database.
+const END_THE_TRANSACTION_ON_RECORD_WRITES: &str = "\
+    create trigger end_on_agent_insert before insert on agent_records \
+    begin select raise(rollback, 'the disk is full'); end; \
+    create trigger end_on_agent_update before update on agent_records \
+    begin select raise(rollback, 'the disk is full'); end;";
+
+/// A record write that ends the transaction it runs in fails the delete and the
+/// create it is part of, with none of their rows changed.
+#[test]
+fn a_record_write_that_ends_the_transaction_leaves_a_delete_and_a_create_undone() {
+    let (_dir, _path, store) = store();
+    store.run_sql_for_tests(
+        "insert into projects (id, path, name, created_at, updated_at) \
+         values ('p1', '/code/widget', 'widget', 'x', 'x')",
+    );
+    store
+        .create_session(&created_folder("kept", "/agents/kept"))
+        .unwrap();
+    let rows_of = |id: &str| {
+        count(
+            &store,
+            &format!(
+                "select (select count(*) from agent_sessions where id = '{id}') \
+                 + (select count(*) from agent_tabs where session_id = '{id}') \
+                 + (select count(*) from session_branch_history where session_id = '{id}') \
+                 + (select count(*) from pending_folder_removals where session_id = '{id}')"
+            ),
+        )
+    };
+    let before = rows_of("kept");
+    store.run_sql_for_tests(END_THE_TRANSACTION_ON_RECORD_WRITES);
+
+    let deleted = store.delete_session_with_folder_removal(
+        "kept",
+        Some(&PendingFolderRemoval {
+            session_id: "kept".to_string(),
+            label: "kept".to_string(),
+            path: "/agents/kept".to_string(),
+            identity: DirectoryIdentity {
+                device: 7,
+                inode: 8,
+                mark: Some(FolderMark([0x5a; 16])),
+            },
+        }),
+    );
+    let created = store.create_session(&sample_session("new", "p1", "dux/new"));
+
+    assert!(deleted.is_err(), "the delete said it worked");
+    assert!(created.is_err(), "the create said it worked");
+    assert_eq!(rows_of("kept"), before);
+    assert_eq!(rows_of("new"), 0);
+}
+
 /// An open of a database whose records are up to date changes no schema: the
 /// view is not dropped and made again.
 #[test]

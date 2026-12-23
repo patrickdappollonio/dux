@@ -2363,8 +2363,9 @@ impl SessionStore {
     ///
     /// # Errors
     ///
-    /// Fails when the row cannot be deleted; nothing is changed then. A record that
-    /// cannot be settled is logged and the row goes.
+    /// Fails when the row cannot be deleted, or the record's write ended the
+    /// transaction; nothing is changed then. A record that cannot be settled
+    /// otherwise is logged and the row goes.
     pub fn delete_pending_worktree_removal_settled(
         &self,
         session_id: &str,
@@ -2386,7 +2387,7 @@ impl SessionStore {
         if let Some(path) = path {
             records::keep_going(&tx, "settle a removed worktree's record", |tx| {
                 records::settle_removal_in(tx, &path, look)
-            });
+            })?;
         }
         tx.commit()?;
         Ok(())
@@ -2425,7 +2426,7 @@ impl SessionStore {
             &tx,
             "record what became of a deleted agent's folder",
             |tx| records::settle_created_folder(tx, session_id, fate),
-        );
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -3208,7 +3209,7 @@ impl SessionStore {
                     records::close_agent_record(tx, id, records::AgentDeletedHow::ProjectRemoved)
                 })
             },
-        );
+        )?;
         tx.execute(
             "delete from session_prs where session_id in \
              (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
@@ -3598,7 +3599,7 @@ impl SessionStore {
         Self::upsert_session_in(&tx, session)?;
         records::keep_going(&tx, "record a new agent", |tx| {
             records::record_created_agent(tx, session)
-        });
+        })?;
         if let Some(managed) = session.workspace.as_managed()
             && !managed.initial_branch.is_empty()
         {
@@ -3719,7 +3720,7 @@ impl SessionStore {
         if updated > 0 {
             records::keep_going(conn, "record an agent's name", |conn| {
                 records::follow_agent_name(conn, &session.id, session.title.as_deref())
-            });
+            })?;
             return Ok(());
         }
         // A new session lands one above the overall minimum (agents are one global list;
@@ -3993,8 +3994,9 @@ impl SessionStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the session's rows cannot be deleted or the
-    /// folder removal cannot be recorded; nothing is changed then.
+    /// Returns an error when the session's rows cannot be deleted, the folder
+    /// removal cannot be recorded, or closing the agent's record ended the
+    /// transaction; nothing is changed then.
     pub fn delete_session_with_folder_removal(
         &self,
         id: &str,
@@ -4008,7 +4010,7 @@ impl SessionStore {
         }
         records::keep_going(&tx, "close a deleted agent's record", |tx| {
             records::close_agent_record(tx, id, records::AgentDeletedHow::AgentDelete)
-        });
+        })?;
         tx.execute("delete from session_prs where session_id = ?1", params![id])?;
         tx.execute(
             "delete from session_pr_overrides where session_id = ?1",

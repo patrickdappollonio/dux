@@ -438,29 +438,59 @@ fn stored_view(conn: &Connection) -> Result<Option<String>> {
 
 /// Runs `write` in a savepoint on `conn`: a failure is undone, written to dux.log
 /// with `what`, and goes no further, so recordkeeping never stops what dux does.
+///
+/// # Errors
+///
+/// Fails when the failure ended the transaction `conn` was in, or could not be undone;
+/// the caller must stop, since its own writes are gone or would commit one by one.
 pub(super) fn keep_going(
     conn: &Connection,
     what: &str,
     write: impl FnOnce(&Connection) -> Result<()>,
-) {
-    if let Err(err) = in_savepoint(conn, write) {
-        crate::logger::warn(&format!(
-            "could not {what}; dux went on without it: {err:#}"
-        ));
+) -> Result<()> {
+    let in_transaction = !conn.is_autocommit();
+    let Err(failure) = in_savepoint(conn, write) else {
+        return Ok(());
+    };
+    match failure {
+        Failure::Undone(err) if !(in_transaction && conn.is_autocommit()) => {
+            crate::logger::warn(&format!(
+                "could not {what}; dux went on without it: {err:#}"
+            ));
+            Ok(())
+        }
+        Failure::Undone(err) | Failure::NotUndone(err) => Err(err.context(format!(
+            "could not {what}, and the write it was part of ended"
+        ))),
     }
 }
 
-fn in_savepoint(conn: &Connection, write: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
-    conn.execute_batch("savepoint records")?;
-    match write(conn) {
-        Ok(()) => {
-            conn.execute_batch("release records")?;
-            Ok(())
-        }
-        Err(err) => match conn.execute_batch("rollback to records; release records") {
-            Ok(()) => Err(err),
-            Err(undo) => Err(err.context(format!("and it could not be undone: {undo}"))),
+/// How a write in a savepoint failed.
+enum Failure {
+    /// Rolled back to the savepoint.
+    Undone(anyhow::Error),
+    /// The rollback to the savepoint failed too.
+    NotUndone(anyhow::Error),
+}
+
+fn in_savepoint(
+    conn: &Connection,
+    write: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<(), Failure> {
+    conn.execute_batch("savepoint records")
+        .map_err(|err| Failure::Undone(err.into()))?;
+    let err = match write(conn) {
+        Ok(()) => match conn.execute_batch("release records") {
+            Ok(()) => return Ok(()),
+            Err(err) => anyhow::Error::from(err),
         },
+        Err(err) => err,
+    };
+    match conn.execute_batch("rollback to records; release records") {
+        Ok(()) => Err(Failure::Undone(err)),
+        Err(undo) => Err(Failure::NotUndone(
+            err.context(format!("and it could not be undone: {undo}")),
+        )),
     }
 }
 
