@@ -134,7 +134,7 @@ pub(crate) struct ConversationStamp {
 pub struct SessionStore {
     conn: Connection,
     /// dux's worktrees folder, where the records place each worktree inside it.
-    worktrees_root: records::WorktreesRoot,
+    worktrees_root: records::RootBeside,
     /// How many rows of `tab_conversations` this connection has changed.
     tab_conversation_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -301,7 +301,7 @@ impl SessionStore {
             crate::file_modes::restrict_to_owner_best_effort(&path, "session database");
         }
         let mut store = Self::with_connection(conn);
-        store.worktrees_root = records::WorktreesRoot::beside(path);
+        store.worktrees_root = records::RootBeside::of(path);
         store.migrate()?;
         Ok(store)
     }
@@ -317,7 +317,7 @@ impl SessionStore {
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self::with_connection(conn);
-        store.worktrees_root = records::WorktreesRoot::beside(path);
+        store.worktrees_root = records::RootBeside::of(path);
         Ok(store)
     }
 
@@ -336,7 +336,7 @@ impl SessionStore {
         ));
         Self {
             conn,
-            worktrees_root: records::WorktreesRoot::default(),
+            worktrees_root: records::RootBeside::default(),
             tab_conversation_changes,
         }
     }
@@ -380,7 +380,7 @@ impl SessionStore {
         // The records are for later questions: a failure to keep them is logged
         // and the open goes on.
         if let Err(err) = records::migrate(&self.conn)
-            .and_then(|()| records::repair(&self.conn, &self.worktrees_root))
+            .and_then(|()| records::repair(&self.conn, &self.worktrees_root.now()))
         {
             crate::logger::warn(&format!(
                 "could not bring the worktree and agent records up to date; dux went on \
@@ -2022,7 +2022,7 @@ impl SessionStore {
         records::keep_going(&tx, "record that a worktree is being removed", |tx| {
             let mark = records::worktree_removing_in(
                 tx,
-                &self.worktrees_root,
+                &self.worktrees_root.now(),
                 &NewWorktreeRecord {
                     project: RecordProject {
                         id: &managed.project_id,
@@ -2305,7 +2305,7 @@ impl SessionStore {
             )
             .context("failed to record a left-over worktree folder")?;
         records::keep_going(&tx, "record a worktree folder left behind", |tx| {
-            records::worktree_folder_left_behind_in(tx, &self.worktrees_root, &record.path)
+            records::worktree_folder_left_behind_in(tx, &self.worktrees_root.now(), &record.path)
         })?;
         tx.commit()?;
         Ok(written > 0)
@@ -2409,7 +2409,7 @@ impl SessionStore {
             .context("failed to keep a left-over folder's branches")?;
         if kept > 0 {
             records::keep_going(&tx, "record that a left-behind folder went", |tx| {
-                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root, path)
+                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root.now(), path)
             })?;
         }
         tx.commit()?;
@@ -2442,7 +2442,7 @@ impl SessionStore {
             .context("failed to forget a left-over worktree folder")?;
         if forgotten > 0 {
             records::keep_going(&tx, "record that a left-behind folder went", |tx| {
-                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root, path)
+                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root.now(), path)
             })?;
         }
         tx.commit()?;
@@ -3371,7 +3371,7 @@ impl SessionStore {
                 leftovers.iter().try_for_each(|path| {
                     records::worktree_folder_no_longer_left_behind_in(
                         tx,
-                        &self.worktrees_root,
+                        &self.worktrees_root.now(),
                         path,
                     )
                 })
@@ -3701,7 +3701,7 @@ impl SessionStore {
         .with_context(|| format!("failed to write the first tab of agent {}", session.id))?;
         Self::upsert_session_in(&tx, session)?;
         records::keep_going(&tx, "record a new agent", |tx| {
-            records::record_created_agent(tx, &self.worktrees_root, session)
+            records::record_created_agent(tx, &self.worktrees_root.now(), session)
         })?;
         if let Some(managed) = session.workspace.as_managed()
             && !managed.initial_branch.is_empty()

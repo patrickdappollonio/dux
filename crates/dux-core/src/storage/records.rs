@@ -324,36 +324,90 @@ static ROOT_LOOKS: crate::folder_wait::Looks<std::path::PathBuf, WorktreesRoot> 
 #[cfg(test)]
 static ROOT_READS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-impl WorktreesRoot {
-    /// The worktrees folder beside the database at `db_path`, read from disk once per run
-    /// on a thread of its own: the open that first asks waits a short while for it, and
-    /// until the read answers every open has the folder only as it is spelled.
-    pub(super) fn beside(db_path: &std::path::Path) -> Self {
+/// The worktrees folders whose slow read dux.log has said, so it says each once.
+static SLOW_ROOTS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// dux's worktrees folder beside one database, as a connection to it uses it: the answer of
+/// the one read of the folder per run once it came, whenever the connection was opened, and
+/// until then the folder only as it is spelled.
+#[derive(Clone, Debug, Default)]
+pub(super) struct RootBeside {
+    /// The folder as the database's folder spells it; `None` for a database with no folder.
+    spelled: Option<std::path::PathBuf>,
+}
+
+impl RootBeside {
+    /// The worktrees folder beside the database at `db_path`, whose read from disk, once per
+    /// run on a thread of its own, the open that first asks waits a short while for; a read
+    /// that does not answer in that while is said once in dux.log.
+    pub(super) fn of(db_path: &std::path::Path) -> Self {
         let Some(folder) = db_path.parent() else {
             return Self::default();
         };
         let spelled = folder.join("worktrees");
-        if let Some(root) = read_roots().as_ref().and_then(|read| read.get(&spelled)) {
-            return root.clone();
+        if read_roots()
+            .as_ref()
+            .is_some_and(|read| read.contains_key(&spelled))
+        {
+            return Self {
+                spelled: Some(spelled),
+            };
         }
         let look = ROOT_LOOKS.ask(&spelled, {
             let spelled = spelled.clone();
             move || {
-                let root = Self::read(&spelled);
+                let root = WorktreesRoot::read(&spelled);
                 read_roots()
                     .get_or_insert_with(HashMap::new)
                     .insert(spelled, root.clone());
                 root
             }
         });
-        match look.wait_within(crate::folder_wait::short_wait()) {
-            crate::folder_wait::Late::Answered(root) => root,
-            crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => Self {
-                roots: vec![spelled],
-                linked_projects: Vec::new(),
-            },
+        if !matches!(
+            look.wait_within(crate::folder_wait::short_wait()),
+            crate::folder_wait::Late::Answered(_)
+        ) {
+            say_slow_root(&spelled);
+        }
+        Self {
+            spelled: Some(spelled),
         }
     }
+
+    /// The worktrees folder as the read found it, or only as it is spelled while the read
+    /// has not answered. Never blocks.
+    pub(super) fn now(&self) -> WorktreesRoot {
+        let Some(spelled) = &self.spelled else {
+            return WorktreesRoot::default();
+        };
+        if let Some(root) = read_roots().as_ref().and_then(|read| read.get(spelled)) {
+            return root.clone();
+        }
+        WorktreesRoot {
+            roots: vec![spelled.clone()],
+            linked_projects: Vec::new(),
+        }
+    }
+}
+
+/// Says in dux.log, once per run, that the read of the worktrees folder `spelled` has not
+/// answered, so records match by its spelling alone until it does.
+fn say_slow_root(spelled: &std::path::Path) {
+    let mut said = SLOW_ROOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said.iter().any(|slow| slow == spelled) {
+        return;
+    }
+    said.push(spelled.to_path_buf());
+    crate::logger::warn(&format!(
+        "the worktrees folder {} did not answer in time, so dux matches its worktree records \
+         by the folder as it is spelled until it does",
+        spelled.display()
+    ));
+}
+
+impl WorktreesRoot {
 
     /// The worktrees folder spelled `spelled`, as the disk resolves it. Blocking.
     fn read(spelled: &std::path::Path) -> Self {
@@ -1890,7 +1944,7 @@ impl SessionStore {
     /// not make the worktree.
     pub fn claim_worktree_record(&self, new: &NewWorktreeRecord<'_>) -> Result<WorktreeRecordId> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a new worktree")?;
-        let id = claim_worktree_record_in(&tx, &self.worktrees_root, new)?;
+        let id = claim_worktree_record_in(&tx, &self.worktrees_root.now(), new)?;
         tx.commit()
             .context("failed to commit the record of a new worktree")?;
         Ok(id)
@@ -1910,7 +1964,7 @@ impl SessionStore {
         identity: Option<crate::leftover_folders::FolderIdentity>,
     ) -> Result<()> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a made worktree")?;
-        worktree_record_made_in(&tx, &self.worktrees_root, id, path, identity)?;
+        worktree_record_made_in(&tx, &self.worktrees_root.now(), id, path, identity)?;
         tx.commit()
             .context("failed to commit the record of a made worktree")?;
         Ok(())
@@ -1926,7 +1980,7 @@ impl SessionStore {
     /// Fails when the write fails; nothing is written then.
     pub fn settle_claimed_worktree(&self, id: WorktreeRecordId, look: &ClaimLook) -> Result<()> {
         let tx = immediate_tx(&self.conn).context("failed to start settling a claim")?;
-        settle_claim_in(&tx, &self.worktrees_root, id, look)?;
+        settle_claim_in(&tx, &self.worktrees_root.now(), id, look)?;
         tx.commit().context("failed to commit a settled claim")?;
         Ok(())
     }
@@ -1944,7 +1998,7 @@ impl SessionStore {
         look: WorktreeLook,
     ) -> Result<()> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a rollback")?;
-        worktree_record_rolled_back_in(&tx, &self.worktrees_root, id, look)?;
+        worktree_record_rolled_back_in(&tx, &self.worktrees_root.now(), id, look)?;
         tx.commit()
             .context("failed to commit a rollback's record")?;
         Ok(())
@@ -1963,7 +2017,7 @@ impl SessionStore {
         origin: WorktreeOrigin,
         how: WorktreeRecordedHow,
     ) -> Result<WorktreeRecordId> {
-        record_worktree_in(&self.conn, &self.worktrees_root, new, origin, how)
+        record_worktree_in(&self.conn, &self.worktrees_root.now(), new, origin, how)
     }
 
     /// Sets the state of record `id`, and why it changed.
@@ -2001,7 +2055,7 @@ impl SessionStore {
     ///
     /// Fails when the write fails.
     pub fn worktree_folder_left_behind(&self, path: &str) -> Result<()> {
-        worktree_folder_left_behind_in(&self.conn, &self.worktrees_root, path)
+        worktree_folder_left_behind_in(&self.conn, &self.worktrees_root.now(), path)
     }
 
     /// Records that the folder left behind at `path` is no longer dux's to list.
@@ -2010,7 +2064,7 @@ impl SessionStore {
     ///
     /// Fails when the write fails.
     pub fn worktree_folder_no_longer_left_behind(&self, path: &str) -> Result<()> {
-        worktree_folder_no_longer_left_behind_in(&self.conn, &self.worktrees_root, path)
+        worktree_folder_no_longer_left_behind_in(&self.conn, &self.worktrees_root.now(), path)
     }
 
     /// Records that the worktree `new` names is being removed, for `reason`, writing a
@@ -2026,7 +2080,7 @@ impl SessionStore {
         reason: WorktreeStateReason,
     ) -> Result<RemovalMark> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a removal")?;
-        let mark = worktree_removing_in(&tx, &self.worktrees_root, new, reason)?;
+        let mark = worktree_removing_in(&tx, &self.worktrees_root.now(), new, reason)?;
         tx.commit()
             .context("failed to commit the record of a removal")?;
         Ok(mark)
@@ -2053,7 +2107,7 @@ impl SessionStore {
     pub fn worktrees_removed_by_reset(&self, removed: &[std::path::PathBuf]) -> Result<()> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a reset")?;
         for path in removed {
-            removed_by_reset_in(&tx, &self.worktrees_root, &path.to_string_lossy())?;
+            removed_by_reset_in(&tx, &self.worktrees_root.now(), &path.to_string_lossy())?;
         }
         tx.commit()
             .context("failed to commit what a reset removed")?;
@@ -2119,7 +2173,7 @@ impl SessionStore {
         };
         let pending_places: Vec<String> = pending
             .iter()
-            .filter_map(|path| self.worktrees_root.place_of(path))
+            .filter_map(|path| self.worktrees_root.now().place_of(path))
             .collect();
         let mut stmt = self.conn.prepare(
             "select id, path, state, project_path, path_in_root, branch_first, removals \
@@ -2195,6 +2249,9 @@ mod keeping_tests;
 
 #[cfg(test)]
 mod removal_tests;
+
+#[cfg(test)]
+mod look_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2319,7 +2376,7 @@ mod tests {
         assert_eq!(state_of(&store, made).0, "present");
         assert_eq!(state_of(&store, failed).0, "not_made");
         assert_eq!(
-            live_worktree_at(&store.conn, &store.worktrees_root, "/real/w/a").unwrap(),
+            live_worktree_at(&store.conn, &store.worktrees_root.now(), "/real/w/a").unwrap(),
             Some(made)
         );
 
@@ -2337,7 +2394,7 @@ mod tests {
             ("gone".to_string(), Some("path_reused".to_string()))
         );
         assert_eq!(
-            live_worktree_at(&store.conn, &store.worktrees_root, "/real/w/a").unwrap(),
+            live_worktree_at(&store.conn, &store.worktrees_root.now(), "/real/w/a").unwrap(),
             Some(again)
         );
     }
@@ -2981,7 +3038,7 @@ mod tests {
             .unwrap();
         let present = WorktreeRecordId(store.conn.last_insert_rowid());
 
-        let live = live_worktree_at(&store.conn, &store.worktrees_root, "/w/a").unwrap();
+        let live = live_worktree_at(&store.conn, &store.worktrees_root.now(), "/w/a").unwrap();
 
         assert_eq!(live, Some(present), "not the claim {claim:?}");
     }
@@ -3142,7 +3199,7 @@ mod tests {
             .unwrap();
 
         let tx = immediate_tx(&store.conn).unwrap();
-        claim_worktree_record_in(&tx, &store.worktrees_root, &worktree("/w/b", "p1")).unwrap();
+        claim_worktree_record_in(&tx, &store.worktrees_root.now(), &worktree("/w/b", "p1")).unwrap();
         note_worktree_look_in(&tx, id, WorktreeLook::Missing).unwrap();
         set_worktree_state_in(&tx, id, WorktreeState::Removed, None).unwrap();
         drop(tx);
