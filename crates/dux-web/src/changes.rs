@@ -134,6 +134,9 @@ enum Cached {
         /// The listing from before a change, kept when the read the change asked for
         /// failed: served as stale in place of the 409, with its own `rev`, until a read succeeds.
         previous: Option<(u64, Lists)>,
+        /// Why dux read nothing, when git found the folder no longer what the
+        /// agent's verdict says: served in place of any listing.
+        refused: Option<dux_core::prose::Prose>,
     },
 }
 
@@ -179,6 +182,9 @@ pub(crate) enum GitError {
     /// A git lock/rebase or other git failure. The handler maps this to
     /// `409 + Retry-After`. The failure's text is logged where it happens.
     Git,
+    /// git found the folder no longer what the agent's verdict says, so
+    /// nothing was read there: the folder's sentence.
+    Refused(dux_core::prose::Prose),
     /// The engine could not say whether the session exists.
     Unanswered(crate::engine_actor::Unanswered),
 }
@@ -224,10 +230,13 @@ pub(crate) struct ChangesService {
 
 /// What kind of failure a cached error records, which decides whether it may
 /// replace a cached success.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Failure {
     /// Git genuinely failed: a now-stale success yields to the error.
     Real,
+    /// git found the folder no longer what the agent's verdict says and read
+    /// nothing, for the reason given: a now-stale success yields to it.
+    Refused(dux_core::prose::Prose),
     /// A poll tick gave up waiting: it never replaces a concurrent success.
     Timeout,
 }
@@ -889,7 +898,12 @@ impl ChangesService {
                 }
                 // The warning both surfaces show carries no git text; the whole chain is in
                 // dux.log. A genuine failure must replace a now-stale success.
-                let _ = self.store_err(session_id, rev, generation, Failure::Real);
+                let failure = e
+                    .downcast_ref::<dux_core::engine::FolderRefused>()
+                    .map_or(Failure::Real, |refused| {
+                        Failure::Refused(refused.prose().clone())
+                    });
+                let _ = self.store_err(session_id, rev, generation, failure);
             }
             Err(join_err) => {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
@@ -1078,7 +1092,7 @@ impl ChangesService {
         generation: u64,
         failure: Failure,
     ) -> bool {
-        let clobber_ok = failure == Failure::Real;
+        let clobber_ok = failure != Failure::Timeout;
         let current = self.invalidation_of(session_id);
         let stored = {
             let mut cache = lock(&self.cache);
@@ -1111,6 +1125,10 @@ impl ChangesService {
                     Some(Cached::Err { previous, .. }) => previous,
                     _ => None,
                 };
+                let refused = match failure {
+                    Failure::Refused(refused) => Some(refused),
+                    Failure::Real | Failure::Timeout => None,
+                };
                 cache.insert(
                     session_id.to_string(),
                     Cached::Err {
@@ -1118,6 +1136,7 @@ impl ChangesService {
                         generation,
                         at: Instant::now(),
                         previous,
+                        refused,
                     },
                 );
             }
@@ -1171,6 +1190,10 @@ impl ChangesService {
 /// a change serves that listing, stale.
 fn project(entry: &Cached) -> Result<ChangesResponse, GitError> {
     match entry {
+        Cached::Err {
+            refused: Some(refused),
+            ..
+        } => Err(GitError::Refused(refused.clone())),
         Cached::Ok { rev, prev, .. }
         | Cached::Err {
             previous: Some((rev, prev)),
@@ -1930,14 +1953,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn real_session_git_error_is_git_error() {
+    async fn real_session_whose_folder_is_no_worktree_is_refused() {
         let (engine, bus, _tmp, _root) = boot();
         let svc = ChangesService::new(engine, bus);
-        // A real session whose worktree is not a git repo yields a git error (409),
-        // distinct from the unknown-session 404 above.
+        // A real session whose worktree is not a git repo is refused with the
+        // folder's sentence (422), distinct from the unknown-session 404 above.
         match svc.get("s_err").await {
-            Err(GitError::Git) => {}
-            _ => panic!("expected a git error for a non-repo worktree"),
+            Err(GitError::Refused(said)) => {
+                assert!(said.plain().contains("no longer a git worktree"), "{said:?}");
+            }
+            _ => panic!("expected a refusal for a non-repo worktree"),
         }
     }
 
@@ -2247,7 +2272,7 @@ mod tests {
         let (engine, bus, _tmp, root) = boot();
         let svc = ChangesService::new(engine, bus);
         let before = svc.get("s1").await.unwrap_or_else(|_| panic!("ok"));
-        std::fs::rename(root.join(".git"), root.join("git-away")).unwrap();
+        std::fs::write(root.join(".git").join("index"), "not an index").unwrap();
 
         svc.invalidate("s1".to_string());
         let after = svc.get("s1").await.unwrap_or_else(|_| panic!("ok"));

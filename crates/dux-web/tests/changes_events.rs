@@ -139,7 +139,7 @@ fn probe_routes() -> Router<AppState> {
 /// Boot a server (auth OFF) with:
 /// - `s1`, `s2`: real git repos each with one unstaged change,
 /// - `s_nonrepo`: a session whose worktree exists but is NOT a git repo (so a
-///   changed-files read fails -> 409).
+///   changed-files read is refused -> 422).
 ///
 /// Also injects a test-only gated probe route `/api/_interest` returning the bus's
 /// currently-interested session ids (so a test can assert interest exactness).
@@ -515,35 +515,29 @@ async fn rest_changes_200_lists_unstaged_and_404_unknown() {
 }
 
 #[tokio::test]
-async fn rest_changes_503_with_retry_after_on_git_error() {
+async fn rest_changes_422_with_the_folders_sentence_for_a_folder_that_is_no_worktree() {
     let (addr, _tmp) = boot().await;
     let client = reqwest::Client::new();
 
     // `s_nonrepo`'s worktree exists (so the 404 worktree-resolve passes) but is not
-    // a git repo, so the changed-files compute fails -> 503 unavailable + Retry-After.
+    // a git repo, so git confirms nothing there and reads nothing -> 422 refused
+    // with the folder's sentence, as the other reads of the folder answer.
     let resp = client
         .get(format!("http://{addr}/api/v1/sessions/s_nonrepo/changes"))
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.status(), 422);
     assert_eq!(
         resp.headers()
             .get("x-dux-reason")
             .and_then(|v| v.to_str().ok()),
-        Some("unavailable")
-    );
-    assert!(
-        resp.headers().get(reqwest::header::RETRY_AFTER).is_some(),
-        "a 503 unavailable must carry Retry-After"
+        Some("refused")
     );
     let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["error"], "unavailable");
+    assert_eq!(body["error"], "refused");
     let msg = body["message"].as_str().unwrap_or_default();
-    assert!(
-        msg.contains("dux.log") && !msg.contains("busy"),
-        "the refusal points to dux.log and does not guess the repository is busy: {body}"
-    );
+    assert!(msg.contains("no longer a git worktree"), "{body}");
 }
 
 #[tokio::test]
