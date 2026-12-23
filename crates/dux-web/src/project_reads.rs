@@ -58,6 +58,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/projects/{id}/branches", get(list_branches))
         .route(
+            "/api/v1/projects/{id}/delete-worktrees",
+            get(delete_worktrees_plan),
+        )
+        .route(
             "/api/v1/projects/{id}/new-agent-outlook",
             get(new_agent_outlook),
         )
@@ -254,6 +258,55 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
 }
 
 // ── Worktrees ──────────────────────────────────────────────────────────────────
+
+/// What deleting a project with its worktrees does with each of its agents'
+/// worktrees, as [`dux_core::project_prose::ProjectWorktrees`] says once git
+/// was asked which hold another worktree.
+#[derive(Serialize)]
+struct DeleteWorktreesPlan {
+    /// The worktrees dux made that the delete removes.
+    removed: Vec<String>,
+    /// The worktrees dux made that it keeps, as one the person made is inside.
+    holding: Vec<String>,
+    /// The worktrees dux made that it keeps, as another worktree is inside.
+    holding_others: Vec<String>,
+    /// The worktrees the person made that the project's agents run in.
+    persons: Vec<String>,
+}
+
+/// `GET /api/v1/projects/{id}/delete-worktrees`: which of the project's agents'
+/// worktrees a delete with its worktrees removes and which it keeps, git asked
+/// off the reactor, for the question asked before the delete.
+async fn delete_worktrees_plan(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_project();
+    }
+    let inputs = match state.engine.project_worktree_inputs(id).await {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_project(),
+        Ok(Some(inputs)) => inputs,
+    };
+    let planned = tokio::task::spawn_blocking(move || {
+        dux_core::project_prose::ProjectWorktrees::of(&inputs.sessions, &inputs.project.id)
+            .asking_git(Path::new(&inputs.project.path))
+    })
+    .await;
+    match planned {
+        Ok(planned) => Json(DeleteWorktreesPlan {
+            removed: planned.removed,
+            holding: planned.holding,
+            holding_others: planned.holding_others,
+            persons: planned.persons,
+        })
+        .into_response(),
+        Err(error) => {
+            answer::task_failed("ask git about the project's worktrees", &error).into_response()
+        }
+    }
+}
 
 /// A managed-worktree candidate, mirroring the frontend's
 /// `ProjectWorktreeEntryView` (`projectsApi.ts` / `types.ts`).

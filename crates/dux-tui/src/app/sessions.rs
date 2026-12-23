@@ -5023,6 +5023,7 @@ impl App {
     ) {
         // A counter left by an earlier dialog stops before this one asks.
         self.project_worktree_files = None;
+        self.ask_git_about_project_worktrees(project);
         self.prompt = PromptState::ConfirmDeleteProject {
             attached: Vec::new(),
             agent_count: self.project_agent_count(&project.id),
@@ -5035,11 +5036,59 @@ impl App {
         self.follow_project_worktrees();
     }
 
-    /// Every agent worktree a delete of `project_id` removes, with its agent;
-    /// one kept for a worktree the person made inside it is not among them.
-    fn project_worktrees(&self, project_id: &str) -> Vec<(String, String, String)> {
+    /// Ask git, off the UI thread, which of `project`'s agents' worktrees hold
+    /// another worktree, which the delete keeps; the dialog says so once it
+    /// knows.
+    fn ask_git_about_project_worktrees(&mut self, project: &Project) {
+        self.project_delete_worktrees = None;
+        let (tx, rx) = mpsc::channel();
+        self.project_delete_worktrees_rx = Some(rx);
         let worktrees =
-            dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id);
+            dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, &project.id);
+        let (project_id, repo) = (project.id.clone(), PathBuf::from(&project.path));
+        std::thread::spawn(move || {
+            let _ = tx.send((project_id, worktrees.asking_git(&repo)));
+        });
+    }
+
+    /// Fold git's answer about the Delete Project dialog's worktrees into the
+    /// dialog that asked.
+    pub(crate) fn drain_project_delete_worktrees(&mut self) {
+        let Some(rx) = self.project_delete_worktrees_rx.as_ref() else {
+            return;
+        };
+        let answer = match rx.try_recv() {
+            Ok(answer) => answer,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.project_delete_worktrees_rx = None;
+                return;
+            }
+        };
+        self.project_delete_worktrees_rx = None;
+        self.project_delete_worktrees = Some(answer);
+        self.mark_frame_dirty();
+        self.follow_project_worktrees();
+    }
+
+    /// What a delete of `project_id` does with its agents' worktrees: git's
+    /// answer once it came, the agents' records until then.
+    pub(crate) fn delete_project_worktrees(
+        &self,
+        project_id: &str,
+    ) -> dux_core::project_prose::ProjectWorktrees {
+        match &self.project_delete_worktrees {
+            Some((asked, worktrees)) if asked == project_id => worktrees.clone(),
+            Some(_) | None => {
+                dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id)
+            }
+        }
+    }
+
+    /// Every agent worktree a delete of `project_id` removes, with its agent;
+    /// one kept for a worktree inside it is not among them.
+    fn project_worktrees(&self, project_id: &str) -> Vec<(String, String, String)> {
+        let worktrees = self.delete_project_worktrees(project_id);
         self.engine
             .sessions
             .iter()
@@ -5459,6 +5508,35 @@ impl App {
         self.begin_diff_computation(worktree_path, rel_path, source, scroll);
     }
 
+    /// What the diff worker asks before it reads `key`'s file: for a git diff,
+    /// git confirms the selected agent's folder is what dux believes, and with
+    /// no such agent at that folder nothing is read; a plain folder runs no git.
+    fn diff_confirmation(
+        &self,
+        key: &crate::diff::DiffRequestKey,
+    ) -> impl FnOnce() -> std::result::Result<(), String> + Send + 'static {
+        let check = match key.source {
+            crate::diff::DiffSource::PlainFolder => None,
+            crate::diff::DiffSource::Git => Some(
+                self.selected_session()
+                    .and_then(|session| self.engine.session_git_access(&session.id))
+                    .filter(|access| access.directory().to_string_lossy() == key.worktree_path)
+                    .and_then(|access| access.folder_check().cloned()),
+            ),
+        };
+        move || match check {
+            None => Ok(()),
+            Some(Some(check)) => check
+                .confirm("show the diff")
+                .map_err(|refused| refused.into_prose().plain()),
+            Some(None) => Err(
+                "dux did not show the diff: the agent is gone, or its folder is no longer one \
+                 git may run in, so git ran nothing there. Select the agent again and try again."
+                    .to_string(),
+            ),
+        }
+    }
+
     /// Dispatch one diff computation to a worker, superseding any in flight; the
     /// busy is deferred by `SLOW_DIFF_READ`.
     fn begin_diff_computation(
@@ -5478,7 +5556,14 @@ impl App {
             seq: self.diff_request_seq,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        crate::diff::spawn_diff_job(key.clone(), &self.theme, Arc::clone(&self.syntax_cache), tx);
+        let confirm = self.diff_confirmation(&key);
+        crate::diff::spawn_diff_job(
+            key.clone(),
+            &self.theme,
+            Arc::clone(&self.syntax_cache),
+            tx,
+            confirm,
+        );
         self.pending_diff = Some(PendingDiff {
             key,
             rx,
@@ -7356,6 +7441,8 @@ mod tests {
             unpushed_count_rx: None,
             folder_files_rx: None,
             project_worktree_files: None,
+            project_delete_worktrees: None,
+            project_delete_worktrees_rx: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
             uncommitted_files_rx: None,
@@ -8254,6 +8341,66 @@ mod tests {
         let names = chip_names(&app);
         assert!(
             names.contains(&"src/a.rs".to_string()),
+            "{}",
+            app.status.text()
+        );
+    }
+
+    /// The diff of an agent whose working copy a plain folder inside the
+    /// project's checkout replaced is never the checkout's diff: git confirms
+    /// the folder first on the diff's worker, and the status line says why
+    /// nothing was read.
+    #[test]
+    fn a_diff_in_a_folder_that_is_not_the_agents_worktree_reads_nothing_there() {
+        let tmp = tempdir().expect("tempdir");
+        let repo = tmp.path().join("repo");
+        let folder = repo.join("inside").join("feat");
+        std::fs::create_dir_all(&folder).expect("folder");
+        crate::app::test_support::run_git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(folder.join("notes.txt"), "seed\n").expect("write");
+        crate::app::test_support::run_git(&repo, &["add", "."]);
+        crate::app::test_support::run_git(
+            &repo,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qm",
+                "init",
+            ],
+        );
+        std::fs::write(folder.join("notes.txt"), "the checkout's change\n").expect("write");
+        let session = make_session("s1", "claude", &folder.to_string_lossy());
+        let mut app = test_app_with_sessions(vec![session], Vec::new());
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("the agent is listed");
+        app.center_mode = CenterMode::Diff {
+            lines: Arc::new(Vec::new()),
+            scroll: 0,
+            gutter_width: 0,
+            worktree_path: folder.to_string_lossy().into_owned(),
+            rel_path: "notes.txt".to_string(),
+        };
+
+        app.refresh_current_diff();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.pending_diff.is_some() {
+            assert!(Instant::now() < deadline, "the diff never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.drain_pending_diff();
+        }
+
+        assert!(
+            matches!(app.center_mode, CenterMode::Agent),
+            "no diff is shown"
+        );
+        assert!(
+            app.status.text().contains("no longer a git worktree"),
             "{}",
             app.status.text()
         );
@@ -12521,6 +12668,64 @@ mod tests {
             app.drain_project_worktree_files();
         }
         assert_eq!(answers(&app), vec![Some(Ok(1))]);
+    }
+
+    /// An agent worktree that holds another worktree no agent runs in, which
+    /// only git knows, is kept by the delete: once git has been asked, the
+    /// dialog says so and no longer counts its files as going.
+    #[test]
+    fn the_delete_project_dialog_asks_git_which_worktrees_hold_another() {
+        let (_root, mut app, worktree) = project_with_a_real_agent();
+        let repo = PathBuf::from(&app.engine.projects[0].path);
+        let inner = worktree.join("inner");
+        crate::app::test_support::run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "inner",
+                inner.to_str().unwrap(),
+            ],
+        );
+
+        app.execute_command("delete-project")
+            .expect("open the confirmation");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.project_delete_worktrees.is_none() {
+            assert!(std::time::Instant::now() < deadline, "git never answered");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.drain_project_delete_worktrees();
+        }
+
+        let PromptState::ConfirmDeleteProject {
+            project_id,
+            project_name,
+            agent_count,
+            worktree_files,
+            ..
+        } = &app.prompt
+        else {
+            panic!(
+                "expected the delete-project confirmation, got {:?}",
+                app.prompt
+            );
+        };
+        assert!(
+            worktree_files.is_empty(),
+            "no files are said to go: {worktree_files:?}"
+        );
+        let body = dux_core::project_prose::delete_project_confirm_prose(
+            Some(project_name),
+            *agent_count,
+            &app.delete_project_worktrees(project_id),
+        )
+        .plain();
+        assert!(
+            body.contains("which holds another worktree, is kept too"),
+            "{body}"
+        );
     }
 
     /// Cancelling the dialog stops its counter on the next drain, so nothing

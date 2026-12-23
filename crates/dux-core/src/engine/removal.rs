@@ -46,6 +46,9 @@ pub struct RemovalCoordination {
     pub(crate) mount_checks: HashMap<String, crate::engine::mount_check::PendingAgentDelete>,
     /// The key of each delete's final by session id, until its removal starts or ends.
     pub(crate) final_keys: HashMap<String, String>,
+    /// The project of each worktree whose removal runs, by session id, so a
+    /// removal that ends after its project went says what is true then.
+    pub(crate) running_in_project: HashMap<String, String>,
 }
 
 impl std::fmt::Debug for RemovalCoordination {
@@ -235,11 +238,34 @@ pub(crate) fn managed_worktree_inside_keeps_before_ending(
 /// kept is out of it.
 fn then_for(place: crate::engine::RemovalPlace) -> &'static str {
     match place {
-        crate::engine::RemovalPlace::Worktree => "remove this one from the worktree manager",
-        crate::engine::RemovalPlace::CreatedFolder => {
-            "delete this one yourself if you no longer want it"
-        }
+        crate::engine::RemovalPlace::Worktree => THEN_FROM_THE_MANAGER,
+        crate::engine::RemovalPlace::CreatedFolder => THEN_YOURSELF,
     }
+}
+
+/// The next step for a managed worktree kept while its project stays.
+const THEN_FROM_THE_MANAGER: &str = "remove this one from the worktree manager";
+
+/// The next step for a folder whose project, and so its manager, is gone.
+const THEN_YOURSELF: &str = "delete this one yourself if you no longer want it";
+
+/// `reason`, said of a worktree a project deletion keeps: one that started
+/// before the deletion and points at the project's worktree manager, which
+/// goes with the project, points at deleting it by hand instead.
+pub(crate) fn kept_for_a_deleted_project(
+    reason: &crate::engine::KeptReason,
+) -> crate::engine::KeptReason {
+    let crate::engine::KeptReason::WorktreeInside(prose) = reason else {
+        return reason.clone();
+    };
+    let to_the_manager = format!(", then {THEN_FROM_THE_MANAGER}");
+    let mut segments = prose.segments().to_vec();
+    if let Some(crate::prose::ProseSegment::Text(last)) = segments.last_mut()
+        && *last == to_the_manager
+    {
+        *last = format!(", then {THEN_YOURSELF}");
+    }
+    crate::engine::KeptReason::WorktreeInside(crate::prose::Prose::from_segments(segments))
 }
 
 /// A worktree a project deletion keeps, as it notes it.
@@ -269,7 +295,7 @@ fn persons_worktree_inside_reason(inner: &str, branch: &str) -> crate::engine::K
         reason
             .text("; move that worktree out with ")
             .name("git worktree move")
-            .text(", then delete this one yourself if you no longer want it"),
+            .text(format!(", then {THEN_YOURSELF}")),
     )
 }
 
@@ -1191,7 +1217,9 @@ impl Engine {
                 // could not be removed.
                 match reason {
                     crate::engine::KeptReason::WorktreeInside(_) => {
-                        deletion.kept_holding.push((path, reason.clone()));
+                        deletion
+                            .kept_holding
+                            .push((path, kept_for_a_deleted_project(reason)));
                     }
                     crate::engine::KeptReason::NeedsInstruction(_)
                     | crate::engine::KeptReason::AlreadyInstructs(_)
@@ -2907,6 +2935,7 @@ mod tests {
                     session,
                     provider_config: crate::config::ProviderCommandConfig::default(),
                     env: Vec::new(),
+                    project_env: None,
                     identity: crate::term_identity::TerminalIdentity::default(),
                     agent_environment: crate::agent_environment::AgentEnvironment::default(),
                     resume: false,
@@ -3029,6 +3058,7 @@ mod tests {
                     session,
                     provider_config: crate::config::ProviderCommandConfig::default(),
                     env: Vec::new(),
+                    project_env: None,
                     identity: crate::term_identity::TerminalIdentity::default(),
                     agent_environment: crate::agent_environment::AgentEnvironment::default(),
                     resume: false,
@@ -3113,6 +3143,7 @@ mod tests {
                         session,
                         provider_config: crate::config::ProviderCommandConfig::default(),
                         env: Vec::new(),
+                        project_env: None,
                         identity: crate::term_identity::TerminalIdentity::default(),
                         agent_environment: crate::agent_environment::AgentEnvironment::default(),
                         resume: false,
@@ -3876,6 +3907,55 @@ mod tests {
         assert_persons_worktree_untouched(&repo, &nested, "nested");
     }
 
+    /// The delete of a managed agent whose worktree holds the person's
+    /// worktree, whose own agent was deleted while its program still stops,
+    /// keeps the worktree for the worktree inside it and never calls the
+    /// person's agent a standalone one.
+    #[test]
+    fn a_delete_kept_for_the_persons_worktree_never_calls_its_agent_standalone() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["one"]);
+        let nested = worktrees[0].join("nested");
+        persons_worktree(&mut engine, &repo, &nested, "nested", "x1");
+        // What the person's agent started still runs after the agent went:
+        // dux registered it as never ended by a removal.
+        let mut sleeper = spawn_sleeper(&nested);
+        engine.process_registry.register_standalone(
+            "x1",
+            crate::process_sessions::ProcessSession::started_now(sleeper.id()),
+            &nested,
+        );
+        engine.sessions.retain(|session| session.id != "x1");
+
+        assert!(matches!(
+            engine.begin_delete_session("s-one", crate::engine::WorktreeOnDelete::Remove, None),
+            BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ));
+        engine.finish_delete_session_memory("s-one");
+        let done = reap_until(&mut engine, is_completion);
+        let said = done
+            .iter()
+            .map(|reaction| match reaction {
+                EventReaction::WorktreeRemoveKept { reason, .. } => reason.message().to_string(),
+                EventReaction::WorktreeRemoveFailed { message, .. } => {
+                    message.message().to_string()
+                }
+                other => statuses(other)
+                    .into_iter()
+                    .map(|status| status.message)
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert!(said.contains(&kept_for_inner(&nested)), "{said}");
+        assert!(!said.contains("standalone"), "{said}");
+        assert!(worktrees[0].join("f.txt").is_file());
+        assert_persons_worktree_untouched(&repo, &nested, "nested");
+    }
+
     /// A project deleted while the delete of its managed agent already waits
     /// behind that agent's program: the person's agent inside it leaves with
     /// the project, and the managed worktree is still kept, said in the one final.
@@ -3928,8 +4008,59 @@ mod tests {
             "{}",
             finals[0].message
         );
+        assert!(
+            !finals[0].message.contains("worktree manager"),
+            "the project's manager is gone with it: {}",
+            finals[0].message
+        );
         assert!(engine.sessions.is_empty());
         assert!(worktrees[0].join("f.txt").is_file());
+        assert_persons_worktree_untouched(&repo, &nested, "nested");
+    }
+
+    /// A project deleted while the removal of its managed agent's worktree is
+    /// already running, worded then for a project that stays: the worktree is
+    /// kept for the worktree inside it, and the deletion's final sends the
+    /// person to no worktree manager, which went with the project.
+    #[test]
+    fn a_project_delete_meeting_a_running_removal_never_points_at_its_manager() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["one"]);
+        engine
+            .session_store
+            .upsert_session(&engine.sessions[0].clone())
+            .unwrap();
+        let nested = worktrees[0].join("nested");
+        add_persons_worktree(&repo, &nested, "nested");
+        assert!(matches!(
+            engine.begin_delete_session("s-one", crate::engine::WorktreeOnDelete::Remove, None),
+            BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ));
+
+        engine
+            .apply(Command::DeleteProject {
+                project_id: "p1".into(),
+                project_name: "demo".into(),
+            })
+            .unwrap();
+        let _ = crate::engine::test_support::finish_mount_check(&mut engine);
+        let done = reap_until(&mut engine, is_completion);
+        let finals = done
+            .iter()
+            .map(|reaction| match reaction {
+                EventReaction::WorktreeRemoveKept { reason, .. } => reason.message().to_string(),
+                other => statuses(other)
+                    .into_iter()
+                    .filter(|status| status.tone != StatusTone::Busy)
+                    .map(|status| status.message)
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(finals.contains(&kept_for_inner(&nested)), "{finals}");
+        assert!(!finals.contains("worktree manager"), "{finals}");
+        assert!(finals.contains("delete this one yourself"), "{finals}");
         assert_persons_worktree_untouched(&repo, &nested, "nested");
     }
 

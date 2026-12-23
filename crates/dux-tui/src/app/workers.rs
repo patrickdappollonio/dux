@@ -208,6 +208,7 @@ impl App {
         self.drain_unpushed_count();
         self.drain_folder_files();
         self.drain_project_worktree_files();
+        self.drain_project_delete_worktrees();
         self.drain_rename_pushed_probe();
         self.drain_pr_clone_folder_check();
         self.drain_uncommitted_files();
@@ -4772,6 +4773,7 @@ mod tests {
             pty_size: (24, 80),
             scrollback_lines: 1_000,
             env: Vec::new(),
+            project_env: None,
             identity: TerminalIdentity::default(),
             agent_environment: dux_core::agent_environment::AgentEnvironment::default(),
             kind: AgentLaunchKind::Reconnect {

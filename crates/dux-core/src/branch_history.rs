@@ -1543,14 +1543,38 @@ pub(crate) fn identities_of(repo: &Path, names: Vec<String>) -> Vec<SeenBranch> 
         .collect()
 }
 
+/// What the offer reads in the agent's `worktree`: the branches its HEAD
+/// reflog names since the agent was created and the branch checked out there,
+/// once git confirms the worktree is the agent's; when it is not, nothing is
+/// read and the refusal says why.
+fn reads_in_worktree(
+    inputs: &crate::engine::BranchDeleteInputs,
+    worktree: &Path,
+) -> (
+    Option<crate::engine::FolderRefused>,
+    Vec<String>,
+    Option<String>,
+) {
+    if let Some(refused) = inputs
+        .check
+        .as_ref()
+        .and_then(|check| check.confirm("count the uncommitted files").err())
+    {
+        return (Some(refused), Vec::new(), None);
+    }
+    let seen = scan_head_reflog(worktree, inputs.created_at, None).map_or_default(|(seen, _)| seen);
+    let checked_out_here = crate::git::current_branch_opt(worktree).ok().flatten();
+    (None, seen, checked_out_here)
+}
+
 /// Builds a [`BranchOffer`] by rescanning the HEAD reflog and resolving each
 /// unreplaced branch OID once for commit counts. Blocking; run on a worker.
 pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> BranchOffer {
     let repo = Path::new(&inputs.project_path);
     let worktree = Path::new(&inputs.worktree_path);
+    let (refused, seen, checked_out_here) = reads_in_worktree(inputs, worktree);
     let mut history = inputs.history.clone();
-    let fresh: Vec<String> = scan_head_reflog(worktree, inputs.created_at, None)
-        .map_or_default(|(seen, _)| seen)
+    let fresh: Vec<String> = seen
         .into_iter()
         .filter(|name| !history.iter().any(|entry| entry.name == *name))
         .collect();
@@ -1564,7 +1588,6 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
             "could not list the branches for the delete dialog: {err:#}"
         ));
     }
-    let checked_out_here = crate::git::current_branch_opt(worktree).ok().flatten();
     let offer = |entry: &BranchHistoryEntry| -> Option<OfferedBranch> {
         let oid = crate::git::resolve_branch_oid(repo, &entry.name)
             .ok()
@@ -1632,7 +1655,10 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
         all_names.push(current.name.as_str());
     }
     let both_unpushed = count(&all_oids, &all_names);
-    let uncommitted_files = worktree_uncommitted_files(worktree);
+    let uncommitted_files = match refused {
+        Some(refused) => Err(refused.into_prose().plain()),
+        None => worktree_uncommitted_files(worktree),
+    };
     BranchOffer {
         current_name: inputs.branch_name.clone(),
         current,
@@ -2395,6 +2421,7 @@ mod tests {
             history,
             protected: protected.iter().map(|p| (*p).to_string()).collect(),
             session_id: "s1".to_string(),
+            check: None,
         }
     }
 

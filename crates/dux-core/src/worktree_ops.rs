@@ -1319,7 +1319,7 @@ mod tests {
 
         assert_eq!(as_written_under(&folder, &resolved), folder.join("inner"));
         assert_eq!(
-            as_written_under(&folder, &resolved.parent().unwrap().to_path_buf()),
+            as_written_under(&folder, resolved.parent().unwrap()),
             folder
         );
         let elsewhere = dir.path().canonicalize().unwrap().join("elsewhere");

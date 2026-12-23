@@ -619,6 +619,10 @@ pub struct AgentLaunchRequest {
     pub provider_config: ProviderCommandConfig,
     /// The environment the provider runs with.
     pub env: Vec<(String, String)>,
+    /// The project's variables an agent in the person's worktree runs with
+    /// only once git, in the launch's own work, confirms its folder is the
+    /// project's worktree; `None` when `env` is the whole answer.
+    pub project_env: Option<Box<ProjectEnvGate>>,
     /// The terminal identity (env add/remove) applied at spawn; empty for
     /// `terminal_identity = "none"`.
     pub identity: crate::term_identity::TerminalIdentity,
@@ -641,6 +645,19 @@ pub struct AgentLaunchRequest {
     /// Which surfaces withhold this launch's completion message: a relaunch that
     /// streams into its pane confirms nothing.
     pub status_quiet: crate::statusline::QuietSurfaces,
+}
+
+/// The environment with a project's variables, which a launch gives its
+/// agent only once git has confirmed the agent's folder is the project's
+/// worktree; until then the launch's own environment is the global one alone.
+#[derive(Clone, Debug)]
+pub struct ProjectEnvGate {
+    /// What git must find at the agent's folder.
+    pub check: crate::engine::FolderCheck,
+    /// The global variables with the project's overlaid.
+    pub env: Vec<(String, String)>,
+    /// The project's name, for the sentence when its variables are held back.
+    pub project: String,
 }
 
 /// How one launch starts its tab's conversation, decided by

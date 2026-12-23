@@ -625,8 +625,16 @@ pub(crate) struct App {
     /// The Delete Project dialog's uncommitted-file counter; dropping it stops
     /// the count.
     pub(crate) project_worktree_files: Option<ProjectWorktreeFilesJob>,
+    /// What the open Delete Project dialog's delete does with each worktree,
+    /// once git was asked which hold another worktree, by project id.
+    pub(crate) project_delete_worktrees:
+        Option<(String, dux_core::project_prose::ProjectWorktrees)>,
+    /// The Delete Project dialog's pending look at git, one-shot.
+    pub(crate) project_delete_worktrees_rx:
+        Option<mpsc::Receiver<(String, dux_core::project_prose::ProjectWorktrees)>>,
     /// The rename dialog's pending "was this branch pushed?" answer, one-shot.
-    pub(crate) rename_pushed_rx: Option<mpsc::Receiver<(String, bool)>>,
+    pub(crate) rename_pushed_rx:
+        Option<mpsc::Receiver<(String, Result<bool, dux_core::prose::Prose>)>>,
     /// The pull-request clone form's pending folder check, one-shot.
     pub(crate) pr_clone_check_rx: Option<mpsc::Receiver<PrCloneFolderAnswer>>,
     /// The New Agent prompt's count of the project checkout's uncommitted files,
@@ -5510,6 +5518,8 @@ impl App {
             unpushed_count_rx: None,
             folder_files_rx: None,
             project_worktree_files: None,
+            project_delete_worktrees: None,
+            project_delete_worktrees_rx: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
             uncommitted_files_rx: None,
@@ -8944,16 +8954,21 @@ impl App {
     /// Ask, off the UI thread, whether the agent's branch has a pushed copy, so the rename dialog
     /// can warn that a branch rename leaves it on the old name. Rendered only by the dialog that asked.
     fn spawn_rename_pushed_probe(&mut self, session_id: &str) {
-        let Some((worktree, branch)) = self.engine.rename_pushed_probe(session_id) else {
+        let Some(probe) = self.engine.rename_pushed_probe(session_id) else {
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.rename_pushed_rx = Some(rx);
         let session_id = session_id.to_string();
         std::thread::spawn(move || {
-            if let Ok(pushed) = dux_core::git::branch_is_pushed(Path::new(&worktree), &branch) {
-                let _ = tx.send((session_id, pushed));
-            }
+            let answer = match probe.branch_is_pushed() {
+                Ok(pushed) => Ok(pushed),
+                Err(dux_core::engine::PushedProbeFailed::Refused(refused)) => {
+                    Err(refused.into_prose())
+                }
+                Err(dux_core::engine::PushedProbeFailed::Git(_)) => return,
+            };
+            let _ = tx.send((session_id, answer));
         });
     }
 
@@ -8977,7 +8992,12 @@ impl App {
         } = &mut self.prompt
             && *session_id == answer.0
         {
-            *pushed = answer.1;
+            match answer.1 {
+                Ok(answer) => *pushed = answer,
+                // The worktree is not the agent's: no answer about its branch,
+                // and the status line says why.
+                Err(refused) => self.set_status_text(StatusTone::Warning, refused.into()),
+            }
             self.mark_frame_dirty();
         }
     }
@@ -13556,7 +13576,7 @@ leading_branch = "main"
 
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pushed_rx = Some(rx);
-        tx.send(("someone-else".to_string(), true)).unwrap();
+        tx.send(("someone-else".to_string(), Ok(true))).unwrap();
         app.drain_rename_pushed_probe();
         assert!(matches!(
             app.prompt,
@@ -13565,7 +13585,7 @@ leading_branch = "main"
 
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pushed_rx = Some(rx);
-        tx.send(("session-1".to_string(), true)).unwrap();
+        tx.send(("session-1".to_string(), Ok(true))).unwrap();
         app.drain_rename_pushed_probe();
         assert!(matches!(
             app.prompt,

@@ -739,6 +739,9 @@ pub struct BranchDeleteInputs {
     pub(crate) protected: Vec<String>,
     /// The agent's id, for the branches the offer finds to be recorded.
     pub session_id: String,
+    /// What git must find at the worktree before the offer reads it; `None`
+    /// asks nothing, for a test.
+    pub(crate) check: Option<crate::engine::FolderCheck>,
 }
 
 #[cfg(test)]
@@ -883,14 +886,6 @@ pub(crate) fn perform_deferred_removal_in(
     // Held outside the unwind boundary, so even a panic below finishes it.
     let mut lease = None;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let ops = match &claim {
-            crate::worktree_ops::RemovalClaim::Lead(leading) => Some(leading.ops().clone()),
-            crate::worktree_ops::RemovalClaim::Join(_) => None,
-        };
-        let going = |inner: &std::path::Path| {
-            ops.as_ref()
-                .is_some_and(|ops| ops.removal_announced_at(inner))
-        };
         if let Some(reason) = kept_before_anything_ends(
             &registry,
             &live,
@@ -898,7 +893,7 @@ pub(crate) fn perform_deferred_removal_in(
             project_path,
             processes,
             place,
-            &going,
+            &claim,
         ) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
@@ -993,9 +988,16 @@ fn kept_before_anything_ends(
     project_path: &str,
     processes: &crate::engine::RemovalProcesses,
     place: RemovalPlace,
-    going: &dyn Fn(&std::path::Path) -> bool,
+    claim: &crate::worktree_ops::RemovalClaim,
 ) -> Option<KeptReason> {
     let folder = &managed.worktree_path;
+    // A worktree inside whose own removal dux runs is waited for, not a reason.
+    let going = |inner: &std::path::Path| match claim {
+        crate::worktree_ops::RemovalClaim::Lead(leading) => {
+            leading.ops().removal_announced_at(inner)
+        }
+        crate::worktree_ops::RemovalClaim::Join(_) => false,
+    };
     removal_folders_silent(&[registry, live], folder, project_path, place)
         // Asked again in the last look, for one made while the removal waited.
         .or_else(|| {
@@ -1003,7 +1005,7 @@ fn kept_before_anything_ends(
                 project_path,
                 managed,
                 place,
-                going,
+                &going,
             )
         })
         // A standalone agent's processes are never ended.
@@ -3393,6 +3395,7 @@ impl Engine {
             history: self.branch_history_for(&session.id, managed),
             protected: self.protected_branches(managed),
             session_id: session.id.clone(),
+            check: Some(self.folder_check(session)),
         })
     }
 
@@ -4089,6 +4092,9 @@ impl Engine {
             processes,
         } = req;
         let late_key = self.removal_coordination.final_keys.remove(&session_id);
+        self.removal_coordination
+            .running_in_project
+            .insert(session_id.clone(), managed.project_id.clone());
         let worktree_path = managed.worktree_path.clone();
         let place = if self
             .removal_coordination
@@ -4877,6 +4883,16 @@ impl Engine {
         self.process_registry.unwatch_pending(&session_id);
         let our_busy_message = self.deletion_busy_messages.remove(&session_id);
         self.removal_coordination.labels.remove(&session_id);
+        // A project gone, or going, since the removal started takes its worktree
+        // manager with it, which a kept worktree's final must not send anyone to.
+        let project_gone = self
+            .removal_coordination
+            .running_in_project
+            .remove(&session_id)
+            .is_some_and(|project_id| {
+                self.project_is_being_deleted(&project_id)
+                    || !self.projects.iter().any(|project| project.id == project_id)
+            });
         // Noted after the removal started when it started at once.
         self.removal_coordination.final_keys.remove(&session_id);
         // A removal that was one agent of a project deletion reports into that
@@ -4902,7 +4918,12 @@ impl Engine {
                 branches,
                 our_busy_message,
             },
-            (Err(reason), Some(KeptReason::WorktreeInside(_))) => {
+            (Err(reason), Some(kept @ KeptReason::WorktreeInside(_))) => {
+                let reason = if project_gone {
+                    StatusText::from(super::removal::kept_for_a_deleted_project(kept).into_prose())
+                } else {
+                    reason
+                };
                 EventReaction::WorktreeRemoveKept { session_id, reason }
             }
             (Err(message), _) => EventReaction::WorktreeRemoveFailed {
@@ -11125,6 +11146,7 @@ mod tests {
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
@@ -11328,6 +11350,7 @@ mod tests {
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
@@ -11386,6 +11409,7 @@ mod tests {
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 // The launch this drop is about is the one kind that arms a
@@ -11647,6 +11671,7 @@ mod tests {
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,
@@ -12567,6 +12592,7 @@ mod tests {
             session,
             provider_config: ProviderCommandConfig::default(),
             env: Vec::new(),
+            project_env: None,
             identity: crate::term_identity::TerminalIdentity::default(),
             agent_environment: crate::agent_environment::AgentEnvironment::default(),
             resume: false,

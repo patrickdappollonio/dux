@@ -4623,6 +4623,7 @@ mod tests {
             ("GET", "/api/v1/resources", "", QUESTION),
             ("GET", "/api/v1/projects/p1/branches", "", QUESTION),
             ("GET", "/api/v1/projects/p1/worktrees", "", QUESTION),
+            ("GET", "/api/v1/projects/p1/delete-worktrees", "", QUESTION),
             ("GET", "/api/v1/projects/worktree-counts", "", QUESTION),
             (
                 "DELETE",
@@ -5995,6 +5996,7 @@ mod tests {
             ),
             ("GET", "/api/v1/projects/nope/branches", None),
             ("GET", "/api/v1/projects/nope/new-agent-outlook", None),
+            ("GET", "/api/v1/projects/nope/delete-worktrees", None),
         ];
         for (method, uri, body) in cases {
             assert_eq!(

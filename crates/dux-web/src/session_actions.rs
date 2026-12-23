@@ -725,16 +725,12 @@ async fn session_uncommitted_files(
         return unknown_session();
     }
     // The rename probe is the managed workspace's own worktree path; its branch is unused.
-    let worktree = match state.engine.rename_pushed_probe(id).await {
-        Ok(Some((worktree, _branch))) => worktree,
+    let probe = match state.engine.rename_pushed_probe(id).await {
+        Ok(Some(probe)) => probe,
         Ok(None) => return unknown_session(),
         Err(unanswered) => return unanswered.into_response(),
     };
-    let answer = match tokio::task::spawn_blocking(move || {
-        dux_core::branch_history::worktree_uncommitted_files(std::path::Path::new(&worktree))
-    })
-    .await
-    {
+    let answer = match tokio::task::spawn_blocking(move || probe.uncommitted_files()).await {
         Ok(answer) => answer,
         Err(error) => {
             return answer::task_failed("check uncommitted files", &error).into_response();
@@ -893,6 +889,9 @@ struct BranchPushedResponse {
     /// Whether the branch has a pushed copy this clone knows of, or `null` when
     /// git could not answer; the dialog then warns only about what it does know.
     pushed: Option<bool>,
+    /// Why git did not look: the agent's worktree is not what dux believes, in
+    /// its own sentence; `null` when it looked.
+    refused: Option<String>,
 }
 
 /// Whether renaming this agent's branch would leave a pushed copy behind on its
@@ -901,17 +900,20 @@ async fn session_branch_pushed(State(state): State<AppState>, Path(id): Path<Str
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let (worktree, branch) = match state.engine.rename_pushed_probe(id).await {
+    let probe = match state.engine.rename_pushed_probe(id).await {
         Ok(Some(probe)) => probe,
         Ok(None) => return unknown_session(),
         Err(unanswered) => return unanswered.into_response(),
     };
-    let pushed = tokio::task::spawn_blocking(move || {
-        dux_core::git::branch_is_pushed(std::path::Path::new(&worktree), &branch).ok()
-    })
-    .await
-    .unwrap_or(None);
-    axum::Json(BranchPushedResponse { pushed }).into_response()
+    let answer = tokio::task::spawn_blocking(move || probe.branch_is_pushed()).await;
+    let (pushed, refused) = match answer {
+        Ok(Ok(pushed)) => (Some(pushed), None),
+        Ok(Err(dux_core::engine::PushedProbeFailed::Refused(refused))) => {
+            (None, Some(refused.into_prose().plain()))
+        }
+        Ok(Err(dux_core::engine::PushedProbeFailed::Git(_))) | Err(_) => (None, None),
+    };
+    axum::Json(BranchPushedResponse { pushed, refused }).into_response()
 }
 
 // ── Delete ───────────────────────────────────────────────────────────────────

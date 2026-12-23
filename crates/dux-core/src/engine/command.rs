@@ -1651,10 +1651,10 @@ impl Engine {
         let wt = worktree_path.to_path_buf();
         let timeout = self.config.git.network_timeout();
         let rule = self.remote_rule_at(worktree_path);
-        let check = self.folder_check_at(worktree_path);
+        let check = self.git_check_at(worktree_path, "push");
         self.spawn_status_op(op, move || {
             let _hold = hold;
-            if let Some(check) = check {
+            if let Some(check) = check? {
                 check.confirm("push")?;
             }
             crate::git::push_with(&wt, timeout, crate::git::StartedBy::User, rule)
@@ -4839,7 +4839,7 @@ mod tests {
         let repo = discard_test_repo();
         let file = repo.path().join("a.txt");
         std::fs::write(&file, "modified\n").expect("modify");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::DiscardFile {
@@ -4922,6 +4922,42 @@ mod tests {
         }
     }
 
+    /// A test engine with a project whose checkout is `checkout`, so a change
+    /// asked there runs under the project's own rule.
+    fn engine_at_checkout(checkout: &std::path::Path) -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = test_engine();
+        engine
+            .projects
+            .push(sample_project("p-checkout", &checkout.to_string_lossy()));
+        (engine, tmp)
+    }
+
+    /// A change asked in a folder that is no agent's and no project's
+    /// checkout runs no git there: dux cannot say what should be there.
+    #[test]
+    fn a_change_in_a_folder_no_agent_or_project_has_runs_no_git() {
+        let repo = discard_test_repo();
+        std::fs::write(repo.path().join("new.txt"), "x\n").expect("write");
+        let (mut engine, _tmp) = test_engine();
+
+        let reaction = engine
+            .apply(Command::StageFile {
+                worktree_path: repo.path().to_path_buf(),
+                path: "new.txt".to_string(),
+            })
+            .expect("dispatched");
+        let done = finish_discard(&mut engine, reaction);
+        let EventReaction::Status(update) = done else {
+            panic!("expected a refusal");
+        };
+        assert!(
+            update.message.contains("no agent dux knows works in"),
+            "{}",
+            update.message
+        );
+        assert!(!staged_names(repo.path()).contains("new.txt"));
+    }
+
     fn staged_names(repo: &std::path::Path) -> String {
         let out = crate::git::test_support::git_command()
             .args(["diff", "--cached", "--name-only"])
@@ -4937,7 +4973,7 @@ mod tests {
     fn staging_a_file_runs_on_a_worker() {
         let repo = discard_test_repo();
         std::fs::write(repo.path().join("new.txt"), "x\n").expect("write");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::StageFile {
@@ -4962,7 +4998,7 @@ mod tests {
     fn changes_to_one_worktree_run_in_the_order_asked() {
         let repo = discard_test_repo();
         std::fs::write(repo.path().join("new.txt"), "x\n").expect("write");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
         let running = crate::changes_lane::ticket(repo.path()).wait();
 
         let stage = engine
@@ -5021,7 +5057,7 @@ mod tests {
             .expect("git init");
         assert!(status.success());
         std::fs::write(vendor.join("lib").join("own.txt"), "own\n").expect("write");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::StageFile {
@@ -5050,6 +5086,9 @@ mod tests {
         let (mut engine, tmp) = test_engine();
         let missing = tmp.path().join("no-repository-here");
         std::fs::create_dir_all(&missing).expect("folder");
+        engine
+            .projects
+            .push(sample_project("p-missing", &missing.to_string_lossy()));
 
         let reaction = engine
             .apply(Command::UnstageFile {
@@ -5080,7 +5119,7 @@ mod tests {
         let folder = repo.path().join("node_modules/pkg");
         std::fs::create_dir_all(&folder).expect("folder");
         std::fs::write(folder.join("index.js"), "x\n").expect("write");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::DiscardFile {
@@ -5114,7 +5153,7 @@ mod tests {
         let folder = repo.path().join("lookalike");
         std::fs::create_dir_all(folder.join(".git")).expect("empty .git");
         std::fs::write(folder.join("a.js"), "a\n").expect("write");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::DiscardFile {
@@ -5144,7 +5183,7 @@ mod tests {
     #[test]
     fn a_commit_runs_on_a_worker_and_refuses_nothing_staged_in_its_final() {
         let repo = discard_test_repo();
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
         let commit = |engine: &mut Engine| {
             let reaction = engine
                 .apply(Command::CommitChanges {
@@ -5188,7 +5227,7 @@ mod tests {
         let repo = discard_test_repo();
         let file = repo.path().join("a.txt");
         std::fs::write(&file, "edited\n").expect("edit");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::DiscardFileLive {
@@ -5228,7 +5267,7 @@ mod tests {
         let repo = discard_test_repo();
         let file = repo.path().join("a.txt");
         std::fs::write(&file, "edited\n").expect("edit");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
         let mut hangs = crate::folder_wait::GitHangs::at(repo.path());
         let reaction = engine
             .apply(Command::DiscardFileLive {
@@ -5292,7 +5331,7 @@ mod tests {
         command: impl FnOnce(&std::path::Path) -> Command,
     ) {
         let repo = discard_test_repo();
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
         let mut hangs = crate::folder_wait::GitHangs::at(repo.path());
         let reaction = engine.apply(command(repo.path())).expect("apply");
         assert!(
@@ -5366,7 +5405,7 @@ mod tests {
         let repo = discard_test_repo();
         let untracked = repo.path().join("new.txt");
         std::fs::write(&untracked, "scratch\n").expect("write untracked");
-        let (mut engine, _tmp) = test_engine();
+        let (mut engine, _tmp) = engine_at_checkout(repo.path());
 
         let reaction = engine
             .apply(Command::DiscardFile {

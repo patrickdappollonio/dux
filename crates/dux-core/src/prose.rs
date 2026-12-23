@@ -486,6 +486,7 @@ mod tests {
                 removed: strings(&args["removed"]),
                 holding: strings(&args["holding"]),
                 persons: strings(&args["persons"]),
+                holding_others: Vec::new(),
             },
         )
     }

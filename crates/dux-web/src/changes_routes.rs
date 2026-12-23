@@ -91,6 +91,8 @@ struct ChildrenResponseBody {
 enum ChildrenError {
     InvalidDir(Prose),
     Git(String),
+    /// git found the agent's folder is not what dux believes, and ran nothing.
+    Refused(Prose),
 }
 
 /// What a failed folder listing tells the browser, with `worktree`'s path out of
@@ -222,13 +224,14 @@ async fn get_children(
     // Resolved from the agent's folder: git repos read through git, dux-created
     // non-repo folders read one level lazily from disk, and other non-repos get
     // the folder's own quiet sentence.
-    let worktree = match crate::git_routes::resolve_changes_directory(&state, id.clone()).await {
-        Ok(crate::git_routes::ChangesDirectory::Git(worktree)) => worktree,
-        Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
-            return list_plain_folder_children(&state, folder, query.dir, side).await;
-        }
-        Err(resp) => return resp.into_response(),
-    };
+    let (worktree, check) =
+        match crate::git_routes::resolve_changes_directory(&state, id.clone()).await {
+            Ok(crate::git_routes::ChangesDirectory::Git(worktree, check)) => (worktree, check),
+            Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
+                return list_plain_folder_children(&state, folder, query.dir, side).await;
+            }
+            Err(resp) => return resp.into_response(),
+        };
     let dir = query.dir.clone();
     let wt = worktree.clone();
     let listing = state.changes.cached_listing(&id);
@@ -238,6 +241,9 @@ async fn get_children(
     // A folder expansion: a git child stopped at its deadline says only that,
     // since nothing refetches the folder by itself; a failure's text has the worktree path stripped.
     let answer = tokio::task::spawn_blocking(move || {
+        check
+            .confirm("list the folder")
+            .map_err(|refused| (ChildrenError::Refused(refused.into_prose()), None))?;
         dux_core::git::as_folder_read(|| list_children(&wt, &dir, side, listing))
             .map_err(|e| (e, std::fs::canonicalize(&wt).ok()))
     })
@@ -255,6 +261,9 @@ async fn get_children(
         Ok(Err((ChildrenError::InvalidDir(prose), _))) => Answer::prose(Reason::Invalid, prose)
             .field("dir")
             .into_response(),
+        Ok(Err((ChildrenError::Refused(prose), _))) => {
+            Answer::prose(Reason::Refused, prose).into_response()
+        }
         Ok(Err((ChildrenError::Git(detail), canonical))) => {
             dux_core::logger::warn(&format!("[web] could not list a folder: {detail}"));
             let message = children_unavailable_message(&detail, &worktree, canonical.as_deref());

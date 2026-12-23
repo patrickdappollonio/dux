@@ -3257,8 +3257,11 @@ mod tests {
         )
         .unwrap_err();
 
+        // What removes a worktree, whoever made it: the manager lists only
+        // dux's own.
         assert!(
-            refusal.to_string().contains("worktree manager"),
+            refusal.to_string().contains("git worktree remove")
+                && !refusal.to_string().contains("worktree manager"),
             "{refusal}"
         );
         assert!(root.join("inner-wt/src/lib.rs").exists());

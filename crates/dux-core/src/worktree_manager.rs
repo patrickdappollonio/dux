@@ -117,8 +117,9 @@ fn manager_maker(entry: &ProjectWorktreeEntry) -> Option<ManagerMaker> {
         WorktreeMaker::Unknown(MakerDoubt::InDuxFolder) if !entry.folder_gone => {
             Some(ManagerMaker::Unknown)
         }
-        WorktreeMaker::Unknown(MakerDoubt::InDuxFolder | MakerDoubt::ThroughLink)
-        | WorktreeMaker::Unknown(MakerDoubt::RecordsUnread)
+        WorktreeMaker::Unknown(
+            MakerDoubt::InDuxFolder | MakerDoubt::ThroughLink | MakerDoubt::RecordsUnread,
+        )
         | WorktreeMaker::Person => None,
     }
 }
@@ -958,13 +959,7 @@ impl AdmittedRemoval {
         let requested_text = worktree.to_string_lossy().into_owned();
         // A worktree inside keeps this one before anything in it is ended; the
         // last look asks again, for one made while the removal waited.
-        if let Some(reason) = crate::engine::removal::worktree_inside_keeps_before_ending(
-            &project.path,
-            &requested.to_string_lossy(),
-            None,
-            REMOVE_AGAIN,
-            &|inner| ops.removal_announced_at(inner),
-        ) {
+        if let Some(reason) = inside_before_ending(&ops, &project.path, &requested) {
             let error = kept(reason);
             lease.finish(Err(removal_error_status(&error)));
             return Err(error);
@@ -1054,6 +1049,23 @@ fn worktree_inside_keeps(repo: &str, requested: &Path) -> Option<crate::engine::
         &requested.to_string_lossy(),
         None,
         REMOVE_AGAIN,
+    )
+}
+
+/// Why the manager keeps the worktree the request spelled `requested`, of the
+/// repository at `repo`, before anything in it is ended: a worktree inside it
+/// that is not being removed itself. Blocking.
+fn inside_before_ending(
+    ops: &WorktreeOps,
+    repo: &str,
+    requested: &Path,
+) -> Option<crate::engine::KeptReason> {
+    crate::engine::removal::worktree_inside_keeps_before_ending(
+        repo,
+        &requested.to_string_lossy(),
+        None,
+        REMOVE_AGAIN,
+        &|inner| ops.removal_announced_at(inner),
     )
 }
 

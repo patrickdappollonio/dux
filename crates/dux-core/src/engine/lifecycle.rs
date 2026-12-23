@@ -7454,6 +7454,7 @@ mod tests {
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,

@@ -163,6 +163,9 @@ struct PendingCopy {
     /// Short human description of the source for progress/error messages.
     source_desc: crate::status_text::StatusText,
     on_head_mismatch: HeadMismatch,
+    /// What git must find at a source agent's folder before the copy reads
+    /// it; `None` for the project checkout, which its own rule guards.
+    check: Option<crate::engine::FolderCheck>,
 }
 
 struct ManagedCreatePlan {
@@ -2472,6 +2475,32 @@ impl CreatePlanContext<'_> {
         Some((branch_provenance, branch_name, worktree_path, moved_forward))
     }
 
+    /// Say the fork of `source_session` (`source_label`), an agent of
+    /// `project`, began, and have git confirm, before anything is read there,
+    /// that its folder is what dux believes; the check, kept to ask again
+    /// before its changes are copied, or `None` once the refusal is sent.
+    fn confirm_fork_source(
+        &self,
+        project: &crate::model::Project,
+        source_session: &AgentSession,
+        source_label: &str,
+    ) -> Option<crate::engine::FolderCheck> {
+        self.send_progress(crate::status_text![
+            "Creating a forked worktree from agent ",
+            q(source_label),
+            "..."
+        ]);
+        let check =
+            crate::engine::FolderCheck::new(source_session, Some(PathBuf::from(&project.path)));
+        match check.confirm("fork it") {
+            Ok(()) => Some(check),
+            Err(refused) => {
+                self.send_unnamed_failure(refused.into_prose());
+                None
+            }
+        }
+    }
+
     fn plan_fork_session(
         &self,
         project: crate::model::Project,
@@ -2500,11 +2529,7 @@ impl CreatePlanContext<'_> {
                                  Add its folder as a project if you want several agents working on it, and fork one of those instead."]);
                 return None;
             };
-            self.send_progress(crate::status_text![
-                "Creating a forked worktree from agent ",
-                q(source_label),
-                "..."
-            ]);
+            let check = self.confirm_fork_source(&project, source_session, source_label)?;
             let source_head = match git::head_commit(&source_worktree) {
                 Ok(head) => head,
                 Err(err) => {
@@ -2563,6 +2588,7 @@ impl CreatePlanContext<'_> {
                 source: source_worktree,
                 source_desc: crate::status_text!["agent ", q(source_label)],
                 on_head_mismatch: HeadMismatch::Fail,
+                check: Some(check),
             });
             ManagedCreatePlan {
                 project,
@@ -2916,6 +2942,15 @@ fn apply_pending_copy(
         ],
     });
     let worktree = Path::new(session.directory());
+    if let Some(refused) = copy
+        .check
+        .as_ref()
+        .and_then(|check| check.confirm("copy its uncommitted changes").err())
+    {
+        rollback_managed_create(repo_path, session, ownership, rollback);
+        send_create_failed(worker_tx, create_key, refused.into_prose().into());
+        return false;
+    }
     match compare_copy_heads(&copy.source, worktree) {
         CopyHeadCheck::Equal => match git::copy_uncommitted_changes(&copy.source, worktree) {
             Ok(summary) => {
@@ -3382,6 +3417,7 @@ fn launch_standalone_session(
         agent_environment,
         provider_config: prepared.provider_config,
         env: prepared.env,
+        project_env: None,
         identity,
         pty_size: (rows, cols),
         scrollback_lines: config.ui.agent_scrollback_lines,
@@ -3619,6 +3655,39 @@ fn startup_command_run(
     })
 }
 
+/// The environment a launch starts with, and the project's variables it gets
+/// only once git confirms its folder, when it is held back.
+type LaunchEnv = (
+    Vec<(String, String)>,
+    Option<Box<crate::worker::ProjectEnvGate>>,
+);
+
+/// The environment a create's launch starts with, and for an agent in the
+/// person's worktree the project's variables it gets only once git confirms,
+/// in the launch's own work, that its folder is the project's worktree.
+///
+/// # Errors
+///
+/// Why the global or the project's variables do not resolve.
+fn create_launch_env(
+    project: &crate::model::Project,
+    session: &AgentSession,
+    repo_path: &Path,
+    config: &Config,
+) -> anyhow::Result<LaunchEnv> {
+    let with_project = crate::config::resolve_agent_env(&config.env, &project.env)?;
+    if session.workspace.persons_worktree().is_none() {
+        return Ok((with_project, None));
+    }
+    let global = crate::config::resolve_agent_env(&config.env, &std::collections::BTreeMap::new())?;
+    let gate = crate::worker::ProjectEnvGate {
+        check: crate::engine::FolderCheck::new(session, Some(repo_path.to_path_buf())),
+        env: with_project,
+        project: project.name.clone(),
+    };
+    Ok((global, Some(Box::new(gate))))
+}
+
 impl ProvisionedCreate {
     /// Resolve the agent's environment, run the project's startup command, and launch
     /// the provider, reporting each step to `worker_tx` under `create_key`.
@@ -3654,7 +3723,7 @@ impl ProvisionedCreate {
             worker_tx,
             create_key,
         };
-        let env = match crate::config::resolve_agent_env(&config.env, &project.env) {
+        let (env, gate) = match create_launch_env(&project, &session, &repo_path, config) {
             Ok(env) => env,
             Err(err) => {
                 // The worktree exists by now, so a failed create removes it like every other
@@ -3696,6 +3765,7 @@ impl ProvisionedCreate {
             agent_environment,
             provider_config: provider_cfg,
             env,
+            project_env: gate,
             identity,
             resume: plan.start.is_resume(),
             plan,
@@ -3909,6 +3979,7 @@ fn project_copy(
         on_head_mismatch: HeadMismatch::SkipWithNote {
             branch: attached.unwrap_or_else(|| leading_branch.to_string()),
         },
+        check: None,
     })
 }
 
@@ -4350,6 +4421,39 @@ fn withhold_cli_variables(request: &mut AgentLaunchRequest) {
     }
 }
 
+/// The variables a launch runs with, once [`open_project_env_gate`] has
+/// decided whether its project's are among them.
+fn gated_launch_variables(
+    request: &mut AgentLaunchRequest,
+    worker_tx: &Sender<WorkerEvent>,
+) -> Vec<(String, String)> {
+    open_project_env_gate(request, worker_tx);
+    launch_variables(&request.env, &request.plan.env)
+}
+
+/// Give the launch the project's variables once git confirms, here in the
+/// launch's own work, that the agent's folder is the project's worktree;
+/// otherwise it keeps the global variables alone and the person is told why.
+fn open_project_env_gate(request: &mut AgentLaunchRequest, worker_tx: &Sender<WorkerEvent>) {
+    let Some(gate) = request.project_env.take() else {
+        return;
+    };
+    let doing = format!("add the variables of project \"{}\"", gate.project);
+    match gate.check.confirm(&doing) {
+        Ok(()) => request.env = gate.env,
+        Err(refused) => {
+            let said = crate::prose::Prose::new()
+                .text("Agent ")
+                .quoted(request.session.display_label())
+                .text(" started with the global environment variables only. ")
+                .then(refused.into_prose());
+            let _ = worker_tx.send(WorkerEvent::PollerStatus(
+                crate::engine::StatusUpdate::warning(said),
+            ));
+        }
+    }
+}
+
 /// [`run_agent_launch_job`], with what a create's launch needs to take its
 /// worktree back if the launch fails.
 fn run_agent_launch_job_with(
@@ -4358,7 +4462,7 @@ fn run_agent_launch_job_with(
     rollback: Option<&Rollback>,
     gate: &crate::process_sessions::SpawnGate,
 ) {
-    let mut launch_env = launch_variables(&request.env, &request.plan.env);
+    let mut launch_env = gated_launch_variables(&mut request, worker_tx);
     withhold_cli_variables(&mut request);
 
     // Every failure ends the same way: take back what the create made, then
@@ -5318,6 +5422,7 @@ mod tests {
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 pty_size: (24, 80),
@@ -5368,6 +5473,7 @@ mod tests {
                 ..Default::default()
             },
             env: Vec::new(),
+            project_env: None,
             identity: crate::term_identity::TerminalIdentity::default(),
             agent_environment: crate::agent_environment::AgentEnvironment::default(),
             pty_size: (24, 80),
@@ -9672,6 +9778,7 @@ mod persons_worktree_rollback_tests {
             session,
             provider_config: crate::config::ProviderCommandConfig::default(),
             env: Vec::new(),
+            project_env: None,
             identity: crate::term_identity::TerminalIdentity::default(),
             agent_environment: crate::agent_environment::AgentEnvironment::default(),
             pty_size: (24, 80),

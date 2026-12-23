@@ -803,6 +803,116 @@ fn swap_for_a_plain_folder(persons: &Persons) {
     std::fs::write(persons.worktree.join("plain.txt"), "plain\n").unwrap();
 }
 
+/// A fork of an agent whose worktree a plain folder inside the main checkout
+/// replaced reads nothing there: git confirms the folder first, the fork
+/// fails in the folder's own words, and no worktree is made from the main
+/// checkout's commit.
+#[test]
+fn a_fork_of_an_agent_whose_worktree_was_replaced_reads_nothing_there() {
+    let persons = nested();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    swap_for_a_plain_folder(&persons);
+    let worktrees_before = git(&persons.repo, &["worktree", "list", "--porcelain"]);
+
+    let answer = engine.apply_wire(WireCommand::ForkSession {
+        session_id: "x1".to_string(),
+        name: "forked".to_string(),
+    });
+    assert!(answer.is_ok(), "{answer:?}");
+    let mut said = String::new();
+    pump_until(&mut engine, |_, event| match event {
+        WorkerEvent::CreateAgentFailed { message, .. } => {
+            said = message.message().to_string();
+            true
+        }
+        WorkerEvent::AgentLaunchReady(_) => panic!("the fork went ahead"),
+        _ => false,
+    });
+
+    assert!(said.contains("no longer a worktree of"), "{said}");
+    assert_eq!(
+        git(&persons.repo, &["worktree", "list", "--porcelain"]),
+        worktrees_before
+    );
+    assert!(!git_or_empty(&persons.repo, &["branch", "--list", "forked"]).contains("forked"));
+}
+
+/// A launch of an agent in the person's worktree, a reconnect or a reopen at
+/// startup alike, gives it the project's variables only once git confirms,
+/// in the launch's own work, that its folder is the project's worktree: with
+/// a plain folder in its place, the agent starts with the global variables
+/// alone and the person is told why, though the last look said the folder
+/// was the worktree.
+#[test]
+fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
+    for (swapped, kind) in [
+        (
+            false,
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: "reconnected".into(),
+            },
+        ),
+        (
+            true,
+            crate::worker::AgentLaunchKind::Reconnect {
+                status_message: "reconnected".into(),
+            },
+        ),
+        (true, crate::worker::AgentLaunchKind::StartupAutoReopen),
+    ] {
+        let persons = nested();
+        let (mut engine, _tmp) = persons.engine();
+        crate::test_provider::defuse_config(&mut engine.config);
+        engine.projects[0]
+            .env
+            .insert("PROJECT_ONLY".to_string(), "a secret".to_string());
+        assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+        if swapped {
+            swap_for_a_plain_folder(&persons);
+        }
+        let session = engine.session_by_id("x1").unwrap().clone();
+        let request = engine.build_agent_launch_request(
+            session,
+            crate::model::ConversationStart::Fresh,
+            (24, 80),
+            kind,
+        );
+        let has_secret =
+            |env: &[(String, String)]| env.iter().any(|(name, _)| name == "PROJECT_ONLY");
+        assert!(!has_secret(&request.env), "nothing before git confirms");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::agent_job::run_agent_launch_job(request, &tx, &engine.spawn_gate());
+        let mut told = Vec::new();
+        let env = loop {
+            match rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a launch answer")
+            {
+                WorkerEvent::AgentLaunchReady(ready) => {
+                    ready.client.terminate();
+                    break ready.request.env;
+                }
+                WorkerEvent::AgentLaunchFailed(failed) => panic!("{}", failed.message),
+                WorkerEvent::PollerStatus(status) => told.push(status.message),
+                _ => {}
+            }
+        };
+
+        assert_eq!(has_secret(&env), !swapped, "swapped: {swapped}");
+        let said = told.join(" ");
+        assert_eq!(
+            said.contains("started with the global environment variables only"),
+            swapped,
+            "{said}"
+        );
+        if swapped {
+            assert!(said.contains("no longer a worktree of"), "{said}");
+        }
+    }
+}
+
 /// The startup command's re-run asks git about the folder in the work that
 /// runs it: in a plain folder that took the worktree's place it runs nothing.
 #[test]

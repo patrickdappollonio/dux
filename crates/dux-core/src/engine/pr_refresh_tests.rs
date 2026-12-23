@@ -781,3 +781,34 @@ fn a_newer_answer_about_one_pull_request_does_not_drop_an_older_answer_about_ano
         "information the newer sync lacked still applies"
     );
 }
+
+/// A managed agent whose working copy is gone keeps the pull requests attached
+/// to it refreshing, asked of the repository by number, with no branch read in
+/// a folder that is not there; one with none attached is not enrolled at all.
+#[test]
+fn a_gone_working_copy_keeps_its_attached_pull_requests_refreshing_and_reads_no_branch() {
+    let (mut engine, _tmp, _folder) = engine_with_an_attached_pull_request();
+    engine.sessions.push(sample_session("s2", "p1", "b2"));
+    engine
+        .apply_pr_attach("s1", HOST, "acme/repo", 78, "Mine", "OPEN", "")
+        .expect("attach");
+    for id in ["s1", "s2"] {
+        let _ = engine.record_managed_worktree_status(id, crate::git::FolderRepoStatus::Missing);
+    }
+    engine.update_pr_sync_sessions();
+
+    let plan = engine.pr_sync_sessions.lock().unwrap().clone();
+    let gone = plan
+        .iter()
+        .find(|entry| entry.session_id == "s1")
+        .expect("its pull request still refreshes");
+    assert!(
+        gone.discovery.is_none(),
+        "no branch is read in a folder that is gone"
+    );
+    assert_eq!(gone.known.len(), 1);
+    assert!(
+        plan.iter().all(|entry| entry.session_id != "s2"),
+        "nothing to refresh, nothing enrolled"
+    );
+}

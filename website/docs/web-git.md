@@ -80,7 +80,7 @@ A folder with nothing tracked inside it, like a freshly installed `node_modules`
 
 - Discarding an untracked folder deletes the untracked files it counted. Files your `.gitignore` hides stay, and so does any repository of its own inside it; the dialog says so.
 - A folder that holds nothing but repositories of their own has nothing to delete, so it offers no discard.
-- A folder that is a worktree of this same repository is left to the worktree manager and offers no discard either.
+- A folder that is a worktree of this same repository offers no discard either: remove it with `git worktree remove` if you no longer want it.
 - A folder or repository is **never deleted while something lives in it**: another agent's worktree or a standalone agent's folder, a dux project's repository, an operation dux is running there, something dux started that is still running there, or a terminal whose shell is standing in it. The discard is refused and says which, and nothing is deleted.
 
 Discarding a deleted tracked file restores it from the last commit, unless a folder now stands where the file was. Then the discard is refused, because restoring the file would delete that folder and everything in it. Move or delete the folder yourself first if that is what you mean.

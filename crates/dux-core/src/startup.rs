@@ -1833,6 +1833,37 @@ mod tests {
         );
     }
 
+    /// A rerun in an agent's working copy runs only while git finds the
+    /// folder a worktree's top level: a plain folder in its place, inside
+    /// another checkout that git would act on instead, runs nothing.
+    #[test]
+    fn a_rerun_in_a_working_copy_that_is_no_worktree_runs_nothing() {
+        let tmp = tempdir().expect("tempdir");
+        let paths = test_paths(tmp.path());
+        let inside = tmp.path().join("inside");
+        fs::create_dir_all(&inside).expect("folder");
+        let marker = inside.join("ran");
+        let mut run = sleeper_run(tmp.path(), &format!("touch '{}'", marker.display()));
+        if let Some(managed) = run.session.workspace.as_managed_mut() {
+            managed.worktree_path = inside.to_string_lossy().into_owned();
+        }
+        run.worktree.worktree_path = inside.to_string_lossy().into_owned();
+        let registry = crate::process_sessions::AgentProcessRegistry::default();
+        let guard = registry.begin_startup_run("session-1").expect("claim");
+
+        let result = run_claimed_startup_command(&paths, run, guard);
+
+        assert!(
+            !marker.exists(),
+            "the command ran in the checkout around it"
+        );
+        let refused = result.status.expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("no longer a git worktree"),
+            "{refused:#}"
+        );
+    }
+
     /// Writing a run's log never creates its folder: a folder that is gone by
     /// then was deleted with its agent.
     #[test]

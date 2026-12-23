@@ -427,6 +427,8 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         unpushed_count_rx: None,
         folder_files_rx: None,
         project_worktree_files: None,
+        project_delete_worktrees: None,
+        project_delete_worktrees_rx: None,
         rename_pushed_rx: None,
         pr_clone_check_rx: None,
         uncommitted_files_rx: None,

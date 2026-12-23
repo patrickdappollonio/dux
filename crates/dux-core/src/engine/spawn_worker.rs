@@ -218,12 +218,12 @@ impl Engine {
         F: FnOnce(crate::changes_lane::Turn) -> Result<T, E> + Send + 'static,
     {
         let ticket = crate::changes_lane::ticket(worktree);
-        let check = self.folder_check_at(worktree);
+        let check = self.git_check_at(worktree, doing);
         self.spawn_status_op_with(
             op,
             move || {
                 let turn = ticket.wait();
-                if let Some(check) = check {
+                if let Some(check) = check? {
                     check.confirm(doing)?;
                 }
                 work(turn)

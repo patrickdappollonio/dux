@@ -6947,6 +6947,21 @@ pub(crate) fn discard_file(
     .map(|_| ())
 }
 
+/// Why the Changes pane does not delete folder `path`, a worktree of the same
+/// repository, and what removes it: `git worktree remove`, which works for a
+/// worktree whoever made it, and makes git forget it too.
+pub fn linked_worktree_not_deleted_prose(path: &str) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Folder ")
+        .name(format!("{path}/"))
+        .text(
+            " is a worktree of this same repository, not a repository of its own, so the \
+             Changes pane does not delete it. If you no longer want it, remove it with ",
+        )
+        .name("git worktree remove")
+        .text(", which makes git forget it too.")
+}
+
 /// Discard `file_path`, refusing when a folder is no longer what the user confirmed.
 ///
 /// The kind of an untracked folder is re-derived from git at the moment of
@@ -7204,13 +7219,7 @@ fn delete_untracked_directory<'c>(
     // looks like a repository must be cleaned, not removed whole.
     match untracked_directory_kind(worktree_path, file_path)? {
         UntrackedDirectoryKind::LinkedWorktree => Err(anyhow::Error::new(Refusal::prose(
-            crate::prose::Prose::new()
-                .text("Folder ")
-                .name(format!("{file_path}/"))
-                .text(
-                    " is a worktree of this same repository, not a repository of its own. Remove \
-                     it from the worktree manager so git forgets it too.",
-                ),
+            linked_worktree_not_deleted_prose(file_path),
         ))),
         // A repository of its own is one row, and deleting it removes
         // it whole, history included; both surfaces' dialogs say so.

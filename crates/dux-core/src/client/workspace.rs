@@ -1833,6 +1833,18 @@ pub fn projects_add(
     ))
 }
 
+/// What a project delete with its worktrees does with each of its agents'
+/// worktrees, as the running dux answers after asking git.
+#[derive(Default, Deserialize)]
+struct DeleteWorktreesPlan {
+    #[serde(default)]
+    removed: Vec<String>,
+    #[serde(default)]
+    holding: Vec<String>,
+    #[serde(default)]
+    holding_others: Vec<String>,
+}
+
 /// `dux projects rm <p>`.
 ///
 /// With the worktrees deleted, each agent's uncommitted files are noted before the question, in
@@ -1855,6 +1867,16 @@ pub fn projects_rm(
     } else {
         Vec::new()
     };
+    // What the delete keeps is git's to say as much as the records': a
+    // worktree dux made stays while another worktree is inside it.
+    let plan: DeleteWorktreesPlan = if delete_worktrees {
+        client.get_json(&format!(
+            "/api/v1/projects/{}/delete-worktrees",
+            segment(&project.id)
+        ))?
+    } else {
+        DeleteWorktreesPlan::default()
+    };
     let persons: Vec<String> = agents
         .iter()
         .filter_map(|agent| match &agent.workspace {
@@ -1868,16 +1890,37 @@ pub fn projects_rm(
             }
         })
         .collect();
-    let question = match (delete_worktrees, persons.is_empty()) {
+    let mut kept = Vec::new();
+    if !persons.is_empty() {
+        kept.push(crate::project_prose::persons_worktrees_stay_prose(&persons, "the ").plain());
+    }
+    for (paths, one, many) in [
+        (&plan.holding, "holds one you made", "hold ones you made"),
+        (
+            &plan.holding_others,
+            "holds another worktree",
+            "hold other worktrees",
+        ),
+    ] {
+        match paths.as_slice() {
+            [] => {}
+            [path] => kept.push(format!("the worktree at {path}, which {one}, stays")),
+            paths => kept.push(format!(
+                "the worktrees at {}, which {many}, stay",
+                paths.join(", ")
+            )),
+        }
+    }
+    let question = match (delete_worktrees, kept.is_empty()) {
         (true, true) => format!(
             "Remove project {} and delete its agents and their worktrees",
             project.name
         ),
-        // A worktree the person made stays: the question never says it goes.
+        // A worktree the delete keeps: the question never says it goes.
         (true, false) => format!(
             "Remove project {} and delete its agents and the worktrees dux made for them; {}",
             project.name,
-            crate::project_prose::persons_worktrees_stay_prose(&persons, "the ").plain()
+            kept.join("; ")
         ),
         (false, _) => format!(
             "Remove project {} (its agents' worktrees stay on disk)",
@@ -1898,7 +1941,9 @@ pub fn projects_rm(
         let notes: Vec<String> = agents
             .iter()
             .filter(|agent| {
-                agent.workspace.is_managed() && agent.workspace.belongs_to_project(&project.id)
+                agent.workspace.is_managed()
+                    && agent.workspace.belongs_to_project(&project.id)
+                    && plan.removed.iter().any(|path| path == agent.directory())
             })
             .filter_map(|agent| {
                 uncommitted_note(&agent.name(), &read_uncommitted_files(client, agent))
@@ -6720,6 +6765,11 @@ mod projects_rm_tests {
             "/api/v1/build" => Reply::json(200, BUILD),
             "/api/v1/projects" => Reply::json(200, PROJECTS),
             "/api/v1/sessions" => Reply::json(200, AGENTS),
+            "/api/v1/projects/p1/delete-worktrees" => Reply::json(
+                200,
+                r#"{"removed":["/wt/dirty","/wt/clean","/wt/stuck"],"holding":[],
+                    "holding_others":[],"persons":[]}"#,
+            ),
             "/api/v1/sessions/dirty/uncommitted-files"
             | "/api/v1/sessions/elsewhere/uncommitted-files"
             | "/api/v1/sessions/folder/uncommitted-files" => Reply::json(
@@ -6751,6 +6801,51 @@ mod projects_rm_tests {
         let planned = projects_rm(&client, "app", worktrees, IfAttached::Refuse).unwrap();
         let paths = fake.seen().into_iter().map(|seen| seen.path).collect();
         (planned, paths)
+    }
+
+    /// A worktree dux made that the delete keeps for another worktree inside
+    /// it, which only git knows, is named as kept in the question, and its
+    /// files are not said to go.
+    #[test]
+    fn the_question_names_a_worktree_kept_for_another_inside_it() {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/projects" => Reply::json(200, PROJECTS),
+            "/api/v1/sessions" => Reply::json(200, AGENTS),
+            "/api/v1/projects/p1/delete-worktrees" => Reply::json(
+                200,
+                r#"{"removed":["/wt/clean","/wt/stuck"],"holding":[],
+                    "holding_others":["/wt/dirty"],"persons":[]}"#,
+            ),
+            path if path.ends_with("/uncommitted-files") => Reply::json(
+                200,
+                r#"{"uncommitted_files":3,"uncommitted_files_error":null}"#,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let planned = projects_rm(&client, "app", Worktrees::Delete, IfAttached::Refuse).unwrap();
+
+        assert_eq!(
+            planned.question,
+            "Remove project app and delete its agents and the worktrees dux made for them; the \
+             worktree at /wt/dirty, which holds another worktree, stays"
+        );
+        let notice = planned.notice.unwrap_or_default();
+        assert!(!notice.contains("in dirty"), "{notice}");
     }
 
     /// Deleting the worktrees says first, one line per worktree of the
@@ -10268,6 +10363,11 @@ mod external_worktree_tests {
             "/api/v1/build" => Reply::json(200, BUILD),
             "/api/v1/projects" => Reply::json(200, PROJECTS),
             "/api/v1/sessions" => Reply::json(200, SESSIONS),
+            "/api/v1/projects/p1/delete-worktrees" => Reply::json(
+                200,
+                r#"{"removed":["/wt/feat"],"holding":[],"holding_others":[],
+                    "persons":["/home/me/src/app-spike"]}"#,
+            ),
             "/api/v1/sessions/a1/uncommitted-files" | "/api/v1/sessions/a3/uncommitted-files" => {
                 Reply::json(
                     200,

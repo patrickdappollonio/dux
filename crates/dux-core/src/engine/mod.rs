@@ -180,7 +180,10 @@ pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,
 };
-pub use rename::{BranchPushed, BranchRename, branch_rename_refusal, rename_branch_note_prose};
+pub use rename::{
+    BranchPushed, BranchRename, PushedProbe, PushedProbeFailed, branch_rename_refusal,
+    rename_branch_note_prose,
+};
 pub use resume_fallback::ResumeFallbackOutcome;
 pub use row_guard::{DrivenFolders, Reach, RowChange, RowDriven, row_change};
 pub use spawn_worker::{
@@ -7037,6 +7040,29 @@ impl Engine {
             .map(|session| self.folder_check(session))
     }
 
+    /// What git confirms before dux runs git in `directory` to `doing`: the
+    /// check of the agent whose folder it is; none for a project's own
+    /// checkout, which the project's own rule guards (its path is gone or not,
+    /// and a branch switch there waits for its turn); and a refusal for any
+    /// other folder, since dux cannot say what should be there.
+    pub(crate) fn git_check_at(
+        &self,
+        directory: &Path,
+        doing: &str,
+    ) -> Result<Option<FolderCheck>, FolderRefused> {
+        if let Some(check) = self.folder_check_at(directory) {
+            return Ok(Some(check));
+        }
+        if self
+            .projects
+            .iter()
+            .any(|project| Path::new(&project.path) == directory)
+        {
+            return Ok(None);
+        }
+        Err(FolderRefused::no_agent_at(directory, doing))
+    }
+
     /// Whether a project's variables reach `session`'s processes: always in a working copy
     /// dux made, and in a worktree the person made unless its folder was last found gone,
     /// not its project's worktree, or past asking. Not yet looked at, it gets them, so an
@@ -7064,6 +7090,46 @@ impl Engine {
         self.sessions
             .iter()
             .find(|session| Path::new(session.directory()) == directory)
+    }
+
+    /// The environment a launch of `session` starts with and, for an agent in
+    /// the person's worktree, the project's variables it gets only once git
+    /// confirms, in the launch's own work, that its folder is the project's
+    /// worktree: until then it has the global variables alone.
+    pub(crate) fn launch_env(
+        &self,
+        session: &AgentSession,
+    ) -> (
+        Vec<(String, String)>,
+        Option<Box<crate::worker::ProjectEnvGate>>,
+    ) {
+        match session.workspace.probe() {
+            crate::model::WorkspaceProbe::Presence | crate::model::WorkspaceProbe::Folder => {
+                (self.session_env(session), None)
+            }
+            crate::model::WorkspaceProbe::ProjectRepository => {
+                let resolve = |project_env| {
+                    crate::config::resolve_agent_env(&self.config.env, project_env)
+                        .unwrap_or_default()
+                };
+                let gate = session
+                    .workspace
+                    .project_worktree()
+                    .and_then(|worktree| {
+                        self.projects
+                            .iter()
+                            .find(|project| project.id == worktree.project_id)
+                    })
+                    .map(|project| {
+                        Box::new(crate::worker::ProjectEnvGate {
+                            check: self.folder_check(session),
+                            env: resolve(&project.env),
+                            project: project.name.clone(),
+                        })
+                    });
+                (resolve(&std::collections::BTreeMap::new()), gate)
+            }
+        }
     }
 
     /// Whose variables an agent's processes run with: its project's overlaid on the global
@@ -10538,6 +10604,7 @@ mod tests {
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
+                project_env: None,
                 identity: crate::term_identity::TerminalIdentity::default(),
                 agent_environment: crate::agent_environment::AgentEnvironment::default(),
                 resume: false,

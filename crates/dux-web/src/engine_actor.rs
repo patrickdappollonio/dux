@@ -331,7 +331,10 @@ pub(crate) enum EngineRequest {
     ),
     /// The worktree and branch the rename dialog asks git about to know whether the
     /// branch was pushed. `None` for a standalone agent.
-    RenamePushedProbe(String, oneshot::Sender<Option<(String, String)>>),
+    RenamePushedProbe(
+        String,
+        oneshot::Sender<Option<dux_core::engine::PushedProbe>>,
+    ),
     /// A standalone agent's folder and whether dux created it (instant lookup;
     /// the file count runs off-thread in the handler).
     StandaloneFolder(String, oneshot::Sender<StandaloneFolderAnswer>),
@@ -2219,7 +2222,7 @@ impl EngineHandle {
     pub(crate) async fn rename_pushed_probe(
         &self,
         session_id: String,
-    ) -> Result<Option<(String, String)>, Unanswered> {
+    ) -> Result<Option<dux_core::engine::PushedProbe>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::RenamePushedProbe(session_id, tx), rx)
             .await

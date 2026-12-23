@@ -10486,7 +10486,7 @@ impl App {
         let body = dux_core::project_prose::delete_project_confirm_prose(
             Some(project_name),
             *agent_count,
-            &dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, project_id),
+            &self.delete_project_worktrees(project_id),
         );
         let confirm_focused = focus.is_confirm();
         let attached = attached.clone();

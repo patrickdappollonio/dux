@@ -1028,8 +1028,8 @@ async fn diff_contents(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let worktree = match resolve_diff_directory(&state, id).await {
-        Ok(crate::git_routes::ChangesDirectory::Git(w)) => w,
+    let (worktree, check) = match resolve_diff_directory(&state, id).await {
+        Ok(crate::git_routes::ChangesDirectory::Git(w, check)) => (w, check),
         Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
             let path = op.path;
             let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
@@ -1056,39 +1056,45 @@ async fn diff_contents(
         Ok(requested) => requested,
         Err(resp) => return resp.into_response(),
     };
-    match tokio::task::spawn_blocking(move || {
-        match dux_core::diff::file_diff_contents_as(&worktree, &path, requested) {
-            Ok(contents) => Ok(DiffAnswer::Contents(contents)),
-            // Past the size ceiling, answer with the head of git's own patch rather
-            // than an error: the reader wanted the change and there is one to show.
-            Err(e) if e.downcast_ref::<dux_core::diff::DiffTooLarge>().is_some() => {
-                match dux_core::diff::diff_head_via_git_as(&worktree, &path, requested) {
-                    Ok(head) => Ok(DiffAnswer::Head {
-                        path: path.clone(),
-                        head,
-                    }),
-                    // The person asked for an encoding the patch is not valid in:
-                    // that is the whole answer, and the size story would bury it.
-                    Err(fallback)
-                        if fallback
-                            .downcast_ref::<dux_core::diff::PatchNotInEncoding>()
-                            .is_some() =>
-                    {
+    let read = tokio::task::spawn_blocking(move || {
+        check.confirm("diff the file")?;
+        Ok(
+            match dux_core::diff::file_diff_contents_as(&worktree, &path, requested) {
+                Ok(contents) => Ok(DiffAnswer::Contents(contents)),
+                // Past the size ceiling, answer with the head of git's own patch rather
+                // than an error: the reader wanted the change and there is one to show.
+                Err(e) if e.downcast_ref::<dux_core::diff::DiffTooLarge>().is_some() => {
+                    match dux_core::diff::diff_head_via_git_as(&worktree, &path, requested) {
+                        Ok(head) => Ok(DiffAnswer::Head {
+                            path: path.clone(),
+                            head,
+                        }),
+                        // The person asked for an encoding the patch is not valid in:
+                        // that is the whole answer, and the size story would bury it.
                         Err(fallback)
-                    }
-                    Err(fallback) => {
-                        Err(fallback
-                            .context(format!("{e}; the git fallback could not answer either")))
+                            if fallback
+                                .downcast_ref::<dux_core::diff::PatchNotInEncoding>()
+                                .is_some() =>
+                        {
+                            Err(fallback)
+                        }
+                        Err(fallback) => Err(fallback
+                            .context(format!("{e}; the git fallback could not answer either"))),
                     }
                 }
-            }
-            Err(e) => Err(e),
-        }
+                Err(e) => Err(e),
+            },
+        )
     })
-    .await
-    {
-        Ok(Ok(answer)) => Json(answer).into_response(),
-        Ok(Err(e)) => worktree_file_error_response(
+    .await;
+    match read {
+        Ok(Err(refused)) => {
+            let refused: dux_core::engine::FolderRefused = refused;
+            crate::answer::Answer::prose(dux_core::answer::Reason::Refused, refused.into_prose())
+                .into_response()
+        }
+        Ok(Ok(Ok(answer))) => Json(answer).into_response(),
+        Ok(Ok(Err(e))) => worktree_file_error_response(
             &e,
             &path_for_err,
             Some("path"),

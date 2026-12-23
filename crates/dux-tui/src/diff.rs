@@ -189,14 +189,24 @@ pub(crate) struct DiffAnswer {
 
 /// Compute one diff on a thread of its own and post the answer back: the only
 /// way in to [`diff_file_from`], which is too slow to run on the run loop.
+/// `confirm` runs first on that thread, and its refusal is the answer: for a
+/// git diff it is git confirming the agent's folder is what dux believes.
 pub(crate) fn spawn_diff_job(
     key: DiffRequestKey,
     theme: &AppTheme,
     cache: std::sync::Arc<SyntaxCache>,
     tx: std::sync::mpsc::Sender<DiffAnswer>,
+    confirm: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
 ) {
     let theme = *theme;
     std::thread::spawn(move || {
+        if let Err(refused) = confirm() {
+            let _ = tx.send(DiffAnswer {
+                key,
+                result: Err(refused),
+            });
+            return;
+        }
         let result = diff_file_from(
             key.source,
             Path::new(&key.worktree_path),
@@ -1953,6 +1963,7 @@ mod tests {
             &AppTheme::default_dark(),
             std::sync::Arc::new(SyntaxCache::new()),
             tx,
+            || Ok(()),
         );
 
         let answer = rx

@@ -119,12 +119,68 @@ fn branch_rename_failed(
     ]
 }
 
+/// Where a rename dialog asks whether an agent's branch was pushed.
+#[derive(Clone, Debug)]
+pub struct PushedProbe {
+    /// The agent's worktree.
+    pub worktree: String,
+    /// Its branch.
+    pub branch: String,
+    /// What git must find at the worktree before git reads it.
+    pub check: super::FolderCheck,
+}
+
+impl PushedProbe {
+    /// Whether the branch has a pushed copy this clone knows of, once git has
+    /// confirmed the worktree is the agent's. Blocking: runs git.
+    ///
+    /// # Errors
+    ///
+    /// The worktree's own sentence when git finds it is not, or git's failure.
+    pub fn branch_is_pushed(&self) -> Result<bool, PushedProbeFailed> {
+        self.check
+            .confirm("read whether the branch was pushed")
+            .map_err(PushedProbeFailed::Refused)?;
+        crate::git::branch_is_pushed(std::path::Path::new(&self.worktree), &self.branch)
+            .map_err(PushedProbeFailed::Git)
+    }
+
+    /// How many files in the worktree are not committed, once git has
+    /// confirmed it is the agent's. Blocking: runs git.
+    ///
+    /// # Errors
+    ///
+    /// The worktree's own sentence when git finds it is not, or why git could
+    /// not count.
+    pub fn uncommitted_files(&self) -> crate::delete_agent_prose::UncommittedAnswer {
+        self.check
+            .confirm("count the uncommitted files")
+            .map_err(|refused| refused.into_prose().plain())?;
+        crate::branch_history::worktree_uncommitted_files(std::path::Path::new(&self.worktree))
+    }
+}
+
+/// Why a [`PushedProbe`] did not answer.
+#[derive(Debug)]
+pub enum PushedProbeFailed {
+    /// git found the worktree is not the agent's and read nothing.
+    Refused(super::FolderRefused),
+    /// git could not answer.
+    Git(anyhow::Error),
+}
+
 impl Engine {
     /// Where to ask whether this agent's branch has been pushed, and under
-    /// which name: its worktree and branch, or `None` for an agent without one.
-    pub fn rename_pushed_probe(&self, session_id: &str) -> Option<(String, String)> {
-        let managed = self.session_by_id(session_id)?.workspace.as_managed()?;
-        Some((managed.worktree_path.clone(), managed.branch_name.clone()))
+    /// which name: its worktree and branch, with what git must find there
+    /// first, or `None` for an agent without one.
+    pub fn rename_pushed_probe(&self, session_id: &str) -> Option<PushedProbe> {
+        let session = self.session_by_id(session_id)?;
+        let managed = session.workspace.as_managed()?;
+        Some(PushedProbe {
+            worktree: managed.worktree_path.clone(),
+            branch: managed.branch_name.clone(),
+            check: self.folder_check(session),
+        })
     }
 
     /// Rename an agent, and its git branch when `rename_branch` is set and the

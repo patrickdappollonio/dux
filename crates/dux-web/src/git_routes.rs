@@ -214,8 +214,9 @@ pub(crate) async fn resolve_editor_worktree(
 
 /// What kind of directory a changes-panel read route operates on.
 pub(crate) enum ChangesDirectory {
-    /// A managed worktree or a standalone folder that is a git repository root.
-    Git(PathBuf),
+    /// A managed worktree or a standalone folder that is a git repository root,
+    /// with what git must find there before a read runs git in it.
+    Git(PathBuf, dux_core::engine::FolderCheck),
     /// A standalone folder created by dux that has no git repository.
     PlainFolder(PathBuf),
 }
@@ -227,8 +228,13 @@ pub(crate) async fn resolve_changes_directory(
     session_id: String,
 ) -> Result<ChangesDirectory, RouteRejection> {
     let access = resolve_session_git_access(state, session_id).await?;
-    if access.changes_panel_works() {
-        return Ok(ChangesDirectory::Git(access.directory().to_path_buf()));
+    if access.changes_panel_works()
+        && let Some(check) = access.folder_check()
+    {
+        return Ok(ChangesDirectory::Git(
+            access.directory().to_path_buf(),
+            check.clone(),
+        ));
     }
     if access.lists_plain_folder() {
         return Ok(ChangesDirectory::PlainFolder(
@@ -654,9 +660,14 @@ async fn unstage(
 
 /// Whether `path` is untracked, derived from live git status rather than trusted from
 /// the client. Its refusals are mapped by type to the shared answer scheme.
-async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRejection> {
+async fn classify_discard(
+    worktree: &Path,
+    path: String,
+    check: dux_core::engine::FolderCheck,
+) -> Result<bool, RouteRejection> {
     let wt = worktree.to_path_buf();
     match tokio::task::spawn_blocking(move || {
+        confirm(&check, "discard the file's changes").map_err(|e| (e, None))?;
         dux_core::git::discard_classify(&wt, &path)
             .map_err(|e| (e, std::fs::canonicalize(&wt).ok()))
     })
@@ -748,7 +759,7 @@ async fn discard(
     };
     // Discard deletes untracked files and restores tracked ones, so the server
     // derives which from live git status, never from the client.
-    let untracked = match classify_discard(&worktree, op.path.clone()).await {
+    let untracked = match classify_discard(&worktree, op.path.clone(), folder_check.clone()).await {
         Ok(untracked) => untracked,
         Err(refusal) => return refusal.into_response(),
     };
@@ -929,10 +940,12 @@ async fn partition_batch(
     worktree: &std::path::Path,
     paths: Vec<String>,
     section: Section,
+    check: dux_core::engine::FolderCheck,
 ) -> Result<(Vec<String>, Vec<String>), RouteRejection> {
     let wt = worktree.to_path_buf();
     let requested = paths;
     let partition = tokio::task::spawn_blocking(move || {
+        confirm(&check, section.action()).map_err(|e| (e, None))?;
         dux_core::git::changed_files_for_decisions(&wt)
             .and_then(|(staged, unstaged)| {
                 let (live, side) = match section {
@@ -1064,10 +1077,11 @@ async fn files_op(
             Err(r) => return r.into_response(),
         };
 
-    let (done, refused) = match partition_batch(&worktree, paths.clone(), section).await {
-        Ok(split) => split,
-        Err(refusal) => return refusal.into_response(),
-    };
+    let (done, refused) =
+        match partition_batch(&worktree, paths.clone(), section, check.clone()).await {
+            Ok(split) => split,
+            Err(refusal) => return refusal.into_response(),
+        };
     if done.is_empty() {
         return Answer::prose(
             Reason::Changed,
@@ -1867,10 +1881,11 @@ mod tests {
     /// that call left the whole `dux-web` suite green, which is why this test
     /// exists.
     ///
-    /// The failure is built by pointing the worktree's `.git` at a gitdir that
-    /// does not exist: `git status` then names that gitdir by absolute path on
-    /// stderr, and `changed_files` passes that text through, so the server's
-    /// layout would reach a browser that may be on another machine entirely.
+    /// The failure is built by [`break_the_index`]: git still confirms the
+    /// folder is a repository's top level, then `git status` names the index
+    /// by absolute path on stderr, and `changed_files` passes that text
+    /// through, so the server's layout would reach a browser that may be on
+    /// another machine entirely.
     ///
     /// The directory itself stays: a worktree that is gone is its own verdict,
     /// refused with 422 refused before classify runs, and the engine's background
@@ -1880,12 +1895,7 @@ mod tests {
     async fn discard_strips_the_server_path_from_a_classify_refusal() {
         let (tmp, app, _state) = router_with_session_and_state().await;
         let worktree = tmp.path().join("wt");
-        std::fs::remove_dir_all(worktree.join(".git")).unwrap();
-        std::fs::write(
-            worktree.join(".git"),
-            format!("gitdir: {}\n", worktree.join("no-such-gitdir").display()),
-        )
-        .unwrap();
+        break_the_index(&worktree);
 
         let resp = app
             .oneshot(json_req(
@@ -1920,10 +1930,22 @@ mod tests {
         );
     }
 
+    /// Leaves `worktree` a repository's top level, as git confirms before any
+    /// read, whose reads fail naming its path: its git directory moves to
+    /// `.git-real`, which its `.git` file names relatively, so git resolves it
+    /// from the worktree's real path, and its index becomes a folder git
+    /// cannot read.
+    fn break_the_index(worktree: &Path) {
+        std::fs::rename(worktree.join(".git"), worktree.join(".git-real")).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: .git-real\n").unwrap();
+        let index = worktree.join(".git-real").join("index");
+        let _ = std::fs::remove_file(&index);
+        std::fs::create_dir(&index).unwrap();
+    }
+
     /// Sends `body` to `route` for a session whose path runs through a
-    /// symlink and whose `.git` names a relative gitdir that does not exist.
-    /// git resolves a relative gitdir from the directory it changed into, so
-    /// its failure names the worktree's RESOLVED path, which the session does
+    /// symlink and whose reads fail as [`break_the_index`] leaves them. git
+    /// names the index by the worktree's RESOLVED path, which the session does
     /// not record. Answers the status, the body, and both forms of the path.
     async fn through_a_symlink_with_a_broken_gitdir(
         route: &str,
@@ -1933,8 +1955,7 @@ mod tests {
         let worktree = tmp.path().join("link").join("wt");
         let resolved = std::fs::canonicalize(&worktree).unwrap();
         assert_ne!(worktree, resolved);
-        std::fs::remove_dir_all(worktree.join(".git")).unwrap();
-        std::fs::write(worktree.join(".git"), "gitdir: no-such-gitdir\n").unwrap();
+        break_the_index(&worktree);
 
         let resp = app.oneshot(json_req("POST", route, body)).await.unwrap();
         let status = resp.status();
@@ -3840,7 +3861,7 @@ mod tests {
             assert_eq!(hdr(&headers, "x-dux-operation"), Some(op_id), "{uri}");
         }
 
-        std::fs::remove_dir_all(worktree.join(".git")).unwrap();
+        break_the_index(&worktree);
         for uri in [
             "/api/v1/sessions/s1/changes",
             "/api/v1/sessions/s1/changes/children?dir=sub&side=unstaged",

@@ -129,8 +129,9 @@ impl Engine {
         );
         let resume = plan.start.is_resume();
         let provider_config = resolved.config;
-        // A standalone agent has no project to overlay, so it gets the global environment.
-        let env = self.session_env(&session);
+        // A standalone agent has no project to overlay, so it gets the global environment;
+        // one in the person's worktree gets its project's once git confirms its folder.
+        let (env, project_env) = self.launch_env(&session);
         AgentLaunchRequest {
             session,
             tab_id,
@@ -142,6 +143,7 @@ impl Engine {
             ),
             provider_config,
             env,
+            project_env,
             identity: self.resolved_identity(),
             resume,
             plan,

@@ -57,6 +57,10 @@ pub struct ProjectWorktrees {
     pub holding: Vec<String>,
     /// The worktrees the person made that agents of the project run in.
     pub persons: Vec<String>,
+    /// The worktrees dux made that the delete keeps, as another worktree no
+    /// agent of the project runs in is inside each, which git lists or whose
+    /// git file is there; see [`Self::asking_git`].
+    pub holding_others: Vec<String>,
 }
 
 impl ProjectWorktrees {
@@ -104,6 +108,28 @@ impl ProjectWorktrees {
             .map(String::as_str)
     }
 
+    /// `self`, with each worktree it would remove that holds another worktree
+    /// moved to [`Self::holding_others`]: git's list of the repository at
+    /// `repo` is asked, then the folder itself, as the delete asks right
+    /// before it removes. Blocking: runs git and walks each folder.
+    #[must_use]
+    pub fn asking_git(mut self, repo: &std::path::Path) -> Self {
+        let (holding, removed) =
+            std::mem::take(&mut self.removed)
+                .into_iter()
+                .partition(|worktree| {
+                    crate::leftover_folders::worktree_inside(
+                        std::path::Path::new(worktree),
+                        Some(repo),
+                        crate::leftover_folders::OwnGitFile::IsItself,
+                    )
+                    .is_some()
+                });
+        self.removed = removed;
+        self.holding_others = holding;
+        self
+    }
+
     /// Whether the delete removes `worktree`.
     pub fn removes(&self, worktree: &str) -> bool {
         self.removed.iter().any(|removed| removed == worktree)
@@ -111,7 +137,7 @@ impl ProjectWorktrees {
 
     /// Whether the delete keeps any worktree an agent of the project runs in.
     fn keeps_any(&self) -> bool {
-        !self.holding.is_empty() || !self.persons.is_empty()
+        !self.holding.is_empty() || !self.persons.is_empty() || !self.holding_others.is_empty()
     }
 }
 
@@ -161,15 +187,28 @@ pub fn delete_project_confirm_prose(
             .then(persons_worktrees_stay_prose(&worktrees.persons, "The "))
             .text(".");
     }
-    let (noun, holds) = match worktrees.holding.len() {
-        0 => return prose,
-        1 => ("worktree", ", which holds one you made, is kept too."),
-        _ => ("worktrees", ", which hold ones you made, are kept too."),
+    let mut kept = |paths: &[String], one: &str, many: &str| {
+        let (noun, holds) = match paths.len() {
+            0 => return,
+            1 => ("worktree", one),
+            _ => ("worktrees", many),
+        };
+        prose = std::mem::take(&mut prose)
+            .text(format!(" The {noun} at "))
+            .then(listed_paths(paths))
+            .text(holds);
     };
+    kept(
+        &worktrees.holding,
+        ", which holds one you made, is kept too.",
+        ", which hold ones you made, are kept too.",
+    );
+    kept(
+        &worktrees.holding_others,
+        ", which holds another worktree, is kept too.",
+        ", which hold other worktrees, are kept too.",
+    );
     prose
-        .text(format!(" The {noun} at "))
-        .then(listed_paths(&worktrees.holding))
-        .text(holds)
 }
 
 /// The record-only removal: the project leaves dux, any agents it still holds
@@ -290,6 +329,7 @@ mod tests {
             removed: paths(&["/w/a", "/w/b"]),
             holding: Vec::new(),
             persons: paths(&["/mine/x"]),
+            holding_others: Vec::new(),
         };
         assert_eq!(
             delete_project_confirm_prose(Some("dux"), 3, &one_of_theirs).plain(),
@@ -301,6 +341,7 @@ mod tests {
             removed: Vec::new(),
             holding: paths(&["/w/a"]),
             persons: paths(&["/w/a/x"]),
+            holding_others: Vec::new(),
         };
         assert_eq!(
             delete_project_confirm_prose(Some("dux"), 2, &held).plain(),
@@ -312,6 +353,7 @@ mod tests {
             removed: paths(&["/w/a"]),
             holding: paths(&["/w/b", "/w/c"]),
             persons: paths(&["/m/1", "/m/2", "/m/3", "/m/4", "/m/5"]),
+            holding_others: Vec::new(),
         };
         assert_eq!(
             delete_project_confirm_prose(Some("dux"), 8, &many).plain(),
@@ -319,6 +361,76 @@ mod tests {
              irreversible. The source checkout is kept. The worktrees you made at /m/1, /m/2, \
              /m/3 and 2 more stay as they are. The worktrees at /w/b and /w/c, which hold ones \
              you made, are kept too."
+        );
+    }
+
+    /// A worktree dux made that holds another worktree no agent runs in is
+    /// kept, which only git knows: asked, the delete's question says so and
+    /// counts it among no worktree that goes.
+    #[test]
+    fn the_delete_question_asks_git_which_worktrees_hold_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let git = |args: &[&str]| {
+            let out = crate::test_git::fixture_git()
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ]);
+        let (holds, plain) = (tmp.path().join("w/holds"), tmp.path().join("w/plain"));
+        for (path, branch) in [(&holds, "holds"), (&plain, "plain")] {
+            git(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+            ]);
+        }
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "inner",
+            holds.join("inner").to_str().unwrap(),
+        ]);
+        let (holds, plain) = (
+            holds.to_string_lossy().into_owned(),
+            plain.to_string_lossy().into_owned(),
+        );
+        let worktrees = ProjectWorktrees {
+            removed: vec![holds.clone(), plain.clone()],
+            ..ProjectWorktrees::default()
+        }
+        .asking_git(&repo);
+
+        assert_eq!(worktrees.removed, vec![plain.clone()]);
+        assert_eq!(worktrees.holding_others, vec![holds.clone()]);
+        assert_eq!(
+            delete_project_confirm_prose(Some("dux"), 2, &worktrees).plain(),
+            format!(
+                "This deletes \"dux\", its 2 agents, and 1 worktree on disk from dux. This is \
+                 irreversible. The source checkout is kept. The worktree at {holds}, which holds \
+                 another worktree, is kept too."
+            )
         );
     }
 
@@ -363,6 +475,7 @@ mod tests {
                 removed: paths(&["/w/one"]),
                 holding: paths(&["/w/outer"]),
                 persons: paths(&["/elsewhere/mine", "/w/outer/nested"]),
+                holding_others: Vec::new(),
             }
         );
         assert_eq!(

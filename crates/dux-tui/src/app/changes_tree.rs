@@ -1647,11 +1647,7 @@ impl App {
                 return;
             }
             dux_core::model::ChangedFileKind::LinkedWorktree => {
-                let path = file.path.clone();
-                self.set_error(dux_core::prose::Prose::new().name(format!("{path}/")).text(
-                    " is a worktree of this same repository, not a repository of its own; \
-                             remove it from the worktree manager so git forgets it too.",
-                ));
+                self.set_error(git::linked_worktree_not_deleted_prose(&file.path));
                 return;
             }
             dux_core::model::ChangedFileKind::File
@@ -2009,16 +2005,20 @@ fn spawn_folder_op(
 
 /// Ask git, on the worker, whether the agent's folder is still what its
 /// verdict says: git walks up from one that is not, and would act on the
-/// checkout around it.
+/// checkout around it. With no check, the agent is gone or its folder is no
+/// longer one git may run in, and nothing runs.
 fn confirm_folder(
     check: Option<&dux_core::engine::FolderCheck>,
     doing: &str,
 ) -> anyhow::Result<()> {
+    let refused = |prose| anyhow::Error::new(dux_core::answer::Refused::prose(prose));
     match check.map(|check| check.confirm(doing)) {
-        Some(Err(refused)) => Err(anyhow::Error::new(dux_core::answer::Refused::prose(
-            refused.into_prose(),
-        ))),
-        Some(Ok(())) | None => Ok(()),
+        Some(Ok(())) => Ok(()),
+        Some(Err(refused_there)) => Err(refused(refused_there.into_prose())),
+        None => Err(refused(dux_core::prose::Prose::new().text(format!(
+            "dux did not {doing}: the agent is gone, or its folder is no longer one git may run \
+             in, so git ran nothing there. Select the agent again and try again."
+        )))),
     }
 }
 
@@ -2857,7 +2857,8 @@ mod tests {
         app.confirm_discard_selected_file();
         assert!(matches!(app.prompt, PromptState::None));
         assert!(
-            app.status.text().contains("worktree manager"),
+            app.status.text().contains("git worktree remove")
+                && !app.status.text().contains("worktree manager"),
             "{}",
             app.status.text()
         );

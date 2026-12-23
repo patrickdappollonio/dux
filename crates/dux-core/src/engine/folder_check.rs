@@ -176,6 +176,17 @@ impl FolderCheck {
 pub struct FolderRefused(Prose);
 
 impl FolderRefused {
+    /// The refusal of git work in `folder`, which no agent dux knows works
+    /// in: dux did not `doing` there.
+    pub(crate) fn no_agent_at(folder: &Path, doing: &str) -> Self {
+        Self(
+            Prose::new()
+                .text(format!("dux did not {doing}: no agent dux knows works in "))
+                .name(crate::home_path::shorten_home(folder))
+                .text(" any more, so git ran nothing there. Select the agent again and try again."),
+        )
+    }
+
     /// The sentence, with the folder as a name chip.
     pub fn prose(&self) -> &Prose {
         &self.0

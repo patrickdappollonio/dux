@@ -20076,7 +20076,8 @@ mod tests {
             _ => panic!("expected a pending Busy Status"),
         };
 
-        // The worker fails (bogus path); its resolved final must carry the id.
+        // The worker refuses (no agent works at the bogus path); its resolved
+        // final must carry the id.
         let ev = engine.worker_rx.recv().expect("completion event");
         match engine.process_worker_event(ev) {
             EventReaction::Status(s) => {
@@ -20087,7 +20088,7 @@ mod tests {
                 );
                 assert_eq!(s.tone, StatusTone::Error);
                 assert!(
-                    s.message.starts_with("Push to remote failed:"),
+                    s.message.starts_with("dux did not push:"),
                     "unexpected message: {}",
                     s.message
                 );
