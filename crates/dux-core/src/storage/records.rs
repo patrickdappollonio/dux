@@ -3033,6 +3033,15 @@ mod tests {
                 WorktreeLook::There,
             )
             .unwrap();
+        store
+            .settle_removed_worktree(
+                RemovalMark {
+                    id: still_creating,
+                    removal: 0,
+                },
+                WorktreeLook::Missing,
+            )
+            .unwrap();
 
         for (mark, look, state) in looks {
             assert_eq!(state_of(&store, mark.id).0, state, "{look:?}");

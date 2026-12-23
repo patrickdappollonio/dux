@@ -272,7 +272,8 @@ impl Engine {
     /// Settle each unsettled worktree record whose look answered: a removal's by
     /// whether its folder is there, a create's by what git lists; a git that does not
     /// answer leaves the record creating, which dux.log says once, and says once more
-    /// when git answers with an error after that.
+    /// when git answers with an error after that, or that dux could not ask when the
+    /// question never ran.
     fn take_unsettled_worktrees(&mut self) {
         self.start_folders
             .holds
@@ -320,7 +321,7 @@ impl Engine {
                     settled.push((record.id, found));
                     false
                 }
-                Late::Answered(None) | Late::Never => {
+                Late::Answered(None) => {
                     crate::logger::warn(&format!(
                         "git {} whether it made the worktree at {}, so its record stays \
                          creating",
@@ -328,6 +329,14 @@ impl Engine {
                             Said::NotYet => "could not say",
                             Said::Yes => "answered at last, with an error,",
                         },
+                        record.path
+                    ));
+                    false
+                }
+                Late::Never => {
+                    crate::logger::warn(&format!(
+                        "dux could not ask git whether it made the worktree at {}, so its \
+                         record stays creating",
                         record.path
                     ));
                     false
@@ -1375,6 +1384,48 @@ mod tests {
             tip(engine, "dead").is_some()
         });
         assert_eq!(engine.session_store.branches_without_a_tip().unwrap(), []);
+    }
+
+    /// A start's question about a claim that never ran is said in dux.log as dux not
+    /// having asked, never as git answering with an error, whatever was said before.
+    #[test]
+    fn a_question_about_a_claim_that_never_ran_is_logged_as_never_asked() {
+        let (mut engine, tmp) = test_engine();
+        let path = tmp.path().join("worktrees/otter");
+        engine
+            .session_store
+            .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+                project: crate::storage::RecordProject {
+                    id: "p1",
+                    name: None,
+                    path: Some("/code/p1"),
+                },
+                path: path.to_str().unwrap(),
+                path_in_root: None,
+                branch: Some("otter"),
+                branch_origin: None,
+            })
+            .unwrap();
+        let [record] = engine
+            .session_store
+            .unsettled_worktree_records()
+            .unwrap()
+            .try_into()
+            .expect("one claim");
+        engine
+            .start_folders
+            .claims
+            .push((record, Look::never(), super::Said::Yes));
+
+        let ((), logged) = crate::logger::capture_for_test(|| engine.take_unsettled_worktrees());
+
+        let said: Vec<_> = logged
+            .iter()
+            .filter(|line| line.contains(path.to_str().unwrap()))
+            .collect();
+        assert_eq!(said.len(), 1, "{logged:?}");
+        assert!(!said[0].contains("error"), "{said:?}");
+        assert!(said[0].contains("could not ask git"), "{said:?}");
     }
 
     /// git that answers a start's question about a claim with an error, after dux.log
