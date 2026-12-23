@@ -1694,20 +1694,18 @@ impl KeptReason {
         }
     }
 
-    /// How this reason is worded: a worktree that was already gone, with no branch git refused
-    /// to delete, is a success said in whole sentences.
+    /// How this reason is worded: a worktree that was already gone, with every branch the
+    /// removal was asked to delete gone, is a success said in whole sentences; one asked for
+    /// that stayed, for any reason, keeps it a warning that names it and says why.
     pub fn said(&self) -> KeptSaid {
         match self {
             Self::FolderGone {
                 registration: crate::storage::Registration::Unregistered,
                 branches,
                 ..
-            } if !branches.iter().any(|outcome| {
-                matches!(
-                    outcome.fate,
-                    crate::branch_history::BranchFate::Refused { .. }
-                )
-            }) =>
+            } if !branches
+                .iter()
+                .any(crate::branch_history::BranchOutcome::still_there) =>
             {
                 KeptSaid::AlreadyGone
             }

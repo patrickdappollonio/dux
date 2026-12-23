@@ -1103,6 +1103,54 @@ fn an_agent_delete_whose_worktree_was_already_gone_is_a_success_and_its_record_s
     );
 }
 
+/// An agent deleted with its worktree and its branch, whose worktree the person deleted and
+/// pruned, and whose ticked branch moved after the dialog showed it, ends as a warning that
+/// stays and names the branch and why it stays, though the worktree was already gone.
+#[test]
+fn an_agent_delete_whose_worktree_was_already_gone_and_whose_ticked_branch_stayed_warns() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["moved"]);
+    let worktree = &worktrees[0];
+    deleted_and_pruned(&engine, &repo, worktree);
+    let branches = ticking_the_current_branch(&engine, "s-moved");
+    let said = |args: &[&str]| {
+        let out = crate::test_git::fixture_git()
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let tree = said(&["rev-parse", "refs/heads/moved^{tree}"]);
+    let on = said(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        "refs/heads/moved",
+        "-m",
+        "moved on",
+    ]);
+    git(&repo, &["update-ref", "refs/heads/moved", &on]);
+
+    let (_view, statuses) = followed(
+        &mut engine,
+        crate::wire::WireCommand::DeleteSession {
+            session_id: "s-moved".to_string(),
+            delete_worktree: true,
+            delete_branch: None,
+            branches: Some(branches),
+            delete_folder: None,
+        },
+        crate::operations::OperationKind::AgentDelete,
+    );
+
+    let last = statuses.last().expect("the delete's final");
+    assert_eq!(last.tone, "warning", "{statuses:?}");
+    assert!(last.sticky, "{statuses:?}");
+    assert!(last.message.contains("moved"), "{statuses:?}");
+    assert!(last.message.contains("stays"), "{statuses:?}");
+    assert!(crate::git::branch_exists(&repo, "moved").is_some());
+}
+
 /// A project deleted with its worktrees, one of which the person deleted and pruned, ends as a
 /// success that is not left on screen, and its record says that worktree was already gone and
 /// its branch deleted.
