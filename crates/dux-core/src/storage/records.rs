@@ -2614,34 +2614,51 @@ impl SessionStore {
     /// Records that a look found a folder other than the one record `id` names at its path,
     /// having compared it with `compared`, the identity the look read from the record: the
     /// record is gone, replaced, only while it is present and still holds that identity, so a
-    /// look that read it before a recreate leaves the recreated worktree as it is.
+    /// look that read it before a recreate leaves the recreated worktree as it is. Answers the
+    /// live agents whose worktree it is when it changed, else none.
     ///
     /// # Errors
     ///
-    /// Fails when the write fails.
+    /// Fails when the write or the read fails; nothing is written then.
     pub fn note_worktree_replaced(
         &self,
         id: WorktreeRecordId,
         compared: Option<crate::leftover_folders::FolderIdentity>,
-    ) -> Result<()> {
-        note_worktree_replaced_in(&self.conn, id, compared).map(drop)
+    ) -> Result<Vec<String>> {
+        let tx = immediate_tx(&self.conn).context("failed to start recording a replaced worktree")?;
+        let agents = if note_worktree_replaced_in(&tx, id, compared)? {
+            live_agents_of_in(&tx, id)?
+        } else {
+            Vec::new()
+        };
+        tx.commit()
+            .context("failed to commit that a worktree was replaced")?;
+        Ok(agents)
     }
 
     /// Records that a look found the folder dux recorded for record `id` back at its path,
     /// git listing it as a worktree of its project's repository, after a look found another
     /// there: the record is present again, only while it is gone, replaced, still holds
     /// `compared`, the identity the look read from it, and no live record holds its place.
-    /// Answers whether it changed.
+    /// Answers the live agents whose worktree it is when it changed, else none.
     ///
     /// # Errors
     ///
-    /// Fails when the write fails.
+    /// Fails when the write or the read fails; nothing is written then.
     pub fn note_worktree_returned(
         &self,
         id: WorktreeRecordId,
         compared: crate::leftover_folders::FolderIdentity,
-    ) -> Result<bool> {
-        note_worktree_returned_in(&self.conn, id, compared)
+    ) -> Result<Vec<String>> {
+        let tx = immediate_tx(&self.conn).context("failed to start recording a returned worktree")?;
+        let agents = if note_worktree_returned_in(&tx, id, compared)? {
+            live_agents_of_in(&tx, id)?
+        } else {
+            Vec::new()
+        };
+        tx.commit()
+            .context("failed to commit that a worktree is back")?;
+        Ok(agents)
     }
 
     /// The live agents whose worktree record a look found replaced by a folder dux cannot

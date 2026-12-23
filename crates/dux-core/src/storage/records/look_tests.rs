@@ -1408,7 +1408,7 @@ fn moved_aside(repo: &std::path::Path, worktree: &std::path::Path) {
 
 /// A branch-sync pass that took its plan before a recreate and looked at the folder after it
 /// compares the recreated folder with the identity recorded before: the record, which holds
-/// the recreated folder's identity by then, is left present.
+/// the recreated folder's identity by then, is left present, and the agent stays in reach.
 #[test]
 fn a_branch_sync_pass_begun_before_a_recreate_does_not_mark_the_recreated_worktree_replaced() {
     let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["fresh"]);
@@ -1450,6 +1450,7 @@ fn a_branch_sync_pass_begun_before_a_recreate_does_not_mark_the_recreated_worktr
         state_at(&engine.session_store, &worktree),
         state("present", Some("recreated"))
     );
+    assert_eq!(a_terminal_opens_for(&mut engine, "s-fresh"), Ok(()));
 }
 
 /// A look that read a record before a recreate and found the recreated folder at its path
@@ -1609,13 +1610,66 @@ fn another_folder_at(worktree: &std::path::Path) {
 /// Whether a terminal opens for agent `s-agent`, as a write in its folder is let through;
 /// one that opens is closed again.
 fn a_terminal_opens(engine: &mut crate::engine::Engine) -> Result<(), String> {
+    a_terminal_opens_for(engine, "s-agent")
+}
+
+/// Whether a terminal opens for agent `session_id`, as a write in its folder is let through;
+/// one that opens is closed again.
+fn a_terminal_opens_for(
+    engine: &mut crate::engine::Engine,
+    session_id: &str,
+) -> Result<(), String> {
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
     let (terminal, _) = engine
-        .create_companion_terminal("s-agent", 24, 80)
+        .create_companion_terminal(session_id, 24, 80)
         .map_err(|err| format!("{err:#}"))?;
     engine.companion_terminals.remove(&terminal);
     Ok(())
+}
+
+/// Two agents in the one worktree dux made: once a branch-sync pass found another folder at
+/// its path, neither is in reach, and once the folder dux made is back, both are again.
+#[test]
+fn every_agent_of_a_worktree_dux_made_is_in_reach_again_when_it_is_back() {
+    let (mut engine, tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = worktrees[0].clone();
+    let mut twin = engine.session_store.load_sessions().unwrap()[0].clone();
+    twin.id = "s-twin".to_string();
+    twin.slot_tab_id = "s-twin-tab".to_string();
+    engine.session_store.create_session(&twin).unwrap();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    assert_eq!(engine.sessions.len(), 2);
+    let aside = tmp.path().join("aside");
+    std::fs::rename(&worktree, &aside).unwrap();
+    another_folder_at(&worktree);
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+    engine.spawn_branch_sync_worker();
+    next_pass_over(&mut engine, &worktree);
+    let replaced = [
+        a_terminal_opens_for(&mut engine, "s-agent"),
+        a_terminal_opens_for(&mut engine, "s-twin"),
+    ];
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    std::fs::rename(&aside, &worktree).unwrap();
+    next_pass_over(&mut engine, &worktree);
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert!(replaced.iter().all(Result::is_err), "{replaced:?}");
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("present", Some("returned"))
+    );
+    assert_eq!(a_terminal_opens_for(&mut engine, "s-agent"), Ok(()));
+    assert_eq!(a_terminal_opens_for(&mut engine, "s-twin"), Ok(()));
 }
 
 /// The folder dux made, moved aside while another stood at its path and moved back, is dux's
