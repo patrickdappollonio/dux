@@ -2858,6 +2858,10 @@ impl App {
             return;
         };
         let Some(inputs) = self.engine.recreate_working_copy_inputs(&session.id) else {
+            if self.engine.worktree_replaced(&session.id) {
+                self.set_warning(dux_core::working_copy::REPLACED_WORKING_COPY_INFO_LINE);
+                return;
+            }
             self.set_warning(dux_core::status_text![
                 "There is nothing to recreate for ",
                 q(&session.display_label()),
@@ -7410,6 +7414,7 @@ mod tests {
             folder_repo_statuses: std::collections::HashMap::new(),
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
+            replaced_worktrees: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
             deletion_busy_messages: std::collections::HashMap::new(),
@@ -7938,6 +7943,7 @@ mod tests {
             folder_repo_statuses: std::collections::HashMap::new(),
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
+            replaced_worktrees: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
             deletion_busy_messages: std::collections::HashMap::new(),
@@ -9244,6 +9250,53 @@ mod tests {
         assert!(
             names(&app).contains(&"recreate-working-copy".to_string()),
             "and the way out appears the moment the directory is gone"
+        );
+    }
+
+    /// An agent whose missing working copy a look found replaced by a folder dux did not make
+    /// is offered no recreate: the palette hides it, the info panel says why in place of the
+    /// line that offers it, and a recreate asked for anyway says why.
+    #[test]
+    fn recreate_working_copy_is_not_offered_for_a_replaced_worktree() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        let id = app.engine.sessions[0].id.clone();
+        app.engine
+            .folder_repo_statuses
+            .insert(id.clone(), dux_core::git::FolderRepoStatus::Missing);
+        app.engine.replaced_worktrees.insert(id);
+
+        let offered = app
+            .filtered_palette_commands("")
+            .into_iter()
+            .any(|binding| binding.palette_name == Some("recreate-working-copy"));
+        app.open_agent_info();
+        let PromptState::AgentInfo(info) = &app.prompt else {
+            panic!("the info panel opens: {:?}", app.prompt);
+        };
+        let lines: Vec<String> = info.lines.iter().map(|(line, _)| line.clone()).collect();
+        app.prompt = PromptState::None;
+        app.confirm_recreate_selected_working_copy();
+
+        assert!(!offered, "the palette offers no recreate");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == dux_core::working_copy::REPLACED_WORKING_COPY_INFO_LINE),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == dux_core::working_copy::MISSING_WORKING_COPY_INFO_LINE),
+            "{lines:?}"
+        );
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            app.status.message().contains("did not make"),
+            "got {}",
+            app.status.message()
         );
     }
 

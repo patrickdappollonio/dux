@@ -325,6 +325,9 @@ struct PruneViewContext {
 pub(crate) enum WorkingCopy {
     /// Its directory is gone.
     Missing,
+    /// Its directory is gone, and a look found a folder dux did not make at its path, so dux
+    /// offers no recreate for it.
+    MissingReplaced,
     Present,
 }
 
@@ -1916,11 +1919,15 @@ fn push_workspace_info_lines(
                 format!("Worktree:     {}", managed.worktree_path),
                 AgentInfoTone::Neutral,
             ));
-            if working_copy == WorkingCopy::Missing {
-                lines.push((
-                    dux_core::working_copy::MISSING_WORKING_COPY_INFO_LINE.to_string(),
-                    AgentInfoTone::Warning,
-                ));
+            let gone = match working_copy {
+                WorkingCopy::Missing => Some(dux_core::working_copy::MISSING_WORKING_COPY_INFO_LINE),
+                WorkingCopy::MissingReplaced => {
+                    Some(dux_core::working_copy::REPLACED_WORKING_COPY_INFO_LINE)
+                }
+                WorkingCopy::Present => None,
+            };
+            if let Some(line) = gone {
+                lines.push((line.to_string(), AgentInfoTone::Warning));
             }
         }
         dux_core::model::AgentWorkspace::Folder(folder) => {
@@ -1935,7 +1942,7 @@ fn push_workspace_info_lines(
                 ),
                 AgentInfoTone::Neutral,
             ));
-            if working_copy == WorkingCopy::Missing {
+            if working_copy != WorkingCopy::Present {
                 lines.push((
                     dux_core::working_copy::MISSING_FOLDER_INFO_LINE.to_string(),
                     AgentInfoTone::Warning,
@@ -5534,6 +5541,7 @@ impl App {
             folder_repo_statuses: HashMap::new(),
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
+            replaced_worktrees: std::collections::HashSet::new(),
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: HashSet::new(),
             deletion_busy_messages: HashMap::new(),
@@ -8999,11 +9007,13 @@ impl App {
                 .map(|pr| (self.engine.pull_request_label(&session.id, pr), pr))
                 .collect();
             let directory_missing = if self.engine.folder_repo_status(&session.id)
-                == dux_core::git::FolderRepoStatus::Missing
+                != dux_core::git::FolderRepoStatus::Missing
             {
-                WorkingCopy::Missing
-            } else {
                 WorkingCopy::Present
+            } else if self.engine.worktree_replaced(&session.id) {
+                WorkingCopy::MissingReplaced
+            } else {
+                WorkingCopy::Missing
             };
             let lines = agent_info_lines(&session, project_default, &prs, directory_missing);
             self.prompt = PromptState::AgentInfo(AgentInfoPrompt {

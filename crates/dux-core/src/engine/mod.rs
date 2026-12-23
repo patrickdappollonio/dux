@@ -1088,6 +1088,10 @@ pub struct Engine {
     /// Agents whose worktree branch sync last found with no branch checked out (a
     /// detached checkout, rebase or bisect). Runtime only; read through [`Engine::no_branch_checked_out`].
     pub no_branch_checked_out: HashSet<String>,
+    /// Managed agents whose working copy is missing and whose worktree record a look found
+    /// replaced by a folder dux did not make, so no recreate is offered for them. Runtime only;
+    /// read through [`Engine::worktree_replaced`].
+    pub replaced_worktrees: HashSet<String>,
     /// The changed-files failure streaks, shared by both pollers so both surfaces say
     /// the same thing. Fed through [`Engine::note_changed_files_outcome`], never directly.
     pub changed_files_failures: crate::changes_status::ChangedFilesFailures,
@@ -4607,6 +4611,37 @@ impl Engine {
             && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
     }
 
+    /// Whether agent `session_id`'s working copy is missing and its worktree record says a look
+    /// found a folder dux did not make at its path, so no recreate is offered for it.
+    pub fn worktree_replaced(&self, session_id: &str) -> bool {
+        self.replaced_worktrees.contains(session_id)
+    }
+
+    /// Reads, once a managed agent's working copy is found missing with `status`, whether its
+    /// worktree record says it was replaced, and forgets that once it is no longer missing.
+    /// Reads the session database; a failed read is logged and offers the recreate, whose own
+    /// read refuses then.
+    fn note_worktree_replaced_now(&mut self, session_id: &str, status: crate::git::FolderRepoStatus) {
+        let replaced = self.working_copy_missing(session_id)
+            && status == crate::git::FolderRepoStatus::Missing
+            && match self.session_store.agent_worktree_now(session_id) {
+                Ok(record) => record.is_some_and(|record| {
+                    record.recreate() == crate::storage::RecordRecreate::Replaced
+                }),
+                Err(err) => {
+                    crate::logger::warn(&format!(
+                        "could not read the worktree record of agent {session_id}: {err:#}"
+                    ));
+                    false
+                }
+            };
+        if replaced {
+            self.replaced_worktrees.insert(session_id.to_string());
+        } else {
+            self.replaced_worktrees.remove(session_id);
+        }
+    }
+
     /// Whether an agent's project worktree is somewhere background git must not run: a
     /// managed working copy that is gone, or a worktree the person made that was not last
     /// found a worktree of its project's repository. False for a standalone folder, whose
@@ -4665,6 +4700,7 @@ impl Engine {
         if !changed {
             return false;
         }
+        self.note_worktree_replaced_now(session_id, status);
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
         // The read made when the agent was loaded met a verdict not given yet, so a

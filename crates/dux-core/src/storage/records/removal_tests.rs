@@ -953,34 +953,50 @@ fn a_recreate_leaves_the_persons_worktree_whose_folder_is_gone() {
     }
 }
 
-/// A recreate of an agent's working copy whose record is no longer live, as a look found it
-/// deleted and pruned, refuses with a sentence and checks nothing out.
+/// A recreate of an agent's working copy whose record a look found replaced by another
+/// folder refuses with a sentence and checks nothing out; one whose record a look found
+/// deleted and pruned, with nothing at its path, starts.
 #[test]
-fn a_recreate_whose_record_is_not_live_refuses() {
-    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["pruned"]);
-    let worktree = &worktrees[0];
-    std::fs::remove_dir_all(worktree).unwrap();
+fn a_recreate_refuses_a_replaced_record_and_not_one_seen_missing() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["pruned", "replaced"]);
+    for worktree in &worktrees {
+        std::fs::remove_dir_all(worktree).unwrap();
+    }
     git(&repo, &["worktree", "prune"]);
     crate::worktree_manager::look_at_records(
         &engine.paths.sessions_db_path,
         &engine.projects[0],
         &crate::worktree_ops::WorktreeOps::new(),
     );
-    assert_eq!(record_at(&engine.session_store, worktree).state, "gone");
-    engine.folder_repo_statuses.insert(
-        "s-pruned".to_string(),
-        crate::git::FolderRepoStatus::Missing,
-    );
+    engine
+        .session_store
+        .conn
+        .execute(
+            "update worktree_records set state_reason = 'replaced' where path = ?1",
+            params![worktrees[1].to_str().unwrap()],
+        )
+        .unwrap();
+    for id in ["s-pruned", "s-replaced"] {
+        let _ = engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+            session_id: id.to_string(),
+            status: crate::git::FolderRepoStatus::Missing,
+            looked: Instant::now(),
+            probe: None,
+        });
+    }
 
     let refused = engine
-        .begin_recreate_working_copy("s-pruned", crate::engine::TabsAfterRecreate::Leave)
+        .begin_recreate_working_copy("s-replaced", crate::engine::TabsAfterRecreate::Leave)
         .expect_err("the recreate refuses");
+    let started =
+        engine.begin_recreate_working_copy("s-pruned", crate::engine::TabsAfterRecreate::Leave);
 
-    assert!(!worktree.exists());
+    assert!(!worktrees[1].exists());
     assert!(
-        format!("{refused:#}").contains("no live record"),
+        format!("{refused:#}").contains("a folder it did not make"),
         "{refused:#}"
     );
+    assert!(started.is_ok(), "{started:?}");
 }
 
 /// A project deleted with its worktrees, after the person put their own worktree where one of

@@ -92,7 +92,8 @@ pub enum WorktreeState {
     /// dux removed it.
     Removed,
     /// It is no longer a worktree of its repository, and dux did not remove it: its folder
-    /// went, or git lists it no more. A gone record never names a worktree again.
+    /// went, or git lists it no more. A gone record names a worktree again only once dux
+    /// recreates the working copy of one a look found with nothing at its path.
     Gone,
 }
 
@@ -151,6 +152,24 @@ pub enum WorktreeStateReason {
 }
 
 impl WorktreeStateReason {
+    fn from_stored(text: &str) -> Option<Self> {
+        Some(match text {
+            "agent_delete" => Self::AgentDelete,
+            "project_delete" => Self::ProjectDelete,
+            "worktree_manager" => Self::WorktreeManager,
+            "create_rollback" => Self::CreateRollback,
+            "factory_reset" => Self::FactoryReset,
+            "seen_missing" => Self::SeenMissing,
+            "recreated" => Self::Recreated,
+            "path_reused" => Self::PathReused,
+            "not_removed" => Self::NotRemoved,
+            "left_behind" => Self::LeftBehind,
+            "no_longer_a_worktree" => Self::NoLongerAWorktree,
+            "replaced" => Self::Replaced,
+            _ => return None,
+        })
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::AgentDelete => "agent_delete",
@@ -326,8 +345,39 @@ pub struct AgentWorktree {
     pub id: WorktreeRecordId,
     /// Its state.
     pub state: WorktreeState,
+    /// Why its state last changed, `None` when no reason was recorded.
+    pub reason: Option<WorktreeStateReason>,
     /// Its folder's identity when dux recorded it, `None` when dux did not read it.
     pub identity: Option<crate::leftover_folders::FolderIdentity>,
+}
+
+/// What a worktree record lets a recreate of its agent's working copy do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordRecreate {
+    /// The record names the worktree dux made, or one a look found gone with nothing at its
+    /// path: the recreate may put the working copy back on it.
+    Allowed,
+    /// A look found a folder dux did not make at its path: the recreate puts nothing there.
+    Replaced,
+    /// The record no longer names a worktree dux can put back.
+    NotLive,
+}
+
+impl AgentWorktree {
+    /// What this record lets a recreate of its agent's working copy do.
+    #[must_use]
+    pub fn recreate(&self) -> RecordRecreate {
+        match (self.state, self.reason) {
+            (WorktreeState::Creating | WorktreeState::Present | WorktreeState::Removing, _)
+            | (WorktreeState::Gone, Some(WorktreeStateReason::SeenMissing)) => {
+                RecordRecreate::Allowed
+            }
+            (WorktreeState::Gone, Some(WorktreeStateReason::Replaced)) => RecordRecreate::Replaced,
+            (WorktreeState::NotMade | WorktreeState::Removed | WorktreeState::Gone, _) => {
+                RecordRecreate::NotLive
+            }
+        }
+    }
 }
 
 /// What git's listing of a repository says of the worktree a [`HeldRecord`] names.
@@ -1994,7 +2044,8 @@ pub(super) fn worktree_record_recreated_in(
              state_changed_at = case state when 'removing' then state_changed_at else ?2 end, \
              checked_at = ?2, recreated_count = recreated_count + 1, \
              dev = ?3, ino = ?4, birth_ns = ?5 \
-             where id = ?1 and state in ('present', 'removing') \
+             where id = ?1 and (state in ('present', 'removing') \
+                    or (state = 'gone' and state_reason = 'seen_missing')) \
              and not exists (select 1 from worktree_records o \
              where (o.path = worktree_records.path \
                     or o.path_in_root = worktree_records.path_in_root) \
@@ -2307,11 +2358,11 @@ impl SessionStore {
         set_worktree_state_in(&self.conn, id, state, reason)
     }
 
-    /// Records that dux recreated the working copy of record `id`, present, which now has
-    /// `identity`, unknown when `None`: it is present again, its count one higher, while no
-    /// other record is live at its path; one being removed, as when its agent was deleted while
-    /// the recreate ran, takes the identity and stays being removed. A record a look found gone
-    /// stays gone: it never names a worktree again.
+    /// Records that dux recreated the working copy of record `id`, present or found gone with
+    /// nothing at its path, which now has `identity`, unknown when `None`: it is present again,
+    /// its count one higher, while no other record is live at its path; one being removed, as
+    /// when its agent was deleted while the recreate ran, takes the identity and stays being
+    /// removed. A record a look found gone for any other reason stays gone.
     ///
     /// # Errors
     ///
@@ -2434,23 +2485,25 @@ impl SessionStore {
         let found = self
             .conn
             .query_row(
-                "select w.id, w.state, w.dev, w.ino, w.birth_ns from agent_records a \
-                 join worktree_records w on w.id = a.worktree_id \
+                "select w.id, w.state, w.state_reason, w.dev, w.ino, w.birth_ns \
+                 from agent_records a join worktree_records w on w.id = a.worktree_id \
                  where a.agent_id = ?1 order by a.seq desc limit 1",
                 params![agent_id],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, String>(1)?,
-                        identity_in(row, 2)?,
+                        row.get::<_, Option<String>>(2)?,
+                        identity_in(row, 3)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(found.and_then(|(id, state, identity)| {
+        Ok(found.and_then(|(id, state, reason, identity)| {
             Some(AgentWorktree {
                 id: WorktreeRecordId(id),
                 state: WorktreeState::from_stored(&state)?,
+                reason: reason.as_deref().and_then(WorktreeStateReason::from_stored),
                 identity,
             })
         }))
@@ -3144,7 +3197,8 @@ mod tests {
     }
 
     /// A recreated working copy keeps its record: present again, counted, with
-    /// the new folder's identity; a record a look found gone stays gone.
+    /// the new folder's identity, also once a look found it missing; a record a look
+    /// found replaced stays gone.
     #[test]
     fn a_recreated_worktree_keeps_its_record_and_counts_the_recreate() {
         let (_dir, store) = store();
@@ -3162,13 +3216,28 @@ mod tests {
                 WorktreeRecordedHow::AtCreate,
             )
             .unwrap();
+        let replaced = store
+            .record_worktree(
+                &worktree("/w/c", "p1"),
+                WorktreeOrigin::Created,
+                WorktreeRecordedHow::AtCreate,
+            )
+            .unwrap();
         store
             .note_worktree_gone(gone, WorktreeStateReason::SeenMissing)
             .unwrap();
+        store
+            .note_worktree_gone(replaced, WorktreeStateReason::Replaced)
+            .unwrap();
         store.worktree_record_recreated(gone, None).unwrap();
+        store.worktree_record_recreated(replaced, None).unwrap();
         assert_eq!(
             state_of(&store, gone),
-            ("gone".to_string(), Some("seen_missing".to_string()))
+            ("present".to_string(), Some("recreated".to_string()))
+        );
+        assert_eq!(
+            state_of(&store, replaced),
+            ("gone".to_string(), Some("replaced".to_string()))
         );
 
         for ino in [5, 6] {

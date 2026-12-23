@@ -15,7 +15,8 @@ mod records;
 
 pub use records::{
     AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord,
-    NewWorktreeRecord, RecordProject, RecordToRemove, Registration, RemovalMark, UnsettledWorktree,
+    NewWorktreeRecord, RecordProject, RecordRecreate, RecordToRemove, Registration, RemovalMark,
+    UnsettledWorktree,
     WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow,
     WorktreeState, WorktreeStateReason,
 };

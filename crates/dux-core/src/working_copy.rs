@@ -378,6 +378,29 @@ pub const MISSING_WORKING_COPY_LABEL: &str = "working copy missing";
 pub const MISSING_WORKING_COPY_INFO_LINE: &str =
     "The working copy no longer exists on disk. Recreate it to get this agent running again.";
 
+/// The line the info panel shows on both surfaces, in place of
+/// [`MISSING_WORKING_COPY_INFO_LINE`], when a look found a folder dux did not make where a
+/// MANAGED agent's working copy was: dux offers no recreate for it.
+pub const REPLACED_WORKING_COPY_INFO_LINE: &str = "The working copy no longer exists on disk, \
+     and a folder dux did not make was at its path since, so dux will not put it back there. \
+     Delete this agent if you no longer need it.";
+
+/// The refusal of a recreate of agent `label`'s working copy at `folder`, where a look found a
+/// folder dux did not make after the worktree dux made was there.
+pub(crate) fn replaced_working_copy_refusal(
+    folder: &Path,
+    label: &str,
+) -> crate::status_text::StatusText {
+    crate::status_text![
+        "dux found a folder it did not make at ",
+        n(shorten_home(folder)),
+        " after the working copy of agent ",
+        q(label),
+        " was there, so it will not put a working copy back there: that folder may be someone \
+         else's. Delete this agent if you no longer need it."
+    ]
+}
+
 /// The same line for a STANDALONE agent, whose folder is the user's own and
 /// which dux will not put back.
 pub const MISSING_FOLDER_INFO_LINE: &str =

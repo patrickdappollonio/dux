@@ -846,24 +846,34 @@ fn pump_until(
     panic!("the expected worker event never arrived");
 }
 
-/// A working copy deleted by hand and recreated before any look found it gone keeps its one
-/// record: present again, recreated, its count one higher, with the recreated folder's identity.
-#[test]
-fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
-    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
-    let worktree = &worktrees[0];
-    engine.sessions = engine.session_store.load_sessions().unwrap();
-    let before = record_id_at(&engine.session_store, worktree);
-    std::fs::remove_dir_all(worktree).unwrap();
-    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
-    engine
-        .folder_repo_statuses
-        .insert("s-otter".to_string(), crate::git::FolderRepoStatus::Missing);
+/// Tells the engine a look found the folder of agent `session_id` missing, as a probe does.
+fn found_missing(engine: &mut crate::engine::Engine, session_id: &str) {
+    let _ = engine.process_worker_event(crate::worker::WorkerEvent::FolderRepoStatusReady {
+        session_id: session_id.to_string(),
+        status: crate::git::FolderRepoStatus::Missing,
+        looked: std::time::Instant::now(),
+        probe: None,
+    });
+}
 
+/// Recreates the working copy of agent `session_id` at `worktree`, offered as the folder is
+/// missing, and checks it is back on record `before`: present again, recreated, its count one
+/// higher, with the recreated folder's identity.
+fn recreated_on_its_record(
+    engine: &mut crate::engine::Engine,
+    session_id: &str,
+    worktree: &std::path::Path,
+    before: i64,
+) {
+    found_missing(engine, session_id);
+    assert!(
+        engine.recreate_working_copy_inputs(session_id).is_some(),
+        "the recreate is offered"
+    );
     engine
-        .begin_recreate_working_copy("s-otter", crate::engine::TabsAfterRecreate::Leave)
+        .begin_recreate_working_copy(session_id, crate::engine::TabsAfterRecreate::Leave)
         .expect("the recreate starts");
-    pump_until(&mut engine, |event| {
+    pump_until(engine, |event| {
         matches!(
             event,
             crate::worker::WorkerEvent::WorkingCopyRecreated { outcome: Ok(_), .. }
@@ -899,6 +909,96 @@ fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
         crate::leftover_folders::folder_identity(worktree).unwrap(),
         "the record holds the recreated folder's identity"
     );
+}
+
+/// A working copy deleted by hand and recreated before any look found it gone keeps its one
+/// record: present again, recreated, its count one higher, with the recreated folder's identity.
+#[test]
+fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let before = record_id_at(&engine.session_store, worktree);
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+
+    recreated_on_its_record(&mut engine, "s-otter", worktree, before);
+}
+
+/// A working copy deleted by hand and pruned, which a start then found gone, is recreated on
+/// its one record.
+#[test]
+fn a_working_copy_a_start_found_deleted_and_pruned_is_recreated() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    let before = record_id_at(&engine.session_store, worktree);
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+    engine.normalize_restored_sessions();
+    start_until(&mut engine, worktree, &state("gone", Some("seen_missing")));
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+
+    recreated_on_its_record(&mut engine, "s-otter", worktree, before);
+}
+
+/// A working copy deleted by hand without a prune, which git still registers on the agent's
+/// branch, is recreated on its one record after the worktree manager's listing looked at it.
+#[test]
+fn a_working_copy_deleted_without_a_prune_is_recreated() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let before = record_id_at(&engine.session_store, worktree);
+    std::fs::remove_dir_all(worktree).unwrap();
+    look_ended(&engine);
+
+    recreated_on_its_record(&mut engine, "s-otter", worktree, before);
+}
+
+/// An agent whose worktree a look found replaced by the person's, whose folder then went too,
+/// is offered no recreate, and one asked for anyway refuses with a sentence and leaves the
+/// person's branch.
+#[test]
+fn a_working_copy_whose_worktree_was_replaced_is_not_recreated() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["swapped"]);
+    let worktree = &worktrees[0];
+    record_folder_identity(&engine.session_store, worktree);
+    look_ended(&engine);
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+    crate::engine::test_support::git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    look_ended(&engine);
+    assert_eq!(
+        state_at(&engine.session_store, worktree),
+        state("gone", Some("replaced"))
+    );
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+
+    found_missing(&mut engine, "s-swapped");
+
+    assert!(engine.worktree_replaced("s-swapped"));
+    assert!(engine.recreate_working_copy_inputs("s-swapped").is_none());
+    let refused = engine
+        .begin_recreate_working_copy("s-swapped", crate::engine::TabsAfterRecreate::Leave)
+        .expect_err("the recreate refuses");
+    assert!(
+        format!("{refused:#}").contains("a folder it did not make"),
+        "{refused:#}"
+    );
+    assert!(!worktree.exists());
+    assert!(crate::git::branch_exists(&repo, "mine").is_some());
 }
 
 /// Renaming an agent, then its branch with it, adds the new name to its record and the

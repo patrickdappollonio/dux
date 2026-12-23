@@ -2023,14 +2023,15 @@ pub struct RecreateWorkingCopyInputs {
 
 impl Engine {
     /// What recreating this agent's working copy would involve, or `None` when there
-    /// is nothing to recreate: a MANAGED agent whose directory is gone.
+    /// is nothing to recreate: a MANAGED agent whose directory is gone, and whose worktree
+    /// a look did not find replaced by a folder dux did not make.
     pub fn recreate_working_copy_inputs(
         &self,
         session_id: &str,
     ) -> Option<RecreateWorkingCopyInputs> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let managed = session.workspace.as_managed()?;
-        if !self.working_copy_missing(session_id) {
+        if !self.working_copy_missing(session_id) || self.worktree_replaced(session_id) {
             return None;
         }
         Some(RecreateWorkingCopyInputs {
@@ -2281,7 +2282,7 @@ impl Engine {
         let inputs = self
             .recreate_working_copy_inputs(session_id)
             .ok_or_else(|| self.no_recreate_refusal(session_id))?;
-        self.recreate_needs_a_live_record(session_id, &inputs)?;
+        self.recreate_allowed_by_record(session_id, &inputs)?;
         let project_id = self
             .sessions
             .iter()
@@ -2305,21 +2306,18 @@ impl Engine {
         Ok((inputs, repo_path))
     }
 
-    /// The refusal of a recreate whose agent's worktree record is not live: a look found the
-    /// worktree dux made gone, so something else may have been at its path since. Reads the
-    /// session database.
-    fn recreate_needs_a_live_record(
+    /// The refusal of a recreate whose agent's worktree record does not allow it: a look found
+    /// a folder dux did not make at its path, or the record no longer names a worktree dux can
+    /// put back. Reads the session database.
+    fn recreate_allowed_by_record(
         &self,
         session_id: &str,
         inputs: &RecreateWorkingCopyInputs,
     ) -> anyhow::Result<()> {
-        use crate::storage::WorktreeState;
-        let live = match self.session_store.agent_worktree_now(session_id) {
-            Ok(Some(record)) => match record.state {
-                WorktreeState::Creating | WorktreeState::Present | WorktreeState::Removing => true,
-                WorktreeState::NotMade | WorktreeState::Removed | WorktreeState::Gone => false,
-            },
-            Ok(None) => false,
+        use crate::storage::RecordRecreate;
+        let allows = match self.session_store.agent_worktree_now(session_id) {
+            Ok(Some(record)) => record.recreate(),
+            Ok(None) => RecordRecreate::NotLive,
             Err(err) => {
                 return Err(crate::answer::Refused::status(crate::status_text![
                     "dux could not read its record of the worktree it made for agent ",
@@ -2329,18 +2327,24 @@ impl Engine {
                 .into());
             }
         };
-        if live {
-            return Ok(());
+        match allows {
+            RecordRecreate::Allowed => Ok(()),
+            RecordRecreate::Replaced => Err(crate::answer::Refused::status(
+                crate::working_copy::replaced_working_copy_refusal(
+                    &inputs.worktree_path,
+                    &inputs.agent_label,
+                ),
+            )
+            .into()),
+            RecordRecreate::NotLive => Err(crate::answer::Refused::status(crate::status_text![
+                "dux has no live record of the worktree it made at ",
+                n(crate::home_path::shorten_home(&inputs.worktree_path)),
+                " for agent ",
+                q(&inputs.agent_label),
+                ", so it puts no working copy there. Delete this agent if you no longer need it."
+            ])
+            .into()),
         }
-        Err(crate::answer::Refused::status(crate::status_text![
-            "dux has no live record of the worktree it made at ",
-            n(crate::home_path::shorten_home(&inputs.worktree_path)),
-            " for agent ",
-            q(&inputs.agent_label),
-            ": it found that worktree gone, so something else may have been there since, and \
-             it puts no working copy there. Delete this agent if you no longer need it."
-        ])
-        .into())
     }
 
     /// Why there is nothing to recreate for this agent: a worktree the person
@@ -2363,7 +2367,16 @@ impl Engine {
                     .into(),
                 })
             });
-        match refusal {
+        let replaced = || {
+            let session = self
+                .session_by_id(session_id)
+                .filter(|_| self.worktree_replaced(session_id))?;
+            Some(crate::working_copy::replaced_working_copy_refusal(
+                std::path::Path::new(session.managed_worktree()?),
+                &session.display_label(),
+            ))
+        };
+        match refusal.or_else(replaced) {
             Some(refusal) => crate::answer::Refused::status(refusal).into(),
             None => anyhow::anyhow!(
                 "There is no working copy to recreate for this agent: dux only recreates a \
