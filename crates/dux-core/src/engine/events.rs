@@ -1118,11 +1118,14 @@ fn left_in_place(
         Ok(gone) => match because {
             LeftBecause::FolderGone => KeptReason::FolderGone {
                 prose: crate::worktree_manager::folder_gone_prose(worktree, &gone, unregister),
+                worktree: worktree.to_path_buf(),
                 registration: gone.registration,
                 branches: gone.branches,
             },
             LeftBecause::Replaced => KeptReason::Replaced {
                 prose: crate::worktree_manager::replaced_prose(worktree, &gone, unregister),
+                worktree: worktree.to_path_buf(),
+                registration: gone.registration,
                 branches: gone.branches,
             },
         },
@@ -1148,6 +1151,7 @@ fn left_in_place(
             match because {
                 LeftBecause::FolderGone => KeptReason::FolderGone {
                     prose,
+                    worktree: worktree.to_path_buf(),
                     registration: crate::storage::Registration::Unknown,
                     branches: Vec::new(),
                 },
@@ -1534,6 +1538,10 @@ pub enum KeptReason {
     Replaced {
         /// What the removal did and left.
         prose: crate::prose::Prose,
+        /// The worktree's path.
+        worktree: std::path::PathBuf,
+        /// Whether git still registers a worktree at the path.
+        registration: crate::storage::Registration,
         /// What became of each branch the removal was asked to delete.
         branches: Vec<crate::branch_history::BranchOutcome>,
     },
@@ -1543,6 +1551,8 @@ pub enum KeptReason {
     FolderGone {
         /// What the removal did and left.
         prose: crate::prose::Prose,
+        /// The worktree's path.
+        worktree: std::path::PathBuf,
         /// Whether git still registers a worktree at the path.
         registration: crate::storage::Registration,
         /// What became of each branch the removal was asked to delete.
@@ -1630,13 +1640,25 @@ impl KeptReason {
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
             Self::WorktreeInside(_) => Self::WorktreeInside(prose),
             Self::NotTheOneMade(_) => Self::NotTheOneMade(prose),
-            Self::Replaced { branches, .. } => Self::Replaced { prose, branches },
+            Self::Replaced {
+                worktree,
+                registration,
+                branches,
+                ..
+            } => Self::Replaced {
+                prose,
+                worktree,
+                registration,
+                branches,
+            },
             Self::FolderGone {
+                worktree,
                 registration,
                 branches,
                 ..
             } => Self::FolderGone {
                 prose,
+                worktree,
                 registration,
                 branches,
             },

@@ -1133,6 +1133,52 @@ fn a_project_delete_whose_worktree_was_already_gone_is_a_success_and_its_record_
     );
 }
 
+/// An agent deleted with its worktree, whose folder is gone while git still registers it, and
+/// whose project is removed while the removal runs, sends nobody to the project's worktree
+/// manager, which went with the project: it names git's own command instead.
+#[test]
+fn a_delete_whose_project_went_meanwhile_points_at_git_not_the_worktree_manager() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_agents(&["gone"]);
+    std::fs::remove_dir_all(&worktrees[0]).unwrap();
+    let outcome = engine.begin_delete_session_with(
+        "s-gone",
+        WorktreeOnDelete::Remove,
+        &crate::branch_history::BranchDeleteRequest::unasked(),
+    );
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ),
+        "{outcome:?}"
+    );
+    engine.finish_delete_session("s-gone").unwrap();
+    engine.projects.clear();
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let reaction = loop {
+        assert!(Instant::now() < deadline, "the removal never reported");
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        let done = matches!(event, WorkerEvent::WorktreeRemoveCompleted { .. });
+        let reaction = engine.process_worker_event(event);
+        if done {
+            break reaction;
+        }
+    };
+
+    let crate::engine::EventReaction::WorktreeRemoveKept { reason, .. } = reaction else {
+        panic!("the delete is no failure: {reaction:?}");
+    };
+    let said = reason.message();
+    assert!(said.contains("git worktree remove"), "{said}");
+    assert!(!said.contains("worktree manager"), "{said}");
+}
+
 /// A recreate of an agent's working copy after the person put their own worktree where the
 /// agent's was and its folder then went missing refuses: git's registration of the person's
 /// worktree, its entry and the person's branch stay, whether that branch is their own or

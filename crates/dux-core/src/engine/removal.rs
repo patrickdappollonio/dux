@@ -281,12 +281,60 @@ const THEN_YOURSELF: &str = "delete this one yourself if you no longer want it";
 
 /// `reason`, said of a worktree a project deletion keeps: one that started
 /// before the deletion and points at the project's worktree manager, which
-/// goes with the project, points at deleting it by hand instead.
+/// goes with the project, points at deleting it by hand, or at git's own
+/// command for a registration left in place, instead.
 pub(crate) fn kept_for_a_deleted_project(
     reason: &crate::engine::KeptReason,
 ) -> crate::engine::KeptReason {
-    let crate::engine::KeptReason::WorktreeInside(prose) = reason else {
-        return reason.clone();
+    use crate::engine::KeptReason;
+    use crate::storage::Registration;
+    use crate::worktree_manager::UnregisterFrom;
+    let registered = |branches: &[crate::branch_history::BranchOutcome]| {
+        crate::branch_history::FolderGone {
+            registration: Registration::Registered,
+            branches: branches.to_vec(),
+        }
+    };
+    let prose = match reason {
+        KeptReason::WorktreeInside(prose) => prose,
+        KeptReason::FolderGone {
+            worktree,
+            registration: Registration::Registered,
+            branches,
+            ..
+        } => {
+            let gone = registered(branches);
+            return KeptReason::FolderGone {
+                prose: crate::worktree_manager::folder_gone_prose(
+                    worktree,
+                    &gone,
+                    UnregisterFrom::Git,
+                ),
+                worktree: worktree.clone(),
+                registration: gone.registration,
+                branches: gone.branches,
+            };
+        }
+        KeptReason::Replaced {
+            worktree,
+            registration: Registration::Registered,
+            branches,
+            ..
+        } => {
+            let gone = registered(branches);
+            return KeptReason::Replaced {
+                prose: crate::worktree_manager::replaced_prose(worktree, &gone, UnregisterFrom::Git),
+                worktree: worktree.clone(),
+                registration: gone.registration,
+                branches: gone.branches,
+            };
+        }
+        KeptReason::NeedsInstruction(_)
+        | KeptReason::AlreadyInstructs(_)
+        | KeptReason::Programs(_)
+        | KeptReason::NotTheOneMade(_)
+        | KeptReason::FolderGone { .. }
+        | KeptReason::Replaced { .. } => return reason.clone(),
     };
     let to_the_manager = format!(", then {THEN_FROM_THE_MANAGER}");
     let mut segments = prose.segments().to_vec();
