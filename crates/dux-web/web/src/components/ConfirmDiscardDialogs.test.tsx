@@ -38,6 +38,7 @@ import { chip, proseText, type Prose } from "@/lib/prose"
 import { expansionsFor, resetExpansionsForTests, toggleFolder } from "@/lib/changesExpansion"
 import { folderKey } from "@/lib/changesTree"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
+import { calloutAround, calloutsIn } from "@/test/callout"
 import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 import { stubRoutedFetch } from "@/test/routedFetch"
 
@@ -103,6 +104,17 @@ function openOn(path: string) {
   return render(<ConfirmDiscardFileDialog />)
 }
 
+// True when each piece is in the text, one after the other.
+function sentencesInOrder(text: string, pieces: string[]): boolean {
+  let from = 0
+  for (const piece of pieces) {
+    const at = text.indexOf(piece, from)
+    if (at === -1) return false
+    from = at + piece.length
+  }
+  return true
+}
+
 function dialogText(): string {
   return (screen.getByRole("dialog").textContent ?? "").replace(/\s+/g, " ")
 }
@@ -121,6 +133,34 @@ describe("the single discard dialog", () => {
     expect(
       screen.getAllByText("node_modules/").some((el) => el.closest("code") !== null),
     ).toBe(true)
+  })
+
+  // One red callout holds the sentences in the order the terminal UI's confirm
+  // has them: what is lost, what is kept, then that it cannot be undone. It is
+  // there when the dialog opens, so a note and not an alert.
+  it("says what is lost, what is kept and that it cannot be undone, in that order, in one danger callout", () => {
+    openOn("node_modules")
+    const read = calloutAround(screen.getByText(/will be permanently DELETED from disk/))
+    expect(read?.tone).toBe("danger")
+    expect(read?.role).toBe("note")
+    const text = read?.element.textContent ?? ""
+    expect(sentencesInOrder(text, [
+      "28,747 files",
+      "will be permanently DELETED from disk.",
+      "Files the repository ignores inside it are kept.",
+      "nested repository inside it is kept.",
+      "worktree of this repository inside it is kept.",
+      "This action cannot be undone.",
+    ])).toBe(true)
+    expect(text.trimEnd().endsWith("This action cannot be undone.")).toBe(true)
+  })
+
+  it("says an untracked file's loss and a repository's in a danger callout", () => {
+    for (const path of ["notes.md", "vendor/lib"]) {
+      openOn(path)
+      expect(calloutAround(screen.getByText(/cannot be undone/))?.tone).toBe("danger")
+      cleanup()
+    }
   })
 
   it("warns that a repository of its own goes with its history", () => {
@@ -708,6 +748,78 @@ describe("the bulk discard dialog", () => {
     expect(text).toContain("Files the repository ignores inside the folders are kept")
     expect(text).toContain("The 1 nested repository inside them is kept")
     expect(text).not.toContain("2 untracked files")
+  })
+
+  it("says what is lost, what is kept and that it cannot be undone, in that order, in one danger callout", () => {
+    openBulk(["node_modules", "notes.md"])
+    const read = calloutAround(screen.getByText(/will be permanently DELETED from disk/))
+    expect(read?.tone).toBe("danger")
+    expect(read?.role).toBe("note")
+    const text = read?.element.textContent ?? ""
+    expect(sentencesInOrder(text, [
+      "28,748 untracked files",
+      "will be permanently DELETED from disk.",
+      "Files the repository ignores inside the folders are kept.",
+      "nested repository inside them is kept.",
+      "This action cannot be undone.",
+    ])).toBe(true)
+    expect(text.trimEnd().endsWith("This action cannot be undone.")).toBe(true)
+  })
+
+  it("puts the rows it leaves out between what is kept and that it cannot be undone", () => {
+    const linked: ChangedFileView = { ...plain, path: "inner-wt", kind: "linked_worktree" }
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        paths={["node_modules", "inner-wt"]}
+        unstaged={[folder, linked]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    const read = calloutAround(screen.getByText(/will be permanently DELETED/))
+    expect(read?.tone).toBe("danger")
+    expect(sentencesInOrder(read?.element.textContent ?? "", [
+      "will be permanently DELETED from disk.",
+      "inside them is kept.",
+      "1 selected row is left out",
+      "This action cannot be undone.",
+    ])).toBe(true)
+  })
+
+  // Nothing can be discarded, so nothing is lost: there is no red callout and
+  // no "cannot be undone"; the dialog's statement is that every row is left
+  // out and why, as a caution.
+  it("states that every row is left out, and why, as a caution and not as a danger", () => {
+    const linked: ChangedFileView = { ...plain, path: "inner-wt", kind: "linked_worktree" }
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        paths={["inner-wt"]}
+        unstaged={[linked]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    const read = calloutAround(screen.getByText(/is left out/))
+    expect(read?.tone).toBe("warning")
+    expect(read?.element.textContent).toContain("inner-wt/ is a worktree of this repository")
+    expect(calloutsIn(screen.getByRole("dialog")).map((c) => c.tone)).toEqual(["warning"])
+    expect(dialogText()).not.toContain("cannot be undone")
+  })
+
+  it("says a plain folder's delete in a danger callout", () => {
+    render(
+      <ConfirmDiscardFilesDialog
+        open
+        plainFolder
+        paths={["notes.md"]}
+        unstaged={[plain]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    )
+    expect(calloutAround(screen.getByText(/cannot be undone/))?.tone).toBe("danger")
   })
 
   it("warns about the history of a repository of its own", () => {

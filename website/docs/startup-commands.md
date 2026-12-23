@@ -27,8 +27,11 @@ env  = { NODE_ENV = "development", API_KEY = "${MY_API_KEY}" }
 > [!TIP]
 > Values expand `$VAR` and `${VAR}` from the environment dux was started with, each time
 > it spawns something. A variable that is not set stays as written, so `$MISSING` arrives
-> as the text `$MISSING`. Keep secrets as references rather than literals and
-> `config.toml` stays safe to commit to your dotfiles.
+> as the text `$MISSING`. A `$` that does not start a variable name, such as a lone `$`
+> or `$5` in a password, is refused instead: the editors will not save it, and dux does not
+> start the agent or terminal, saying the variable has invalid expansion syntax. Keep such a
+> value in a variable of your shell and write `${MY_SECRET}` here. Keep secrets as
+> references rather than literals and `config.toml` stays safe to commit to your dotfiles.
 
 You do not have to edit the file to change them. In the terminal UI, *configure project
 env* opens the project's variables one per line:
@@ -158,8 +161,9 @@ names, dux's value is the one the command sees.
 > companion terminals do not get them. A companion terminal inherits dux's own
 > environment, and an agent's CLI the part of it that `[agent_environment]` lets through
 > (see [which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)).
-> Both get the `TERM`, `COLORTERM` and terminal-identity values dux sets, with your
-> `[env]` and `[[projects]] env` keys layered on top.
+> Both get a `TERM` dux picks (your own when it supports 256 colours, else
+> `xterm-256color`), your `COLORTERM` when dux was started with one, and dux's
+> terminal-identity values, with your `[env]` and `[[projects]] env` keys layered on top.
 
 A standalone terminal belongs to no project, so it gets the global `[env]` and nothing
 else, and it runs no startup command. Neither does a project terminal: a startup command

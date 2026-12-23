@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest"
 
 import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 
-// An error sentence in red is the `ErrorLine` component. This guard reads every
+// An error sentence in red is the `ErrorLine` component, and a dialog's warning,
+// refusal or destructive consequence about its whole action is a `DialogCallout`:
+// neither is drawn as bare red text. This guard reads every
 // source file under `src` (tests and the `ui` primitives excluded) and finds
 // each bare `text-destructive` class in the code, comments dropped. Every one
 // must be matched by one entry below, naming the file, the text of its line and
@@ -53,19 +55,6 @@ const ALLOWED: Allowed[] = [
   { file: "components/ErrorLine.tsx", line: "`${text} text-destructive`", reason: "the component's own sentence" },
   { file: "components/Notice.tsx", line: 'icon: "text-destructive"', reason: "the notice's icon colour" },
   { file: "components/Notice.tsx", line: 'heading: "text-destructive"', reason: "the notice's heading colour" },
-  { file: "components/AttachedSection.tsx", line: "attachedDrivingLeadProse()", reason: "the standing list of devices already known to drive, shown before anything is sent: not announced" },
-  { file: "components/ConfirmCloseEditorTabDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/ConfirmDeleteTerminalDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/ConfirmDeleteTerminalDialog.tsx", line: 'className="text-sm text-destructive"', reason: `${STANDING} (each running app of a terminal row's tabs)` },
-  { file: "components/ConfirmDiscardFileDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/ConfirmDiscardFilesDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/ConfirmReloadFileDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/ConfirmReopenEncodingDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/ConfirmVanishedEditorDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/SaveConflictDialog.tsx", line: 'className="text-sm text-destructive"', reason: `${STANDING} (the conflict is why the dialog opened)` },
-  { file: "components/DeleteEntryDialog.tsx", line: 'className="text-sm text-destructive"', reason: "the line that holds the delete while a save is running, there when the dialog opens" },
-  { file: "components/DeleteEntryDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
-  { file: "components/MoveEntryDialog.tsx", line: "{dirtyRefusal}", reason: "the dirty-file refusal, there when the dialog opens on a dirty file: standing, as DeleteEntryDialog's save line" },
   { file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: BRANCH_WARNING },
   { file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "what a delete would lose once git has answered, a standing warning; a failed look for uncommitted files is drawn as the error block instead" },
   { file: "components/WorktreesDialog.tsx", line: 'className="grid gap-2 text-sm text-destructive"', reason: `${STANDING} (the delete-worktree confirm)` },

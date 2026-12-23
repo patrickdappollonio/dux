@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { AttachedBlocker } from "@/lib/attached"
+import { calloutAround } from "@/test/callout"
 
 vi.mock("@/lib/store", () => ({ useDux: () => ({ spine: null }) }))
 
-const { AttachedSection } = await import("./AttachedSection")
+const { AttachedSection, DrivenElsewhereSection } = await import("./AttachedSection")
 const { guardedConfirmAction } = await import("./guardedConfirmAction")
 const { useAttachedOverride } = await import("@/hooks/use-attached-override")
 
@@ -61,6 +62,27 @@ describe("a guarded dialog told who is in the way", () => {
     expect(
       guardedConfirmAction({ ...base, blockers: [tui] }).disabledReason,
     ).toBe("The dux TUI is driving this right now. Take it over on this device first.")
+  })
+})
+
+describe("what is known to be driven before anything is sent", () => {
+  // The change would be refused and loses nothing, so it is a warning callout
+  // with the devices listed inside it; it is there when the dialog opens, so a
+  // note and not an alert.
+  it("says the refusal in one warning callout that holds the list", () => {
+    render(
+      <DrivenElsewhereSection
+        driven={[
+          { kind: "agent", name: "feat/login", device: "Firefox on Linux" },
+          { kind: "terminal", name: "Terminal 2", device: null },
+        ]}
+      />,
+    )
+    const read = calloutAround(screen.getByText(/Another device is driving this right now/))
+    expect(read?.tone).toBe("warning")
+    expect(read?.role).toBe("note")
+    expect(read?.element.querySelectorAll("li")).toHaveLength(2)
+    expect(read?.element.textContent).toContain("Terminal 2, driven from another device")
   })
 })
 

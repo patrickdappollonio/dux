@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { ErrorLine } from "@/components/ErrorLine"
 import type { DrivenElsewhere } from "@/hooks/use-agent-active-elsewhere"
 import {
@@ -51,14 +52,16 @@ export function AttachedSection({
 export function DrivenElsewhereSection({ driven }: { driven: readonly DrivenElsewhere[] }) {
   if (driven.length === 0) return null
   return (
-    <div className="space-y-1 text-sm">
-      <p className="text-destructive">{renderProse(attachedDrivingLeadProse())}</p>
-      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-        {driven.map((part, index) => (
-          <li key={index}>{renderProse(drivenElsewhereProse(part))}</li>
-        ))}
-      </ul>
-    </div>
+    <DialogCallout kind="caution">
+      <div className="space-y-1">
+        <p>{renderProse(attachedDrivingLeadProse())}</p>
+        <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+          {driven.map((part, index) => (
+            <li key={index}>{renderProse(drivenElsewhereProse(part))}</li>
+          ))}
+        </ul>
+      </div>
+    </DialogCallout>
   )
 }
 

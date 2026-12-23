@@ -11,6 +11,7 @@ import {
 
 import { chip } from "@/lib/prose"
 import type { DuxState } from "@/lib/store"
+import { calloutAround } from "@/test/callout"
 import { holdCloseAnimations } from "@/test/closeAnimation"
 import { duxAnswer, goneAnswer } from "@/test/duxAnswer"
 import type { Spine } from "@/lib/types"
@@ -214,9 +215,37 @@ describe("ChangeBaseBranchDialog", () => {
       body: { ...BRANCHES, fetched: false, fetch_error: "timed out after 15s" },
     }
     await openFor()
-    expect(
+    // The list may be out of date, which bears on the pick: a warning callout,
+    // standing (a note, not announced).
+    const read = calloutAround(
       screen.getByText("Not fetched from origin just now: timed out after 15s."),
-    ).toBeTruthy()
+    )
+    expect(read?.tone).toBe("warning")
+    expect(read?.role).toBe("note")
+    // Pinned under the search on a computer.
+    expect(read?.element.closest('[data-slot="modal-toolbar"]')).not.toBeNull()
+  })
+
+  // Pinned, a git error of several lines would leave a short phone a sliver of
+  // list; on a phone it is the first thing in the list, which scrolls.
+  it("puts the fetch note at the top of the list on a phone, not in a pinned toolbar", async () => {
+    const width = window.innerWidth
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 })
+    try {
+      listing = {
+        status: 200,
+        body: { ...BRANCHES, fetched: false, fetch_error: "timed out after 15s" },
+      }
+      await openFor()
+      const read = calloutAround(
+        screen.getByText("Not fetched from origin just now: timed out after 15s."),
+      )
+      expect(read?.tone).toBe("warning")
+      expect(read?.element.closest('[data-slot="modal-body"]')).not.toBeNull()
+      expect(document.querySelector('[data-slot="modal-toolbar"]')).toBeNull()
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width })
+    }
   })
 
   it("says why inside the dialog when the branches cannot be listed", async () => {

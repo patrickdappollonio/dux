@@ -253,7 +253,7 @@ services:
     restart: unless-stopped
     # Binds every interface INSIDE the container. That is not an exposure:
     # with no published port, the container's only neighbours are the other two
-    # services. With no dux password set, dux prints a red warning about the
+    # services. With no dux password set, dux prints a warning about the
     # non-loopback bind on startup, and in this topology that warning is expected.
     command: ["dux", "server", "--bind", "0.0.0.0:3890", "--no-tailscale"]
     volumes:
@@ -296,8 +296,8 @@ no directives: it passes incoming headers through unchanged, `Host` included, an
 tunnels WebSockets.
 
 > [!TIP]
-> If you copy this into a topology that re-encrypts the hop, note that since Caddy v2.11.0
-> an upstream written as `https://` gets its `Host` overwritten to `{upstream_hostport}`.
+> If you copy this into a topology that re-encrypts the hop, note that a recent Caddy
+> overwrites the `Host` of an upstream written as `https://` to `{upstream_hostport}`.
 > Put the original back with `header_up Host {host}`. The plain `http://` upstream here is
 > not affected.
 
@@ -446,7 +446,7 @@ Each of these fails in a distinctive way.
 
 Suspect the WebSocket upgrade. A proxy that does not pass upgrades through gives you a UI
 that renders its first load correctly and then sits there: no terminal output, no status
-changes, and eventually the in-app *Reconnecting…* overlay. Nothing returns a visible
+changes, and eventually the in-app overlay saying dux is reconnecting. Nothing returns a visible
 error, which is why this one costs the most time.
 
 Caddy needs no configuration for this, and `oauth2-proxy` proxies WebSockets by default

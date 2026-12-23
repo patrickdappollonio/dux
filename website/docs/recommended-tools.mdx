@@ -15,9 +15,9 @@ for how well it works when you run several dux agents at once.
 
 ## Tools
 
-Extra tooling to run alongside your agents. The default providers
-ship bundled with dux, and any CLI can be added as one too (see
-[Custom CLI agents](/docs/custom-agents)).
+Extra tooling to run alongside your agents. dux comes with a provider
+for each supported CLI (you install the CLI itself), and any other CLI can be added as one
+too (see [Custom CLI agents](/docs/custom-agents)).
 
 <ToolGrid>
   <ToolCard
@@ -39,7 +39,8 @@ browsers, live docs, and more. Configure them in your CLI the way you normally
 would, and they work unchanged inside a dux agent. The one thing to check is the
 environment: an agent's CLI, and every MCP server it starts, gets only the variables
 dux lets through, so a server that reads an API key or a setting such as `KUBECONFIG`
-from your shell needs that name in `passthrough` (see
+from your shell needs that name in `[agent_environment] passthrough`, or a value set in
+`[env]` (see
 [Which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits)).
 
 <ToolGrid>

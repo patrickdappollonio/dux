@@ -6,6 +6,7 @@ import type { DuxState } from "@/lib/store"
 import type { EditorTab, EditorTabsState } from "@/lib/editorTabs"
 import { agentRoot, rootKey, type EditorRoot } from "@/lib/editorRoot"
 import { installBootStubs } from "@/test/bootStubs"
+import { calloutAround } from "@/test/callout"
 
 let mockState: DuxState
 const editorCloseTabMock = vi.fn()
@@ -64,6 +65,16 @@ describe("ConfirmCloseEditorTabDialog", () => {
     render(<ConfirmCloseEditorTabDialog />)
     expect(screen.getByText("Discard unsaved changes?")).toBeTruthy()
     expect(screen.getByText("src/a.ts")).toBeTruthy()
+  })
+
+  // What is lost is said in the shared callout, red; it is there when the
+  // dialog opens, so it is a note and not an alert.
+  it("says the edits will be lost in a danger callout", () => {
+    seed({ root: agentRoot("s1"), tabId: "t1" }, [tab({ dirty: true })])
+    render(<ConfirmCloseEditorTabDialog />)
+    const read = calloutAround(screen.getByText(/They will be lost/))
+    expect(read?.tone).toBe("danger")
+    expect(read?.role).toBe("note")
   })
 
   it("Cancel / Keep editing is autoFocused and closes without closing the tab", async () => {

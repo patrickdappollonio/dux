@@ -250,6 +250,8 @@ The manager checks again at the moment you confirm:
 - A worktree that holds a dux project's repository is never removed.
 - A worktree with another filesystem mounted at or inside it is never removed, because git
   would delete everything on it: dux names the mount and says to unmount it and try again.
+  When dux cannot tell whether something is mounted there, it refuses too, and says what
+  stopped it from checking.
   Deleting an agent and removing a project refuse the same way.
 
 > [!TIP]
@@ -279,7 +281,8 @@ heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree**
 - **Held-back variables…**, which names, for each running tab, the environment variables
   dux kept from the agent's CLI, never their values; see
   [which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
-- **Recreate working copy…**, which only appears when the agent's folder has gone missing.
+- **Recreate working copy…**, which only appears when the worktree of an agent dux manages
+  has gone missing. A standalone agent never gets it.
 - The **auto-reopen** toggle, and **Delete agent…**.
 
 These entries are about a branch dux manages, so a standalone agent does not get them at all:
@@ -367,8 +370,8 @@ mark when dux recognises the program the provider runs, and the robot otherwise.
 states, what clears each one, and the settings are in
 [Attention indicators](/docs/attention-indicators).
 
-Server mode can also raise a browser desktop notification when an agent asks for
-you:
+Server mode can also turn an agent's own desktop-notification requests into a browser
+notification, when its CLI sends one:
 
 - It is off until you turn it on, and dux never asks the browser for permission by itself. Open **Preferences…** from the cog menu, use
   **Enable browser notifications** under **Attention and messages** once, and grant permission.
@@ -511,8 +514,8 @@ What dux deletes, and what it never does:
 - **Never a different branch under an old name.** If the agent was once on `spike` and a
   different `spike` exists now, the dialog does not offer it, and the message after the delete
   says it was kept because a different branch now has that name. When git no longer keeps the
-  record that would say, a branch that has not moved on from where the agent left it still
-  counts as the same one; anything else is kept, with the reason that dux cannot confirm it.
+  record that would say, a branch that still builds on where the agent left it (the agent's
+  commits are still in it, perhaps with more on top) counts as the same one; anything else is kept, with the reason that dux cannot confirm it.
   So a branch dux could not fingerprint that was later rewritten (rebased or amended) is kept
   and named as one dux cannot confirm.
 - **Git refuses to delete a branch dux tried to remove:** dux says which branch is still

@@ -1,5 +1,6 @@
 import { AttachedSection } from "@/components/AttachedSection"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { DialogCallout } from "@/components/DialogCallout"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
@@ -45,9 +46,9 @@ export function ConfirmDeleteTerminalDialog() {
   const body = (
     <>
       {foreground ? (
-        <p className="text-sm text-destructive">
+        <DialogCallout kind="destroys">
           {renderProse(terminalRunningProse(foreground, null))}
-        </p>
+        </DialogCallout>
       ) : null}
       {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
       <ConfirmRefusal refusal={refusal} />
@@ -119,11 +120,13 @@ export function ConfirmDeleteTerminalRowDialog() {
     >
       {running.length > 0 || blockers?.length || refusal !== null ? (
         <>
-          {running.map(({ id, tab, foreground }) => (
-            <p key={id} className="text-sm text-destructive">
-              {renderProse(terminalRunningProse(foreground, tab))}
-            </p>
-          ))}
+          {running.length > 0 ? (
+            <DialogCallout kind="destroys">
+              {running.map(({ id, tab, foreground }) => (
+                <p key={id}>{renderProse(terminalRunningProse(foreground, tab))}</p>
+              ))}
+            </DialogCallout>
+          ) : null}
           {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
           <ConfirmRefusal refusal={refusal} />
         </>

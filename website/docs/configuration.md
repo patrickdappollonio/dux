@@ -247,19 +247,23 @@ the comments around them.
 > A factory reset (`dux config reset --all`) deletes every worktree dux made and every
 > folder dux created for a standalone agent that it still has a record of, **uncommitted
 > work and everything in them included**. It never deletes inside another filesystem
-> mounted there: it stops and says which folder has one, so unmount that and run the
-> reset again. It is all or nothing, and it refuses to run while another dux is running.
+> mounted there: when it reaches a worktree with one, it stops, lists what it already
+> removed and names the folder, so unmount that and run the reset again. Its checks are all
+> or nothing, but a reset that stops part-way does not put back what it already removed. It
+> refuses to run while another dux is running.
 
 Here is what the reset does, in order:
 
-1. **It stops what dux started** in those worktrees (a startup command's dev server, or a
-   job a terminal left working in one), giving each the same grace period as a delete
-   before forcing it. That includes everything a standalone agent started, wherever it
-   works.
+1. **It stops everything dux started** (a startup command's dev server, a job a terminal
+   left working, a program a project terminal runs in your own repository), giving each
+   the same grace period as a delete before forcing it. That includes everything a
+   standalone agent started, wherever it works.
 2. **It looks once more.** If anything dux started still runs, or any program of yours is
    working in a folder the reset would delete (one dux never started included), it stops.
    It also stops if dux cannot tell, because it cannot read the database, the list of what
-   it started, or the process list. When it stops, it says why, lists each program and its
+   it started, or the process list, or because an agent's or a project's folder is on a
+   drive or network share that does not answer and dux never learned where it leads:
+   reconnect it and run the reset again. When it stops, it says why, lists each program and its
    folder, and exits with status 1. Stop what is listed and run it again.
 3. **Only then does it delete.**
 
@@ -267,9 +271,11 @@ Some things to know:
 
 - **Nothing is deleted** if the check in step 2 fails: not the config, not the database,
   not a worktree.
-- **If a folder cannot be removed** once deleting has begun, the reset stops there, keeps
-  the database and the config, lists what it removed and what failed, and exits with status
-  1. Fix that and run it again.
+- **If a folder cannot be removed** once deleting has begun, a mount inside a worktree
+  included, the reset stops there, keeps the database and the config, lists what it removed and what
+  failed, and exits with status 1. Fix that and run it again. A folder dux created for a
+  standalone agent is the exception: one that cannot be removed is kept with a warning, and
+  the reset goes on.
 - **A folder you chose for a standalone agent is never removed.** A folder dux created for
   one is removed when dux still has a record of it: its agent's, or a deletion with the
   agent that had not finished. It goes only while it is still the folder dux created (its
@@ -438,8 +444,8 @@ trusted group never slows a more trusted one:
 
 Your tailnet devices and this machine on `localhost` have no group limit: they are slowed one
 address at a time while dux can tell who they are. Otherwise sign-ins on `localhost` share one
-count of their own, direct tailnet devices share one for direct connections dux cannot verify,
-and `tailscale serve` visitors share the forwards' count. Visitors through a `tailscale serve` TCP forward look exactly like this machine
+count of their own, tailnet devices that connect directly join the count of the addresses dux
+verified on your network or the internet, and `tailscale serve` visitors share the forwards' count. Visitors through a `tailscale serve` TCP forward look exactly like this machine
 and share its count.
 
 **`cookie_secure`** decides whether the sign-in cookie is marked Secure.
@@ -516,8 +522,8 @@ About `path`:
 - If it points at a symlink, dux follows it once at startup: the live log and its rotated
   copies all live beside the file the link points at, and the link itself is left alone.
 - It may not point at a file dux keeps for itself: `config.toml`, the sessions database
-  (with its `-wal` and `-shm` files), `dux.lock`, `remotes.toml` or the control socket,
-  however the path reaches it. dux refuses to start, and a reload is refused, naming the
+  (with its `-wal` and `-shm` files), `dux.lock`, `remotes.toml`, the control socket or
+  the server's own log, however the path reaches it. dux refuses to start, and a reload is refused, naming the
   setting.
 
 > [!TIP]
@@ -831,8 +837,7 @@ shifted form, such as `shift-p`.
 
 Two actions bound to one key in the same place stop dux from starting, and the message
 names both. The exception is an action that gained its default key after your `[keys]`
-was written, such as `cycle_terminal_layout` (the terminal UI's layout key, `Ctrl-t` by
-default): when your file already gives that key to another action, the newer action starts
+was written, such as `cycle_terminal_layout` (the terminal UI's layout key): when your file already gives that key to another action, the newer action starts
 unbound instead, and the terminal UI's status line says so at startup and how to bind it.
 A pane action given a key that a global action already holds is not refused,
 because global keys are answered first: dux starts, the pane action never runs on that
@@ -854,8 +859,8 @@ keys on, which the terminal UI asks your terminal for by default; see
 Tab is the exception, because it moves between panes rather than typing. Set
 `tab_reaches_agent = true` under `[ui]` to send Tab and Shift-Tab to the agent in the
 windowed pane instead, and to an agent's docked terminal while you type into it;
-`focus_next` and `focus_prev` (`Ctrl-o` and `Ctrl-y` by default) move between panes
-whichever way it is set.
+the other keys bound to `focus_next` and `focus_prev` move between panes whichever way it
+is set, and the help overlay shows which they are.
 
 The terminal UI's command palette reaches most actions by name, so you do not have to
 memorize hotkeys, and it is the fastest way to discover what dux can do.
@@ -1001,8 +1006,8 @@ and the next **Save** sends only those still unsaved.
 
 A setting that differs from what dux ships with carries a dot and its own reset button, and
 its small line names the default. **Changed from default**, at the top of the side list,
-gathers every such setting in one place, with **Reset all** to put them all back after you
-confirm. Like any other change, a reset only writes `config.toml` when you save, and a
+gathers every such setting in one place, with **Reset all** (it shows how many) to put them all
+back after you confirm. Like any other change, a reset only writes `config.toml` when you save, and a
 setting you reset stays in that list, with the button that puts it back, until you leave it.
 
 Lost in there? Type in **Search settings** at the top and every topic is searched at once,

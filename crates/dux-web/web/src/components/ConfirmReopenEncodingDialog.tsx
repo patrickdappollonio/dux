@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 
@@ -36,11 +37,11 @@ export function ConfirmReopenEncodingDialog({
       cancelLabel="Keep my edits"
       confirm={{ label: "Discard & reopen", tone: "destructive", onSelect: onConfirm }}
     >
-      <p className="text-sm text-destructive">
+      <DialogCallout kind="destroys">
         Reopening <InlineCode>{path}</InlineCode> as {label} reads it again
         from disk and replaces everything you have typed here. Your edits are
         not saved anywhere and cannot be recovered.
-      </p>
+      </DialogCallout>
     </Modal>
   )
 }

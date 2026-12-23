@@ -1,6 +1,7 @@
-import { GitBranch, TriangleAlert } from "lucide-react"
+import { GitBranch } from "lucide-react"
 import { Fragment, useMemo, useState, type ReactNode } from "react"
 
+import { DialogCallout } from "@/components/DialogCallout"
 import { LoadingSentence } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
 import { MatchHighlight } from "@/components/MatchHighlight"
@@ -9,6 +10,7 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { EmptyState, ListLine } from "@/components/ui/empty"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { useSearchPick } from "@/hooks/use-search-pick"
 import { sessionLabel, workspaceDirectory } from "@/lib/agentWorkspace"
 import { changeBaseBranchProse } from "@/lib/changeBaseBranch"
@@ -84,6 +86,17 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
     )
   }
 
+  // Pinned under the search on a computer; on a phone, where a git error of
+  // several lines would leave a short screen a sliver of list, it is the first
+  // thing in the list and scrolls with it.
+  const phone = useIsMobile()
+  const fetchNote =
+    listing.kind === "loaded" && !listing.fetched && listing.fetchError ? (
+      <DialogCallout kind="caution">
+        Not fetched from origin just now: {listing.fetchError.replace(/\.$/, "")}.
+      </DialogCallout>
+    ) : null
+
   return (
     <>
       <Modal
@@ -108,15 +121,9 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
           fieldProps: pick.fieldProps,
         }}
         steadyHeight
-        toolbar={
-          listing.kind === "loaded" && !listing.fetched && listing.fetchError ? (
-            <p className="flex items-start gap-1.5 text-xs text-dux-warning">
-              <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-              Not fetched from origin just now: {listing.fetchError.replace(/\.$/, "")}.
-            </p>
-          ) : undefined
-        }
+        toolbar={phone ? undefined : (fetchNote ?? undefined)}
       >
+        {phone && fetchNote ? <div className="mb-2">{fetchNote}</div> : null}
         {listing.kind === "loading" ? (
           <ListLine>
             <LoadingSentence size="sm">

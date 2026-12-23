@@ -1,3 +1,4 @@
+import { DialogCallout } from "@/components/DialogCallout"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 import { closeEditorCloseTab, editorCloseTab, useDux } from "@/lib/store"
@@ -31,10 +32,10 @@ export function ConfirmCloseEditorTabDialog() {
       cancelLabel="Keep editing"
       confirm={{ label: "Discard & close", tone: "destructive", onSelect: handleConfirm }}
     >
-      <p className="text-sm text-destructive">
+      <DialogCallout kind="destroys">
         Your edits to <InlineCode>{path}</InlineCode> haven&rsquo;t
         been saved. They will be lost.
-      </p>
+      </DialogCallout>
     </Modal>
   )
 }

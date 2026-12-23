@@ -62,11 +62,12 @@ the windowed layout, while dux's own shortcuts (all modifier chords) keep workin
 Fullscreen is the escape hatch for when the agent needs every key, readline
 shortcuts included. The in-app help overlay shows its binding.
 
-Tab is the exception, because it moves between panes by default. If your
-agent uses Tab to autocomplete or Shift-Tab to cycle modes, set `tab_reaches_agent = true`
-under `[ui]` (or turn on "Send Tab to the agent" in the web UI's Preferences) and both
-keys go to the agent in the windowed pane. `Ctrl-o` and `Ctrl-y` move between panes either
-way.
+In the terminal UI, Tab is the exception, because it moves between panes by default. If
+your agent uses Tab to autocomplete or Shift-Tab to cycle modes, set
+`tab_reaches_agent = true` under `[ui]` (the web UI's Preferences has it too, as "Send Tab
+to the agent") and both keys go to the agent in the windowed pane. The other keys bound to
+moving between panes keep working either way; the help overlay shows which they are. In
+the web UI, Tab always reaches the agent.
 
 ### The mouse wheel or PgUp won't scroll an agent. Why?
 
@@ -162,7 +163,8 @@ Yes, two ways:
   front of you and serves the browser behind it. One device drives a given terminal at a
   time and everybody else watches.
 - **Hand the terminal over.** The `start-web-server` palette command flips a running
-  terminal UI into serving the browser, and pressing `q` there hands it back.
+  terminal UI into serving the browser, and the key that leaves its status screen hands it
+  back.
 
 Your agents keep running through every one of these transitions. See
 [Three ways to serve it](/docs/server-mode#three-ways-to-serve-it).

@@ -58,6 +58,8 @@ const ALLOWED: { file: string; look: Look; contains: string; reason: string }[] 
   { file: "components/Notice.tsx", look: "tinted-border", contains: "border-destructive/50 bg-destructive/10", reason: "the component's danger frame" },
   { file: "components/Notice.tsx", look: "info-frame", contains: "border-border bg-muted/40 text-muted-foreground", reason: "the component's info frame" },
   { file: "components/Notice.tsx", look: "neutral-frame", contains: "border-border bg-card text-card-foreground", reason: "the component's neutral frame" },
+  { file: "test/callout.ts", look: "tinted-border", contains: "border-destructive/50", reason: "the test helper that reads a notice's tone from the frame the component paints; it draws nothing" },
+  { file: "test/callout.ts", look: "tinted-border", contains: "border-dux-warning/40", reason: "the test helper that reads a notice's tone from the frame the component paints; it draws nothing" },
   { file: "components/StatusPill.tsx", look: "tinted-border", contains: "border-dux-warning/30 bg-dux-warning/10", reason: "the status pill: a rounded-full status chip in a row, not a sentence-and-buttons notice" },
   { file: "components/DiffViewer.tsx", look: "info-frame", contains: "border-b border-border bg-muted/40 px-3 py-2 text-xs", reason: "the diff's quiet 12px caption strip, kept exactly as it was and not a notice" },
   { file: "components/DiffHeadViewer.tsx", look: "info-frame", contains: "border-b border-border bg-muted/40 px-3 py-2 text-xs", reason: "the diff's quiet 12px caption strip, kept exactly as it was and not a notice" },
