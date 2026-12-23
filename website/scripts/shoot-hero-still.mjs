@@ -20,7 +20,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 
-import { STILL_IMAGE, STILL_RECORD, stillRecord } from "../src/lib/heroStill.mjs";
+import { BUILD_STAMP, buildInputs, buildProblem, STILL_IMAGE, STILL_RECORD, stillInputs, stillRecord } from "../src/lib/heroStill.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = resolve(root, process.argv[2] === "--dist" ? process.argv[3] : "dist");
@@ -37,9 +37,16 @@ function fail(message) {
 
 if (!existsSync(join(dist, "index.html"))) fail(`${dist} holds no build of the site. Run \`npm run build\` first.`);
 
-// The picture must show what the inputs make, so the build it is cut from must hold them.
+// The picture must show what the inputs make, so the build it is cut from must be made from
+// them, and the record names the inputs as they were checked.
+const stampFile = join(dist, BUILD_STAMP);
+const offBuild = buildProblem(existsSync(stampFile) ? JSON.parse(readFileSync(stampFile, "utf8")) : null, buildInputs(root));
+if (offBuild) fail(`${offBuild} Run \`npm run build\` first.`);
+const inputs = stillInputs(root);
+
+// The web UI's pages are not inputs, but a picture of an older build of them would be older
+// than the site it is put on.
 for (const [name, source] of [
-  ["tour", "src/data/tour.json"],
   ["moments", "src/figure/moments.json"],
   ["phone-moments", "src/figure/phone-moments.json"],
 ]) {
@@ -128,7 +135,7 @@ try {
   const png = await page.screenshot({ clip: box, type: "png" });
   const still = await sharp(png).resize({ width: WIDTH, withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
   writeFileSync(resolve(root, STILL_IMAGE), still);
-  writeFileSync(resolve(root, STILL_RECORD), `${JSON.stringify(stillRecord(root), null, 2)}\n`);
+  writeFileSync(resolve(root, STILL_RECORD), `${JSON.stringify(stillRecord(root, inputs), null, 2)}\n`);
   const meta = await sharp(still).metadata();
   console.log(`shoot-hero-still: wrote ${STILL_IMAGE} (${meta.width}x${meta.height}, ${still.length} bytes) and ${STILL_RECORD}.`);
 } finally {

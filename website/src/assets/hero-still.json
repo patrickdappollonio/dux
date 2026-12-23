@@ -2,15 +2,13 @@
   "still": "0d635fed28116d22",
   "inputs": {
     "src/data/tour.json": "4de0370176eb0e78",
-    "src/lib/tour.ts": "2a314f103063d4f9",
-    "src/styles/tour-faces.css": "b5276e00b1590075",
-    "src/figure/moments.json": "d7fea75010d705c6",
-    "src/figure/phone-moments.json": "f46b61b271ff82f4",
-    "src/figure/figure.css": "824f83c8563c2606",
+    "src/lib/tour.ts": "ca142e3d600a719f",
+    "src/styles/tour-faces.css": "6fe0c82cce302a8b",
+    "src/figure/figure.css": "ec23db76ec9660e0",
     "public/screens/tui-palette-matches.png": "65c7562c3cc30ece",
-    "src/lib/heroLayout.ts": "d5c879ba6dab64b5",
-    "src/lib/heroStage.ts": "6a0fccf15cac1079",
-    "scripts/shoot-hero-still.mjs": "40781e8028d681cb",
-    "src/components/Hero.astro (the windows' styles)": "a03e3b3cad69e453"
+    "src/lib/heroStage.ts": "961ba0a9dbd55fed",
+    "src/lib/heroLayout.ts (the windows at rest)": "bf7e7bc1f16c09ed",
+    "src/components/Hero.astro (the windows' styles)": "8302affa9b7fc81d",
+    "scripts/shoot-hero-still.mjs": "25d12eac7a7fbbaa"
   }
 }

@@ -13,28 +13,25 @@ import { gridCss, rowHtml, type Cursor, type Cut, type Runs, type Tour } from ".
 import { applyEdits, momentAt, type WebMoments } from "./webMoments";
 import { buildFlapShape } from "@/lib/flapShape";
 import { FLAP_FILL_VAR } from "@/lib/theaterFlight";
-import { moveDue, paneFrame, PANE_ORDER, PLACEMENTS, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
-import { createClock, drawAtMost, followConditions, followPointer, fromQuery, inView, tabShows } from "./heroPlayback";
+import { easeTowards, FAINT_DRAW_MS, moveDue, paneFrame, PANE_ORDER, PLACEMENTS, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
+import { createClock, drawAtMost, followConditions, followPointer, fromQuery, inView, tabShows, type ThrottleHost } from "./heroPlayback";
 import { revealWhenReady, WINDOW_WAIT_MS, windowsFor } from "./heroWindows";
 
-/**
- * How often, at most, the faint windows on the left are drawn again, in milliseconds: they
- * are too faint for each change of the recording to be seen, and drawing them less often
- * keeps them from adding to the cost of a frame.
- */
-const FAINT_DRAW_MS = 500;
+interface Grid {
+  cut: Cut;
+  cell: number;
+}
 
 /**
  * The windows that show the recording, with the width of a cell in whole pixels, so a
- * run of text lands on its column, and the window is as wide as its grid; `every` is how
- * often, at most, one is drawn again.
+ * run of text lands on its column, and the window is as wide as its grid.
  */
-const GRIDS: Partial<Record<PaneKey, { cut: Cut; cell: number; every?: number }>> = {
+const GRIDS: Partial<Record<PaneKey, Grid>> = {
   tui: { cut: { c0: 0, c1: 144, r0: 0, r1: 36 }, cell: 4 },
   roster: { cut: { c0: 0, c1: 29, r0: 1, r1: 15 }, cell: 6 },
   changes: { cut: { c0: 111, c1: 144, r0: 1, r1: 8 }, cell: 6 },
-  conversation: { cut: { c0: 29, c1: 111, r0: 1, r1: 25 }, cell: 7, every: FAINT_DRAW_MS },
-  agents: { cut: { c0: 0, c1: 29, r0: 1, r1: 34 }, cell: 6, every: FAINT_DRAW_MS },
+  conversation: { cut: { c0: 29, c1: 111, r0: 1, r1: 25 }, cell: 7 },
+  agents: { cut: { c0: 0, c1: 29, r0: 1, r1: 34 }, cell: 6 },
 };
 
 const SCOPE = ".hero-grid";
@@ -71,6 +68,65 @@ function gridView(el: HTMLElement, cut: Cut, cell: number | null, until = Infini
 }
 
 const allRows = (tour: Tour) => Array.from({ length: tour.rows }, (_, row) => row);
+
+/** The views of the windows that show the recording: those on the left drawn again seldom, the rest on every change. */
+export function recordingViews(view: (key: PaneKey, grid: Grid) => GridView, host: ThrottleHost): { views: GridView[]; stop(): void } {
+  const views: GridView[] = [];
+  const stops: Array<() => void> = [];
+  for (const [key, grid] of Object.entries(GRIDS) as Array<[PaneKey, Grid]>) {
+    if (PLACEMENTS[key].side === "right") {
+      views.push(view(key, grid));
+      continue;
+    }
+    const seldom = drawAtMost(FAINT_DRAW_MS, host, view(key, grid).draw);
+    stops.push(() => seldom.stop());
+    views.push(seldom);
+  }
+  return { views, stop: () => stops.forEach((stop) => stop()) };
+}
+
+/** What the stage needs of a window's element. */
+export interface PaneElement {
+  hidden: boolean;
+  style: { transform: string; opacity: string };
+}
+
+/**
+ * The stage's windows. A window is placed from the second its own content was ready, on the
+ * windows' clock; one whose content is not ready yet or was left out is not placed at all.
+ */
+export function createPanes(panes: Array<{ key: PaneKey; el: PaneElement }>) {
+  const shownAt = new Map<PaneKey, number>();
+  const omitted = new Set<PaneKey>();
+  // When each window was last moved, on its own flight's clock. A frame of the running clock
+  // may leave a faint window where it is; a resize, a reveal or a stop moves every window.
+  const movedAt = new Map<PaneKey, number>();
+  return {
+    show(keys: Iterable<PaneKey>, seconds: number) {
+      for (const key of keys) shownAt.set(key, seconds);
+    },
+    omit(keys: Iterable<PaneKey>) {
+      for (const key of keys) {
+        omitted.add(key);
+        panes.find((pane) => pane.key === key)!.el.hidden = true;
+      }
+    },
+    omitted: (key: PaneKey) => omitted.has(key),
+    /** Puts each window shown where it is `seconds` into the windows' clock. */
+    place(seconds: number, stage: Stage, still: boolean, frameOnly = false) {
+      for (const { key, el } of panes) {
+        const since = shownAt.get(key);
+        if (since === undefined) continue;
+        const flight = seconds - since;
+        if (frameOnly && !moveDue(key, flight, movedAt.get(key) ?? -Infinity)) continue;
+        movedAt.set(key, flight);
+        const frame = paneFrame(key, stage, flight, still);
+        el.style.transform = frame.transform;
+        el.style.opacity = String(frame.opacity);
+      }
+    },
+  };
+}
 
 /**
  * Draws the outline of the phone's action flap, which the app measures on screen and so
@@ -181,25 +237,18 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
 
   const desktop = matchMedia(`(min-width: ${STAGE_MIN_WIDTH}px)`);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const views: GridView[] = [];
   const cleanups: Array<() => void> = [];
   let destroyed = false;
 
-  for (const [key, grid] of Object.entries(GRIDS) as Array<[PaneKey, { cut: Cut; cell: number; every?: number }]>) {
-    const el = stage.querySelector<HTMLElement>(`[data-grid="${key}"]`)!;
-    const view = gridView(el, grid.cut, grid.cell);
-    if (grid.every === undefined) {
-      views.push(view);
-      continue;
-    }
-    const later = (fn: () => void, ms: number) => {
+  const recordingWindows = recordingViews((key, grid) => gridView(stage.querySelector<HTMLElement>(`[data-grid="${key}"]`)!, grid.cut, grid.cell), {
+    now: () => performance.now(),
+    later(fn, ms) {
       const timer = setTimeout(fn, ms);
       return () => clearTimeout(timer);
-    };
-    const seldom = drawAtMost(grid.every, { now: () => performance.now(), later }, view.draw);
-    cleanups.push(() => seldom.stop());
-    views.push(seldom);
-  }
+    },
+  });
+  const views = recordingWindows.views;
+  cleanups.push(() => recordingWindows.stop());
 
   // The stage's measurements, read once per resize rather than once per frame.
   let measured: Stage = { width: 1, height: 1, textRight: 0 };
@@ -222,32 +271,18 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   cleanups.push(() => resize.disconnect());
   measure();
 
-  // A window is placed from the second its own content was ready, on the windows' clock;
-  // one whose content is not ready yet or was left out is not placed at all.
-  const shownAt = new Map<PaneKey, number>();
+  const windowsOnStage = createPanes(panes);
   let pointer = { x: 0, y: 0 };
   let eased = { x: 0, y: 0 };
-  // When each window was last moved, on its own flight's clock. A frame of the running clock
-  // may leave a faint window where it is; a resize, a reveal or a stop moves every window.
-  const movedAt = new Map<PaneKey, number>();
   const place = (frameOnly = false) => {
     const still = reduced.matches;
-    for (const { key, el } of panes) {
-      const since = shownAt.get(key);
-      if (since === undefined) continue;
-      const seconds = clock.seconds - since;
-      if (frameOnly && !moveDue(key, seconds, movedAt.get(key) ?? -Infinity)) continue;
-      movedAt.set(key, seconds);
-      const frame = paneFrame(key, measured, seconds, still);
-      el.style.transform = frame.transform;
-      el.style.opacity = String(frame.opacity);
-    }
+    windowsOnStage.place(clock.seconds, measured, still, frameOnly);
     world.style.transform = still ? "" : tilt(eased.x, eased.y);
   };
   const clock = createClock(
     { requestFrame: (callback) => requestAnimationFrame(callback), cancelFrame: (id) => cancelAnimationFrame(id), now: () => performance.now() },
     () => {
-      eased = { x: eased.x + (pointer.x - eased.x) * 0.06, y: eased.y + (pointer.y - eased.y) * 0.06 };
+      eased = easeTowards(eased, pointer);
       place(true);
     },
   );
@@ -301,7 +336,6 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   // What each window waits for, and nothing more: the recording's windows wait for the
   // recording and its typeface, each web page for its moments, its page and the recording,
   // the palette for its picture. None waits for another.
-  const omitted = new Set<PaneKey>();
   let recorded: Awaited<ReturnType<typeof player.prepare>> = null;
   const recording = player.prepare().then((snapshot) => {
     if (!snapshot || destroyed) return null;
@@ -317,7 +351,7 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   });
   const startPage = (key: PaneKey, frame: MomentFrame) => (): boolean => {
     const snapshot = recorded;
-    if (!snapshot || omitted.has(key)) return false;
+    if (!snapshot || windowsOnStage.omitted(key)) return false;
     frame.start(snapshot.tour);
     const { screen, cursor, at } = lastScreen ?? snapshot;
     frame.draw(allRows(snapshot.tour), screen, cursor, at);
@@ -348,15 +382,12 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
     },
     reveal(keys) {
       if (destroyed) return;
-      for (const key of keys) shownAt.set(key, clock.seconds);
+      windowsOnStage.show(keys, clock.seconds);
       stage.classList.add("is-live");
       place();
     },
     omit(keys) {
-      for (const key of keys) {
-        omitted.add(key);
-        panes.find((pane) => pane.key === key)!.el.hidden = true;
-      }
+      windowsOnStage.omit(keys);
     },
   });
   cleanups.push(() => timers.forEach(clearTimeout));

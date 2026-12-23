@@ -54,7 +54,7 @@ export const PLACEMENTS: Record<PaneKey, Placement> = {
   changes: { side: "right", x: 0.7, y: 0.16, z: 150, ry: -22, rx: 2, opacity: 1 },
   phone: { side: "right", x: 0.72, y: 0.46, z: 190, ry: -16, rx: -2, opacity: 1 },
   conversation: { side: "left", x: -70, y: 0.08, z: 0, ry: 18, rx: 4, opacity: LEFT_WINDOWS_OPACITY },
-  agents: { side: "left", x: -90, y: 0.52, z: -80, ry: 14, rx: -3, opacity: LEFT_WINDOWS_OPACITY },
+  agents: { side: "left", x: -90, y: 0.47, z: -80, ry: 14, rx: -3, opacity: LEFT_WINDOWS_OPACITY },
 };
 
 export const PANE_ORDER = Object.keys(PLACEMENTS) as PaneKey[];
@@ -116,6 +116,9 @@ export function paneFrame(key: PaneKey, stage: Stage, seconds: number, still: bo
   };
 }
 
+/** How often, at most, the windows on the left are drawn again, in milliseconds: too faint to see each change. */
+export const FAINT_DRAW_MS = 500;
+
 /**
  * How often, at most, a window on the left is moved once it has arrived, in seconds: it drifts
  * by half a pixel in that time, too little to see, and a window left where it is costs a
@@ -131,6 +134,11 @@ export function moveDue(key: PaneKey, seconds: number, lastMoved: number): boole
   if (PLACEMENTS[key].side === "right") return true;
   if (arrival(seconds, PANE_ORDER.indexOf(key)) < 1) return true;
   return seconds - lastMoved >= LEFT_STEP_SECONDS;
+}
+
+/** Where the tilt's pointer is a frame later: a little nearer the real pointer, so the tilt eases after it. */
+export function easeTowards(eased: { x: number; y: number }, pointer: { x: number; y: number }): { x: number; y: number } {
+  return { x: eased.x + (pointer.x - eased.x) * 0.06, y: eased.y + (pointer.y - eased.y) * 0.06 };
 }
 
 /** The tilt of the whole set of windows towards the pointer, from -0.5 to 0.5 across the hero. */

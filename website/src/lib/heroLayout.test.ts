@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { area, LEFT_STEP_SECONDS, moveDue, paneFrame, PANE_ORDER, PLACEMENTS, UNDER_TEXT, type PaneKey, type Stage } from "./heroLayout";
 
 const left = (transform: string) => Number(/translate3d\(([-\d.]+)px/.exec(transform)![1]);
+const paneTop = (transform: string) => Number(/translate3d\([-\d.]+px, ([-\d.]+)px/.exec(transform)![1]);
 
 // The text column ends at 37rem past the page's gutter, which is 32 px until the page
 // reaches its 84rem width and centres.
@@ -72,12 +73,15 @@ describe("the hero's windows", () => {
 // perspective and the windows' scale but not their small turns, which move an edge by a few
 // pixels. The sizes are the windows' own, as Hero.astro and heroStage.ts draw them.
 const PERSPECTIVE = 1400;
-const HEIGHTS: Partial<Record<PaneKey, number>> = {
+const HEIGHTS: Record<PaneKey, number> = {
+  palette: 380 * (1296 / 1992),
   web: 560 * (900 / 1440),
   tui: 36 * (4 / 0.6) * 1.32,
   roster: 14 * (6 / 0.6) * 1.32,
   changes: 7 * (6 / 0.6) * 1.32,
   phone: 8 + 150 * (844 / 390),
+  conversation: 24 * (7 / 0.6) * 1.32,
+  agents: 33 * (6 / 0.6) * 1.32,
 };
 const FADE = 144;
 
@@ -91,14 +95,61 @@ function edges(key: PaneKey, stage: Stage) {
     return originY + (scaled - originY) * depth;
   };
   const top = place.y * stage.height;
-  return { top: onScreen(top), bottom: onScreen(top + HEIGHTS[key]! * scale) };
+  return { top: onScreen(top), bottom: onScreen(top + HEIGHTS[key] * scale) };
 }
+
+// How wide each window is, as Hero.astro and heroStage.ts draw it: a recording's grid is as
+// wide as its columns at its cell's width.
+const WIDTHS: Record<PaneKey, number> = {
+  palette: 380,
+  web: 560,
+  tui: 144 * 4,
+  roster: 29 * 6,
+  changes: 33 * 6,
+  phone: 158,
+  conversation: 82 * 7,
+  agents: 29 * 6,
+};
+
+/**
+ * The lowest point of a window on the screen, `drop` pixels below its resting place: its four
+ * corners turned about its centre as CSS turns them, the set scaled about the windows' area,
+ * then seen through the stage's perspective.
+ */
+function lowestOnScreen(key: PaneKey, stage: Stage, drop: number): number {
+  const { scale } = area(stage);
+  const [, y, z, ry, rx] = /translate3d\(([-\d.]+)px, ([-\d.]+)px, ([-\d.]+)px\) rotateY\(([-\d.]+)deg\) rotateX\(([-\d.]+)deg\)/
+    .exec(paneFrame(key, stage, 0, true).transform)!
+    .slice(1)
+    .map(Number);
+  const [w, h] = [WIDTHS[key], HEIGHTS[key]];
+  const [turnX, turnY] = [(rx * Math.PI) / 180, (ry * Math.PI) / 180];
+  const originY = stage.height * 0.45;
+  let lowest = -Infinity;
+  for (const [cx, cy] of [[-w / 2, -h / 2], [w / 2, -h / 2], [-w / 2, h / 2], [w / 2, h / 2]]) {
+    const [turnedY, nearer] = [cy * Math.cos(turnX), cy * Math.sin(turnX)];
+    const depth = z - cx * Math.sin(turnY) + nearer * Math.cos(turnY);
+    const scaledY = stage.height * 0.4 + (y + drop + h / 2 + turnedY - stage.height * 0.4) * scale;
+    lowest = Math.max(lowest, originY + (scaledY - originY) * (PERSPECTIVE / (PERSPECTIVE - depth)));
+  }
+  return lowest;
+}
+
+// How far below its resting place a window bobs, read from its flight once it has arrived.
+const lowest = (key: PaneKey, stage: Stage) => {
+  const rest = paneTop(paneFrame(key, stage, 0, true).transform);
+  let low = rest;
+  for (let seconds = 2; seconds < 60; seconds += 0.05) low = Math.max(low, paneTop(paneFrame(key, stage, seconds, false).transform));
+  return low - rest;
+};
 
 // The hero is the screen less the site's 56-pixel header.
 const screens = [
   [1024, 768],
   [1280, 800],
+  [1440, 800],
   [1440, 900],
+  [1536, 864],
   [1920, 1080],
 ].map(([width, height]) => stageAt(width, height - 56));
 
@@ -113,9 +164,9 @@ describe("the terminal UI and the web UI windows", () => {
     expect(PLACEMENTS.tui.z).toBeGreaterThan(PLACEMENTS.web.z);
   });
 
-  it.each(screens.map((stage) => [stage.width, stage]))("keep the terminal UI clear of the hero's fade and every window on the right inside the hero at %i wide", (_, stage) => {
+  it.each(screens.map((stage) => [`${stage.width}x${stage.height + 56}`, stage]))("keep the terminal UI clear of the hero's fade and every window inside the hero, at the lowest of its bob, on a %s screen", (_, stage) => {
     expect(edges("tui", stage).bottom).toBeLessThanOrEqual(stage.height - FADE);
-    for (const key of Object.keys(HEIGHTS) as PaneKey[]) expect(edges(key, stage).bottom).toBeLessThanOrEqual(stage.height);
+    for (const key of PANE_ORDER) expect(lowestOnScreen(key, stage, lowest(key, stage)), key).toBeLessThanOrEqual(stage.height);
   });
 });
 
@@ -135,10 +186,9 @@ describe("how often a window is moved", () => {
 
   it("keeps a window on the left within a pixel of where it would be between two steps", () => {
     const stage = stageAt(1920, 1024);
-    const top = (transform: string) => Number(/translate3d\([-\d.]+px, ([-\d.]+)px/.exec(transform)![1]);
     for (const key of onSide("left")) {
       for (let seconds = 5; seconds < 60; seconds += 0.37) {
-        const drift = Math.abs(top(paneFrame(key, stage, seconds + LEFT_STEP_SECONDS, false).transform) - top(paneFrame(key, stage, seconds, false).transform));
+        const drift = Math.abs(paneTop(paneFrame(key, stage, seconds + LEFT_STEP_SECONDS, false).transform) - paneTop(paneFrame(key, stage, seconds, false).transform));
         expect(drift).toBeLessThan(1);
       }
     }
