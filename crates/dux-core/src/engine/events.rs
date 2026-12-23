@@ -5427,11 +5427,8 @@ impl Engine {
         }
     }
 
-    /// Record that a branch-sync pass read a folder other than the one record `record` names
-    /// at the worktree dux made for agent `session_id`, comparing it with `compared`: the
-    /// record is gone, replaced, while it still holds that identity, and the agent keeps the
-    /// branch dux gave it. Answers the live agents whose worktree it is when the record
-    /// changed, else none; a failure is logged and answers none.
+    /// Record that a pass found another folder at agent `session_id`'s worktree while record
+    /// `record` still holds `compared`; answers the live agents of the worktree when it changed.
     fn note_worktree_replaced(
         &self,
         session_id: &str,
@@ -5461,34 +5458,24 @@ impl Engine {
         }
     }
 
-    /// What a branch-sync pass found of the folder at an agent's worktree, recorded and learned
-    /// for every agent whose worktree it is: another than the one dux made, or that one back.
-    /// Only a verdict whose write changed the record is learned, so a pass that read the
-    /// record before it changed teaches nothing. `None` when the pass read the branch instead;
-    /// otherwise whether what dux knows of the worktree changed.
+    /// What a pass found at an agent's worktree, learned for every agent of that worktree only
+    /// when its write changed the record; `None` when it read the branch, else whether it changed.
     fn take_worktree_verdict(&mut self, update: &crate::worker::BranchSyncUpdate) -> Option<bool> {
         if let Some((record, compared)) = update.replaced {
             let agents = self.note_worktree_replaced(&update.session_id, record, compared);
-            return Some(
-                agents
-                    .iter()
-                    .fold(false, |changed, agent| self.learn_worktree_replaced(agent) | changed),
-            );
+            return Some(agents.iter().fold(false, |changed, agent| {
+                self.learn_worktree_replaced(agent) | changed
+            }));
         }
         let (record, compared) = update.returned?;
         let agents = self.note_worktree_returned(&update.session_id, record, compared);
-        Some(
-            agents
-                .iter()
-                .fold(false, |changed, agent| self.learn_worktree_returned(agent) | changed),
-        )
+        Some(agents.iter().fold(false, |changed, agent| {
+            self.learn_worktree_returned(agent) | changed
+        }))
     }
 
-    /// Record that a branch-sync pass found the folder dux made for agent `session_id` back at
-    /// its worktree, a worktree of its project's repository, comparing it with `compared`:
-    /// record `record` is present again while it is still gone, replaced, with that identity.
-    /// Answers the live agents whose worktree it is when it is; a failure is logged and
-    /// answers none.
+    /// Record that a pass found the folder dux made back at agent `session_id`'s worktree while
+    /// record `record` still holds `compared`; answers the live agents of the worktree when it changed.
     fn note_worktree_returned(
         &self,
         session_id: &str,

@@ -568,7 +568,10 @@ fn the_delete_dialog_says_it_does_not_look_in_a_replaced_worktree() {
     let offer = crate::branch_history::delete_branch_offer(&inputs);
 
     let reason = offer.uncommitted_files.expect_err("nothing is counted");
-    assert!(reason.contains("does not look in the folder at"), "{reason}");
+    assert!(
+        reason.contains("does not look in the folder at"),
+        "{reason}"
+    );
     assert!(!reason.contains("put the folder"), "{reason}");
     assert!(!reason.contains("did not"), "{reason}");
 }

@@ -752,10 +752,8 @@ impl Engine {
         })
     }
 
-    /// Why a file dropped onto the pane showing `pty_id` is not saved for its agent: the
-    /// agent's directory is out of reach, gone or a folder dux cannot confirm it made, for the
-    /// agent's own pane and for a terminal of the agent's. `None` for a terminal of a project
-    /// or of nothing, whose drop lands where its shell stands, and for an agent in reach.
+    /// Why a file dropped onto the pane showing `pty_id`, an agent's or one of its terminals',
+    /// is not saved: the agent's directory is out of reach. `None` otherwise.
     pub fn file_drop_refusal(&self, pty_id: &str) -> Option<crate::prose::Prose> {
         if let Some(terminal) = self.companion_terminals.get(pty_id) {
             return self.terminal_agent_out_of_reach(terminal);
@@ -1281,12 +1279,19 @@ mod tests {
             .file_drop_refusal(&agents)
             .expect("the agent's terminal refuses")
             .plain();
-        assert!(refusal.contains("cannot confirm the folder at"), "{refusal}");
+        assert!(
+            refusal.contains("cannot confirm the folder at"),
+            "{refusal}"
+        );
         assert!(engine.file_drop_destination(&agents).is_none());
         assert!(engine.file_drop_tree_destination(&agents, "docs").is_none());
         assert!(engine.file_drop_refusal(&projects).is_none());
         assert!(engine.file_drop_destination(&projects).is_some());
-        assert!(engine.file_drop_tree_destination(&projects, "docs").is_some());
+        assert!(
+            engine
+                .file_drop_tree_destination(&projects, "docs")
+                .is_some()
+        );
     }
 
     #[test]

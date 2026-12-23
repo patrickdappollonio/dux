@@ -2625,7 +2625,8 @@ impl SessionStore {
         id: WorktreeRecordId,
         compared: Option<crate::leftover_folders::FolderIdentity>,
     ) -> Result<Vec<String>> {
-        let tx = immediate_tx(&self.conn).context("failed to start recording a replaced worktree")?;
+        let tx =
+            immediate_tx(&self.conn).context("failed to start recording a replaced worktree")?;
         let agents = if note_worktree_replaced_in(&tx, id, compared)? {
             live_agents_of_in(&tx, id)?
         } else {
@@ -2650,7 +2651,8 @@ impl SessionStore {
         id: WorktreeRecordId,
         compared: crate::leftover_folders::FolderIdentity,
     ) -> Result<Vec<String>> {
-        let tx = immediate_tx(&self.conn).context("failed to start recording a returned worktree")?;
+        let tx =
+            immediate_tx(&self.conn).context("failed to start recording a returned worktree")?;
         let agents = if note_worktree_returned_in(&tx, id, compared)? {
             live_agents_of_in(&tx, id)?
         } else {

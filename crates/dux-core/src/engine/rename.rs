@@ -360,20 +360,12 @@ impl Engine {
                 })),
             },
             move |tx| {
-                let result = check
-                    .ok_or_else(|| anyhow::anyhow!("the agent is gone, so no branch was renamed"))
-                    .and_then(|check| {
-                        check
-                            .confirm("rename the branch")
-                            .map_err(anyhow::Error::new)
-                    })
-                    .and_then(|()| {
-                        crate::git::rename_branch(
-                            Path::new(&worktree_path),
-                            &old_branch,
-                            &new_branch,
-                        )
-                    });
+                let result = rename_branch_checked(
+                    check,
+                    Path::new(&worktree_path),
+                    &old_branch,
+                    &new_branch,
+                );
                 let status = op.resolve(&result).with_scope(scope);
                 let result = result.map_err(|e| format!("{e:#}"));
                 let _ = tx.send(WorkerEvent::BranchRenameCompleted {
@@ -401,6 +393,20 @@ impl Engine {
             EventReaction::Status(pending),
         ]))
     }
+}
+
+/// Rename branch `old` to `new` in `worktree` once `check` confirms the agent's folder there;
+/// `None` is an agent that is gone. Blocking: it runs git.
+fn rename_branch_checked(
+    check: Option<super::FolderCheck>,
+    worktree: &Path,
+    old: &str,
+    new: &str,
+) -> anyhow::Result<()> {
+    let check =
+        check.ok_or_else(|| anyhow::anyhow!("the agent is gone, so no branch was renamed"))?;
+    check.confirm("rename the branch")?;
+    crate::git::rename_branch(worktree, old, new)
 }
 
 #[cfg(test)]

@@ -7427,7 +7427,7 @@ mod tests {
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             replaced_worktrees: std::collections::HashSet::new(),
-            replaced_worktrees_unread: false,
+            replaced_worktrees_read: dux_core::engine::ReplacedRecords::Read,
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
             deletion_busy_messages: std::collections::HashMap::new(),
@@ -7957,7 +7957,7 @@ mod tests {
             folder_looks: dux_core::engine::FolderLooks::default(),
             no_branch_checked_out: std::collections::HashSet::new(),
             replaced_worktrees: std::collections::HashSet::new(),
-            replaced_worktrees_unread: false,
+            replaced_worktrees_read: dux_core::engine::ReplacedRecords::Read,
             changed_files_failures: ChangedFilesFailures::default(),
             closing_sessions: std::collections::HashSet::new(),
             deletion_busy_messages: std::collections::HashMap::new(),
@@ -9299,7 +9299,7 @@ mod tests {
 
         app.confirm_recreate_selected_working_copy();
 
-        let said = app.status.message().to_string();
+        let said = app.status.message().clone();
         assert!(matches!(app.prompt, PromptState::None));
         assert!(!said.contains("no longer exists"), "{said}");
         assert!(said.contains("Put the folder dux made back"), "{said}");

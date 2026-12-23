@@ -77,9 +77,8 @@ impl FolderCheck {
         self
     }
 
-    /// Why dux does not look in the folder for the delete dialog, as a clause about that
-    /// dialog, while it cannot confirm the agent's worktree is the one it made; `None` when
-    /// nothing says so.
+    /// Why the delete dialog does not look in the folder, while dux cannot confirm the agent's
+    /// worktree is the one it made.
     pub(crate) fn unlooked(&self) -> Option<FolderRefused> {
         self.unconfirmed
             .map(|why| FolderRefused(why.unlooked_reason(&self.folder)))

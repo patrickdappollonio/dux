@@ -444,18 +444,16 @@ const RECORDS_UNREAD_REMEDY: &str = "; see dux.log, and restart dux once its ses
 /// The refusal of `doing` ("stage the file", "push") in agent `agent_name`'s working copy at
 /// `folder` while dux could not read its records of the worktrees it made: it cannot confirm
 /// the folder is its own, so it writes nothing there until it can.
-pub(crate) fn records_unread_write_refusal(
-    agent_name: &str,
-    doing: Prose,
-    folder: &Path,
-) -> Prose {
+pub(crate) fn records_unread_write_refusal(agent_name: &str, doing: Prose, folder: &Path) -> Prose {
     Prose::new()
         .text("dux did not ")
         .then(doing)
         .text(" for agent ")
         .quoted(agent_name)
-        .text(" because it could not read its records of the worktrees it made, so it cannot \
-               confirm the folder at ")
+        .text(
+            " because it could not read its records of the worktrees it made, so it cannot \
+               confirm the folder at ",
+        )
         .name(shorten_home(folder))
         .text(" is the one it made")
         .text(RECORDS_UNREAD_REMEDY)

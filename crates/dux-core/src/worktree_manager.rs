@@ -814,7 +814,11 @@ fn hold_records(
 /// Blocking: it runs git.
 fn worktree_of(folder: &Path, repository: crate::leftover_folders::FolderIdentity) -> bool {
     git::top_level_common_dir(folder)
-        .and_then(|common| crate::leftover_folders::folder_identity(&common).ok().flatten())
+        .and_then(|common| {
+            crate::leftover_folders::folder_identity(&common)
+                .ok()
+                .flatten()
+        })
         .is_some_and(|common| common.is(&repository))
 }
 

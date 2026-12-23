@@ -1094,13 +1094,11 @@ pub struct Engine {
     /// Managed agents whose worktree record a look or a branch-sync pass found replaced by a
     /// folder dux cannot confirm it made, so nothing dux does reaches their folder and no
     /// recreate is offered for them. Learned once from the records at start and then from
-    /// what the looks and the passes report, and held to the records at each branch-sync
-    /// plan; read through [`Engine::worktree_replaced`].
+    /// what the looks and the passes report; read through [`Engine::worktree_replaced`].
     pub replaced_worktrees: HashSet<String>,
-    /// Whether the records of which worktrees were found replaced could not be read at start,
-    /// so no managed agent's worktree is in reach until a branch-sync plan reads them; read
-    /// through [`Engine::worktree_unconfirmed`].
-    pub replaced_worktrees_unread: bool,
+    /// Whether the start read which worktrees were found replaced; read through
+    /// [`Engine::worktree_unconfirmed`].
+    pub replaced_worktrees_read: ReplacedRecords,
     /// The changed-files failure streaks, shared by both pollers so both surfaces say
     /// the same thing. Fed through [`Engine::note_changed_files_outcome`], never directly.
     pub changed_files_failures: crate::changes_status::ChangedFilesFailures,
@@ -3971,6 +3969,15 @@ pub(crate) mod in_flight_hooks {
     }
 }
 
+/// Whether dux has read which worktrees were found replaced since it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplacedRecords {
+    /// Read, or not yet asked.
+    Read,
+    /// The start's read failed, and no branch-sync plan has read them since.
+    Unread,
+}
+
 /// Why dux cannot confirm a managed agent's worktree is the one it made, so nothing it does
 /// reaches the folder there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -4785,24 +4792,21 @@ impl Engine {
         self.replaced_worktrees.contains(session_id)
     }
 
-    /// Why dux cannot confirm managed agent `session_id`'s worktree is the one it made, so
-    /// nothing it does reaches the folder there: a look or a pass found another folder at its
-    /// path, or the start could not read which ones were found so. `None` for any other agent.
-    /// Asks memory only.
+    /// Why dux cannot confirm managed agent `session_id`'s worktree is the one it made, or
+    /// `None`. Asks memory only.
     pub(crate) fn worktree_unconfirmed(&self, session_id: &str) -> Option<WorktreeUnconfirmed> {
         if self.worktree_replaced(session_id) {
             return Some(WorktreeUnconfirmed::Replaced);
         }
-        (self.replaced_worktrees_unread
+        (self.replaced_worktrees_read == ReplacedRecords::Unread
             && self
                 .session_by_id(session_id)
                 .is_some_and(|session| session.workspace.as_managed().is_some()))
         .then_some(WorktreeUnconfirmed::RecordsUnread)
     }
 
-    /// The sentence every action that touches agent `session_id`'s folder refuses with while
-    /// dux cannot confirm its worktree is the one it made, as [`Self::worktree_unconfirmed`]
-    /// tells; `None` when nothing says so. Asks memory only.
+    /// The sentence every action on agent `session_id`'s folder refuses with while
+    /// [`Self::worktree_unconfirmed`] answers; asks memory only.
     pub fn worktree_unconfirmed_prose(&self, session_id: &str) -> Option<crate::prose::Prose> {
         let why = self.worktree_unconfirmed(session_id)?;
         let session = self.session_by_id(session_id)?;
@@ -4825,9 +4829,8 @@ impl Engine {
         changed
     }
 
-    /// Tell the person, in a status that stays until dismissed, that a provider or terminal of
-    /// agent `session_id` is still running in the folder dux just found is not the one it made:
-    /// dux stops none of them and starts nothing new there. Says nothing when none runs.
+    /// Tell the person, in a status that stays, that agent `session_id`'s CLI or terminals still
+    /// run in a folder dux just found is not the one it made; silent when none runs.
     fn tell_of_programs_left_running(&self, session_id: &str) {
         let Some(session) = self.session_by_id(session_id) else {
             return;
@@ -4836,12 +4839,9 @@ impl Engine {
             .tab_ids_for_session(session_id)
             .iter()
             .any(|tab| self.providers.contains_key(tab));
-        let terminal_runs = self
-            .companion_terminals
-            .values()
-            .any(|terminal| {
-                terminal.owner.as_ref() == crate::model::TerminalOwnerRef::Session(session_id)
-            });
+        let terminal_runs = self.companion_terminals.values().any(|terminal| {
+            terminal.owner.as_ref() == crate::model::TerminalOwnerRef::Session(session_id)
+        });
         if !provider_runs && !terminal_runs {
             return;
         }
@@ -6411,11 +6411,8 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
     }
 
-    /// Hold what memory knows of each managed agent's worktree, being replaced or not, to
-    /// `records`, what the records say of each now: memory learns a worktree the records say
-    /// was replaced and forgets one they say is present. Once every record was read after the
-    /// start could not read them, every managed agent's worktree is in reach again but for
-    /// those. Agents whose worktree changed this way follow it as a learned verdict does.
+    /// Hold memory of which worktrees were replaced to `records`, what the records say of each
+    /// agent's now, and lift the start's unread state once every record was read.
     fn hold_verdicts_to_records(&mut self, records: &HashMap<String, MadeWorktreeNow>) {
         let mut learned = Vec::new();
         for (session_id, now) in records {
@@ -6439,9 +6436,9 @@ impl Engine {
         let all_read = !records
             .values()
             .any(|now| matches!(now, MadeWorktreeNow::Unread));
-        let lifted = self.replaced_worktrees_unread && all_read;
+        let lifted = self.replaced_worktrees_read == ReplacedRecords::Unread && all_read;
         if lifted {
-            self.replaced_worktrees_unread = false;
+            self.replaced_worktrees_read = ReplacedRecords::Read;
             crate::logger::info(
                 "dux read its records of which worktrees it found replaced, so it works in the \
                  worktrees of its agents again but for those",

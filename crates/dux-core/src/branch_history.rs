@@ -704,9 +704,7 @@ pub enum KeptBecause {
 
 impl KeptBecause {
     /// Whether a branch kept for this reason was one the person ticked or the plan was to
-    /// delete: a pinned branch dux would not take (protected, unrecorded) or a branch the
-    /// removal could not prove or read, as against one whose box was unticked, that nobody
-    /// asked about, or that is not dux's to delete unasked.
+    /// delete, as against one whose box was unticked or that nobody asked about.
     pub fn asked_to_delete(&self) -> bool {
         match self {
             Self::NotProven | Self::Unverifiable | Self::Protected | Self::Unrecorded => true,

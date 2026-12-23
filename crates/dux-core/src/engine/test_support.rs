@@ -142,7 +142,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         folder_looks: crate::engine::FolderLooks::default(),
         no_branch_checked_out: std::collections::HashSet::new(),
         replaced_worktrees: std::collections::HashSet::new(),
-        replaced_worktrees_unread: false,
+        replaced_worktrees_read: crate::engine::ReplacedRecords::Read,
         changed_files_failures: crate::changes_status::ChangedFilesFailures::default(),
         closing_sessions: HashSet::new(),
         deletion_busy_messages: HashMap::new(),

@@ -2032,8 +2032,7 @@ impl Engine {
     ) -> Option<RecreateWorkingCopyInputs> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let managed = session.workspace.as_managed()?;
-        if !self.working_copy_missing(session_id)
-            || self.worktree_unconfirmed(session_id).is_some()
+        if !self.working_copy_missing(session_id) || self.worktree_unconfirmed(session_id).is_some()
         {
             return None;
         }

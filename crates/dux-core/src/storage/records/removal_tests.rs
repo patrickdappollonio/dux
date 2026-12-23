@@ -1225,7 +1225,7 @@ fn an_agent_delete_whose_worktree_was_already_gone_and_whose_branch_was_kept_is_
 /// nobody asked for that branch to go, so its staying is no reason to warn.
 #[test]
 fn a_project_delete_whose_worktree_was_already_gone_and_whose_branch_nobody_asked_for_is_a_success()
- {
+{
     let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["theirs"]);
     let session = engine.sessions.first_mut().expect("the agent");
     session
