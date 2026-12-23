@@ -417,6 +417,8 @@ pub enum Registration {
     Registered,
     /// git lists none there.
     Unregistered,
+    /// git could not be asked.
+    Unknown,
 }
 
 /// What the live record at a worktree's path says to a removal of dux's own worktree there.
@@ -1928,16 +1930,13 @@ pub(super) fn settle_removal_in(
 
 /// Settles the record `mark` names, while it is still removing as that removal marked it, for
 /// a removal that found nothing at its path and removed nothing: present while git registers
-/// a worktree there, as `registration` says, else gone, seen missing.
+/// a worktree there, as `registration` says, or could not be asked, else gone, seen missing.
 pub(super) fn settle_folder_gone_in(
     conn: &Connection,
     mark: RemovalMark,
     registration: Registration,
 ) -> Result<()> {
-    let (state, reason) = match registration {
-        Registration::Registered => (WorktreeState::Present, WorktreeStateReason::NotRemoved),
-        Registration::Unregistered => (WorktreeState::Gone, WorktreeStateReason::SeenMissing),
-    };
+    let (state, reason) = folder_gone_state(registration);
     conn.execute(
         "update worktree_records set state = ?3, state_reason = ?4, state_changed_at = ?5, \
          checked_at = ?5 where id = ?1 and state = 'removing' and removals = ?2",
@@ -1953,12 +1952,25 @@ pub(super) fn settle_folder_gone_in(
     Ok(())
 }
 
+/// The state and reason of a worktree record whose removal found nothing at its path and
+/// removed nothing, as git's `registration` there says: present while git registers it or
+/// could not be asked, never removed by dux; gone, seen missing, otherwise.
+fn folder_gone_state(registration: Registration) -> (WorktreeState, WorktreeStateReason) {
+    match registration {
+        Registration::Registered | Registration::Unknown => {
+            (WorktreeState::Present, WorktreeStateReason::NotRemoved)
+        }
+        Registration::Unregistered => (WorktreeState::Gone, WorktreeStateReason::SeenMissing),
+    }
+}
+
 /// [`SessionStore::worktree_record_rolled_back`] on `conn`, for a caller inside a transaction.
 pub(super) fn worktree_record_rolled_back_in(
     conn: &Connection,
     root: &WorktreesRoot,
     id: WorktreeRecordId,
     look: WorktreeLook,
+    folder_gone: Option<Registration>,
 ) -> Result<()> {
     let found = conn
         .query_row(
@@ -1977,6 +1989,10 @@ pub(super) fn worktree_record_rolled_back_in(
     let Some((path, state, left_behind)) = found else {
         return Ok(());
     };
+    if let Some(registration) = folder_gone {
+        let (state, reason) = folder_gone_state(registration);
+        return set_state_by_look(conn, id, state, Some(reason));
+    }
     if look.is_there() && !left_behind {
         if state == WorktreeState::Creating.as_str() {
             worktree_record_made_in(conn, root, id, &path, None, None)?;
@@ -2337,7 +2353,9 @@ impl SessionStore {
 
     /// Records what became of the worktree a failed create claimed as `id` once the
     /// create tried to take it back: removed when a look found it missing or only a
-    /// folder left, else still present.
+    /// folder left, else still present; when the take-back found nothing at its path and
+    /// removed nothing, `folder_gone` says whether git registers a worktree there, and the
+    /// record is present while it does or could not be asked, else gone, seen missing.
     ///
     /// # Errors
     ///
@@ -2346,9 +2364,10 @@ impl SessionStore {
         &self,
         id: WorktreeRecordId,
         look: WorktreeLook,
+        folder_gone: Option<Registration>,
     ) -> Result<()> {
         let tx = immediate_tx(&self.conn).context("failed to start recording a rollback")?;
-        worktree_record_rolled_back_in(&tx, &self.worktrees_root.now(), id, look)?;
+        worktree_record_rolled_back_in(&tx, &self.worktrees_root.now(), id, look, folder_gone)?;
         tx.commit()
             .context("failed to commit a rollback's record")?;
         Ok(())
@@ -3544,10 +3563,10 @@ mod tests {
         let kept = record("/w/kept");
 
         store
-            .worktree_record_rolled_back(went, WorktreeLook::Missing)
+            .worktree_record_rolled_back(went, WorktreeLook::Missing, None)
             .unwrap();
         store
-            .worktree_record_rolled_back(kept, WorktreeLook::There)
+            .worktree_record_rolled_back(kept, WorktreeLook::There, None)
             .unwrap();
 
         assert_eq!(

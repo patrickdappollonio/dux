@@ -452,10 +452,11 @@ impl Engine {
                     },
                     super::events::RemovalPlace::Worktree,
                 );
-                super::events::forget_ran_removal_in(
+                super::events::forget_finished_removal(
                     &db_path,
                     &row.session_id,
-                    &row.managed.worktree_path,
+                    &row.managed,
+                    &result,
                 );
                 result
             })

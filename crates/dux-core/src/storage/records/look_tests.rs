@@ -1488,3 +1488,41 @@ fn a_look_that_read_a_record_before_a_recreate_does_not_mark_it_replaced() {
         state("present", Some("recreated"))
     );
 }
+
+/// A removal an earlier run accepted and a start finishes, of a worktree whose folder is gone
+/// while git still registers it, removes nothing and settles its record present, as a live
+/// delete does, never removed by dux.
+#[test]
+fn a_resumed_removal_of_a_worktree_git_still_registers_leaves_its_record_present() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["gone"]);
+    let worktree = &worktrees[0];
+    engine
+        .session_store
+        .conn
+        .execute("delete from agent_sessions", [])
+        .unwrap();
+    pending_removal(&engine.session_store, &repo, worktree, "s-gone");
+    std::fs::remove_dir_all(worktree).unwrap();
+
+    engine.resume_pending_worktree_removals();
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::StatusOpCompleted { .. })
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while state_at(&engine.session_store, worktree).0 == "removing" {
+        assert!(std::time::Instant::now() < deadline, "the record never settled");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        crate::git::list_worktrees(&repo)
+            .unwrap()
+            .iter()
+            .any(|listed| listed.path == *worktree),
+        "git still registers the worktree"
+    );
+    assert_eq!(
+        state_at(&engine.session_store, worktree),
+        state("present", Some("not_removed"))
+    );
+}

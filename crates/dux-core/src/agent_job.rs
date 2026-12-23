@@ -108,7 +108,11 @@ fn rollback_created_worktree(
         },
         crate::engine::RemovalPlace::Worktree,
     );
-    settle_rolled_back_worktree(&rollback.db_path, rollback.record, worktree);
+    let folder_gone = match &result {
+        Err(crate::engine::KeptReason::FolderGone { registration, .. }) => Some(*registration),
+        Ok(_) | Err(_) => None,
+    };
+    settle_rolled_back_worktree(&rollback.db_path, rollback.record, worktree, folder_gone);
     match result {
         // Ended, and the folder is gone: nothing of the create's is left to
         // follow.
@@ -193,11 +197,13 @@ fn settle_claimed_worktree(
 }
 
 /// Records whether the worktree a failed create made, claimed as `record`, is gone after
-/// taking it back, by looking at its folder. A failure is logged.
+/// taking it back, by looking at its folder, or, when the take-back found nothing there and
+/// removed nothing, by whether git registers it, as `folder_gone` says. A failure is logged.
 fn settle_rolled_back_worktree(
     db_path: &Path,
     record: Option<crate::storage::WorktreeRecordId>,
     worktree: &Path,
+    folder_gone: Option<crate::storage::Registration>,
 ) {
     let Some(record) = record else {
         return;
@@ -206,7 +212,7 @@ fn settle_rolled_back_worktree(
         return;
     };
     let settled = crate::storage::SessionStore::open_live(db_path)
-        .and_then(|store| store.worktree_record_rolled_back(record, look));
+        .and_then(|store| store.worktree_record_rolled_back(record, look, folder_gone));
     if let Err(err) = settled {
         logger::warn(&format!(
             "could not record what became of the worktree at {}: {err:#}",
@@ -2622,6 +2628,7 @@ impl CreatePlanContext<'_> {
                     &self.paths.sessions_db_path,
                     self.claimed_record.get(),
                     worktree_path,
+                    None,
                 );
                 self.send_failure(sentence);
                 Err(FailureSent)

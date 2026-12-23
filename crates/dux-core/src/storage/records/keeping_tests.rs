@@ -302,7 +302,7 @@ fn a_create_whose_made_write_failed_keeps_one_record_its_agent_or_rollback_finds
     let (_dir, claimed, _named, store) = store_through_a_link();
     let id = claim(&store, &claimed);
     store
-        .worktree_record_rolled_back(id, crate::storage::WorktreeLook::Missing)
+        .worktree_record_rolled_back(id, crate::storage::WorktreeLook::Missing, None)
         .unwrap();
     assert_eq!(live_worktrees(&store), []);
     assert_eq!(

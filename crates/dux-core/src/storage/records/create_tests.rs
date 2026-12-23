@@ -777,7 +777,7 @@ fn a_rollback_settles_its_own_claim_and_no_older_record_at_its_path() {
     let claim = store.claim_worktree_record(&new).unwrap();
 
     store
-        .worktree_record_rolled_back(claim, crate::storage::WorktreeLook::Missing)
+        .worktree_record_rolled_back(claim, crate::storage::WorktreeLook::Missing, None)
         .unwrap();
 
     assert_eq!(

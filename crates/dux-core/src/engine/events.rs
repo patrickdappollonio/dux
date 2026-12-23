@@ -1138,15 +1138,21 @@ fn left_in_place(
                     "dux cannot confirm the folder there is the one it made, so it left the folder"
                 }
             };
-            KeptReason::NotTheOneMade(
-                crate::prose::Prose::new()
-                    .text(format!(
-                        "{left}, and git could not list the repository's worktrees, so dux left \
-                         git's registration of it and its branches as they are; "
-                    ))
-                    .name("dux.log")
-                    .text(" says why"),
-            )
+            let prose = crate::prose::Prose::new()
+                .text(format!(
+                    "{left}, and git could not list the repository's worktrees, so dux left \
+                     git's registration of it and its branches as they are; "
+                ))
+                .name("dux.log")
+                .text(" says why");
+            match because {
+                LeftBecause::FolderGone => KeptReason::FolderGone {
+                    prose,
+                    registration: crate::storage::Registration::Unknown,
+                    branches: Vec::new(),
+                },
+                LeftBecause::Replaced => KeptReason::NotTheOneMade(prose),
+            }
         }
     }
 }
@@ -2132,7 +2138,7 @@ pub(crate) fn forget_ran_removal_in(db_path: &std::path::Path, session_id: &str,
 /// Clear the pending removal of agent `session_id` in `managed`'s worktree once it ended with
 /// `outcome`, settling the record it marked: by what a removal whose folder was gone found,
 /// else by a look at the folder.
-fn forget_finished_removal(
+pub(crate) fn forget_finished_removal(
     db_path: &std::path::Path,
     session_id: &str,
     managed: &crate::model::ManagedWorkspace,
