@@ -3430,18 +3430,36 @@ impl Engine {
     /// What a delete of project `project_id` needs to plan the branches of
     /// each of its agents in a worktree dux made as the delete itself plans
     /// them: an agent whose own delete is under way by its answers, any other
-    /// by provenance, as no dialog asks. Read from memory only; the plans are
-    /// made off this thread, from the agents' recorded branches, by
+    /// by provenance, as no dialog asks; and the plans of its agents' own
+    /// worktree removals that are waiting or running, which the project delete
+    /// leaves to them. Read from memory only; the plans are made off
+    /// this thread, from the agents' recorded branches, by
     /// [`crate::branch_history::project_lost_commits`].
     pub fn project_delete_branches(
         &self,
         project_id: &str,
     ) -> crate::branch_history::ProjectDeleteBranches {
         use crate::branch_history::PlanSource;
+        let parked = self
+            .pending_group_removals
+            .iter()
+            .map(|group| &group.removal)
+            .filter(|removal| removal.managed.project_id == project_id)
+            .map(|removal| removal.branches.clone());
+        let running = self
+            .removal_coordination
+            .running_in_project
+            .values()
+            .filter(|running| running.project_id == project_id)
+            .map(|running| running.branches.clone());
+        let leaving = parked.chain(running).collect();
         let agents = self
             .sessions
             .iter()
-            .filter(|session| session.project_id() == Some(project_id))
+            .filter(|session| {
+                session.project_id() == Some(project_id)
+                    && !self.pending_deletions.contains(&session.id)
+            })
             .filter_map(|session| {
                 let managed = session.workspace.as_managed()?;
                 let planned =
@@ -3451,20 +3469,19 @@ impl Engine {
                         protected: self.protected_branches(managed),
                         request,
                     };
-                let plan = if self.pending_deletions.contains(&session.id) {
-                    PlanSource::Running
-                } else if let Some(look) = self.removal_coordination.mount_checks.get(&session.id) {
-                    planned(look.branches().clone())
-                } else if self.delete_is_under_way(&session.id) {
-                    self.pending_group_removals
-                        .iter()
-                        .find(|group| group.removal.session_id == session.id)
-                        .map_or(PlanSource::Unseen, |group| {
-                            PlanSource::Made(group.removal.branches.clone())
-                        })
-                } else {
-                    planned(crate::branch_history::BranchDeleteRequest::unasked())
-                };
+                let plan =
+                    if let Some(look) = self.removal_coordination.mount_checks.get(&session.id) {
+                        planned(look.branches().clone())
+                    } else if self.delete_is_under_way(&session.id) {
+                        self.pending_group_removals
+                            .iter()
+                            .find(|group| group.removal.session_id == session.id)
+                            .map_or(PlanSource::Unseen, |group| {
+                                PlanSource::Made(group.removal.branches.clone())
+                            })
+                    } else {
+                        planned(crate::branch_history::BranchDeleteRequest::unasked())
+                    };
                 Some(crate::branch_history::AgentDeleteBranches {
                     session_id: session.id.clone(),
                     agent: session.display_label(),
@@ -3476,7 +3493,42 @@ impl Engine {
         crate::branch_history::ProjectDeleteBranches {
             db_path: self.paths.sessions_db_path.clone(),
             agents,
+            leaving,
         }
+    }
+
+    /// The ids of `project_id`'s agents whose own delete is under way: looking
+    /// for a mount, ending what runs in the worktree, or removing it. An agent
+    /// whose removal is waiting or running is no longer among the agents.
+    pub fn project_deletes_under_way(&self, project_id: &str) -> Vec<String> {
+        let listed = self
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.project_id() == Some(project_id)
+                    && (self
+                        .removal_coordination
+                        .mount_checks
+                        .contains_key(&session.id)
+                        || self.delete_is_under_way(&session.id))
+            })
+            .map(|session| session.id.clone());
+        let parked = self
+            .pending_group_removals
+            .iter()
+            .map(|group| &group.removal)
+            .filter(|removal| removal.managed.project_id == project_id)
+            .map(|removal| removal.session_id.clone());
+        let running = self
+            .removal_coordination
+            .running_in_project
+            .iter()
+            .filter(|(_, running)| running.project_id == project_id)
+            .map(|(session_id, _)| session_id.clone());
+        let mut ids: Vec<String> = listed.chain(parked).chain(running).collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// Record branches a delete dialog's offer found in the agent's HEAD reflog
@@ -4145,8 +4197,7 @@ impl Engine {
         } = req;
         let late_key = self.removal_coordination.final_keys.remove(&session_id);
         self.removal_coordination
-            .running_in_project
-            .insert(session_id.clone(), managed.project_id.clone());
+            .note_running(&session_id, &managed, &branches);
         let worktree_path = managed.worktree_path.clone();
         let place = if self
             .removal_coordination
@@ -4941,9 +4992,12 @@ impl Engine {
             .removal_coordination
             .running_in_project
             .remove(&session_id)
-            .is_some_and(|project_id| {
-                self.project_is_being_deleted(&project_id)
-                    || !self.projects.iter().any(|project| project.id == project_id)
+            .is_some_and(|running| {
+                self.project_is_being_deleted(&running.project_id)
+                    || !self
+                        .projects
+                        .iter()
+                        .any(|project| project.id == running.project_id)
             });
         // Noted after the removal started when it started at once.
         self.removal_coordination.final_keys.remove(&session_id);

@@ -5051,8 +5051,8 @@ impl App {
         self.project_delete_worktrees_rx = Some(rx);
         let worktrees =
             dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, &project.id);
-        let branches = self.engine.project_delete_branches(&project.id);
-        let asked_for = self.project_agent_folders(&project.id);
+        let asked_for = self.project_delete_question(&project.id);
+        let branches = asked_for.branches.clone();
         self.project_delete_asked = Some((project.id.clone(), asked_for.clone()));
         let (project_id, repo) = (project.id.clone(), PathBuf::from(&project.path));
         let started = std::thread::Builder::new()
@@ -5074,26 +5074,32 @@ impl App {
         }
     }
 
-    /// Each agent of `project_id` with its folder, which a look at git about
-    /// the project's delete was asked for.
-    pub(crate) fn project_agent_folders(&self, project_id: &str) -> Vec<(String, String)> {
-        self.engine
-            .sessions
-            .iter()
-            .filter(|s| s.project_id() == Some(project_id))
-            .map(|s| (s.id.clone(), s.directory().to_string()))
-            .collect()
+    /// What a look at git about a delete of `project_id` is asked about now.
+    pub(crate) fn project_delete_question(
+        &self,
+        project_id: &str,
+    ) -> crate::app::ProjectDeleteQuestion {
+        crate::app::ProjectDeleteQuestion {
+            folders: self
+                .engine
+                .sessions
+                .iter()
+                .filter(|s| s.project_id() == Some(project_id))
+                .map(|s| (s.id.clone(), s.directory().to_string()))
+                .collect(),
+            branches: self.engine.project_delete_branches(project_id),
+        }
     }
 
     /// Git's answer about a delete of `project_id`, while it still speaks of
-    /// the project's agents as they are.
+    /// the project's agents and their own deletes as they are.
     pub(crate) fn project_delete_look(
         &self,
         project_id: &str,
     ) -> Option<&crate::app::ProjectDeleteLook> {
         self.project_delete_worktrees.as_ref().filter(|look| {
             look.project_id == project_id
-                && look.asked_for == self.project_agent_folders(project_id)
+                && look.asked_for == self.project_delete_question(project_id)
         })
     }
 
@@ -5156,12 +5162,13 @@ impl App {
             return;
         };
         let project_id = project_id.clone();
-        // The agents changed since git was asked: ask again, about them.
+        // The agents or their own deletes changed since git was asked: ask
+        // again, about them.
         let asked = self
             .project_delete_asked
             .as_ref()
-            .is_some_and(|(asked, agents)| {
-                *asked == project_id && *agents == self.project_agent_folders(&project_id)
+            .is_some_and(|(asked, question)| {
+                *asked == project_id && *question == self.project_delete_question(&project_id)
             });
         if !asked
             && let Some(project) = self

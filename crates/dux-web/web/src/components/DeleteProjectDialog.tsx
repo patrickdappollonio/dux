@@ -180,12 +180,15 @@ export function DeleteProjectDialog() {
     ) ?? []
   const agentCount = projectSessions.length
   const worktrees = projectSessions.map((s) => agentWorktree(s.workspace))
-  const agents = projectSessions
-    .map((s, index) => {
+  // An agent's own delete starting or ending changes what this delete does
+  // with its branches, so git is asked again then too.
+  const agents = [
+    ...projectSessions.map((s, index) => {
       const worktree = worktrees[index]
       return `${s.id}:${worktree.kind === "none" ? "" : worktree.path}`
-    })
-    .join("\n")
+    }),
+    `deleting:${(project?.deletes_under_way ?? []).join(",")}`,
+  ].join("\n")
   const { state: planState, retry } = useDeletePlan(isOpen, deleteProjectTarget, agents)
   const plan = planState.kind === "ready" ? planState.plan : null
   const labelOf = (path: string) => {

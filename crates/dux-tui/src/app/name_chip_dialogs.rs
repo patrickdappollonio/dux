@@ -293,7 +293,7 @@ fn the_delete_project_dialog_lists_what_goes_and_stays_and_reds_what_is_lost() {
     in_managed_worktree(&mut app, 0, "/wt/proj-del/goes-duck");
     in_persons_worktree(&mut app, 1, &project_id, "/elsewhere/mine-duck");
     let gone = app.engine.sessions[0].id.clone();
-    let asked_for = app.project_agent_folders(&project_id);
+    let asked_for = app.project_delete_question(&project_id);
     app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
         project_id: project_id.clone(),
         asked_for,
@@ -386,7 +386,58 @@ fn the_delete_project_dialog_asks_git_again_when_its_agents_change() {
     app.drain_project_worktree_files();
 
     let again = app.project_delete_asked.clone().expect("asked again");
-    assert_eq!(again.1, app.project_agent_folders(&project_id));
+    assert_eq!(again.1, app.project_delete_question(&project_id));
+    assert_ne!(again.1, first.1);
+    assert!(app.project_delete_look(&project_id).is_none());
+}
+
+/// An agent whose own delete starts while the dialog is open changes what the
+/// project delete does with its branches: the dialog asks git again, and the
+/// answer about the delete as it was is not shown as the answer about it now.
+#[test]
+fn the_delete_project_dialog_asks_git_again_when_an_agents_own_delete_starts() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_managed_worktree(&mut app, 1, "/wt/proj-del/two");
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let first = app.project_delete_asked.clone().expect("asked as it opens");
+    app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
+        project_id: project_id.clone(),
+        asked_for: first.1.clone(),
+        worktrees: dux_core::project_prose::ProjectWorktrees::default(),
+        lost_commits: Vec::new(),
+    });
+    assert!(app.project_delete_look(&project_id).is_some());
+
+    let agent = app.engine.sessions[0].id.clone();
+    let keep = dux_core::branch_history::BranchDeleteRequest {
+        current: dux_core::branch_history::BoxAnswer::Keep,
+        others: dux_core::branch_history::BoxAnswer::Keep,
+        offered: Vec::new(),
+    };
+    let outcome = app.engine.begin_delete_session_full(
+        &agent,
+        dux_core::engine::WorktreeOnDelete::Remove,
+        &keep,
+        dux_core::engine::FolderOnDelete::Unasked,
+    );
+    assert!(
+        matches!(
+            outcome,
+            dux_core::engine::BeginDeleteSessionOutcome::Checking { .. }
+        ),
+        "{outcome:?}"
+    );
+    app.drain_project_worktree_files();
+
+    let again = app.project_delete_asked.clone().expect("asked again");
     assert_ne!(again.1, first.1);
     assert!(app.project_delete_look(&project_id).is_none());
 }
@@ -485,7 +536,7 @@ fn a_delete_project_dialog_whose_look_failed_says_so_and_asks_again() {
 fn answered(app: &mut App, project_id: &str, worktrees: dux_core::project_prose::ProjectWorktrees) {
     app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
         project_id: project_id.to_string(),
-        asked_for: app.project_agent_folders(project_id),
+        asked_for: app.project_delete_question(project_id),
         worktrees,
         lost_commits: Vec::new(),
     });
@@ -1919,6 +1970,67 @@ fn the_worktree_picker_chips_the_project_and_its_repository() {
     );
     assert_chipped(&app, &buf, "proj-pw");
     assert_chipped(&app, &buf, "/srv/repo-pw");
+}
+
+/// A worktree no agent holds that no agent can start in is listed apart from
+/// the worktrees agents hold, with the engine's words for why, its names
+/// chipped.
+#[test]
+fn the_worktree_picker_says_why_a_worktree_no_agent_holds_cannot_be_picked() {
+    let mut app = test_app(default_bindings());
+    let project = named_project(&app, "proj-pw", "/srv/repo-pw");
+    let entry = |path: &str, checkout, folder_gone| crate::app::ProjectWorktreeEntry {
+        path: std::path::PathBuf::from(path),
+        branch_name: "feature".to_string(),
+        branch: Some("feature".to_string()),
+        made_by: dux_core::worker::WorktreeMaker::Person,
+        checkout,
+        holder: None,
+        in_project_folder: false,
+        folder_gone,
+        locked: false,
+    };
+    let entries = vec![
+        entry("/srv/gone-pw", None, true),
+        entry(
+            "/srv/other-pw",
+            Some(dux_core::worker::WorktreeCheckout::OtherProject {
+                name: "proj-other".to_string(),
+            }),
+            false,
+        ),
+    ];
+    let rows = crate::app::project_worktree_visual_rows(&entries, Listing::Loaded, None);
+    assert!(
+        !rows.iter().any(|row| matches!(
+            row,
+            crate::app::ProjectWorktreeVisualRow::Header("Already Has Agent")
+        )),
+        "{rows:?}"
+    );
+
+    let buf = open(
+        &mut app,
+        PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries,
+            loading: false,
+            selected: None,
+            error: None,
+        }),
+    );
+
+    let flat = screen(&buf)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("Its folder is gone."), "{flat}");
+    assert!(
+        flat.contains("This is the checkout of project proj-other ."),
+        "{flat}"
+    );
+    let dim = Style::default().fg(app.theme.hint_dim_desc_fg);
+    assert_chipped_as(&buf, "proj-other", app.theme.name_style_in(dim));
 }
 
 #[test]

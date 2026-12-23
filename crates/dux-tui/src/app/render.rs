@@ -8791,7 +8791,8 @@ impl App {
             self.theme.hint_dim_desc_fg
         });
         let name = ellipsize_middle(&entry.display_name(), path_col);
-        ListItem::new(Line::from(vec![
+        let dim = Style::default().fg(self.theme.hint_dim_desc_fg);
+        let mut spans = vec![
             Span::styled(
                 format!("  {}", pad_to_width(&name, path_col)),
                 style.add_modifier(Modifier::BOLD),
@@ -8799,11 +8800,21 @@ impl App {
             Span::styled(format!("  {kind:<8}"), kind_style),
             Span::styled("  branch: ", branch_label_style),
             Span::styled(entry.branch_name.as_str(), branch_value_style),
-            Span::styled(
-                session_suffix,
-                Style::default().fg(self.theme.hint_dim_desc_fg),
-            ),
-        ]))
+            Span::styled(session_suffix, dim),
+        ];
+        // A row under no heading that says why it cannot be picked says it itself.
+        if entry.holder.is_none()
+            && !entry.is_project_checkout()
+            && let Some(reason) = entry.unavailable()
+        {
+            spans.push(Span::styled("  ", dim));
+            spans.extend(prose_spans(
+                &dux_core::project_browser::worktree_unavailable_caption(&reason),
+                dim,
+                &self.theme,
+            ));
+        }
+        ListItem::new(Line::from(spans))
     }
 
     fn render_pick_project_prompt(&mut self, frame: &mut Frame<'_>) {

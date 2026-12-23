@@ -46,9 +46,38 @@ pub struct RemovalCoordination {
     pub(crate) mount_checks: HashMap<String, crate::engine::mount_check::PendingAgentDelete>,
     /// The key of each delete's final by session id, until its removal starts or ends.
     pub(crate) final_keys: HashMap<String, String>,
-    /// The project of each worktree whose removal runs, by session id, so a
-    /// removal that ends after its project went says what is true then.
-    pub(crate) running_in_project: HashMap<String, String>,
+    /// Each running worktree removal, by session id.
+    pub(crate) running_in_project: HashMap<String, RunningRemoval>,
+}
+
+/// A running worktree removal.
+#[derive(Debug)]
+pub(crate) struct RunningRemoval {
+    /// Its project, so a removal that ends after its project went says what
+    /// is true then.
+    pub(crate) project_id: String,
+    /// What it does with the agent's branches, which a delete of the project
+    /// counts as going.
+    pub(crate) branches: crate::branch_history::BranchPlan,
+}
+
+impl RemovalCoordination {
+    /// Note that the removal of agent `session_id`'s worktree is running, with
+    /// what it does with the agent's branches.
+    pub(crate) fn note_running(
+        &mut self,
+        session_id: &str,
+        managed: &crate::model::ManagedWorkspace,
+        branches: &crate::branch_history::BranchPlan,
+    ) {
+        self.running_in_project.insert(
+            session_id.to_string(),
+            RunningRemoval {
+                project_id: managed.project_id.clone(),
+                branches: branches.clone(),
+            },
+        );
+    }
 }
 
 impl std::fmt::Debug for RemovalCoordination {

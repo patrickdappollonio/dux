@@ -814,8 +814,9 @@ The project's own checkout is never selectable; dux keeps that for you. Neither 
 worktree an agent already works in, one whose folder is gone, or one with no branch checked
 out. Both surfaces still list those three, greyed out: the browser says on the row or in
 its tooltip why it cannot be picked, and the terminal UI lists them below the ones you can
-pick. The terminal UI lists the checkout too, under a heading of its own; the browser
-leaves it out.
+pick, the ones no agent works in under a heading of their own, each saying on its row why.
+The terminal UI lists the checkout too, under a heading of its own; the browser leaves it
+out.
 
 ### A worktree dux made
 

@@ -348,12 +348,12 @@ pub(crate) fn descends_from(repo: &Path, name: &str, oid: &str) -> bool {
 
 // `merge-base --is-ancestor` exits 0 or 1 with its answer, and with anything
 // else when it could not answer, which is also how it says `oid` is no commit
-// git has, an answer of no once `cat-file` confirms it.
+// git has, an answer of no once `commit_exists` confirms it.
 fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["merge-base", "--is-ancestor", oid])
+        .args(["merge-base", "--is-ancestor", "--", oid])
         .arg(format!("refs/heads/{name}"))
         .stdin(Stdio::null())
         .output()
@@ -361,7 +361,7 @@ fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ if !commit_exists(repo, oid) => Ok(false),
+        _ if !commit_exists(repo, oid)? => Ok(false),
         _ => Err(crate::command_output::CommandFailed::new(
             "git merge-base --is-ancestor failed",
             repo,
@@ -371,15 +371,27 @@ fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
     }
 }
 
-fn commit_exists(repo: &Path, oid: &str) -> bool {
-    Command::new("git")
+// `rev-parse --verify --quiet` exits 1 when `oid` names no commit git has,
+// and with anything else when it could not look.
+fn commit_exists(repo: &Path, oid: &str) -> Result<bool> {
+    let output = Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["cat-file", "-e"])
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{oid}^{{commit}}"))
         .stdin(Stdio::null())
         .output()
-        .is_ok_and(|out| out.status.success())
+        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(crate::command_output::CommandFailed::new(
+            "git rev-parse --verify failed",
+            repo,
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .into()),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1804,17 +1816,21 @@ pub(crate) fn delete_history(
 /// What a delete of a project needs to work out each agent's branch plan off
 /// the engine's thread: read from memory, with the session database's path
 /// for the branch lists the plans are made from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectDeleteBranches {
     pub(crate) db_path: std::path::PathBuf,
     /// Every agent of the project in a worktree dux made, in the order the
-    /// delete takes them.
+    /// delete takes them, except those whose own worktree removal is running.
     pub agents: Vec<AgentDeleteBranches>,
+    /// The plans of the project's agents' own worktree removals that are
+    /// waiting for the agents' programs to end or are running: the project
+    /// delete leaves them be, and the branches they may delete do not stay.
+    pub(crate) leaving: Vec<BranchPlan>,
 }
 
 /// One agent of a project in a worktree dux made, with where the plan for its
 /// branches comes from when the project is deleted.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentDeleteBranches {
     /// The agent's id.
     pub session_id: String,
@@ -1826,7 +1842,7 @@ pub struct AgentDeleteBranches {
 }
 
 /// Where the plan a project delete runs for one agent's branches comes from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PlanSource {
     /// The agent's own delete already made it.
     Made(BranchPlan),
@@ -1838,8 +1854,6 @@ pub(crate) enum PlanSource {
         protected: Vec<String>,
         request: BranchDeleteRequest,
     },
-    /// The agent's own removal already runs, and the project delete leaves it be.
-    Running,
     /// The agent's own delete is under way, and dux cannot see its plan.
     Unseen,
 }
@@ -1859,22 +1873,21 @@ pub struct AgentLostCommits {
     pub lost: crate::delete_agent_prose::UnpushedAnswer,
 }
 
-/// The plan a project delete runs for `agent`'s branches, `None` when it
-/// runs none, else the plan or why dux could not make it with the plan made
-/// without the agent's recorded branches; `store` is opened on first use.
+/// The plan a project delete runs for `agent`'s branches, or why dux could
+/// not make it with the plan made without the agent's recorded branches;
+/// `store` is opened on first use.
 fn project_plan(
     agent: &AgentDeleteBranches,
     db_path: &Path,
     store: &mut Option<Result<crate::storage::SessionStore, String>>,
-) -> Option<Result<BranchPlan, (String, BranchPlan)>> {
+) -> Result<BranchPlan, (String, BranchPlan)> {
     match &agent.plan {
-        PlanSource::Made(plan) => Some(Ok(plan.clone())),
-        PlanSource::Running => None,
-        PlanSource::Unseen => Some(Err((
+        PlanSource::Made(plan) => Ok(plan.clone()),
+        PlanSource::Unseen => Err((
             "dux could not see what the delete already under way does with its branches"
                 .to_string(),
             BranchPlan::default(),
-        ))),
+        )),
         PlanSource::Planned {
             managed,
             created_at,
@@ -1901,10 +1914,10 @@ fn project_plan(
                     .map_err(|err| crate::git::unpushed_count_failure_reason(&err)),
                 Err(reason) => Err(reason.clone()),
             };
-            Some(match recorded {
+            match recorded {
                 Ok(recorded) => Ok(plan(recorded)),
                 Err(reason) => Err((reason, plan(Vec::new()))),
-            })
+            }
         }
     }
 }
@@ -1951,8 +1964,7 @@ pub fn project_lost_commits(
             continue;
         }
         let plan = match project_plan(agent, &inputs.db_path, &mut store) {
-            None => continue,
-            Some(Err((reason, plan))) => {
+            Err((reason, plan)) => {
                 going.push(Going {
                     agent,
                     branches: Err(reason),
@@ -1960,7 +1972,7 @@ pub fn project_lost_commits(
                 });
                 continue;
             }
-            Some(Ok(plan)) => plan,
+            Ok(plan) => plan,
         };
         let (resolved, doubt) = resolve_plan_checked(repo, Path::new(&agent.worktree), &plan);
         let branches: Vec<PinnedBranch> = resolved
@@ -1991,9 +2003,11 @@ pub fn project_lost_commits(
         ));
     }
     // A commit on two branches that may both go is counted as lost with each.
+    let leaving: Vec<String> = inputs.leaving.iter().flat_map(may_go).collect();
     let all_going: Vec<&str> = going
         .iter()
         .flat_map(|going| going.may_go.iter().map(String::as_str))
+        .chain(leaving.iter().map(String::as_str))
         .collect();
     going
         .iter()
@@ -3268,6 +3282,115 @@ mod tests {
                 BranchRole::Other,
                 "spike".to_string(),
                 KeptBecause::Unconfirmed
+            )]
+        );
+    }
+
+    /// Overwrite the loose object of `oid` so git cannot read it.
+    fn corrupt_object(repo: &Path, oid: &str) {
+        let object = repo.join(".git/objects").join(&oid[..2]).join(&oid[2..]);
+        let mut permissions = std::fs::metadata(&object).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o644);
+        std::fs::set_permissions(&object, permissions).unwrap();
+        std::fs::write(&object, "not an object").unwrap();
+    }
+
+    /// The agent's birth branch dux made, decided at the removal by its
+    /// recorded identity and tip.
+    fn duxs_birth(name: &str, identity: BranchIdentity, tip: &str) -> BranchPlan {
+        BranchPlan {
+            resolve: vec![ResolveAtRemoval {
+                role: BranchRole::Current,
+                born_here: true,
+                name: name.to_string(),
+                rule: ResolveRule::DuxsBirth {
+                    provenance: BranchProvenance::CreatedByDux.as_str().to_string(),
+                    identity: Some(identity),
+                    agent_created_at: Some(long_ago()),
+                    tip: Some(tip.to_string()),
+                },
+            }],
+            ..BranchPlan::default()
+        }
+    }
+
+    /// With its reflog gone, the birth branch is dux's only if it still
+    /// descends from its recorded tip; when git cannot read that commit, dux
+    /// cannot tell, and says so rather than keeping the branch as not its own.
+    #[test]
+    fn a_recorded_tip_git_cannot_read_leaves_the_birth_branch_in_doubt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, wt) = repo_and_worktree(tmp.path());
+        let identity = branch_creation_entry(&repo, "agent").unwrap().unwrap();
+        git(&wt, &["commit", "--allow-empty", "-m", "seen"]);
+        let tip = oid(&repo, "agent");
+        git(&wt, &["commit", "--allow-empty", "-m", "after"]);
+        std::fs::remove_file(repo.join(".git/logs/refs/heads/agent")).unwrap();
+        let plan = duxs_birth("agent", identity, &tip);
+        assert!(
+            resolve_plan_checked(&repo, &wt, &plan).1.is_none(),
+            "a readable tip leaves no doubt"
+        );
+        corrupt_object(&repo, &tip);
+
+        assert!(descends_from_checked(&repo, "agent", &tip).is_err());
+        let (resolved, doubt) = resolve_plan_checked(&repo, &wt, &plan);
+        assert!(doubt.is_some(), "{resolved:?}");
+    }
+
+    /// A recorded tip git no longer has is no proof, and no doubt either.
+    #[test]
+    fn a_recorded_tip_git_does_not_have_is_an_answer_of_no() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, _wt) = repo_and_worktree(tmp.path());
+        let missing = "0123456789012345678901234567890123456789";
+        assert!(!descends_from_checked(&repo, "agent", missing).unwrap());
+    }
+
+    /// `--all` in the branch's slot, read as a flag, would make merge-base
+    /// refuse or answer about something else.
+    #[test]
+    fn descends_from_reads_an_option_looking_branch_as_a_ref() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, wt) = repo_and_worktree(tmp.path());
+        let base = oid(&repo, "main");
+        git(&wt, &["commit", "--allow-empty", "-m", "on agent"]);
+        git(
+            &repo,
+            &["update-ref", "refs/heads/--all", "refs/heads/agent"],
+        );
+        let agent = oid(&repo, "agent");
+        assert!(descends_from(&repo, "--all", &base));
+        git(&repo, &["update-ref", "refs/heads/--all", &base]);
+        assert!(!descends_from(&repo, "--all", &agent));
+    }
+
+    /// When git cannot say where a branch left to the removal points, dux
+    /// cannot tell whether it goes, and says so.
+    #[test]
+    fn a_branch_git_cannot_resolve_leaves_the_plan_in_doubt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, wt) = repo_and_worktree(tmp.path());
+        let plan = BranchPlan {
+            resolve: vec![ResolveAtRemoval {
+                role: BranchRole::Current,
+                born_here: true,
+                name: "agent".to_string(),
+                rule: ResolveRule::Legacy,
+            }],
+            ..BranchPlan::default()
+        };
+        assert!(resolve_plan_checked(&repo, &wt, &plan).1.is_none());
+        std::fs::write(repo.join(".git/packed-refs"), "not a ref\n").unwrap();
+
+        let (resolved, doubt) = resolve_plan_checked(&repo, &wt, &plan);
+        assert!(doubt.is_some(), "{resolved:?}");
+        assert_eq!(
+            resolved.keep,
+            vec![(
+                BranchRole::Current,
+                "agent".to_string(),
+                KeptBecause::Unverifiable
             )]
         );
     }

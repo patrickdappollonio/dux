@@ -301,14 +301,10 @@ async fn delete_worktrees_plan(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    let inputs = match state.engine.project_worktree_inputs(id.clone()).await {
+    let (inputs, branches) = match state.engine.project_delete_inputs(id).await {
         Err(unanswered) => return unanswered.into_response(),
         Ok(None) => return unknown_project(),
-        Ok(Some(inputs)) => inputs,
-    };
-    let branches = match state.engine.project_delete_branches(id).await {
-        Err(unanswered) => return unanswered.into_response(),
-        Ok(branches) => branches,
+        Ok(Some(inputs)) => (inputs.worktrees, inputs.branches),
     };
     let planned = tokio::task::spawn_blocking(move || {
         let repo = Path::new(&inputs.project.path);

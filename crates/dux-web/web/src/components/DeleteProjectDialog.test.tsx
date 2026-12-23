@@ -209,6 +209,20 @@ describe("DeleteProjectDialog", () => {
     expect(screen.getByRole("button", { name: "Delete project and 2 worktrees" })).toBeTruthy()
   })
 
+  it("asks git again when an agent's own delete starts while it is open", async () => {
+    goes("/w/duck-pond/a")
+    seed("p1", [project1], [sessionA, sessionB])
+    const { rerender } = render(<DeleteProjectDialog />)
+    expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
+    expect(deleteWorktreesPlan).toHaveBeenCalledTimes(1)
+
+    seed("p1", [{ ...project1, deletes_under_way: ["s2"] }], [sessionA, sessionB])
+    rerender(<DeleteProjectDialog />)
+
+    expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
+    expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
+  })
+
   it("dispatches the cascade delete on confirm, over who is attached only once they are named", async () => {
     goes("/w/duck-pond/a")
     seed("p1", [project1], [sessionA])
