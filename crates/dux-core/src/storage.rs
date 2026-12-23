@@ -162,6 +162,36 @@ impl SessionStore {
             .expect("set the authorizer");
         tried
     }
+
+    /// Test builds only: counts each statement this connection prepares from now on that
+    /// reads which record of an agent is its newest, as reading an agent's worktree record
+    /// does, and lets every one through.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the count cannot be set.
+    #[must_use]
+    pub fn count_agent_record_reads_for_tests(
+        &self,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&read);
+        // A cached statement was authorized when it was first prepared.
+        self.conn.flush_prepared_statement_cache();
+        self.conn
+            .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+                if let rusqlite::hooks::AuthAction::Read {
+                    table_name: "agent_records",
+                    column_name: "seq",
+                } = context.action
+                {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                rusqlite::hooks::Authorization::Allow
+            }))
+            .expect("set the authorizer");
+        read
+    }
 }
 
 /// SQLite appends its journal suffix to the whole file name (`sessions.sqlite3-wal`),

@@ -5861,7 +5861,10 @@ impl App {
         app.seed_pull_requests_from_db();
         app.rebuild_left_items();
         app.reload_changed_files();
-        app.engine.update_branch_sync_sessions();
+        // A restore built the plan before anything reopened, reading every agent's record.
+        if !matches!(restore, SessionRestore::Restore) {
+            app.engine.update_branch_sync_sessions();
+        }
         app
     }
 

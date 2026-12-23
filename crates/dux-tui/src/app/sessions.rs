@@ -17329,6 +17329,58 @@ mod tests {
         assert_eq!(app.engine.sessions[0].status, SessionStatus::Active);
     }
 
+    /// The terminal UI's start reads each agent's worktree record once, however many agents
+    /// it restores.
+    #[test]
+    fn a_start_reads_each_agents_worktree_record_once() {
+        let mut app = test_app(default_bindings());
+        let template = app.engine.sessions[0].clone();
+        let mut sessions = Vec::new();
+        for id in ["s-one", "s-two", "s-three"] {
+            let folder = app.engine.paths.root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut session = template.clone();
+            session.id = id.to_string();
+            session.slot_tab_id = format!("{id}-slot");
+            session
+                .workspace
+                .as_managed_mut()
+                .expect("managed test session")
+                .worktree_path = folder.to_string_lossy().into_owned();
+            app.engine.session_store.create_session(&session).unwrap();
+            sessions.push(session);
+        }
+        app.engine.sessions = sessions;
+        let scratch = std::mem::replace(
+            &mut app.test_scratch_dirs,
+            dux_core::test_scratch::ScratchDirs::new(),
+        );
+        let engine = app.into_engine();
+        let reads = engine.session_store.count_agent_record_reads_for_tests();
+        let bindings = default_bindings();
+        let interactive_patterns = bindings.interactive_byte_patterns();
+        let signals = crate::app::SignalHandles {
+            sigwinch_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            sigwinch_sig_id: None,
+            resize_wake: None,
+            shutdown_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutdown_sig_ids: Vec::new(),
+        };
+
+        let mut app = App::assemble(
+            engine,
+            bindings,
+            interactive_patterns,
+            signals,
+            crate::statusline::KeyedStatusController::with_clear_after(Duration::from_secs(5)),
+            &crate::theme::Theme::fallback(),
+            &crate::app::SessionRestore::Restore,
+        );
+        app.test_scratch_dirs = scratch;
+
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
     /// The terminal UI's start reads each agent's worktree record before it reopens anything:
     /// an agent whose record reads reopens, and one whose record cannot be read is left alone,
     /// alone, saying why.
