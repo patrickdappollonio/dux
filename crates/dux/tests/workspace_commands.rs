@@ -1116,7 +1116,8 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     assert_eq!(listed, "");
 }
 
-/// The worktrees are the worktree manager's own entries, a browser that lost
+/// The worktrees are every one the worktree manager lists, each saying who
+/// made it and whether an agent can start in it, a browser that lost
 /// its connection while driving the agent stops a plain delete, and deleting
 /// the agent over it with its worktree and keeping its branch says what became
 /// of each.
@@ -1129,8 +1130,21 @@ fn the_worktrees_then_the_delete(root: &Path, port: u16, repo: &Path, project: &
     let listed: serde_json::Value =
         serde_json::from_str(&run.stdout()).expect("worktrees ls --format json is JSON");
     let manager = get(port, &format!("/api/v1/projects/{project}/worktrees"));
-    assert_eq!(listed, manager["entries"]);
+    let listed_rows = listed.as_array().expect("an array");
+    let mut told = listed_rows.clone();
+    for row in &mut told {
+        let fields = row.as_object_mut().expect("a row");
+        fields.remove("made_by");
+        fields.remove("agent_can_start");
+    }
+    let every = ["entries", "persons", "unknown"]
+        .iter()
+        .flat_map(|list| manager[list].as_array().expect("a list").clone())
+        .collect::<Vec<_>>();
+    assert_eq!(told, every);
     assert_eq!(listed[0]["agent_id"], agent, "{listed}");
+    assert_eq!(listed[0]["made_by"], "dux", "{listed}");
+    assert_eq!(listed[0]["agent_can_start"], false, "{listed}");
 
     let worktree = listed[0]["worktree_path"]
         .as_str()

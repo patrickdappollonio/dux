@@ -251,6 +251,7 @@ impl App {
             | PromptState::ManageWorktrees(_)
             | PromptState::ConfirmDeleteWorktree(_)
             | PromptState::LeftoverFolderActions(_)
+            | PromptState::OwnWorktreeActions(_)
             | PromptState::ConfirmDeleteLeftoverFolder(_)
             | PromptState::ChangeTheme(_)
             | PromptState::ChangeAgentProvider(_)

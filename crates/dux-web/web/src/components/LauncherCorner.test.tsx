@@ -111,7 +111,7 @@ describe("LauncherCorner", () => {
 
   it.each([
     ["New agent from PR…", "Start an agent on a GitHub pull request's branch, in its own copy of the project.", "openCreateAgentFromPr(null)"],
-    ["New agent from existing worktree…", "Start an agent in a working copy an earlier agent left behind. Its branch and files stay as they are.", "openNewAgentPicker(from_worktree)"],
+    ["New agent from existing worktree…", "Start an agent in a worktree the project already has, one an earlier agent left behind or one you made. Its branch and files stay as they are.", "openNewAgentPicker(from_worktree)"],
     ["New standalone agent…", "An agent that works right in a folder and edits the files there. No branch, no copy, no git needed.", "openStandaloneAgentPicker"],
     ["New terminal for an agent…", "Open a command line in an agent's copy of the code, to run its tests or look around beside it.", "openAgentTerminalPicker"],
     ["New standalone terminal", "A shell in your home folder, with no agent. Opens right away.", "createStandaloneTerminal"],

@@ -252,6 +252,9 @@ pub enum EventReaction {
         /// The left-over folders recorded for the project (empty when the
         /// worktrees could not be listed).
         leftovers: Vec<crate::leftover_folders::LeftoverFolder>,
+        /// The worktrees the manager lists but never removes, the person's
+        /// and those dux cannot tell who made.
+        others: Vec<ProjectWorktreeEntry>,
         /// The op whose final the handler resolves, if any.
         status_op_id: Option<String>,
     },
@@ -6488,11 +6491,13 @@ impl Engine {
                 project_id,
                 result,
                 leftovers,
+                others,
                 status_op_id,
             } => EventReaction::ManageableWorktreesArrived {
                 project_id,
                 result,
                 leftovers,
+                others,
                 status_op_id,
             },
             WorkerEvent::WorktreeRemoveCompleted {

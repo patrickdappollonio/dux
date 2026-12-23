@@ -771,15 +771,19 @@ fn one_line(text: &str) -> String {
     }
 }
 
-/// `dux projects worktrees ls <p>`: the worktree manager's own entries.
+/// `dux projects worktrees ls <p>`: every worktree the worktree manager
+/// lists, dux's, the person's and those dux cannot tell who made, each with
+/// who made it and whether an agent can be started in it.
 ///
 /// # Errors
 ///
 /// Fails when the dux cannot be reached or refuses, or `query` names no single project.
 pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliError> {
     #[derive(Deserialize)]
-    struct Entries {
+    struct Listed {
         entries: Vec<Value>,
+        persons: Vec<Value>,
+        unknown: Vec<Value>,
     }
     let projects = projects(client)?;
     let project = find_project(&projects, query)?;
@@ -787,7 +791,7 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
         .into_iter()
         .map(|a| (a.id.clone(), a.name()))
         .collect();
-    let entries: Entries = client.get_json(&format!(
+    let listed: Listed = client.get_json(&format!(
         "/api/v1/projects/{}/worktrees",
         segment(&project.id)
     ))?;
@@ -799,36 +803,76 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
             .to_string()
     };
     let flag = |entry: &Value, field: &str| yes_or_blank(entry.get(field));
-    let rows = entries
-        .entries
-        .into_iter()
-        .map(|entry| {
-            let held_by = entry
-                .get("agent_id")
-                .and_then(Value::as_str)
-                .map_or_default(|id| names.get(id).cloned().unwrap_or_else(|| id.to_string()));
-            Row {
-                id: text(&entry, "worktree_path"),
-                cells: vec![
-                    text(&entry, "worktree_path"),
-                    text(&entry, "branch_name"),
-                    match entry.get("maker").and_then(Value::as_str) {
-                        Some("unknown") => "dux cannot tell who made this".to_string(),
-                        _ => "dux".to_string(),
-                    },
-                    flag(&entry, "dirty"),
-                    held_by,
-                    text(&entry, "in_use"),
-                    flag(&entry, "being_removed"),
-                ],
-                json: entry,
-            }
-        })
-        .collect();
+    // Who made it, and the word or sentence the table says it with: one dux
+    // cannot tell who made is named by why it cannot.
+    let unknown = |entry: &Value| {
+        let why = entry
+            .get("maker_doubt")
+            .and_then(|doubt| serde_json::from_value(doubt.clone()).ok())
+            .map_or_else(
+                || "dux cannot tell who made it.".to_string(),
+                |doubt| {
+                    crate::project_browser::worktree_unavailable_caption(
+                        &crate::worker::WorktreeUnavailable::MakerUnknown(doubt),
+                    )
+                    .plain()
+                },
+            );
+        ("unknown", why)
+    };
+    let row = |mut entry: Value, (made_by, said): (&str, String), can_start: bool| {
+        let held_by = entry
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .map_or_default(|id| names.get(id).cloned().unwrap_or_else(|| id.to_string()));
+        let cells = vec![
+            text(&entry, "worktree_path"),
+            text(&entry, "branch_name"),
+            said,
+            if can_start { "yes" } else { "no" }.to_string(),
+            flag(&entry, "dirty"),
+            held_by,
+            text(&entry, "in_use"),
+            flag(&entry, "being_removed"),
+        ];
+        if let Some(fields) = entry.as_object_mut() {
+            fields.insert("made_by".to_string(), json!(made_by));
+            fields.insert("agent_can_start".to_string(), json!(can_start));
+        }
+        Row {
+            id: text(&entry, "worktree_path"),
+            cells,
+            json: entry,
+        }
+    };
+    let duxs = listed.entries.into_iter().map(|entry| {
+        let made_by = match entry.get("maker").and_then(Value::as_str) {
+            Some("unknown") => unknown(&entry),
+            _ => ("dux", "dux".to_string()),
+        };
+        let can_start = entry.get("adoptable").and_then(Value::as_bool) == Some(true);
+        row(entry, made_by, can_start)
+    });
+    let persons = listed.persons.into_iter().map(|entry| {
+        let can_start = entry.get("unavailable").is_some_and(Value::is_null);
+        row(entry, ("you", "you".to_string()), can_start)
+    });
+    let unknowns = listed.unknown.into_iter().map(|entry| {
+        let made_by = unknown(&entry);
+        row(entry, made_by, false)
+    });
+    let rows = duxs.chain(persons).chain(unknowns).collect();
     Ok(output::render(
         &Listing {
             headers: vec![
-                "PATH", "BRANCH", "MADE BY", "DIRTY", "HELD BY", "IN USE", "REMOVING",
+                "PATH",
+                "BRANCH",
+                "MADE BY",
+                "NEW AGENT",
+                "DIRTY",
+                "HELD BY",
+                "IN USE",
+                "REMOVING",
             ],
             rows,
         },

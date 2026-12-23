@@ -23,8 +23,9 @@ pub enum WorktreeMaker {
     Unknown(MakerDoubt),
 }
 
-/// Why dux cannot tell who made a worktree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why dux cannot tell who made a worktree, named on the wire in snake case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MakerDoubt {
     /// It lies in dux's worktree folder, where dux may have made it, and dux
     /// has no record of it: outside the project's folder there, or inside
@@ -115,6 +116,14 @@ impl ProjectWorktreeEntry {
         match self.made_by {
             WorktreeMaker::Person => true,
             WorktreeMaker::Dux | WorktreeMaker::Unknown(_) => false,
+        }
+    }
+
+    /// Why dux cannot tell who made the worktree, or `None` when it can.
+    pub fn maker_doubt(&self) -> Option<MakerDoubt> {
+        match self.made_by {
+            WorktreeMaker::Unknown(doubt) => Some(doubt),
+            WorktreeMaker::Dux | WorktreeMaker::Person => None,
         }
     }
 
@@ -1200,6 +1209,10 @@ pub enum WorkerEvent {
         /// The left-over folders recorded for the project (empty when the
         /// worktrees could not be listed).
         leftovers: Vec<crate::leftover_folders::LeftoverFolder>,
+        /// The worktrees the manager lists but never removes, the person's and
+        /// those dux cannot tell who made (empty when the worktrees could not
+        /// be listed).
+        others: Vec<ProjectWorktreeEntry>,
         /// Correlation id for a TUI `HandlerStatusOp` resolved in the completion
         /// handler; `None` for callers that don't drive a handler-resolved status.
         status_op_id: Option<String>,

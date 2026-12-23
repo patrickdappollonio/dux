@@ -327,6 +327,9 @@ struct ProjectWorktreeEntryView {
     /// git's reason when dux could not look for uncommitted files, which the
     /// confirmation of an `unknown` row names; `null` when it could.
     uncommitted_files_error: Option<String>,
+    /// Why dux cannot tell who made an `unknown` row, which the row says;
+    /// `null` for dux's.
+    maker_doubt: Option<dux_core::worker::MakerDoubt>,
     adoptable: bool,
     reason: Option<String>,
     /// Whether the worktree may hold uncommitted work: git said it does, or dux
@@ -395,14 +398,17 @@ struct UndeletableBranchView {
 struct WorktreesReply {
     entries: Vec<ProjectWorktreeEntryView>,
     leftovers: Vec<LeftoverFolderView>,
-    /// The project's worktrees the person made, its checkout included, which
+    /// The project's worktrees the person made, without its checkout, which
     /// an agent may be started in and dux never removes.
-    persons: Vec<PersonsWorktreeView>,
+    persons: Vec<UnmanagedWorktreeView>,
+    /// The project's worktrees dux cannot tell who made that the manager does
+    /// not remove, without its checkout: no agent is started in them.
+    unknown: Vec<UnmanagedWorktreeView>,
 }
 
-/// One of the project's worktrees the person made.
+/// One of the project's worktrees the manager lists but never removes.
 #[derive(Serialize)]
-struct PersonsWorktreeView {
+struct UnmanagedWorktreeView {
     worktree_path: String,
     /// The path with the home folder written `~`.
     worktree_label: String,
@@ -414,64 +420,68 @@ struct PersonsWorktreeView {
     agent_id: Option<String>,
     /// Why no agent may be started in it, `null` when one may.
     unavailable: Option<UnavailableView>,
+    /// Why dux cannot tell who made it, `null` for one the person made.
+    maker_doubt: Option<dux_core::worker::MakerDoubt>,
 }
 
 /// Why no agent may be started in a worktree, as
 /// [`dux_core::worker::WorktreeUnavailable`] says: `kind` names the variant
-/// in snake case, and `name` is the other project or the agent it names.
+/// in snake case, `name` is the other project or the agent it names, and
+/// `doubt` why dux cannot tell who made it.
 #[derive(Serialize)]
 struct UnavailableView {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doubt: Option<dux_core::worker::MakerDoubt>,
 }
 
 impl UnavailableView {
     fn of(reason: dux_core::worker::WorktreeUnavailable) -> Self {
         use dux_core::worker::WorktreeUnavailable;
-        let (kind, name) = match reason {
-            WorktreeUnavailable::ProjectCheckout => ("project_checkout", None),
+        let (kind, name, doubt) = match reason {
+            WorktreeUnavailable::ProjectCheckout => ("project_checkout", None, None),
             WorktreeUnavailable::OtherProjectCheckout { name } => {
-                ("other_project_checkout", Some(name))
+                ("other_project_checkout", Some(name), None)
             }
-            WorktreeUnavailable::MainWorkingTree => ("main_working_tree", None),
-            WorktreeUnavailable::HeldByAgent(holder) => ("held_by_agent", Some(holder.name)),
-            WorktreeUnavailable::OutsideProjectFolder => ("outside_project_folder", None),
-            WorktreeUnavailable::MakerUnknown(_) => ("maker_unknown", None),
-            WorktreeUnavailable::FolderGone => ("folder_gone", None),
-            WorktreeUnavailable::NoBranch => ("no_branch", None),
+            WorktreeUnavailable::MainWorkingTree => ("main_working_tree", None, None),
+            WorktreeUnavailable::HeldByAgent(holder) => ("held_by_agent", Some(holder.name), None),
+            WorktreeUnavailable::OutsideProjectFolder => ("outside_project_folder", None, None),
+            WorktreeUnavailable::MakerUnknown(doubt) => ("maker_unknown", None, Some(doubt)),
+            WorktreeUnavailable::FolderGone => ("folder_gone", None, None),
+            WorktreeUnavailable::NoBranch => ("no_branch", None, None),
         };
-        Self { kind, name }
+        Self { kind, name, doubt }
     }
 }
 
-/// The project's worktrees the person made, from the classification the
-/// create route checks a worktree against, without the project's own checkout:
-/// nobody can start an agent in it from the manager, and the person did not add
-/// it as a worktree. Blocking: it runs git.
-fn persons_worktree_views(
+/// The project's worktrees the manager lists but never removes, from the
+/// classification the create route checks a worktree against: the person's,
+/// then those dux cannot tell who made. Blocking: it runs git.
+fn unmanaged_worktree_views(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
-) -> Result<Vec<PersonsWorktreeView>, String> {
-    let worktrees = dux_core::git::list_worktrees(Path::new(&inputs.project.path))
-        .map_err(|error| dux_core::format_whole!("{error:#}"))?;
-    Ok(dux_core::project_browser::classify_project_worktrees(
-        &inputs.project,
-        &inputs.paths,
-        &inputs.sessions,
-        &inputs.projects,
-        worktrees,
-    )
-    .into_iter()
-    .filter(|entry| entry.is_external() && !entry.is_project_checkout())
-    .map(|entry| PersonsWorktreeView {
-        agent_id: entry.existing_session_id().map(str::to_string),
-        unavailable: entry.unavailable().map(UnavailableView::of),
-        worktree_label: dux_core::home_path::shorten_home(&entry.path),
-        worktree_path: entry.path.to_string_lossy().into_owned(),
-        branch_name: entry.branch_name,
-        branch: entry.branch,
-    })
-    .collect())
+) -> Result<(Vec<UnmanagedWorktreeView>, Vec<UnmanagedWorktreeView>), String> {
+    let (unknown, persons): (Vec<_>, Vec<_>) =
+        dux_core::worktree_manager::list_unmanaged_worktrees(
+            &inputs.project,
+            &inputs.paths,
+            &inputs.sessions,
+            &inputs.projects,
+        )
+        .map_err(|error| dux_core::format_whole!("{error:#}"))?
+        .into_iter()
+        .map(|entry| UnmanagedWorktreeView {
+            agent_id: entry.existing_session_id().map(str::to_string),
+            unavailable: entry.unavailable().map(UnavailableView::of),
+            maker_doubt: entry.maker_doubt(),
+            worktree_label: dux_core::home_path::shorten_home(&entry.path),
+            worktree_path: entry.path.to_string_lossy().into_owned(),
+            branch_name: entry.branch_name,
+            branch: entry.branch,
+        })
+        .partition(|view| view.maker_doubt.is_some());
+    Ok((persons, unknown))
 }
 
 #[derive(Serialize)]
@@ -494,15 +504,21 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
             let ops = state.engine.worktree_ops().clone();
             match tokio::task::spawn_blocking(move || {
                 let entries = classify_managed_worktrees(&inputs, &ops)?;
-                let persons = persons_worktree_views(&inputs)?;
-                Ok::<_, String>((entries, leftover_folder_views(&inputs, &ops), persons))
+                let (persons, unknown) = unmanaged_worktree_views(&inputs)?;
+                Ok::<_, String>((
+                    entries,
+                    leftover_folder_views(&inputs, &ops),
+                    persons,
+                    unknown,
+                ))
             })
             .await
             {
-                Ok(Ok((entries, leftovers, persons))) => Json(WorktreesReply {
+                Ok(Ok((entries, leftovers, persons, unknown))) => Json(WorktreesReply {
                     entries,
                     leftovers,
                     persons,
+                    unknown,
                 })
                 .into_response(),
                 Ok(Err(error)) => {
@@ -561,6 +577,7 @@ fn classify_managed_worktrees(
             | dux_core::worktree_manager::DirtyState::Dirty { .. } => None,
         },
         in_use: entry.busy.as_ref().map(|busy| format!("In use: {busy}.")),
+        maker_doubt: entry.maker_doubt(),
         reason: if entry.being_removed {
             Some("Being removed: its agent was just deleted.".to_string())
         } else {

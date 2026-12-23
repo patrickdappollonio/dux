@@ -3,7 +3,7 @@ import { Fragment, type ReactNode } from "react"
 import { InlineCode } from "@/components/ui/inline-code"
 import { assertNever } from "@/lib/assertNever"
 import { stripBidiControls } from "@/lib/bidi"
-import type { WorktreeUnavailableView } from "@/lib/types"
+import type { MakerDoubt, WorktreeUnavailableView } from "@/lib/types"
 
 // Structured prose segments so the web renders names as `InlineCode` chips without parsing strings.
 // `quotedChip` wraps names in quotes in `proseText` (matching the TUI) while `renderProse` drops them.
@@ -282,13 +282,27 @@ export function worktreeUnavailableCaptionProse(reason: WorktreeUnavailableView)
     case "outside_project_folder":
       return prose`dux made it, but outside its worktree folder for this project.`
     case "maker_unknown":
-      return prose`dux cannot tell who made it.`
+      return makerDoubtCaptionProse(reason.doubt)
     case "folder_gone":
       return prose`Its folder is gone.`
     case "no_branch":
       return prose`It has no branch checked out.`
     default:
       return assertNever(reason)
+  }
+}
+
+// Why dux cannot tell who made a worktree, as the caption of its row.
+export function makerDoubtCaptionProse(doubt: MakerDoubt): Prose {
+  switch (doubt) {
+    case "in_dux_folder":
+      return prose`dux cannot tell who made it: it is in dux's own worktree folder, and dux has no record of making it.`
+    case "through_link":
+      return prose`dux cannot tell who made it: it is reached through a link into or out of dux's own worktree folder.`
+    case "records_unread":
+      return prose`dux cannot tell who made it: dux could not read its records of the worktrees it made.`
+    default:
+      return assertNever(doubt)
   }
 }
 

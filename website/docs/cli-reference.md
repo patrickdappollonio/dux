@@ -388,7 +388,7 @@ dux projects worktrees [OPTIONS] <COMMAND>
 ```
 
 - [`dux projects worktrees ls`](#dux-projects-worktrees-ls): List a project's worktrees.
-- [`dux projects worktrees rm`](#dux-projects-worktrees-rm): Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has. A worktree an agent is using is refused: delete the agent instead.
+- [`dux projects worktrees rm`](#dux-projects-worktrees-rm): Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has. A worktree an agent is using is refused: delete the agent instead. A worktree you made is refused too, since dux never removes one.
 
 ### `dux projects worktrees ls`
 
@@ -413,7 +413,7 @@ dux projects worktrees ls [OPTIONS] <PROJECT>
 
 Also: `remove`
 
-Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has. A worktree an agent is using is refused: delete the agent instead.
+Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has. A worktree an agent is using is refused: delete the agent instead. A worktree you made is refused too, since dux never removes one.
 
 ```text
 dux projects worktrees rm [OPTIONS] <PROJECT> <WORKTREE>

@@ -112,7 +112,7 @@ const NOT_A_CONTROL_FLOOR: Exception[] = [
   { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 hover:bg-accent/60", why: "a list row: a folder whose worktrees are gone" },
   { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 md:pointer-coarse:min-h-10", why: "a list row: a worktree" },
   { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center pr-1 md:pointer-coarse:min-h-10", why: "a list row: a worktree of the person's" },
-  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 md:min-h-0", why: "a list row: a worktree whose maker dux cannot tell" },
+  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 md:min-h-0", why: "list rows: worktrees whose maker dux cannot tell, the ones it removes and the ones it never does", times: 2 },
   { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 min-w-0 flex-1 items-center gap-x-2.5", why: "list rows' bodies: the worktrees to pick, dux's and the person's", times: 2 },
   { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 cursor-not-allowed items-center gap-x-2.5", why: "list rows: worktrees that cannot be picked", times: 4 },
   { file: "components/AppMenuSheet.tsx", contains: "flex min-h-11 w-full items-center gap-3 px-4", why: "a menu's item: a row of the phone's app menu sheet" },

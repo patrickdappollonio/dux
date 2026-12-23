@@ -211,8 +211,10 @@ branch and its path on disk. It sorts them into groups:
   a row you cannot start an agent in, say because an agent already works there or its
   folder is gone, says why under it.
 - **dux cannot tell who made these** holds the worktrees that could be yours or dux's (see
-  [a worktree dux cannot tell who made](/docs/creating-agents#a-worktree-dux-cannot-tell-who-made)).
-  dux starts no agent in one; its `⋯` menu has **Copy path** and, while nothing is using the worktree, **Delete worktree…**.
+  [a worktree dux cannot tell who made](/docs/creating-agents#a-worktree-dux-cannot-tell-who-made)),
+  each saying why dux cannot tell. dux starts no agent in one; its `⋯` menu has **Copy path**
+  and, for one in dux's own folder for the project while nothing is using it,
+  **Delete worktree…**.
 - **Already has an agent**, **In use**, **Being removed** and **Left over after a delete**
   follow, described below.
 
@@ -282,10 +284,11 @@ The manager checks again at the moment you confirm:
 > [Kill versus delete](#kill-versus-delete). Once a worktree is gone neither surface can reach
 > its branch, and `git branch -D` is the way.
 
-The terminal UI has the same manager for removing worktrees, as the `manage-worktrees`
-palette command, and both drive the same rules; it does not list your own worktrees, which
-nothing in dux removes. Starting an agent in a worktree is its `new-agent-from-worktree`
-palette command.
+The terminal UI has the same manager, as the `manage-worktrees` palette command, and both
+drive the same rules. It lists your own worktrees in a group of their own too: pick one an
+agent can start in for **New agent in this worktree…** or **Copy path**, and nothing there
+removes it. Its `new-agent-from-worktree` palette command starts an agent in any worktree
+one can start in.
 
 ## Managing an agent
 

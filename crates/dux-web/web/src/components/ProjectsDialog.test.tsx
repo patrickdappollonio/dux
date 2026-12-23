@@ -38,6 +38,7 @@ const WORKTREE = {
   maker: "dux",
   uncommitted_files: null,
   uncommitted_files_error: null,
+  maker_doubt: null,
 }
 
 type FetchCall = { url: string; method: string }
@@ -61,7 +62,7 @@ function installBootStubs() {
       // The Worktrees dialog's listing: one unused worktree it can adopt.
       if (String(url).endsWith("/worktrees")) {
         return Promise.resolve(
-          new Response(JSON.stringify({ entries: [WORKTREE], persons: [] }), { status: 200 }),
+          new Response(JSON.stringify({ entries: [WORKTREE], persons: [], unknown: [] }), { status: 200 }),
         )
       }
       // Delete project's question to git: no worktree of any agent goes or stays.

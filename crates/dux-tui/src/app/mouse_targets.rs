@@ -350,6 +350,12 @@ impl App {
                 offset,
             } => Self::overlay_row_at(list, offset, items, column, row)
                 .map(PromptMouseTarget::LeftoverFolderActionItem),
+            OverlayMouseLayout::OwnWorktreeActions {
+                list,
+                items,
+                offset,
+            } => Self::overlay_row_at(list, offset, items, column, row)
+                .map(PromptMouseTarget::OwnWorktreeActionItem),
             OverlayMouseLayout::ConfirmDeleteLeftoverFolder {
                 cancel_button,
                 delete_button,

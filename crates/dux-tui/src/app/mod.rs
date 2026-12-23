@@ -2114,6 +2114,9 @@ pub(crate) enum ManageWorktreeVisualRow {
     Header(&'static str),
     Empty(String),
     Entry(usize),
+    /// A worktree the manager lists but never removes, by index into the
+    /// manager's `others`.
+    Other(usize),
     /// A left-over folder, by index into the manager's `leftovers`.
     Leftover(usize),
 }
@@ -2123,18 +2126,23 @@ impl ManageWorktreeVisualRow {
     pub(crate) fn shows(&self, selection: ManagerSelection) -> bool {
         match (self, selection) {
             (Self::Entry(index), ManagerSelection::Worktree(chosen))
+            | (Self::Other(index), ManagerSelection::Own(chosen))
             | (Self::Leftover(index), ManagerSelection::Leftover(chosen)) => *index == chosen,
             _ => false,
         }
     }
 }
 
-/// A row of the worktree manager the cursor can rest on: a removable worktree
-/// or a left-over folder, never a held or being-removed row.
+/// A row of the worktree manager the cursor can rest on: a removable worktree,
+/// one of the person's own an agent can start in, or a left-over folder, never
+/// a held or being-removed row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagerSelection {
     /// A removable worktree, by index into the manager's `entries`.
     Worktree(usize),
+    /// One of the person's own worktrees an agent can start in, by index into
+    /// the manager's `others`.
+    Own(usize),
     /// A left-over folder, by index into the manager's `leftovers`.
     Leftover(usize),
 }
@@ -2641,6 +2649,9 @@ pub(crate) struct PickProjectWorktreePrompt {
 pub(crate) struct ManageWorktreesPrompt {
     pub(crate) project: Project,
     pub(crate) entries: Vec<dux_core::worktree_manager::ManagedWorktree>,
+    /// The worktrees it lists but never removes: the person's own, and those
+    /// dux cannot tell who made that it does not remove.
+    pub(crate) others: Vec<ProjectWorktreeEntry>,
     /// The folders a delete left behind, listed after the worktrees.
     pub(crate) leftovers: Vec<dux_core::leftover_folders::LeftoverFolder>,
     pub(crate) loading: bool,
@@ -2738,6 +2749,48 @@ impl LeftoverFolderActionsPrompt {
             previous,
             folder,
             actions,
+            selected: 0,
+        }
+    }
+}
+
+/// What the action list of one of the person's own worktrees offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnWorktreeAction {
+    StartAgent,
+    CopyPath,
+}
+
+impl OwnWorktreeAction {
+    /// The row's label; a trailing `…` marks the one that opens a prompt.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::StartAgent => "New agent in this worktree…",
+            Self::CopyPath => "Copy path",
+        }
+    }
+}
+
+/// The actions of one of the person's own worktrees an agent can start in,
+/// carrying the manager it came from so closing it puts the listing back.
+#[derive(Clone, Debug)]
+pub(crate) struct OwnWorktreeActionsPrompt {
+    pub(crate) previous: ManageWorktreesPrompt,
+    pub(crate) worktree: ProjectWorktreeEntry,
+    /// The rows, in order.
+    pub(crate) actions: Vec<OwnWorktreeAction>,
+    /// Index into `actions`.
+    pub(crate) selected: usize,
+}
+
+impl OwnWorktreeActionsPrompt {
+    /// The list for `worktree`: starting an agent in it and copying its path,
+    /// and nothing that removes it.
+    pub(crate) fn new(previous: ManageWorktreesPrompt, worktree: ProjectWorktreeEntry) -> Self {
+        Self {
+            previous,
+            worktree,
+            actions: vec![OwnWorktreeAction::StartAgent, OwnWorktreeAction::CopyPath],
             selected: 0,
         }
     }
@@ -3445,6 +3498,9 @@ pub(crate) enum PromptState {
     /// A left-over folder's actions, opened from the manager. Boxed for the
     /// same reason.
     LeftoverFolderActions(Box<LeftoverFolderActionsPrompt>),
+    /// The actions of one of the person's own worktrees, opened from the
+    /// manager. Boxed for the same reason.
+    OwnWorktreeActions(Box<OwnWorktreeActionsPrompt>),
     /// The confirmation of a left-over folder's delete, over its action list.
     ConfirmDeleteLeftoverFolder(Box<ConfirmDeleteLeftoverFolderPrompt>),
     KillRunning(KillRunningPrompt),
@@ -3821,10 +3877,20 @@ pub(crate) fn project_worktree_visual_rows(
         .filter(|(_, entry)| entry.is_project_checkout())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
+    // A worktree dux cannot tell who made is no agent's to have, so it is
+    // listed under its own heading, never among those that have an agent.
+    let unknown = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.maker_doubt().is_some() && !entry.is_project_checkout())
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
     let disabled = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| !entry.is_selectable() && !entry.is_project_checkout())
+        .filter(|(_, entry)| {
+            !entry.is_selectable() && !entry.is_project_checkout() && entry.maker_doubt().is_none()
+        })
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
 
@@ -3841,6 +3907,10 @@ pub(crate) fn project_worktree_visual_rows(
     } else {
         rows.extend(available.into_iter().map(ProjectWorktreeVisualRow::Entry));
     }
+    if !unknown.is_empty() {
+        rows.push(ProjectWorktreeVisualRow::Header(UNKNOWN_MAKER_HEADING));
+        rows.extend(unknown.into_iter().map(ProjectWorktreeVisualRow::Entry));
+    }
     if !disabled.is_empty() {
         rows.push(ProjectWorktreeVisualRow::Header("Already Has Agent"));
         rows.extend(disabled.into_iter().map(ProjectWorktreeVisualRow::Entry));
@@ -3856,17 +3926,22 @@ pub(crate) fn project_worktree_visual_rows(
     rows
 }
 
-/// The manager's rows: removable worktrees, then held and being-removed ones and
+/// The heading over the worktrees dux cannot tell who made, in both lists.
+const UNKNOWN_MAKER_HEADING: &str = "dux Cannot Tell Who Made These";
+
+/// The manager's rows: removable worktrees, the person's own, those dux cannot
+/// tell who made that it does not remove, then held and being-removed ones and
 /// left-over folders; attached rows are listed so their absence is explained.
 pub(crate) fn manage_worktree_visual_rows(
     entries: &[dux_core::worktree_manager::ManagedWorktree],
+    others: &[ProjectWorktreeEntry],
     leftovers: &[dux_core::leftover_folders::LeftoverFolder],
     listing: Listing,
     error: Option<&str>,
 ) -> Vec<ManageWorktreeVisualRow> {
     if listing == Listing::Loading {
         return vec![ManageWorktreeVisualRow::Empty(
-            "Listing the worktrees dux manages...".to_string(),
+            "Listing the project's worktrees...".to_string(),
         )];
     }
     if let Some(error) = error {
@@ -3904,6 +3979,16 @@ pub(crate) fn manage_worktree_visual_rows(
     } else {
         rows.extend(removable.into_iter().map(ManageWorktreeVisualRow::Entry));
     }
+    let (unknown, own): (Vec<usize>, Vec<usize>) =
+        (0..others.len()).partition(|index| others[*index].maker_doubt().is_some());
+    if !own.is_empty() {
+        rows.push(ManageWorktreeVisualRow::Header("Your Own Worktrees"));
+        rows.extend(own.into_iter().map(ManageWorktreeVisualRow::Other));
+    }
+    if !unknown.is_empty() {
+        rows.push(ManageWorktreeVisualRow::Header(UNKNOWN_MAKER_HEADING));
+        rows.extend(unknown.into_iter().map(ManageWorktreeVisualRow::Other));
+    }
     if !held.is_empty() {
         // A busy row (a create, a deleted agent's CLI still stopping) sits here
         // too; the row's own suffix says what is using the folder.
@@ -3926,16 +4011,30 @@ pub(crate) fn manage_worktree_visual_rows(
 }
 
 /// The rows the manager's cursor can rest on, in screen order: removable
-/// worktrees, then every left-over folder, a busy one included.
+/// worktrees, the person's own an agent can start in, then every left-over
+/// folder, a busy one included.
 pub(crate) fn manager_selectable_rows(
     entries: &[dux_core::worktree_manager::ManagedWorktree],
+    others: &[ProjectWorktreeEntry],
     leftovers: &[dux_core::leftover_folders::LeftoverFolder],
 ) -> Vec<ManagerSelection> {
     removable_worktree_indices(entries)
         .into_iter()
         .map(ManagerSelection::Worktree)
+        .chain(own_startable_indices(others).map(ManagerSelection::Own))
         .chain((0..leftovers.len()).map(ManagerSelection::Leftover))
         .collect()
+}
+
+/// The person's own worktrees among `others` an agent can start in.
+pub(crate) fn own_startable_indices(
+    others: &[ProjectWorktreeEntry],
+) -> impl Iterator<Item = usize> + '_ {
+    others
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.is_external() && entry.is_selectable())
+        .map(|(index, _)| index)
 }
 
 pub(crate) fn removable_worktree_indices(
@@ -4457,6 +4556,11 @@ pub(crate) enum OverlayMouseLayout {
         items: usize,
         offset: usize,
     },
+    OwnWorktreeActions {
+        list: Rect,
+        items: usize,
+        offset: usize,
+    },
     ConfirmDeleteLeftoverFolder {
         cancel_button: Rect,
         delete_button: Rect,
@@ -4728,6 +4832,7 @@ enum PromptMouseTarget {
     ConfirmDeleteWorktreeCancel,
     ConfirmDeleteWorktreeConfirm,
     LeftoverFolderActionItem(usize),
+    OwnWorktreeActionItem(usize),
     ConfirmDeleteLeftoverFolderCancel,
     ConfirmDeleteLeftoverFolderConfirm,
     PickProjectItem(usize),

@@ -85,6 +85,7 @@ function entry(
     maker: "dux",
     uncommitted_files: null,
     uncommitted_files_error: null,
+    maker_doubt: null,
     ...overrides,
   }
 }
@@ -97,6 +98,7 @@ function persons(overrides: Partial<PersonsWorktreeView> = {}): PersonsWorktreeV
     branch: "hotfix/login",
     agent_id: null,
     unavailable: null,
+    maker_doubt: null,
     ...overrides,
   }
 }
@@ -110,6 +112,7 @@ function seed(
     attachWorktreeEntries: entries,
     attachWorktreeLeftovers: [],
     attachWorktreePersons: [],
+    attachWorktreeUnknown: [],
     attachWorktreeLoading: false,
     attachWorktreeFromPicker: false,
     deleteWorktreeTarget: null,
@@ -189,8 +192,45 @@ describe("WorktreesDialog", () => {
   it("shows the empty state for a project with no worktree to list", () => {
     seed([])
     render(<WorktreesDialog />)
-    expect(screen.getByText(/no worktrees dux manages yet/)).toBeTruthy()
+    expect(screen.getByText("This project has no worktrees yet. Create an agent and one appears here.")).toBeTruthy()
     expect(screen.queryByText("Your own worktrees")).toBeNull()
+  })
+
+  // Every worktree dux cannot tell who made sits in one group, each saying
+  // why; one the manager does not remove offers its path and nothing else.
+  it("lists each worktree dux cannot tell who made with why, the ones it never removes included", () => {
+    seed([
+      entry({
+        worktree_path: "/wt/free/inner",
+        branch_name: "inner",
+        branch: "inner",
+        adoptable: false,
+        maker: "unknown",
+        maker_doubt: "in_dux_folder",
+      }),
+    ], {
+      attachWorktreeUnknown: [
+        persons({
+          worktree_path: "/wt/acme/linked",
+          worktree_label: "~/wt/acme/linked",
+          branch_name: "linked",
+          branch: "linked",
+          unavailable: { kind: "maker_unknown", doubt: "through_link" },
+          maker_doubt: "through_link",
+        }),
+      ],
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    expect(screen.getByText("dux cannot tell who made these")).toBeTruthy()
+    for (const said of [
+      "dux cannot tell who made it: it is in dux's own worktree folder, and dux has no record of making it.",
+      "dux cannot tell who made it: it is reached through a link into or out of dux's own worktree folder.",
+    ]) {
+      expect(screen.getByText(said)).toBeTruthy()
+    }
+    expect(screen.queryByText(/no worktrees yet/)).toBeNull()
+    expect(screen.queryByRole("button", { name: /linked/ })).toBeNull()
+    expect(screen.getAllByRole("button", { name: "Worktree actions" })).toHaveLength(2)
   })
 
   it("cautions above Create agent that the worktree picked is the person's own, in the engine's words", () => {

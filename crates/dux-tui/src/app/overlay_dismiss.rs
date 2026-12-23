@@ -66,6 +66,7 @@ pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
         | PromptState::PickProjectWorktree(_)
         | PromptState::ManageWorktrees(_)
         | PromptState::LeftoverFolderActions(_)
+        | PromptState::OwnWorktreeActions(_)
         | PromptState::PickProject { .. }
         | PromptState::ProjectActions(_)
         | PromptState::ProjectInfo(_)
@@ -239,6 +240,7 @@ impl App {
             PromptState::ManageWorktrees(_) => self.close_worktree_manager(),
             // Back onto the manager it was opened from, as its Escape does.
             PromptState::LeftoverFolderActions(_) => self.close_leftover_folder_actions(),
+            PromptState::OwnWorktreeActions(_) => self.close_own_worktree_actions(),
 
             // Dismissal is what records the running version as seen, so this
             // must go through the stamping helper.

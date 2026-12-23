@@ -327,6 +327,7 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
         return new Response(
           JSON.stringify({
             persons: [],
+            unknown: [],
             entries: [
               {
                 branch_name: "feat",
@@ -463,6 +464,7 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
           return new Response(
             JSON.stringify({
               persons: [],
+              unknown: [],
               entries: [
                 {
                   branch_name: "feat",

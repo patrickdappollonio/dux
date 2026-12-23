@@ -219,6 +219,7 @@ export const projectsApi = {
       entries: ProjectWorktreeEntryView[]
       leftovers?: LeftoverFolderWire[]
       persons: PersonsWorktreeView[]
+      unknown: PersonsWorktreeView[]
     }>(
       "GET",
       `${projectUrl(id)}/worktrees`,

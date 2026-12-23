@@ -573,6 +573,8 @@ export interface DuxState {
   attachWorktreeLeftovers: LeftoverFolderView[]
   // The project's worktrees the person made, filled alongside entries.
   attachWorktreePersons: PersonsWorktreeView[]
+  // The worktrees dux cannot tell who made that it does not remove, filled alongside entries.
+  attachWorktreeUnknown: PersonsWorktreeView[]
   attachWorktreeLoading: boolean
   attachWorktreeError: Notice | null
   // True when opened from the project picker, enabling the Back control.
@@ -941,6 +943,7 @@ let state: DuxState = {
   attachWorktreeEntries: [],
   attachWorktreeLeftovers: [],
   attachWorktreePersons: [],
+  attachWorktreeUnknown: [],
   attachWorktreeLoading: false,
   attachWorktreeError: null,
   attachWorktreeFromPicker: false,
@@ -7394,6 +7397,7 @@ export function openAttachWorktree(
     attachWorktreeEntries: [],
     attachWorktreeLeftovers: [],
     attachWorktreePersons: [],
+    attachWorktreeUnknown: [],
     attachWorktreeLoading: true,
     attachWorktreeError: null,
     attachWorktreeFromPicker: fromPicker,
@@ -7413,6 +7417,7 @@ function loadProjectWorktrees(projectId: string): void {
         attachWorktreeEntries: res.entries,
         attachWorktreeLeftovers: (res.leftovers ?? []).map(normalizeLeftover),
         attachWorktreePersons: res.persons,
+        attachWorktreeUnknown: res.unknown,
         attachWorktreeLoading: false,
         attachWorktreeError: null,
       })
@@ -7725,6 +7730,7 @@ export function closeAttachWorktree(): void {
     attachWorktreeEntries: [],
     attachWorktreeLeftovers: [],
     attachWorktreePersons: [],
+    attachWorktreeUnknown: [],
     attachWorktreeLoading: false,
     attachWorktreeError: null,
     attachWorktreeFromPicker: false,

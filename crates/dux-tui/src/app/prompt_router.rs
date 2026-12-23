@@ -185,6 +185,7 @@ impl ButtonPressedTarget {
             | PromptMouseTarget::PickProjectWorktreeItem(_)
             | PromptMouseTarget::ManageWorktreeItem(_)
             | PromptMouseTarget::LeftoverFolderActionItem(_)
+            | PromptMouseTarget::OwnWorktreeActionItem(_)
             | PromptMouseTarget::PickProjectItem(_)
             | PromptMouseTarget::ProjectActionItem(_)
             | PromptMouseTarget::ChangeBaseBranchInput
@@ -264,6 +265,9 @@ impl App {
             return Ok(Some(exit));
         }
         if let Some(exit) = self.handle_leftover_folder_actions_prompt_key(key) {
+            return Ok(Some(exit));
+        }
+        if let Some(exit) = self.handle_own_worktree_actions_prompt_key(key) {
             return Ok(Some(exit));
         }
         if let Some(exit) = self.handle_pick_project_worktree_prompt_key(key) {
@@ -494,6 +498,9 @@ impl App {
             }
             PromptMouseTarget::LeftoverFolderActionItem(index) => {
                 self.click_leftover_folder_action_item(index);
+            }
+            PromptMouseTarget::OwnWorktreeActionItem(index) => {
+                self.click_own_worktree_action_item(index);
             }
             PromptMouseTarget::PickProjectItem(index) => {
                 self.click_project_picker_item(index);

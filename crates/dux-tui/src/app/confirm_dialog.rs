@@ -2118,6 +2118,7 @@ mod tests {
                         return_to: None,
                         project: project.clone(),
                         entries: Vec::new(),
+                        others: Vec::new(),
                         leftovers: Vec::new(),
                         loading: false,
                         selected: None,

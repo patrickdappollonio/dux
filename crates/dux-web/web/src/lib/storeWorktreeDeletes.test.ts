@@ -55,7 +55,7 @@ function makeBootstrap(): Bootstrap {
 
 let deleteReply: () => Response = () => new Response(JSON.stringify({ branch: null }), { status: 200 })
 let worktreesReply: () => Response | Promise<Response> = () =>
-  new Response(JSON.stringify({ entries: [], leftovers: [], persons: [] }), {
+  new Response(JSON.stringify({ entries: [], leftovers: [], persons: [], unknown: [] }), {
     status: 200,
     headers: { "content-type": "application/json" },
   })
@@ -104,7 +104,7 @@ beforeEach(() => {
   worktreeListCalls = 0
   countCalls = 0
   worktreesReply = () =>
-    new Response(JSON.stringify({ entries: [], leftovers: [], persons: [] }), {
+    new Response(JSON.stringify({ entries: [], leftovers: [], persons: [], unknown: [] }), {
       status: 200,
       headers: { "content-type": "application/json" },
     })
@@ -146,6 +146,7 @@ describe("reading a project's worktrees twice in a row", () => {
     new Response(
       JSON.stringify({
         persons: [],
+        unknown: [],
         entries: [
           {
             worktree_path: path,
@@ -418,7 +419,7 @@ describe("deleteLeftoverFolder", () => {
     worktreesReply = () => {
       listCall += 1
       if (listCall === 1) {
-        return new Response(JSON.stringify({ entries: [], leftovers: [stuck], persons: [] }), {
+        return new Response(JSON.stringify({ entries: [], leftovers: [stuck], persons: [], unknown: [] }), {
           status: 200,
           headers: { "content-type": "application/json" },
         })
@@ -443,7 +444,7 @@ describe("deleteLeftoverFolder", () => {
     await vi.waitFor(() => expect(worktreeListCalls).toBe(1))
     await vi.waitFor(() => expect(countCalls).toBe(1))
     releaseRefresh(
-      new Response(JSON.stringify({ entries: [], leftovers: [stuck], persons: [] }), {
+      new Response(JSON.stringify({ entries: [], leftovers: [stuck], persons: [], unknown: [] }), {
         status: 200,
         headers: { "content-type": "application/json" },
       }),

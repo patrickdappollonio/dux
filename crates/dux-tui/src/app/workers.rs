@@ -767,11 +767,13 @@ impl App {
                 project_id,
                 result,
                 leftovers,
+                others,
                 status_op_id,
             } => {
                 self.apply_manageable_worktrees_arrived(
                     &project_id,
                     result,
+                    others,
                     leftovers,
                     status_op_id,
                 );
@@ -1692,6 +1694,7 @@ impl App {
         &mut self,
         project_id: &str,
         result: Result<Vec<dux_core::worktree_manager::ManagedWorktree>, String>,
+        others: Vec<ProjectWorktreeEntry>,
         leftovers: Vec<dux_core::leftover_folders::LeftoverFolder>,
         status_op_id: Option<String>,
     ) {
@@ -1702,16 +1705,18 @@ impl App {
             prompt.loading = false;
             match result {
                 Ok(entries) => {
-                    prompt.selected = manager_selectable_rows(&entries, &leftovers)
+                    prompt.selected = manager_selectable_rows(&entries, &others, &leftovers)
                         .into_iter()
                         .next();
                     prompt.entries = entries;
+                    prompt.others = others;
                     prompt.leftovers = leftovers;
                     prompt.error = None;
                     WorktreesFinalOutcome::Loaded
                 }
                 Err(error) => {
                     prompt.entries.clear();
+                    prompt.others.clear();
                     prompt.leftovers.clear();
                     prompt.selected = None;
                     prompt.error = Some(error.clone());
@@ -1720,7 +1725,7 @@ impl App {
             }
         } else {
             if let Ok(entries) = result {
-                note = self.refresh_open_leftover_prompt(project_id, entries, leftovers);
+                note = self.refresh_open_leftover_prompt(project_id, entries, others, leftovers);
             }
             WorktreesFinalOutcome::Dismissed
         };

@@ -11,8 +11,9 @@ use super::{
     App, ConfirmAnswer, ConfirmDeleteLeftoverFolderPrompt, ConfirmDeleteWorktreePrompt,
     CreateAgentRequest, DeleteWorktreeFocus, FullscreenOverlay, InputTarget, LeftoverFolderAction,
     LeftoverFolderActionsPrompt, Listing, ManageWorktreeVisualRow, ManageWorktreesPrompt,
-    ManagerSelection, MouseClickTarget, ProjectActionsPrompt, ProjectWorktreeVisualRow,
-    PromptState, WorktreesFinalOutcome, manage_worktree_visual_rows, manager_selectable_rows,
+    ManagerSelection, MouseClickTarget, OwnWorktreeAction, OwnWorktreeActionsPrompt,
+    ProjectActionsPrompt, ProjectWorktreeEntry, ProjectWorktreeVisualRow, PromptState,
+    WorktreesFinalOutcome, manage_worktree_visual_rows, manager_selectable_rows,
     project_worktree_visual_rows, selectable_project_worktree_indices,
 };
 use crate::keybindings::{Action, BindingScope};
@@ -43,6 +44,7 @@ impl App {
             return_to,
             project: project.clone(),
             entries: Vec::new(),
+            others: Vec::new(),
             leftovers: Vec::new(),
             loading: true,
             selected: None,
@@ -51,24 +53,23 @@ impl App {
         // Declare the loading→final states together, as the adopt picker does:
         // the final depends on whether the manager is still open and matching.
         let project_name = project.name.clone();
-        let op = dux_core::engine::status_op(
-            "Listing the worktrees dux manages for the selected project...",
-        )
-        .resolve_in_handler(move |o: &WorktreesFinalOutcome| match o {
-            WorktreesFinalOutcome::Loaded => dux_core::engine::Final::info(
-                "Choose a worktree to remove. Worktrees an agent holds are listed but cannot be \
-                 removed here; delete that agent first. Deleting a standalone agent leaves its \
-                 directory in place, so remove that one yourself.",
-            ),
-            WorktreesFinalOutcome::Failed(error) => {
-                dux_core::engine::Final::error(dux_core::status_text![
-                    "Failed to list worktrees for project ",
-                    q(&project_name),
-                    format!(": {error}")
-                ])
-            }
-            WorktreesFinalOutcome::Dismissed => dux_core::engine::Final::clear(),
-        });
+        let op = dux_core::engine::status_op("Listing the selected project's worktrees...")
+            .resolve_in_handler(move |o: &WorktreesFinalOutcome| match o {
+                WorktreesFinalOutcome::Loaded => dux_core::engine::Final::info(
+                    "Choose a worktree to remove, or one of your own to start an agent in. \
+                 Worktrees an agent holds are listed but cannot be removed here; delete that \
+                 agent first. Deleting a standalone agent leaves its directory in place, so \
+                 remove that one yourself.",
+                ),
+                WorktreesFinalOutcome::Failed(error) => {
+                    dux_core::engine::Final::error(dux_core::status_text![
+                        "Failed to list worktrees for project ",
+                        q(&project_name),
+                        format!(": {error}")
+                    ])
+                }
+                WorktreesFinalOutcome::Dismissed => dux_core::engine::Final::clear(),
+            });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
         self.pending_worktree_ops.insert(op_id.clone(), op);
@@ -78,14 +79,99 @@ impl App {
     }
 
     /// Act on the manager's selected row: a worktree raises its removal
-    /// confirmation, a left-over folder opens its actions.
+    /// confirmation, one of the person's own and a left-over folder open
+    /// their actions.
     pub(crate) fn activate_manager_selection(&mut self) {
         let PromptState::ManageWorktrees(prompt) = &self.prompt else {
             return;
         };
         match prompt.selected {
             Some(ManagerSelection::Leftover(index)) => self.open_leftover_folder_actions(index),
+            Some(ManagerSelection::Own(index)) => self.open_own_worktree_actions(index),
             Some(ManagerSelection::Worktree(_)) | None => self.confirm_delete_selected_worktree(),
+        }
+    }
+
+    /// Open the actions of the manager's `index`th other worktree, one of the
+    /// person's own an agent can start in.
+    fn open_own_worktree_actions(&mut self, index: usize) {
+        let PromptState::ManageWorktrees(prompt) = &self.prompt else {
+            return;
+        };
+        let Some(worktree) = prompt
+            .others
+            .get(index)
+            .filter(|entry| entry.is_external() && entry.is_selectable())
+            .cloned()
+        else {
+            self.set_error("No worktree of yours is selected.");
+            return;
+        };
+        self.prompt = PromptState::OwnWorktreeActions(Box::new(OwnWorktreeActionsPrompt::new(
+            prompt.clone(),
+            worktree,
+        )));
+    }
+
+    /// Close one of the person's worktrees' actions, back onto the manager.
+    pub(super) fn close_own_worktree_actions(&mut self) {
+        let PromptState::OwnWorktreeActions(prompt) = &self.prompt else {
+            return;
+        };
+        self.prompt = PromptState::ManageWorktrees(prompt.previous.clone());
+    }
+
+    /// Run the action under the cursor of one of the person's worktrees.
+    fn activate_own_worktree_action(&mut self) {
+        let PromptState::OwnWorktreeActions(prompt) = &self.prompt else {
+            return;
+        };
+        let prompt = (**prompt).clone();
+        match prompt.actions.get(prompt.selected).copied() {
+            Some(OwnWorktreeAction::StartAgent) => {
+                let request =
+                    external_worktree_request(prompt.previous.project.clone(), &prompt.worktree);
+                self.open_name_new_agent_prompt_for_request(request);
+            }
+            Some(OwnWorktreeAction::CopyPath) => {
+                self.prompt = PromptState::ManageWorktrees(prompt.previous.clone());
+                self.copy_to_clipboard(
+                    &prompt.worktree.path.to_string_lossy(),
+                    "Worktree's path copied to clipboard.",
+                );
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn handle_own_worktree_actions_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
+        let PromptState::OwnWorktreeActions(prompt) = &mut self.prompt else {
+            return None;
+        };
+        let rows = prompt.actions.len();
+        match self.bindings.lookup(&key, BindingScope::Palette) {
+            Some(Action::CloseOverlay) => self.close_own_worktree_actions(),
+            Some(Action::MoveDown) if prompt.selected + 1 < rows => prompt.selected += 1,
+            Some(Action::MoveUp) if prompt.selected > 0 => prompt.selected -= 1,
+            Some(Action::Confirm) => self.activate_own_worktree_action(),
+            _ => {}
+        }
+        Some(false)
+    }
+
+    /// A click on one of the person's worktrees' action rows selects it; a
+    /// double click runs it, like every other picker.
+    pub(super) fn click_own_worktree_action_item(&mut self, index: usize) {
+        let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
+        let PromptState::OwnWorktreeActions(prompt) = &mut self.prompt else {
+            return;
+        };
+        if index >= prompt.actions.len() {
+            return;
+        }
+        prompt.selected = index;
+        if double_click {
+            self.activate_own_worktree_action();
         }
     }
 
@@ -109,6 +195,7 @@ impl App {
         &mut self,
         project_id: &str,
         entries: Vec<dux_core::worktree_manager::ManagedWorktree>,
+        others: Vec<ProjectWorktreeEntry>,
         leftovers: Vec<dux_core::leftover_folders::LeftoverFolder>,
     ) -> Option<dux_core::status_text::StatusText> {
         let (manager, folder) = match &mut self.prompt {
@@ -139,11 +226,12 @@ impl App {
             ]),
         };
         manager.selected = fresh.map(ManagerSelection::Leftover).or_else(|| {
-            crate::app::manager_selectable_rows(&entries, &leftovers)
+            crate::app::manager_selectable_rows(&entries, &others, &leftovers)
                 .into_iter()
                 .next()
         });
         manager.entries = entries;
+        manager.others = others;
         manager.leftovers = leftovers;
         manager.loading = false;
         manager.error = None;
@@ -275,7 +363,7 @@ impl App {
         };
         let Some(entry) = (match prompt.selected {
             Some(ManagerSelection::Worktree(index)) => prompt.entries.get(index),
-            Some(ManagerSelection::Leftover(_)) | None => None,
+            Some(ManagerSelection::Own(_) | ManagerSelection::Leftover(_)) | None => None,
         }) else {
             self.set_error("No worktree is selected.");
             return;
@@ -413,7 +501,8 @@ impl App {
         match self.bindings.lookup(&key, BindingScope::Palette) {
             Some(Action::CloseOverlay) => self.close_worktree_manager(),
             Some(Action::MoveDown) => {
-                let selectable = manager_selectable_rows(&prompt.entries, &prompt.leftovers);
+                let selectable =
+                    manager_selectable_rows(&prompt.entries, &prompt.others, &prompt.leftovers);
                 if let Some(current) = prompt.selected
                     && let Some(position) = selectable.iter().position(|row| *row == current)
                     && let Some(next) = selectable.get(position + 1)
@@ -424,7 +513,8 @@ impl App {
                 }
             }
             Some(Action::MoveUp) => {
-                let selectable = manager_selectable_rows(&prompt.entries, &prompt.leftovers);
+                let selectable =
+                    manager_selectable_rows(&prompt.entries, &prompt.others, &prompt.leftovers);
                 if let Some(current) = prompt.selected
                     && let Some(position) = selectable.iter().position(|row| *row == current)
                     && position > 0
@@ -542,6 +632,7 @@ impl App {
             PromptState::ManageWorktrees(prompt) => {
                 let rows = manage_worktree_visual_rows(
                     &prompt.entries,
+                    &prompt.others,
                     &prompt.leftovers,
                     if prompt.loading {
                         Listing::Loading
@@ -557,6 +648,12 @@ impl App {
                         ) =>
                     {
                         Some(ManagerSelection::Worktree(*index))
+                    }
+                    ManageWorktreeVisualRow::Other(index)
+                        if crate::app::own_startable_indices(&prompt.others)
+                            .any(|own| own == *index) =>
+                    {
+                        Some(ManagerSelection::Own(*index))
                     }
                     ManageWorktreeVisualRow::Leftover(index) => {
                         Some(ManagerSelection::Leftover(*index))
@@ -634,14 +731,7 @@ impl App {
         };
 
         let request = if entry.is_external() {
-            CreateAgentRequest::ExternalWorktree {
-                project,
-                worktree_path: entry.path.clone(),
-                branch_name: entry.branch_name.clone(),
-                custom_name: Some(entry.display_name()),
-                agents: Vec::new(),
-                projects: Vec::new(),
-            }
+            external_worktree_request(project, &entry)
         } else {
             let managed_root = self.engine.paths.worktrees_root.join(&project.name);
             let default_name = entry
@@ -717,6 +807,19 @@ impl App {
         if double_click {
             self.activate_leftover_folder_action();
         }
+    }
+}
+
+/// The request for an agent right in `entry`, one of the person's own
+/// worktrees of `project`, named after its folder until the person renames it.
+fn external_worktree_request(project: Project, entry: &ProjectWorktreeEntry) -> CreateAgentRequest {
+    CreateAgentRequest::ExternalWorktree {
+        project,
+        worktree_path: entry.path.clone(),
+        branch_name: entry.branch_name.clone(),
+        custom_name: Some(entry.display_name()),
+        agents: Vec::new(),
+        projects: Vec::new(),
     }
 }
 
@@ -854,12 +957,21 @@ mod tests {
 
     /// The manager as a screen of text, with `entries` listed.
     fn manager_screen(entries: Vec<ManagedWorktree>) -> String {
+        manager_screen_with(entries, Vec::new())
+    }
+
+    /// The manager as a screen of text, with `entries` and `others` listed.
+    fn manager_screen_with(
+        entries: Vec<ManagedWorktree>,
+        others: Vec<ProjectWorktreeEntry>,
+    ) -> String {
         let mut app = test_app(default_bindings());
         let project = app.engine.projects[0].clone();
         app.prompt = PromptState::ManageWorktrees(ManageWorktreesPrompt {
             return_to: None,
             project,
             entries,
+            others,
             leftovers: Vec::new(),
             loading: false,
             selected: None,
@@ -922,10 +1034,176 @@ mod tests {
                 .to_string()
         };
         assert!(
-            line("br-feature-x").contains("dux cannot tell who made this"),
+            line("br-feature-x")
+                .contains("dux cannot tell who made it: it is in dux's own worktree folder"),
             "{screen}"
         );
         assert!(!line("br-free").contains("cannot tell"), "{screen}");
+    }
+
+    /// One of the worktrees the manager lists but never removes, at
+    /// `/srv/own/<name>` on branch `name`, made by `made_by`.
+    fn other_row(name: &str, made_by: dux_core::worker::WorktreeMaker) -> ProjectWorktreeEntry {
+        ProjectWorktreeEntry {
+            path: PathBuf::from(format!("/srv/own/{name}")),
+            branch_name: name.to_string(),
+            branch: Some(name.to_string()),
+            made_by,
+            checkout: None,
+            holder: None,
+            in_project_folder: false,
+            folder_gone: false,
+            locked: false,
+        }
+    }
+
+    /// The person's own worktrees and the ones dux cannot tell who made sit in
+    /// groups of their own: an own one an agent can start in is selectable, one
+    /// that cannot says why in the engine's caption, and one dux cannot tell
+    /// who made says why it cannot tell; neither is ever a removable row.
+    #[test]
+    fn the_persons_worktrees_and_those_of_unknown_maker_are_listed_apart_saying_why() {
+        use dux_core::worker::{MakerDoubt, WorktreeHolder, WorktreeMaker};
+        let mut gone = other_row("gone-own", WorktreeMaker::Person);
+        gone.folder_gone = true;
+        let mut taken = other_row("taken-own", WorktreeMaker::Person);
+        taken.holder = Some(WorktreeHolder {
+            session_id: "s9".to_string(),
+            name: "fixer".to_string(),
+        });
+        let others = vec![
+            other_row("mine-own", WorktreeMaker::Person),
+            gone,
+            taken,
+            other_row("linked-in", WorktreeMaker::Unknown(MakerDoubt::ThroughLink)),
+        ];
+        let entries = vec![held_row("free", None, None)];
+        assert_eq!(
+            manager_selectable_rows(&entries, &others, &[]),
+            vec![ManagerSelection::Worktree(0), ManagerSelection::Own(0)]
+        );
+        let screen = manager_screen_with(entries, others);
+        let line = |name: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("{name} is listed:\n{screen}"))
+                .to_string()
+        };
+        assert!(screen.contains("Your Own Worktrees"), "{screen}");
+        assert!(
+            screen.contains("dux Cannot Tell Who Made These"),
+            "{screen}"
+        );
+        assert!(line("gone-own").contains("Its folder is gone."), "{screen}");
+        assert!(
+            line("taken-own").contains("Agent  fixer  already works in it."),
+            "{screen}"
+        );
+        assert!(
+            line("linked-in").contains("dux cannot tell who made it: it is reached through a link"),
+            "{screen}"
+        );
+        let own = screen.find("Your Own Worktrees").expect("own heading");
+        let unknown = screen.find("dux Cannot Tell").expect("unknown heading");
+        let row_at = |name: &str| screen.find(name).expect("row");
+        assert!(own < row_at("mine-own") && row_at("taken-own") < unknown);
+        assert!(unknown < row_at("linked-in"));
+    }
+
+    /// A worktree of the person's an agent can start in offers exactly that
+    /// and copying its path, and starting one asks for the agent's name for
+    /// an agent right in that worktree; nothing there removes it.
+    #[test]
+    fn an_own_worktree_offers_starting_an_agent_in_it_and_copying_its_path() {
+        let mut app = test_app(default_bindings());
+        open_manager(&mut app, Vec::new());
+        if let PromptState::ManageWorktrees(prompt) = &mut app.prompt {
+            prompt.others = vec![other_row(
+                "mine-own",
+                dux_core::worker::WorktreeMaker::Person,
+            )];
+            prompt.selected = Some(ManagerSelection::Own(0));
+        }
+        app.handle_key(key(KeyCode::Enter)).unwrap();
+        let PromptState::OwnWorktreeActions(actions) = &app.prompt else {
+            panic!("expected the worktree's actions, got {:?}", app.prompt);
+        };
+        assert_eq!(
+            actions
+                .actions
+                .iter()
+                .map(|action| action.label())
+                .collect::<Vec<_>>(),
+            vec!["New agent in this worktree…", "Copy path"]
+        );
+
+        app.handle_key(key(KeyCode::Enter)).unwrap();
+        match &app.prompt {
+            PromptState::NameNewAgent { request, input, .. } => match request {
+                CreateAgentRequest::ExternalWorktree {
+                    worktree_path,
+                    branch_name,
+                    ..
+                } => {
+                    assert_eq!(worktree_path, &PathBuf::from("/srv/own/mine-own"));
+                    assert_eq!(branch_name, "mine-own");
+                    assert_eq!(input.text, "mine-own");
+                }
+                other => panic!("expected an agent in the person's worktree, got {other:?}"),
+            },
+            other => panic!("expected the naming prompt, got {other:?}"),
+        }
+    }
+
+    /// The new-agent picker names the agent working in a worktree by its
+    /// name, never its id, and lists a worktree dux cannot tell who made under
+    /// a heading of its own, never among those that already have an agent,
+    /// saying why dux cannot tell.
+    #[test]
+    fn the_picker_names_the_holding_agent_and_sets_apart_a_worktree_of_unknown_maker() {
+        use dux_core::worker::{MakerDoubt, WorktreeHolder, WorktreeMaker};
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let mut held = other_row("held-one", WorktreeMaker::Dux);
+        held.in_project_folder = true;
+        held.holder = Some(WorktreeHolder {
+            session_id: "9f1c2d3e-uuid".to_string(),
+            name: "tidy-otter".to_string(),
+        });
+        let linked = other_row("linked-in", WorktreeMaker::Unknown(MakerDoubt::ThroughLink));
+        app.prompt = PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries: vec![held, linked],
+            loading: false,
+            selected: None,
+            error: None,
+        });
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render");
+        let screen = crate::app::test_support::screen(terminal.backend().buffer());
+        let line = |name: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("{name} is listed:\n{screen}"))
+                .to_string()
+        };
+        assert!(line("held-one").contains("tidy-otter"), "{screen}");
+        assert!(!screen.contains("9f1c2d3e-uuid"), "{screen}");
+        assert!(
+            line("linked-in").contains("dux cannot tell who made it: it is reached through a link"),
+            "{screen}"
+        );
+        let at = |text: &str| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}:\n{screen}"))
+        };
+        assert!(at("dux Cannot Tell Who Made These") < at("linked-in"));
+        assert!(at("linked-in") < at("Already Has Agent"));
+        assert!(at("Already Has Agent") < at("held-one"));
     }
 
     /// Held by its agent AND used by something else: both are said.
@@ -1030,6 +1308,7 @@ mod tests {
                 .next()
                 .map(ManagerSelection::Worktree),
             entries,
+            others: Vec::new(),
             leftovers: Vec::new(),
             loading: false,
             error: None,
@@ -1064,7 +1343,7 @@ mod tests {
             ),
         ];
         assert_eq!(removable_worktree_indices(&entries), vec![1]);
-        let rows = manage_worktree_visual_rows(&entries, &[], Listing::Loaded, None);
+        let rows = manage_worktree_visual_rows(&entries, &[], &[], Listing::Loaded, None);
         assert!(
             rows.iter()
                 .any(|r| matches!(r, ManageWorktreeVisualRow::Entry(0))),
@@ -1469,7 +1748,7 @@ mod tests {
     ) {
         let mut prompt = manager(Vec::new());
         prompt.project = app.engine.projects[0].clone();
-        prompt.selected = crate::app::manager_selectable_rows(&[], &leftovers)
+        prompt.selected = crate::app::manager_selectable_rows(&[], &[], &leftovers)
             .into_iter()
             .next();
         prompt.leftovers = leftovers;
@@ -1933,6 +2212,7 @@ mod tests {
                 project_id,
                 result: Ok(Vec::new()),
                 leftovers,
+                others: Vec::new(),
                 status_op_id: None,
             },
         );
@@ -2319,7 +2599,7 @@ mod tests {
             app.activate_manager_selection();
             let project_id = app.engine.projects[0].id.clone();
             let note = app
-                .refresh_open_leftover_prompt(&project_id, Vec::new(), leftovers)
+                .refresh_open_leftover_prompt(&project_id, Vec::new(), Vec::new(), leftovers)
                 .expect("the note that closed the prompt");
             app.set_info(note);
             let (_, _, status_text) = app
@@ -2736,6 +3016,7 @@ mod tests {
         let rows = crate::app::manage_worktree_visual_rows(
             &entries,
             &[],
+            &[],
             crate::app::Listing::Loaded,
             None,
         );
@@ -2747,6 +3028,7 @@ mod tests {
             return_to: None,
             project,
             entries,
+            others: Vec::new(),
             leftovers: Vec::new(),
             loading: false,
             selected: Some(crate::app::ManagerSelection::Worktree(0)),

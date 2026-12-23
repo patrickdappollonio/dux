@@ -1226,6 +1226,7 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
         }
     }
     report.say(format_args!("{}", removed_worktrees_line(removed.len())));
+    say_persons_worktrees_kept(&sessions, report);
     remove_created_folders(&created_folders, &mut kept_folders, report);
 
     // What the loop above could not account for goes with the root, except a folder
@@ -1766,6 +1767,25 @@ fn worktree_holds_occupied_folder(worktree: &Path, occupied: &[PathBuf]) -> bool
     occupied
         .iter()
         .any(|folder| dux_core::worktree_ops::folder_contains(worktree, folder))
+}
+
+/// Name each worktree the person made that an agent ran in, which the reset
+/// keeps with its branch, once each.
+fn say_persons_worktrees_kept(
+    sessions: &[dux_core::model::AgentSession],
+    report: &mut ResetReport,
+) {
+    let mut kept: Vec<&str> = sessions
+        .iter()
+        .filter_map(|session| session.workspace.persons_worktree())
+        .collect();
+    kept.sort_unstable();
+    kept.dedup();
+    for path in kept {
+        report.say(format_args!(
+            "kept {path}, a worktree you made, and its branch: dux never removes either"
+        ));
+    }
 }
 
 /// The factory reset's stdout summary, counting the worktrees it removed.
@@ -4328,7 +4348,8 @@ mod tests {
     /// A factory reset leaves every worktree the person made where an agent
     /// ran as it was: one outside dux's folders, one inside dux's own worktree
     /// folder, and one inside a managed worktree, which is kept for it. The
-    /// folder, its files, its registration with git and its branch all stay.
+    /// folder, its files, its registration with git and its branch all stay,
+    /// and its summary names each of them.
     #[test]
     fn a_factory_reset_leaves_every_worktree_the_person_made_untouched() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -4379,12 +4400,22 @@ mod tests {
         }
         drop(store);
 
-        let (mut report, _out, err) = reading_report();
+        let (mut report, out, err) = reading_report();
         run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
 
         let listed = git_ok(&repo, &["worktree", "list", "--porcelain"]);
         for ((id, path, branch), tip) in persons.iter().zip(&tips) {
             assert_persons_worktree_untouched(&repo, &listed, id, path, branch, tip);
+        }
+        let said = out.text();
+        for (_, path, _) in &persons {
+            assert!(
+                said.contains(&format!(
+                    "kept {}, a worktree you made, and its branch: dux never removes either",
+                    path.display()
+                )),
+                "{said}"
+            );
         }
         let warned = err.text();
         assert!(

@@ -214,6 +214,7 @@ fn the_worktree_manager_cuts_a_wide_folder_name_in_the_middle_by_columns() {
         return_to: None,
         project,
         entries: vec![managed(LONG_CJK, "brone"), managed("plain", "brtwo")],
+        others: Vec::new(),
         leftovers: Vec::new(),
         loading: false,
         selected: Some(crate::app::ManagerSelection::Worktree(0)),
