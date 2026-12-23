@@ -803,6 +803,9 @@ pub struct AgentLaunchReadyData {
     /// The spawn's ticket, kept until the engine has registered the new
     /// session (see [`crate::process_sessions::SpawnGate`]).
     pub spawn_ticket: Option<crate::process_sessions::SpawnTicket>,
+    /// Why the launch started with the global environment variables only,
+    /// told once the engine keeps it; `None` when nothing was held back.
+    pub held_back: Option<crate::prose::Prose>,
 }
 
 impl std::fmt::Debug for AgentLaunchReadyData {
@@ -810,6 +813,7 @@ impl std::fmt::Debug for AgentLaunchReadyData {
         f.debug_struct("AgentLaunchReadyData")
             .field("request", &self.request)
             .field("spawn_ticket", &self.spawn_ticket)
+            .field("held_back", &self.held_back)
             .finish_non_exhaustive()
     }
 }

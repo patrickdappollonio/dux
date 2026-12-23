@@ -4574,15 +4574,14 @@ fn run_agent_launch_job_with(
         }
     };
     logger::info(&format!("PTY session started for {}", request.session.id));
-    announce_started(
-        worker_tx,
+    let _ = worker_tx.send(WorkerEvent::AgentLaunchReady(Box::new(
         AgentLaunchReadyData {
             request,
             client,
             spawn_ticket: Some(spawn_ticket),
+            held_back,
         },
-        held_back,
-    );
+    )));
 }
 
 /// Write to dux.log, by name, the inherited variables `client`, the launch of
@@ -4596,27 +4595,6 @@ fn log_held_back_variables(request: &AgentLaunchRequest, client: &crate::pty::Pt
             request.session.id,
             held.len(),
             held.join(", ")
-        ));
-    }
-}
-
-/// Tell the engine the launch in `ready` started, and then, when its project's
-/// variables were held back, the person why it has the global ones only.
-fn announce_started(
-    worker_tx: &Sender<WorkerEvent>,
-    ready: AgentLaunchReadyData,
-    held_back: Option<crate::prose::Prose>,
-) {
-    let agent = ready.request.session.display_label();
-    let _ = worker_tx.send(WorkerEvent::AgentLaunchReady(Box::new(ready)));
-    if let Some(why) = held_back {
-        let said = crate::prose::Prose::new()
-            .text("Agent ")
-            .quoted(agent)
-            .text(" started with the global environment variables only. ")
-            .then(why);
-        let _ = worker_tx.send(WorkerEvent::PollerStatus(
-            crate::engine::StatusUpdate::warning(said),
         ));
     }
 }

@@ -1097,7 +1097,7 @@ fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
             |env: &[(String, String)]| env.iter().any(|(name, _)| name == "PROJECT_ONLY");
         assert!(!has_secret(&request.env), "nothing before git confirms");
 
-        let (env, said) = launched(&engine, request);
+        let (env, said) = launched(&mut engine, request);
         let env = env.unwrap_or_else(|failed| panic!("{failed}"));
 
         assert_eq!(has_secret(&env), !swapped, "swapped: {swapped}");
@@ -1112,10 +1112,11 @@ fn a_launch_gives_the_projects_variables_only_once_git_confirms_the_folder() {
     }
 }
 
-/// Run the launch `request` to its end: the environment its agent started
-/// with, or the sentence it failed with, and everything posted meanwhile.
+/// Run the launch `request` to its end, handing a launch that started to the
+/// engine: the environment its agent started with, or the sentence it failed
+/// with, and everything posted meanwhile.
 fn launched(
-    engine: &Engine,
+    engine: &mut Engine,
     request: crate::worker::AgentLaunchRequest,
 ) -> (Result<Vec<(String, String)>, String>, String) {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1125,8 +1126,9 @@ fn launched(
     while let Ok(event) = rx.try_recv() {
         match event {
             WorkerEvent::AgentLaunchReady(ready) => {
-                ready.client.terminate();
-                ended = Some(Ok(ready.request.env));
+                ended = Some(Ok(ready.request.env.clone()));
+                engine.process_worker_event(WorkerEvent::AgentLaunchReady(ready));
+                told.extend(posted(engine));
             }
             WorkerEvent::AgentLaunchFailed(failed) => {
                 ended = Some(Err(failed.message.message().to_string()));
@@ -1136,6 +1138,34 @@ fn launched(
         }
     }
     (ended.expect("a launch answer"), told.join(" "))
+}
+
+/// A launch the engine does not keep, here because its agent was deleted
+/// while it ran, is never said to have started, though git did not confirm
+/// the folder.
+#[test]
+fn a_launch_the_engine_drops_is_never_said_to_have_started() {
+    let persons = nested();
+    let (mut engine, _tmp) = persons.engine();
+    crate::test_provider::defuse_config(&mut engine.config);
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "a secret".to_string());
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    swap_for_a_plain_folder(&persons);
+    let session = engine.session_by_id("x1").unwrap().clone();
+    let request = engine.build_agent_launch_request(
+        session,
+        crate::model::ConversationStart::Fresh,
+        (24, 80),
+        crate::worker::AgentLaunchKind::StartupAutoReopen,
+    );
+    engine.sessions.retain(|session| session.id != "x1");
+
+    let (ended, said) = launched(&mut engine, request);
+
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(!said.contains("started with"), "{said}");
 }
 
 /// A launch that fails after git did not confirm the folder, here because
@@ -1159,7 +1189,7 @@ fn a_launch_that_fails_is_never_said_to_have_started() {
     );
     request.provider_config.command = "dux-test-no-such-provider".to_string();
 
-    let (ended, said) = launched(&engine, request);
+    let (ended, said) = launched(&mut engine, request);
 
     assert!(ended.is_err(), "the agent started");
     assert!(!said.contains("started with"), "{said}");
@@ -1199,7 +1229,7 @@ fn a_broken_project_variable_stops_only_a_launch_that_would_get_it() {
             crate::worker::AgentLaunchKind::StartupAutoReopen,
         );
 
-        let (ended, said) = launched(&engine, request);
+        let (ended, said) = launched(&mut engine, request);
 
         if swapped {
             let env = ended.expect("the agent starts with the global variables");

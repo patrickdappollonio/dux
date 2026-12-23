@@ -2541,6 +2541,7 @@ impl Engine {
             mut request,
             client,
             spawn_ticket: _spawn_ticket,
+            held_back,
         } = data;
         self.tracked_launch_ready(&mut request);
         let session = request.session.clone();
@@ -2557,7 +2558,7 @@ impl Engine {
 
         if let AgentLaunchKind::Create { status_op_id, .. } = &request.kind {
             let status_op_id = status_op_id.clone();
-            return self.process_create_launch_ready(request, client, &status_op_id);
+            return self.process_create_launch_ready(request, client, &status_op_id, held_back);
         }
 
         // Non-Create branches share the "drop on missing session" guard.
@@ -2612,6 +2613,7 @@ impl Engine {
             .then(|| self.detach_conflicting_worktree_session(&session))
             .flatten();
         if inserted.kept() {
+            self.say_started_with_global_variables_only(&session, held_back);
             self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
             // A tracked reopen that fails shows its card; only an untracked
@@ -2651,6 +2653,25 @@ impl Engine {
             },
             None,
         )
+    }
+
+    /// Tell the person why agent `session`, whose launch the engine kept,
+    /// started with the global environment variables only, when `held_back`
+    /// says they were.
+    fn say_started_with_global_variables_only(
+        &self,
+        session: &AgentSession,
+        held_back: Option<crate::prose::Prose>,
+    ) {
+        if let Some(why) = held_back {
+            self.post_status(crate::engine::StatusUpdate::warning(
+                crate::prose::Prose::new()
+                    .text("Agent ")
+                    .quoted(session.display_label())
+                    .text(" started with the global environment variables only. ")
+                    .then(why),
+            ));
+        }
     }
 
     fn pin_launched_provider_if_different(
@@ -2698,6 +2719,7 @@ impl Engine {
         request: crate::worker::AgentLaunchRequest,
         client: crate::pty::PtyClient,
         status_op_id: &str,
+        held_back: Option<crate::prose::Prose>,
     ) -> (AgentLaunchReadyOutcome, Option<ResolvedFinal>) {
         let session = request.session.clone();
         let pty_size = request.pty_size;
@@ -2743,6 +2765,7 @@ impl Engine {
             .then(|| self.detach_conflicting_worktree_session(&session))
             .flatten();
         if inserted.kept() {
+            self.say_started_with_global_variables_only(&session, held_back);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
         }
         self.list_created_agent_first(session.clone());
@@ -11371,6 +11394,7 @@ mod tests {
                 .expect("spawn cat");
         let data = AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: AgentLaunchRequest {
                 tab_id: tab.clone(),
                 provider: session.provider.clone(),
@@ -11430,6 +11454,7 @@ mod tests {
         );
         let data = AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: AgentLaunchRequest {
                 tab_id: tab.clone(),
                 provider: session.provider.clone(),

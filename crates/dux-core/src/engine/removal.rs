@@ -2928,6 +2928,7 @@ mod tests {
         let (_outcome, final_status) =
             engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
                 spawn_ticket: None,
+                held_back: None,
                 request: crate::worker::AgentLaunchRequest {
                     tab_id: tab,
                     provider: session.provider.clone(),
@@ -3051,6 +3052,7 @@ mod tests {
         let (outcome, final_status) =
             engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
                 spawn_ticket: None,
+                held_back: None,
                 request: crate::worker::AgentLaunchRequest {
                     tab_id: tab,
                     provider: session.provider.clone(),
@@ -3136,6 +3138,7 @@ mod tests {
             let (outcome, _) =
                 engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
                     spawn_ticket: None,
+                    held_back: None,
                     request: crate::worker::AgentLaunchRequest {
                         tab_id: session.slot_tab_id().to_owned(),
                         provider: session.provider.clone(),

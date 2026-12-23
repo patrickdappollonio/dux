@@ -10717,6 +10717,7 @@ mod tests {
                 .unwrap();
         let _ = engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: crate::worker::AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),
@@ -17385,6 +17386,7 @@ mod tab_ops_tests {
         engine.close_tab("s1", "s1-slot").expect("promotion");
         engine.process_agent_launch_ready(AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request,
             client: spawn_cat(tmp.path()),
         });
@@ -18072,6 +18074,7 @@ mod tab_ops_tests {
         );
         engine.process_agent_launch_ready(AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request,
             client: spawn_cat(tmp.path()),
         });
@@ -18105,6 +18108,7 @@ mod tab_ops_tests {
         );
         engine.process_agent_launch_ready(AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request,
             client: spawn_cat(tmp.path()),
         });

@@ -2233,6 +2233,7 @@ mod tests {
             .expect("a pty running cat");
         let _ = engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
             spawn_ticket: None,
+            held_back: None,
             request: crate::worker::AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),

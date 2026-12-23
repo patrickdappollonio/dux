@@ -5108,6 +5108,7 @@ mod tests {
         let (outcome, _final) =
             engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
                 spawn_ticket: None,
+                held_back: None,
                 request,
                 client,
             });
