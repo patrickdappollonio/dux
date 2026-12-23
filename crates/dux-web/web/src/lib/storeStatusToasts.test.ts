@@ -970,3 +970,63 @@ describe("a change whose body this browser could not put together", () => {
 function proseOrText(message: unknown): string {
   return typeof message === "string" ? message : renderToStaticMarkup(createElement(Fragment, null, renderProse(message as Prose)))
 }
+
+// The server replays the statuses of the last moments to a page as it
+// connects, right after `connected` and before anything else; a page opened
+// just after several operations finished hears them all at once.
+describe("the statuses a page hears as it first connects", () => {
+  const toastText = (call: unknown[]) => String(call[0])
+
+  it("shows warnings and errors as they are and folds the successes into one line", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    mod.eventsSocket.onEvent({ event: "connected", id: "c1" })
+    status(mod, "stop-a", "info", "Agent a shut down.")
+    status(mod, "reload", "info", "Configuration reloaded.")
+    status(mod, "pull-b", "busy", "Pulling b…")
+    status(mod, "pull-b", "info", "Pulled b.")
+    status(mod, "refresh", "warning", "Could not refresh demo-api.")
+    status(mod, "pull-c", "error", "Pull failed.")
+
+    mod.eventsSocket.onEvent({ event: "session.changes" })
+    // A busy whose final is folded is taken away, not left spinning; sonner
+    // would drop a toast raised on an id it was just told to dismiss.
+    expect(vi.mocked(toast.dismiss).mock.calls).toEqual([["pull-b"]])
+    expect(vi.mocked(toast.success).mock.calls.map(toastText)).toEqual([
+      "3 operations finished successfully just before this page opened.",
+    ])
+    expect(vi.mocked(toast.warning).mock.calls.map(toastText)).toEqual(["Could not refresh demo-api."])
+    expect(vi.mocked(toast.error).mock.calls.map(toastText)).toEqual(["Pull failed."])
+    // The newest toast is in front, so the line about the successes goes first.
+    const order = (fn: unknown) => vi.mocked(fn as () => void).mock.invocationCallOrder[0]
+    expect(order(toast.success)).toBeLessThan(order(toast.warning))
+    expect(order(toast.warning)).toBeLessThan(order(toast.error))
+
+    status(mod, "later", "info", "Agent d shut down.")
+    expect(vi.mocked(toast.success).mock.calls.map(toastText).at(-1)).toBe("Agent d shut down.")
+  })
+
+  it("shows one success as it is", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    mod.eventsSocket.onEvent({ event: "connected", id: "c1" })
+    status(mod, "reload", "info", "Configuration reloaded.")
+    mod.eventsSocket.onEvent({ event: "session.changes" })
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenCalledWith("Configuration reloaded.", expect.objectContaining({ id: "reload" }))
+  })
+
+  it("folds nothing a reconnect replays, which this page has already shown", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    mod.eventsSocket.onEvent({ event: "connected", id: "c1" })
+    mod.eventsSocket.onEvent({ event: "session.changes" })
+    mod.eventsSocket.onEvent({ event: "connected", id: "c2" })
+    status(mod, "stop-a", "info", "Agent a shut down.")
+    status(mod, "reload", "info", "Configuration reloaded.")
+    expect(vi.mocked(toast.success).mock.calls.map(toastText)).toEqual([
+      "Agent a shut down.",
+      "Configuration reloaded.",
+    ])
+  })
+})

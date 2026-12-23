@@ -1,9 +1,19 @@
 // On a phone the editor's file tree is the screen until a file is opened, then
 // gives the room to the file, and comes back on the header's toggle. A menu
-// opened from the tree and closed again leaves it where it was.
+// opened from the tree and closed again leaves it where it was. The first file
+// opened from the tree is one step in the browser's history, so Back shows the
+// tree again; switching to another file adds none.
 
 const AGENT = "add-rate-limits"
 const FILE = "README.md"
+// A second file, in a folder of the tree.
+const FOLDER = "src"
+const OTHER = "main.py"
+
+// Where the page stands in the browser's history: a push moves it on, a
+// replace keeps it. The history's length cannot say, since a menu that opened
+// and closed leaves an entry ahead of it that the next push overwrites.
+const historyIndex = (page) => page.evaluate(() => navigation.currentEntry.index)
 
 // The tree is shown when its entries can be read: the file's own row in it is
 // on screen at a readable width. A hidden tree leaves them clipped to a sliver.
@@ -54,9 +64,12 @@ module.exports = {
     const dev = await H.device(ctx, "phone")
     await H.openEditor(dev, await H.agentId(AGENT))
     await expectTree(H, dev.page, true, "With no file open")
+    const atTree = await historyIndex(dev.page)
 
     await H.press(dev, { name: `^${FILE}$`, selector: "button" })
     await expectTree(H, dev.page, false, `Once ${FILE} is opened`)
+    const afterFirst = await historyIndex(dev.page)
+    H.expect(afterFirst === atTree + 1, `Opening ${FILE} from the tree should move the page one step on in the browser's history; it went from entry ${atTree} to ${afterFirst}`)
 
     await H.press(dev, { name: "^Show the file explorer$", selector: "button" })
     await expectTree(H, dev.page, true, "After the header's Show the file explorer")
@@ -71,5 +84,16 @@ module.exports = {
     await dev.page.keyboard.press("Escape")
     await H.waitFor(dev.page, () => document.querySelector('[role="menu"]') === null, "the explorer's menu to close on Escape")
     await expectTree(H, dev.page, true, "After the explorer's ⋯ menu opened and closed on Escape")
+
+    await H.press(dev, { name: `^${FOLDER}$`, selector: "button" })
+    await H.press(dev, { name: `^${OTHER}$`, selector: "button" })
+    await H.until(async () => (await treeShown(dev.page, FILE)).shown === false, `the tree to hide once ${OTHER} is opened`, { timeout: 3000 })
+    const afterSwitch = await historyIndex(dev.page)
+    H.expect(afterSwitch === afterFirst, `Switching from ${FILE} to ${OTHER} should keep the page on its entry of the browser's history; it went from entry ${afterFirst} to ${afterSwitch}`)
+
+    await H.back(dev)
+    await expectTree(H, dev.page, true, `After Back from ${OTHER}`)
+    const address = await dev.page.evaluate(() => decodeURIComponent(location.hash))
+    H.expect(!address.includes(OTHER) && !address.includes(FILE), `After Back from ${OTHER} the address should name no file; it is ${address}`)
   },
 }

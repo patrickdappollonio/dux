@@ -119,6 +119,16 @@ describe("settingsDescriptors", () => {
     }
   })
 
+  // Keys are configurable, so help that spells one out goes stale.
+  it("no help text names a key", () => {
+    const chord = /\b(Ctrl|Control|Cmd|Command|Shift|Alt|Option|Meta)\s*\+/i
+    for (const d of allSettingDescriptors()) {
+      expect(d.description, `description for ${d.key}`).not.toMatch(chord)
+      const zero = d.control.kind === "number" ? (d.control.zeroMeaning ?? "") : ""
+      expect(zero, `zero meaning for ${d.key}`).not.toMatch(chord)
+    }
+  })
+
   it("the Changes-pane description says the runtime toggle saves this same preference", () => {
     // The runtime toggle (the pane's hide item, the header's show button) goes
     // through setChangesPaneVisibility -> PUT /api/v1/ui/changes-pane, which

@@ -1252,11 +1252,84 @@ function handleSessionChangesTick(event: EventsServerMessage): void {
   }
 }
 
+type HeldStatus = {
+  key: string | null | undefined
+  tone: string
+  message: Notice
+  sticky: boolean
+  copy: string | null
+}
+
+// The statuses the server replays as this page first connects, held until the
+// replay ends so its successes can be told as one line; null outside it.
+let openingReplay: {
+  held: HeldStatus[]
+  // Keys whose spinner the replay put on screen.
+  busy: Set<string>
+  ends: ReturnType<typeof setTimeout>
+} | null = null
+let heardConnected = false
+// The replay is the frames right after `connected`; this bounds the wait for
+// the first frame after it.
+const OPENING_REPLAY_MS = 1500
+
+function startOpeningReplay(): void {
+  const first = !heardConnected
+  heardConnected = true
+  // A reconnect replays what this page has already shown, and a phone shows
+  // fewer toasts at once and keeps its stack as it is.
+  if (!first || isMobileViewport()) return
+  openingReplay = { held: [], busy: new Set(), ends: setTimeout(endOpeningReplay, OPENING_REPLAY_MS) }
+}
+
+// A plain success; one that asks something or must stay is told as it is.
+function foldable(status: HeldStatus): boolean {
+  return (status.tone === "info" || status.tone === "success") && !status.sticky && status.copy === null
+}
+
+// The line about the successes goes first, so the warnings and errors stay in
+// front of it.
+function endOpeningReplay(): void {
+  if (openingReplay === null) return
+  const { held, busy, ends } = openingReplay
+  openingReplay = null
+  clearTimeout(ends)
+  const successes = held.filter(foldable).length
+  if (successes > 1) {
+    notifySuccess(`${successes} operations finished successfully just before this page opened.`)
+  }
+  for (const status of held) {
+    if (successes > 1 && foldable(status)) {
+      // Its spinner ends with it rather than waiting out its guard.
+      const id = status.key ?? ANON_TOAST_ID
+      if (busy.has(id)) dismissNotification(id)
+      continue
+    }
+    raiseStatusToast(status)
+  }
+}
+
+// Holds a final status the opening replay brings; a busy is told as it comes.
+function holdOpeningStatus(status: HeldStatus): boolean {
+  if (openingReplay === null) return false
+  // A key is one operation, so a newer word on it replaces the older.
+  openingReplay.held = openingReplay.held.filter((h) => status.key == null || h.key !== status.key)
+  if (status.tone === "busy") {
+    openingReplay.busy.add(status.key ?? ANON_TOAST_ID)
+    return false
+  }
+  openingReplay.held.push(status)
+  return true
+}
+
 function routeEvent(event: EventsServerMessage): void {
+  if (event.event === "connected") {
+    if (typeof event.id === "string") setConnectionId(event.id)
+    startOpeningReplay()
+    return
+  }
+  if (event.event !== "status") endOpeningReplay()
   switch (event.event) {
-    case "connected":
-      if (typeof event.id === "string") setConnectionId(event.id)
-      return
     case "status":
       handleStatusEvent(event)
       return
@@ -2740,6 +2813,11 @@ function showStatusToast(
   sticky: boolean,
   copy: string | null = null,
 ): void {
+  const status = { key, tone, message, sticky, copy }
+  if (!holdOpeningStatus(status)) raiseStatusToast(status)
+}
+
+function raiseStatusToast({ key, tone, message, sticky, copy }: HeldStatus): void {
   const id = key ?? ANON_TOAST_ID
   const action = copy === null ? undefined : copyCommandAction(copy, id)
   notifyStatus(tone, message, { id, sticky, action })
@@ -5740,7 +5818,10 @@ export function editorSyncActiveTab(
   setState({
     editorRoute: { root, mode, path, view: canonicalEditorView(mode, path, settled) },
   })
-  syncUrl()
+  // A phone shows the tree or a file, so leaving the tree for a file is a move
+  // Back undoes; a switch between files stays one entry.
+  const leavesTree = isMobileViewport() && cur.path === null && path !== null
+  syncUrl(leavesTree ? "push" : undefined)
 }
 
 /** Replaces the active file's view query parameters (preview, language, encoding) in the URL. */

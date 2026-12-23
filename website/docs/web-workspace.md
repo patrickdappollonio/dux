@@ -563,6 +563,8 @@ How long a finished one stays depends on how much it matters:
 - **An error** stays four times that.
 - Setting `ui.status_clear_seconds = 0` turns auto-clearing off.
 
+Open dux on a computer just after several operations finished and their warnings and errors show as they are, while the successes add up to one message that says how many there were.
+
 ### Pausing to read
 
 A message that clears itself shows how long it has left as a thin bar along its bottom edge, in the message's own color, draining toward the left.

@@ -2726,6 +2726,38 @@ describe("the editor rides the URL", () => {
     expect(index).toBe(depth)
   })
 
+  // A phone shows the tree or a file, never both, so the first file is a
+  // screen of its own; a computer shows both, so it is not.
+  it("on a phone the first file opened from the tree is one step Back undoes, and switching files adds none", async () => {
+    viewportWidth = 390
+    const mod = await loadStore("", [{ id: "s1", project_id: "p1" }])
+    const tree = mod.standaloneEditorHash(agentRoot("s1"))
+    popstateTo(tree)
+    await vi.waitFor(() => expect(mod.getSnapshot().editorRoute?.path).toBeNull())
+    const depth = index
+
+    mod.editorSyncActiveTab(agentRoot("s1"), "file", "a.ts", undefined)
+    expect(loc.hash).toContain("a.ts")
+    expect(index).toBe(depth + 1)
+    mod.editorSyncActiveTab(agentRoot("s1"), "file", "b.ts", undefined)
+    expect(loc.hash).toContain("b.ts")
+    expect(index).toBe(depth + 1)
+
+    history.back()
+    expect(loc.hash).toBe(tree)
+    expect(mod.getSnapshot().editorRoute?.path).toBeNull()
+  })
+
+  it("on a computer the first file opened from the tree replaces the entry", async () => {
+    const mod = await loadStore("", [{ id: "s1", project_id: "p1" }])
+    mod.selectSession("s1")
+    mod.openEditor(agentRoot("s1"))
+    const depth = index
+    mod.editorSyncActiveTab(agentRoot("s1"), "file", "a.ts", undefined)
+    expect(loc.hash).toBe("#/agent/s1/editor/file/a.ts")
+    expect(index).toBe(depth)
+  })
+
   it("one Back closes the editor and keeps tabs, dirty flags, and drafts", async () => {
     const mod = await loadStore("", [{ id: "s1", project_id: "p1" }])
     const drafts = await import("./editorDrafts")
