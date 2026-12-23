@@ -478,3 +478,79 @@ fn a_deleted_agent_is_forgotten_as_one_whose_worktree_was_replaced() {
 
     assert!(!engine.worktree_replaced("s-agent"));
 }
+
+/// A branch rename whose agent's worktree folder, by the time its work runs, is a plain folder
+/// inside another repository runs no git there: git would walk up from it and rename that
+/// repository's branch of the same name.
+#[test]
+fn a_branch_rename_runs_no_git_in_a_folder_that_is_not_the_agents_worktree() {
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let real = tmp.path().canonicalize().unwrap();
+    let worktree = agent_worktree(&mut engine, &real, &repo, "agent");
+    for session in &engine.sessions {
+        engine.session_store.create_session(session).unwrap();
+    }
+    git(
+        &repo,
+        &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+    );
+    let outer = worktree.parent().unwrap();
+    git(outer, &["init", "-q", "-b", "agent"]);
+    git(
+        outer,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "outer",
+        ],
+    );
+    std::fs::create_dir(&worktree).unwrap();
+    let before = git(outer, &["for-each-ref", "--format=%(refname)"]);
+
+    let said = answered(
+        &mut engine,
+        WireCommand::RenameSession {
+            session_id: "s-agent".to_string(),
+            title: "renamed".to_string(),
+            rename_branch: true,
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let key = crate::engine::InFlightKey::BranchRename("s-agent".to_string());
+    while engine.is_in_flight(&key) {
+        assert!(Instant::now() < deadline, "the rename never ended: {said}");
+        if let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) {
+            let _ = engine.process_worker_event(event);
+        }
+    }
+
+    assert_eq!(
+        git(outer, &["for-each-ref", "--format=%(refname)"]),
+        before,
+        "{said}"
+    );
+}
+
+/// The chokepoint every branch git action resolves an agent's workspace through refuses a
+/// worktree dux cannot confirm it made, in the same words as each action.
+#[test]
+fn the_chokepoint_refuses_a_replaced_worktree() {
+    let (engine, _tmp, _repo, _worktree) = replaced();
+
+    let refused = engine
+        .branch_git_workspace("s-agent", "push", "")
+        .map(|worktree| worktree.worktree_path.to_string());
+
+    let said = format!("{:#}", refused.expect_err("the chokepoint refuses"));
+    assert!(said.contains(CANNOT_CONFIRM), "{said}");
+}

@@ -300,6 +300,11 @@ impl Engine {
             previous_title,
         } = dispatch;
         let scope = self.current_origin.clone();
+        // git walks up from a folder that is no longer the worktree, and would rename the
+        // branch of whatever checkout holds it.
+        let check = self
+            .session_by_id(&session_id)
+            .map(|session| self.folder_check(session));
 
         let success_old = old_branch.clone();
         let success_new = new_branch.clone();
@@ -355,8 +360,20 @@ impl Engine {
                 })),
             },
             move |tx| {
-                let result =
-                    crate::git::rename_branch(Path::new(&worktree_path), &old_branch, &new_branch);
+                let result = check
+                    .ok_or_else(|| anyhow::anyhow!("the agent is gone, so no branch was renamed"))
+                    .and_then(|check| {
+                        check
+                            .confirm("rename the branch")
+                            .map_err(anyhow::Error::new)
+                    })
+                    .and_then(|()| {
+                        crate::git::rename_branch(
+                            Path::new(&worktree_path),
+                            &old_branch,
+                            &new_branch,
+                        )
+                    });
                 let status = op.resolve(&result).with_scope(scope);
                 let result = result.map_err(|e| format!("{e:#}"));
                 let _ = tx.send(WorkerEvent::BranchRenameCompleted {
@@ -469,11 +486,7 @@ mod tests {
         );
 
         engine.current_origin = StatusScope::All;
-        let event = engine
-            .worker_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the worker answers");
-        let done = engine.process_worker_event(event);
+        let done = rename_lands(&mut engine);
         let fin = only_status(&done);
         assert_eq!(fin.tone, StatusTone::Info, "{}", fin.message);
         assert_eq!(fin.key, busy.key, "the final answers the busy");
@@ -525,13 +538,20 @@ mod tests {
             .unwrap();
     }
 
-    /// The rename's worker answers, and the reaction to its completion.
+    /// The rename's worker answers, and the reaction to its completion; what the folder
+    /// check before git reported on the way is handed to the engine first.
     fn rename_lands(engine: &mut Engine) -> EventReaction {
-        let event = engine
-            .worker_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the worker answers");
-        engine.process_worker_event(event)
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the worker answers");
+            let completed = matches!(event, WorkerEvent::BranchRenameCompleted { .. });
+            let reaction = engine.process_worker_event(event);
+            if completed {
+                return reaction;
+            }
+        }
     }
 
     /// Git renamed the branch but dux could not save it: that is said, at a

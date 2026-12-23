@@ -17077,13 +17077,19 @@ mod tests {
             engine.is_in_flight(&crate::engine::InFlightKey::BranchRename("s1".into())),
             "the worker runs"
         );
-        // The fixture worktree does not exist, so git fails and the completion
-        // puts the name back.
-        let event = engine
-            .worker_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the worker answers");
-        engine.process_worker_event(event);
+        // The fixture worktree does not exist, so the check before git refuses and the
+        // completion puts the name back.
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the worker answers");
+            let completed = matches!(event, WorkerEvent::BranchRenameCompleted { .. });
+            engine.process_worker_event(event);
+            if completed {
+                break;
+            }
+        }
         assert_eq!(engine.sessions[0].title.as_deref(), Some("s1-title"));
         assert_eq!(engine.sessions[0].branch_name(), Some("feat"));
     }

@@ -7496,8 +7496,9 @@ impl Engine {
     /// # Errors
     ///
     /// Returns an error for an unknown session, the refusal sentence for a standalone
-    /// agent, and for a worktree the person made, one that says why it is not a
-    /// worktree of its project's repository as last probed.
+    /// agent, for a worktree dux made that it cannot confirm is still the one it made, and
+    /// for a worktree the person made, one that says why it is not a worktree of its
+    /// project's repository as last probed.
     pub fn branch_git_workspace(
         &self,
         session_id: &str,
@@ -7508,7 +7509,11 @@ impl Engine {
             return Err(unknown_session(session_id));
         };
         match &session.workspace {
-            crate::model::AgentWorkspace::Managed(_) => {}
+            crate::model::AgentWorkspace::Managed(_) => {
+                if let Some(refusal) = self.worktree_unconfirmed_prose(session_id) {
+                    anyhow::bail!(crate::answer::Refused::prose(refusal));
+                }
+            }
             crate::model::AgentWorkspace::External(external) => {
                 if let Some(state) = crate::working_copy::external_worktree_state_at(
                     Path::new(&external.worktree_path),

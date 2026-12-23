@@ -5927,12 +5927,23 @@ impl App {
         ));
     }
 
+    /// Start `editor_choice` on `worktree_path`, unless it is the folder of an agent dux cannot
+    /// confirm is the one it made.
     pub(crate) fn open_worktree_in_editor(
         &mut self,
         worktree_path: &str,
         session_label: &str,
         editor_choice: &editor::DetectedEditor,
     ) -> Result<()> {
+        if let Some(refusal) = self
+            .engine
+            .sessions
+            .iter()
+            .filter(|session| session.directory() == worktree_path)
+            .find_map(|session| self.engine.worktree_unconfirmed_prose(&session.id))
+        {
+            anyhow::bail!("{}", refusal.plain());
+        }
         editor::launch_editor(editor_choice, Path::new(worktree_path))?;
         self.set_info(dux_core::status_text![
             "Opened agent ",
@@ -9254,6 +9265,25 @@ mod tests {
             names(&app).contains(&"recreate-working-copy".to_string()),
             "and the way out appears the moment the directory is gone"
         );
+    }
+
+    /// Opening the worktree of an agent whose folder dux cannot confirm it made in an editor
+    /// starts no editor there and says why.
+    #[test]
+    fn an_editor_is_not_opened_in_a_replaced_worktree() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        let session = app.engine.sessions[0].clone();
+        app.engine.replaced_worktrees.insert(session.id.clone());
+        let editors = crate::editor::detect_installed_editors();
+        let editor = crate::editor::preferred_editor(&editors, &app.engine.config.editor.default)
+            .expect("the fixture always has a stand-in editor");
+
+        let opened =
+            app.open_worktree_in_editor(session.directory(), &session.display_label(), &editor);
+
+        let said = format!("{:#}", opened.expect_err("no editor opens"));
+        assert!(said.contains("cannot confirm the folder at"), "{said}");
     }
 
     /// An agent whose missing working copy a look found replaced by a folder dux cannot confirm it made
