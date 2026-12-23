@@ -197,6 +197,33 @@ pub(crate) fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook
     }
 }
 
+/// Settles, on a thread of its own, the record of the worktree a removal that ran left at
+/// `worktree`, by a look at its folder, so nothing the person waits for waits on it; a
+/// folder that never answers leaves the record being removed, for the next start.
+pub(crate) fn settle_removal_record_later(db_path: PathBuf, worktree: PathBuf) {
+    let settle = move || {
+        let Some(look) = look_at_folder(&worktree) else {
+            return;
+        };
+        let settled = crate::storage::SessionStore::open_live(&db_path)
+            .and_then(|store| store.settle_removed_worktree(&worktree.to_string_lossy(), look));
+        if let Err(err) = settled {
+            logger::warn(&format!(
+                "could not record what became of the worktree at {}: {err:#}",
+                worktree.display()
+            ));
+        }
+    };
+    if let Err(err) = std::thread::Builder::new()
+        .name("dux-removal-record".to_string())
+        .spawn(settle)
+    {
+        logger::warn(&format!(
+            "could not start recording what a worktree removal left: {err}"
+        ));
+    }
+}
+
 /// What a failed create needs to take its worktree back through the one
 /// removal pipeline every other removal goes through.
 #[derive(Clone)]

@@ -47,6 +47,18 @@ fn record_at(store: &SessionStore, path: &Path) -> Record {
         .unwrap()
 }
 
+/// The record at `path` once nothing is still settling it: its state is no longer removing.
+fn settled_record_at(store: &SessionStore, path: &Path) -> Record {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let record = record_at(store, path);
+        if record.state != "removing" || Instant::now() >= deadline {
+            return record;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A record whose folder was not left behind.
 fn record(origin: &str, how: &str, state: &str, reason: Option<&str>) -> Record {
     Record {
@@ -110,11 +122,11 @@ fn an_agent_delete_records_its_worktree_removed_or_still_there() {
     assert!(!worktrees[0].exists() && worktrees[1].exists());
     let store = &engine.session_store;
     assert_eq!(
-        record_at(store, &worktrees[0]),
+        settled_record_at(store, &worktrees[0]),
         record("created", "at_create", "removed", Some("agent_delete"))
     );
     assert_eq!(
-        record_at(store, &worktrees[1]),
+        settled_record_at(store, &worktrees[1]),
         record("created", "at_create", "present", Some("not_removed"))
     );
     assert_eq!(store.load_pending_worktree_removals().unwrap(), Vec::new());
@@ -190,7 +202,7 @@ fn a_project_removal_keeps_its_worktrees_records_and_a_project_delete_removes_th
     assert!(kept[0].exists() && !removed.exists());
     assert_eq!(now_at(store, &kept[0]), "kept_no_agent");
     assert_eq!(
-        record_at(store, &removed),
+        settled_record_at(store, &removed),
         record("created", "at_create", "removed", Some("project_delete"))
     );
 }
@@ -224,11 +236,11 @@ fn the_worktree_manager_records_what_it_removes() {
     let store = &engine.session_store;
     assert!(!worktrees[0].exists() && !stray.exists());
     assert_eq!(
-        record_at(store, &worktrees[0]),
+        settled_record_at(store, &worktrees[0]),
         record("created", "at_create", "removed", Some("worktree_manager"))
     );
     assert_eq!(
-        record_at(store, &stray),
+        settled_record_at(store, &stray),
         record("unknown", "at_removal", "removed", Some("worktree_manager"))
     );
 }
@@ -298,4 +310,36 @@ fn a_folder_a_removal_leaves_behind_is_marked_until_it_is_deleted() {
         record_at(&engine.session_store, &worktrees[0]),
         record("created", "at_create", "removed", Some("agent_delete"))
     );
+}
+
+/// The worktree manager's outcome waits for no write of its removal's record after git
+/// ran: with the database held by another writer, it comes once the write before git
+/// gives up, not after a second wait for the settle.
+#[test]
+fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
+    use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalAsked};
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_agents(&["held"]);
+    engine.session_store.delete_session("s-held").unwrap();
+    engine.sessions.clear();
+    let admission =
+        engine.admit_manager_removal("p1", &worktrees[0], RemovalAsked::Duxs(BranchRemoval::Keep));
+    let Some(RemovalAdmission::Admitted(ticket)) = admission else {
+        panic!("admitted, got {admission:?}");
+    };
+    let writer = SessionStore::open_live(&engine.paths.sessions_db_path).unwrap();
+    writer.run_sql_for_tests("begin immediate");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ticket.run().is_ok());
+    });
+    let outcome = rx.recv_timeout(Duration::from_secs(8));
+    writer.run_sql_for_tests("rollback");
+
+    assert_eq!(
+        outcome,
+        Ok(true),
+        "the manager's outcome waited on its record"
+    );
+    assert!(!worktrees[0].exists());
 }

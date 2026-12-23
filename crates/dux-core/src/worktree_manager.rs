@@ -1027,7 +1027,7 @@ impl AdmittedRemoval {
 
 /// The manager's one removal of the worktree at `worktree` by git, a folder it leaves
 /// behind recorded for the manager, with its record saying it is being removed first
-/// and settled by a look at its folder after. Blocking.
+/// and settled by a look at its folder after, which nothing waits for. Blocking.
 fn recorded_removal(
     project: &Project,
     paths: &DuxPaths,
@@ -1078,19 +1078,12 @@ fn record_removal_begun(paths: &DuxPaths, project: &Project, worktree: &Path) {
 }
 
 /// Settles the record of the worktree the manager removed at `worktree` by a look at
-/// its folder; a failure is logged. Blocking.
+/// its folder, on a thread of its own.
 fn record_removal_ended(paths: &DuxPaths, worktree: &Path) {
-    let Some(look) = crate::agent_job::look_at_folder(worktree) else {
-        return;
-    };
-    let settled = crate::storage::SessionStore::open_live(&paths.sessions_db_path)
-        .and_then(|store| store.settle_removed_worktree(&worktree.to_string_lossy(), look));
-    if let Err(err) = settled {
-        crate::logger::warn(&format!(
-            "could not record what became of the worktree at {}: {err:#}",
-            worktree.display()
-        ));
-    }
+    crate::agent_job::settle_removal_record_later(
+        paths.sessions_db_path.clone(),
+        worktree.to_path_buf(),
+    );
 }
 
 /// What keeps the worktree `lease` removes, which the request spelled
