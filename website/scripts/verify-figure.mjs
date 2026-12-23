@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Post-build guard for the web-UI figure, run from `npm run build` because the
 // deploy workflow does not run `npm test`. It asserts what `astro build` will not:
-// the page exists and carries the fabricated workspace, the app's stylesheet, no
-// script at all, and the homepage's demo embeds it once, opening on the terminal UI.
+// the page exists and carries the recording's workspace, the app's stylesheet, no
+// script at all, and the homepage's demo embeds it once, opening on the terminal UI. It also
+// checks the hero's two pages.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { momentsProblems, pageProblems } from "../src/lib/figure-checks.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, "..", "dist");
@@ -30,15 +33,12 @@ const figure = readFileSync(figurePage, "utf8");
 // Workspace content, each piece owned by a different real component; if the seed
 // stops reaching the tree these vanish while the wrapper markup stays.
 const EXPECTED = [
-  ["the focused agent (sidebar + header)", "checkout-retry"],
-  ["a sibling agent (sidebar flat list)", "webhook-replay"],
-  ["a project name (sidebar)", "storefront"],
-  ["a second project (sidebar)", "billing-api"],
-  ["the focused branch (header crumbs)", "dux/checkout-retry"],
-  ["a project terminal (sidebar terminals section)", "npm run dev"],
-  ["the pull request (PR lane)", "482"],
-  ["a staged file (changes pane)", "retry-policy.ts"],
-  ["an unstaged file (changes pane)", "CheckoutSummary.tsx"],
+  ["the focused agent (sidebar + header)", "login-redirect"],
+  ["a sibling agent (sidebar flat list)", "cache-warmup"],
+  ["a project name (sidebar)", "demo-api"],
+  ["a second project (sidebar)", "demo-web"],
+  ["a changed file (changes pane)", "tests/redirect.rs"],
+  ["the recording's output (terminal)", "One lookup per login now"],
 ];
 
 for (const [what, needle] of EXPECTED) {
@@ -100,4 +100,24 @@ if (home.includes("/dux-screenshot.svg")) {
   fail("the homepage shows the terminal UI's still as well as the recording; the demo shows it once.");
 }
 
-console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen.");
+// The hero's two pages: empty roots, the app's stylesheet and no script, filled in by the
+// hero with the moments the home page names, which must be present and not collapsed.
+const heroPages = [
+  ["the hero's web UI page", "web-ui-moments", "data-moments-src", ["login-redirect", "cache-warmup", "demo-api", "demo-web"]],
+  ["the hero's phone page", "phone-moments", "data-phone-moments-src", ["retry-budget", "demo-api"]],
+];
+for (const [label, name, attribute, needles] of heroPages) {
+  const page = join(distDir, "figure", name, "index.html");
+  if (!existsSync(page)) fail(`dist/figure/${name}/index.html is missing, so ${label} would be an empty frame.`);
+  const problems = pageProblems(readFileSync(page, "utf8"), label);
+  const src = new RegExp(`\\b${attribute}="([^"]+)"`).exec(home)?.[1];
+  const emitted = src && join(distDir, src);
+  if (!emitted || !existsSync(emitted)) {
+    problems.push(`the home page names no moments for ${label} that the build emitted (${attribute}=${JSON.stringify(src)}).`);
+  } else {
+    problems.push(...momentsProblems(JSON.parse(readFileSync(emitted, "utf8")), `${label}'s moments`, needles));
+  }
+  if (problems.length > 0) fail(problems.join(" "));
+}
+
+console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen; the hero's two pages are present, script-free and not collapsed.");

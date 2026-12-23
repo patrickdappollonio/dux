@@ -1,0 +1,20 @@
+---
+// The phone figure's page for the hero: the app's stylesheet and an empty root, which the
+// hero fills with the app's phone screen at each moment of the recording (`lib/heroStage.ts`).
+import "../../figure/figure.css";
+import { PHONE_LAYOUT } from "../../figure/layout";
+---
+
+<!doctype html>
+<!-- The app is dark-only; its runtime does this in `main.tsx`. -->
+<html lang="en" class="dark" data-layout={PHONE_LAYOUT} style="color-scheme: dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>dux web UI on a phone</title>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

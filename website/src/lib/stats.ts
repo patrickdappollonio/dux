@@ -95,8 +95,39 @@ export async function getNpmTotal(pkg: string): Promise<number | null> {
   return total;
 }
 
-export function formatCount(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+/** A count as the page shows it and as a screen reader says it. */
+export interface Count {
+  shown: string;
+  spoken: string;
+}
+
+/** From here up a count is shortened; below it every digit shows. */
+export const SHORTEN_FROM = 50_000;
+
+const exact = new Intl.NumberFormat("en-US");
+
+/** `tenths` of a unit, its decimal left out when it is a zero: 500 reads "50", 523 reads "52.3". */
+const withDecimal = (tenths: number) => (tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1));
+
+/**
+ * The one style of every download and install count on the site: exact with a thousands
+ * separator below `SHORTEN_FROM`, else in thousands or millions with one decimal, which a
+ * round number leaves out ("50k", not "50.0k"). `spoken` is always the exact number.
+ */
+export function formatCount(n: number): Count {
+  const spoken = exact.format(n);
+  if (n < SHORTEN_FROM) return { shown: spoken, spoken };
+  const thousandTenths = Math.round(n / 100);
+  if (thousandTenths < 10_000) return { shown: `${withDecimal(thousandTenths)}k`, spoken };
+  return { shown: `${withDecimal(Math.round(n / 100_000))}M`, spoken };
+}
+
+/**
+ * Every install counted, GitHub and Homebrew with npm; null unless both counts arrived
+ * and found some, so the page never shows an undercount or a zero.
+ */
+export function installTotal(downloads: number | null, npm: number | null): Count | null {
+  if (downloads === null || npm === null) return null;
+  const total = downloads + npm;
+  return total > 0 ? formatCount(total) : null;
 }

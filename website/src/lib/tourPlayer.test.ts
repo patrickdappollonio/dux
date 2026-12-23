@@ -21,7 +21,7 @@ const TOUR: Tour = {
   ],
 };
 
-function setUp() {
+function setUp(options: { startAt?: "poster" | "beginning"; tour?: Tour } = {}) {
   let clock = 1000;
   let nextId = 1;
   const pending = new Map<number, (now: number) => void>();
@@ -29,6 +29,7 @@ function setUp() {
   const drawn: string[][] = [];
   const states: boolean[] = [];
   const unavailable: string[] = [];
+  const times: number[] = [];
   const player = createTourPlayer({
     fetchTour: (signal) => new Promise((resolve, reject) => fetches.push({ resolve, reject, signal })),
     requestFrame: (callback) => {
@@ -37,9 +38,13 @@ function setUp() {
     },
     cancelFrame: (id) => void pending.delete(id),
     now: () => clock,
-    draw: (rows, screen: Runs[]) => drawn.push([...rows].sort().map((row) => `${row}:${rowText(screen[row])}`)),
+    draw: (rows, screen: Runs[], _cursor, at) => {
+      drawn.push([...rows].sort().map((row) => `${row}:${rowText(screen[row])}`));
+      times.push(at);
+    },
     playingChanged: (playing) => states.push(playing),
     unavailable: (reason) => unavailable.push(reason),
+    startAt: options.startAt,
   });
   return {
     player,
@@ -47,6 +52,7 @@ function setUp() {
     drawn,
     states,
     unavailable,
+    times,
     pending: () => pending.size,
     /** Move the clock on and run the frames that were waiting, as a browser would. */
     advance(ms: number) {
@@ -58,7 +64,7 @@ function setUp() {
     },
     /** The recording arrives, and everything waiting on it carries on. */
     async arrive() {
-      fetches[0].resolve(TOUR);
+      fetches[0].resolve(options.tour ?? TOUR);
       await flush();
     },
   };
@@ -326,6 +332,42 @@ describe("the tour player", () => {
       await t.arrive();
       expect(t.player.playing).toBe(true);
       expect(t.pending()).toBe(1);
+    });
+  });
+
+  describe("for a page that draws its own still", () => {
+    // The poster is the second frame, so where the tour starts can be told apart.
+    const POSTER_LATE: Tour = { ...TOUR, poster: 1 };
+
+    it("fetches the recording without playing and hands over the poster's screen", async () => {
+      const t = setUp({ tour: POSTER_LATE });
+      const prepared = t.player.prepare();
+      await t.arrive();
+      const snapshot = await prepared;
+      expect(snapshot?.screen.map(rowText)).toEqual(["c", "b"]);
+      expect(snapshot?.at).toBe(100);
+      expect(t.player.playing).toBe(false);
+      expect(t.pending()).toBe(0);
+    });
+
+    it("hands over nothing when the recording cannot be fetched", async () => {
+      const t = setUp();
+      const prepared = t.player.prepare();
+      t.fetches[0].reject(new Error("offline"));
+      expect(await prepared).toBeNull();
+      expect(t.unavailable).toHaveLength(1);
+    });
+
+    it("plays from the first frame when asked to, and says how far in each drawing is", async () => {
+      const t = setUp({ tour: POSTER_LATE, startAt: "beginning" });
+      const prepared = t.player.prepare();
+      await t.arrive();
+      expect((await prepared)?.screen.map(rowText)).toEqual(["a", "b"]);
+      await t.player.setInView(true);
+      t.advance(40);
+      t.advance(60);
+      expect(t.drawn.slice(-2)).toEqual([[], ["0:c"]]);
+      expect(t.times.slice(-2)).toEqual([40, 100]);
     });
   });
 });

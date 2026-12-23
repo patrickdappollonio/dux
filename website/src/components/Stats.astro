@@ -1,7 +1,8 @@
 ---
 // Build-time download counters under the install widget; a failed lookup is dropped
 // and an all-failed strip renders nothing.
-import { getReleaseDownloads, getNpmTotal, formatCount } from "../lib/stats";
+import CountText from "./CountText.astro";
+import { getReleaseDownloads, getNpmTotal, formatCount, type Count } from "../lib/stats";
 
 const repo = "patrickdappollonio/dux";
 const pkg = "@patrickdappollonio/dux";
@@ -12,7 +13,7 @@ const [downloads, npm] = await Promise.all([
 ]);
 
 interface Stat {
-  value: string;
+  value: Count;
   label: string;
   note: string;
   total?: boolean;
@@ -33,7 +34,7 @@ if (npm !== null) {
   });
 }
 // Combined total, shown only when both sources are present; the "=" beside it is
-// the separator. formatCount keeps it friendly (e.g. 1.2k).
+// the separator.
 if (downloads !== null && npm !== null) {
   stats.push({
     value: formatCount(downloads + npm),
@@ -74,7 +75,7 @@ if (downloads !== null && npm !== null) {
             ))}
           <div class="text-center">
             <dt class="heading text-xl font-bold leading-none tracking-tight text-[color:var(--color-accent)] sm:text-2xl">
-              {s.value}
+              <CountText count={s.value} />
             </dt>
             <dd class="mt-1 text-xs font-medium text-[color:var(--color-muted)]">
               {s.label}

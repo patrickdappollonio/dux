@@ -34,13 +34,11 @@
     "rehype-slug": "^6.0.0",
     "remark-gemoji": "^8.0.0",
     "sharp": "^0.35.5",
-    "tailwindcss": "^4.3.4",
-    "three": "0.170.0"
+    "tailwindcss": "^4.3.4"
   },
   "devDependencies": {
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
-    "@types/three": "0.170.0",
     "vitest": "^5.1.0"
   },
   "allowScripts": {

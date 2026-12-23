@@ -1,0 +1,21 @@
+---
+// The web-UI figure's page for the hero: the app's stylesheet and an empty root, which
+// the hero fills with the workspace at each moment of the recording (`lib/heroStage.ts`).
+// It holds no script of its own, like the demo's figure page beside it.
+import "../../figure/figure.css";
+import { FIGURE_LAYOUT } from "../../figure/layout";
+---
+
+<!doctype html>
+<!-- The app is dark-only; its runtime does this in `main.tsx`. -->
+<html lang="en" class="dark" data-layout={FIGURE_LAYOUT} style="color-scheme: dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>dux web UI</title>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
