@@ -221,12 +221,17 @@ fn the_checkout_default_branch_dialog_chips_the_project_and_its_base() {
 
 /// The delete-project dialog says, per agent worktree the cascade removes, how
 /// many uncommitted files go with it in the agent delete dialog's words: muted
-/// while git is asked, in the warning colour with the agent chipped once it
+/// while git is asked, in the loss colour with the agent chipped once it
 /// answered, and nothing for a clean worktree.
 #[test]
 fn the_delete_project_dialog_counts_the_uncommitted_files_per_worktree() {
     let mut app = test_app(default_bindings());
     let project_id = project_with_agents(&mut app, 2);
+    answered(
+        &mut app,
+        &project_id,
+        dux_core::project_prose::ProjectWorktrees::default(),
+    );
     let entry = |id: &str, label: &str, answer| crate::app::ProjectWorktreeFiles {
         session_id: id.to_string(),
         agent_label: label.to_string(),
@@ -265,12 +270,276 @@ fn the_delete_project_dialog_counts_the_uncommitted_files_per_worktree() {
         text.contains("Looking for uncommitted files in slow-duck \u{2026}"),
         "{text}"
     );
-    assert!(!text.contains("clean-duck"), "{text}");
+    assert!(!text.contains("in clean-duck"), "{text}");
     assert_chipped_on_row(&app, &buf, "3 files in", "dirty-duck");
     let warning = occurrences(&buf, "3 files in")[0];
-    assert_eq!(buf[warning].fg, app.theme.warning_fg, "{}", screen(&buf));
+    assert_eq!(
+        buf[warning].fg,
+        app.theme.button_danger_border,
+        "{}",
+        screen(&buf)
+    );
     let looking = occurrences(&buf, "Looking for")[0];
     assert_eq!(buf[looking].fg, app.theme.hint_desc_fg, "{}", screen(&buf));
+}
+
+/// Once git has answered, the delete-project dialog lists the worktrees that
+/// go and those that stay under headings in the caution colour, and says what
+/// is lost, files and commits, in the loss colour, which differs from it.
+#[test]
+fn the_delete_project_dialog_lists_what_goes_and_stays_and_reds_what_is_lost() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_managed_worktree(&mut app, 0, "/wt/proj-del/goes-duck");
+    in_persons_worktree(&mut app, 1, &project_id, "/elsewhere/mine-duck");
+    let gone = app.engine.sessions[0].id.clone();
+    let asked_for = app.project_delete_question(&project_id);
+    app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
+        project_id: project_id.clone(),
+        asked_for,
+        worktrees: dux_core::project_prose::ProjectWorktrees {
+            removed: vec!["/wt/proj-del/goes-duck".to_string()],
+            persons: vec!["/elsewhere/mine-duck".to_string()],
+            ..Default::default()
+        },
+        lost_commits: vec![dux_core::branch_history::AgentLostCommits {
+            session_id: gone.clone(),
+            agent: "goes-duck".to_string(),
+            branches: vec!["goes-duck".to_string()],
+            lost: Ok(dux_core::git::UnpushedCommits {
+                count: 4,
+                has_remote_refs: true,
+            }),
+        }],
+    });
+    let buf = open(
+        &mut app,
+        PromptState::ConfirmDeleteProject {
+            attached: Vec::new(),
+            project_id,
+            project_name: "proj-del".to_string(),
+            agent_count: 2,
+            focus: ConfirmFocus::Cancel,
+            return_to: None,
+            worktree_files: vec![crate::app::ProjectWorktreeFiles {
+                session_id: gone,
+                agent_label: "goes-duck".to_string(),
+                answer: Some(Ok(2)),
+            }],
+        },
+    );
+    let flat = dialog_text(&buf, "Delete Project");
+    for words in [
+        "This deletes proj-del and its 2 agents from dux.",
+        "Deleted: goes-duck Kept: /elsewhere/mine-duck , which you made",
+        "2 files in goes-duck aren't committed and will be deleted.",
+        "4 commits in goes-duck are on no branch that stays and on no remote, and will be \
+         deleted.",
+    ] {
+        assert!(flat.contains(words), "{words:?} in {flat}");
+    }
+    assert!(!flat.contains("Asking git"), "{flat}");
+    let fg = |words: &str| buf[occurrences(&buf, words)[0]].fg;
+    assert_eq!(fg("Deleted:"), app.theme.warning_fg, "{}", screen(&buf));
+    assert_eq!(fg("Kept:"), app.theme.warning_fg, "{}", screen(&buf));
+    assert_eq!(
+        fg("2 files in"),
+        app.theme.button_danger_border,
+        "{}",
+        screen(&buf)
+    );
+    assert_eq!(
+        fg("4 commits in"),
+        app.theme.button_danger_border,
+        "{}",
+        screen(&buf)
+    );
+    assert_ne!(app.theme.button_danger_border, app.theme.warning_fg);
+    assert_chipped(&app, &buf, "goes-duck");
+}
+
+/// An agent that joins the project while the dialog is open is asked about:
+/// the dialog asks git again, and an answer about the agents as they were is
+/// not shown as the answer about them now.
+#[test]
+fn the_delete_project_dialog_asks_git_again_when_its_agents_change() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 1);
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let first = app.project_delete_asked.clone().expect("asked as it opens");
+    app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
+        project_id: project_id.clone(),
+        asked_for: first.1.clone(),
+        worktrees: dux_core::project_prose::ProjectWorktrees::default(),
+        lost_commits: Vec::new(),
+    });
+    assert!(app.project_delete_look(&project_id).is_some());
+
+    project_with_agents(&mut app, 2);
+    app.drain_project_worktree_files();
+
+    let again = app.project_delete_asked.clone().expect("asked again");
+    assert_eq!(again.1, app.project_delete_question(&project_id));
+    assert_ne!(again.1, first.1);
+    assert!(app.project_delete_look(&project_id).is_none());
+}
+
+/// An agent whose own delete starts while the dialog is open changes what the
+/// project delete does with its branches: the dialog asks git again, and the
+/// answer about the delete as it was is not shown as the answer about it now.
+#[test]
+fn the_delete_project_dialog_asks_git_again_when_an_agents_own_delete_starts() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_managed_worktree(&mut app, 1, "/wt/proj-del/two");
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let first = app.project_delete_asked.clone().expect("asked as it opens");
+    app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
+        project_id: project_id.clone(),
+        asked_for: first.1.clone(),
+        worktrees: dux_core::project_prose::ProjectWorktrees::default(),
+        lost_commits: Vec::new(),
+    });
+    assert!(app.project_delete_look(&project_id).is_some());
+
+    let agent = app.engine.sessions[0].id.clone();
+    let keep = dux_core::branch_history::BranchDeleteRequest {
+        current: dux_core::branch_history::BoxAnswer::Keep,
+        others: dux_core::branch_history::BoxAnswer::Keep,
+        offered: Vec::new(),
+    };
+    let outcome = app.engine.begin_delete_session_full(
+        &agent,
+        dux_core::engine::WorktreeOnDelete::Remove,
+        &keep,
+        dux_core::engine::FolderOnDelete::Unasked,
+    );
+    assert!(
+        matches!(
+            outcome,
+            dux_core::engine::BeginDeleteSessionOutcome::Checking { .. }
+        ),
+        "{outcome:?}"
+    );
+    app.drain_project_worktree_files();
+
+    let again = app.project_delete_asked.clone().expect("asked again");
+    assert_ne!(again.1, first.1);
+    assert!(app.project_delete_look(&project_id).is_none());
+}
+
+/// Open the Delete Project dialog of `project_id` with git's look at it
+/// replaced by one that answers through the sender returned.
+fn open_asking(
+    app: &mut App,
+    project_id: &str,
+) -> std::sync::mpsc::Sender<crate::app::ProjectDeleteLook> {
+    let project = app
+        .engine
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .expect("the fixture's project");
+    app.confirm_delete_project(&project, None);
+    let (look, answer) = std::sync::mpsc::channel();
+    app.project_delete_worktrees_rx = Some(answer);
+    app.project_delete_worktrees = None;
+    look
+}
+
+/// While git is still asked, the dialog says it is asking about worktrees and
+/// commits, names no worktree from its own records, and takes no confirm.
+#[test]
+fn the_delete_project_dialog_takes_no_confirm_before_git_answers() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 2);
+    in_persons_worktree(&mut app, 1, &project_id, "/elsewhere/repo-mine");
+    let _look = open_asking(&mut app, &project_id);
+
+    let flat = dialog_text(&render(&mut app), "Delete Project");
+    assert!(
+        flat.contains(
+            "Asking git which worktrees this delete removes and which commits go with them"
+        ),
+        "{flat}"
+    );
+    assert!(
+        !flat.contains("Kept:") && !flat.contains("Deleted:"),
+        "{flat}"
+    );
+
+    app.resolve_confirm_delete_project(ConfirmAnswer::Confirm);
+    app.drain_project_delete_worktrees();
+
+    assert!(
+        matches!(app.prompt, PromptState::ConfirmDeleteProject { .. }),
+        "{:?}",
+        app.prompt
+    );
+    assert_eq!(app.engine.sessions.len(), 2, "nothing is deleted");
+    assert_eq!(app.engine.projects.len(), 1, "nothing is deleted");
+    assert!(
+        app.status.text().starts_with("dux is still asking git"),
+        "{}",
+        app.status.text()
+    );
+}
+
+/// A look at git that ends without an answer is said, and the dialog's button
+/// asks again instead of deleting.
+#[test]
+fn a_delete_project_dialog_whose_look_failed_says_so_and_asks_again() {
+    let mut app = test_app(default_bindings());
+    let project_id = project_with_agents(&mut app, 1);
+    drop(open_asking(&mut app, &project_id));
+    app.drain_project_delete_worktrees();
+
+    let flat = dialog_text(&render(&mut app), "Delete Project");
+    assert!(
+        flat.contains(
+            "dux could not ask git which worktrees this delete removes and which commits go with \
+             them. Its thread stopped before it answered."
+        ),
+        "{flat}"
+    );
+    assert!(flat.contains("Ask again"), "{flat}");
+
+    app.resolve_confirm_delete_project(ConfirmAnswer::Confirm);
+
+    assert!(
+        matches!(app.prompt, PromptState::ConfirmDeleteProject { .. }),
+        "{:?}",
+        app.prompt
+    );
+    assert_eq!(app.engine.projects.len(), 1, "nothing is deleted");
+    assert!(app.project_delete_failed.is_none(), "asked again");
+    assert!(app.project_delete_worktrees_rx.is_some(), "asked again");
+}
+
+/// Git has answered the Delete Project dialog of `project_id` with `worktrees`
+/// and no commits lost.
+fn answered(app: &mut App, project_id: &str, worktrees: dux_core::project_prose::ProjectWorktrees) {
+    app.project_delete_worktrees = Some(crate::app::ProjectDeleteLook {
+        project_id: project_id.to_string(),
+        asked_for: app.project_delete_question(project_id),
+        worktrees,
+        lost_commits: Vec::new(),
+    });
 }
 
 /// Agent `index` of the fixture runs in a worktree the person made at `path`.
@@ -302,6 +571,8 @@ fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
     let project_id = project_with_agents(&mut app, 3);
     in_managed_worktree(&mut app, 1, "/wt/proj-del/two");
     in_persons_worktree(&mut app, 2, &project_id, "/elsewhere/repo-mine");
+    let records = dux_core::project_prose::ProjectWorktrees::of(&app.engine.sessions, &project_id);
+    answered(&mut app, &project_id, records);
     let buf = open(
         &mut app,
         PromptState::ConfirmDeleteProject {
@@ -316,8 +587,9 @@ fn the_delete_project_dialog_keeps_the_persons_own_worktree_out_of_the_count() {
     );
     let flat = dialog_text(&buf, "Delete Project");
     for words in [
-        "its 3 agents, and 2 worktrees on disk from dux.",
-        "The source checkout is kept. The worktree you made at /elsewhere/repo-mine stays as it is.",
+        "This deletes proj-del and its 3 agents from dux.",
+        "The source checkout is kept.",
+        "Kept: /elsewhere/repo-mine , which you made",
     ] {
         assert!(flat.contains(words), "{words:?} in {flat}");
     }
@@ -341,6 +613,9 @@ fn the_delete_project_dialog_keeps_a_worktree_holding_the_persons_own() {
         .cloned()
         .expect("the fixture's project");
     app.confirm_delete_project(&project, None);
+    let records = dux_core::project_prose::ProjectWorktrees::of(&app.engine.sessions, &project_id);
+    answered(&mut app, &project_id, records);
+    app.drain_project_worktree_files();
     let PromptState::ConfirmDeleteProject { worktree_files, .. } = &app.prompt else {
         panic!("the dialog is open");
     };
@@ -352,13 +627,13 @@ fn the_delete_project_dialog_keeps_a_worktree_holding_the_persons_own() {
     let flat = dialog_text(&buf, "Delete Project");
     for words in [
         "and its 2 agents from dux.",
-        "The worktree you made at /wt/proj-del/outer/mine stays as it is.",
-        "The worktree at /wt/proj-del/outer",
-        "which holds one you made, is kept too.",
+        "Kept: /wt/proj-del/outer/mine , which you made",
+        "/wt/proj-del/outer , which holds one you made",
     ] {
         assert!(flat.contains(words), "{words:?} in {flat}");
     }
     assert!(!flat.contains("on disk"), "{flat}");
+    assert!(!flat.contains("Deleted:"), "{flat}");
 }
 
 /// Deleting an agent in a worktree the person made offers no worktree box and
@@ -440,8 +715,7 @@ fn the_delete_project_dialog_chips_the_project_and_names_the_cascade() {
     assert_chipped(&app, &buf, "proj-del");
     let flat = dialog_text(&buf, "Delete Project");
     for words in [
-        "This deletes proj-del , its 2 agents,",
-        "and their worktrees on disk from dux. This is irreversible. The source \
+        "This deletes proj-del and its 2 agents from dux. This is irreversible. The source \
          checkout is kept.",
         "Cancel",
         "Delete",
@@ -894,7 +1168,8 @@ fn delete_dialog_with(
 }
 
 /// A ticked worktree box says how many uncommitted files go with the
-/// worktree, in the warning colour and chipping the agent; nothing is said for
+/// worktree, in the loss colour and chipping the agent, as it says the
+/// worktree's changes are lost; nothing is said for
 /// a clean worktree or while the worktree box is unticked.
 #[test]
 fn the_delete_agent_dialog_counts_the_uncommitted_files_only_when_the_worktree_goes() {
@@ -911,8 +1186,20 @@ fn the_delete_agent_dialog_counts_the_uncommitted_files_only_when_the_worktree_g
         .first()
         .copied()
         .expect("the warning is on screen");
-    assert_eq!(buf[row].fg, app.theme.warning_fg, "{}", screen(&buf));
+    assert_eq!(
+        buf[row].fg,
+        app.theme.button_danger_border,
+        "{}",
+        screen(&buf)
+    );
     assert_chipped_on_row(&app, &buf, "3 files in", "launch-at-login");
+    let lost = occurrences(&buf, "All uncommitted and unpushed")[0];
+    assert_eq!(
+        buf[lost].fg,
+        app.theme.button_danger_border,
+        "{}",
+        screen(&buf)
+    );
 
     let buf = delete_dialog_with(&mut app, Remove, offer_with_files(Ok(1)));
     let text = dialog_text(&buf, "Delete Agent");
@@ -932,7 +1219,7 @@ fn the_delete_agent_dialog_counts_the_uncommitted_files_only_when_the_worktree_g
 }
 
 /// While git is asked the ticked worktree box says so; a look that failed,
-/// alone or with the whole check, says so in the warning colour rather than
+/// alone or with the whole check, says so in the loss colour rather than
 /// reading as a clean worktree; and an unticked box says nothing.
 #[test]
 fn the_delete_agent_dialog_says_when_it_is_still_looking_or_could_not_look() {
@@ -954,7 +1241,12 @@ fn the_delete_agent_dialog_says_when_it_is_still_looking_or_could_not_look() {
         .first()
         .copied()
         .expect("the failure is on screen");
-    assert_eq!(buf[row].fg, app.theme.warning_fg, "{}", screen(&buf));
+    assert_eq!(
+        buf[row].fg,
+        app.theme.button_danger_border,
+        "{}",
+        screen(&buf)
+    );
 
     let buf = delete_dialog_with(&mut app, Remove, Failed("git could not be run".to_string()));
     let text = dialog_text(&buf, "Delete Agent");
@@ -1516,6 +1808,61 @@ fn the_delete_worktree_dialog_chips_the_worktree_its_path_and_its_branch() {
     assert_chipped(&app, &buf, "/srv/wt/free-dw");
 }
 
+/// The worktree removal says what it destroys in the loss colour, as the
+/// web's callout does, and that dux could not check for changes in the caution
+/// colour; a worktree whose maker dux cannot tell is all loss.
+#[test]
+fn the_delete_worktree_dialog_reds_what_it_destroys_and_yellows_a_caution() {
+    use dux_core::worktree_manager::{DirtyState, ManagerMaker};
+    let mut app = test_app(default_bindings());
+    let project = app.engine.projects[0].clone();
+    let (warning, danger) = (app.theme.warning_fg, app.theme.button_danger_border);
+    let mut prompt = |maker, dirty| {
+        open(
+            &mut app,
+            PromptState::ConfirmDeleteWorktree(Box::new(ConfirmDeleteWorktreePrompt {
+                previous: ManageWorktreesPrompt {
+                    return_to: None,
+                    project: project.clone(),
+                    entries: Vec::new(),
+                    others: Vec::new(),
+                    leftovers: Vec::new(),
+                    loading: false,
+                    selected: None,
+                    error: None,
+                },
+                project: project.clone(),
+                path: std::path::PathBuf::from("/srv/wt/free-dw"),
+                label: "br-dw".to_string(),
+                branch: Some("br-dw".to_string()),
+                maker,
+                dirty,
+                delete_branch: true,
+                focus: DeleteWorktreeFocus::Cancel,
+            })),
+        )
+    };
+    let fg = |buf: &Buffer, words: &str| {
+        let at = occurrences(buf, words);
+        assert!(
+            !at.is_empty(),
+            "{words:?} is not on screen:\n{}",
+            screen(buf)
+        );
+        buf[at[0]].fg
+    };
+    let buf = prompt(ManagerMaker::Dux, DirtyState::Dirty { files: None });
+    assert_eq!(fg(&buf, "will be removed from disk"), danger);
+    assert_eq!(fg(&buf, "This worktree has uncommitted"), danger);
+    let buf = prompt(
+        ManagerMaker::Dux,
+        DirtyState::Unchecked("git timed out".into()),
+    );
+    assert_eq!(fg(&buf, "dux could not check this worktree"), warning);
+    let buf = prompt(ManagerMaker::Unknown, DirtyState::Dirty { files: Some(2) });
+    assert_eq!(fg(&buf, "dux cannot tell whether"), danger);
+}
+
 #[test]
 fn the_agent_provider_picker_chips_the_agent_and_its_path() {
     let mut app = test_app(default_bindings());
@@ -1626,6 +1973,104 @@ fn the_worktree_picker_chips_the_project_and_its_repository() {
     );
     assert_chipped(&app, &buf, "proj-pw");
     assert_chipped(&app, &buf, "/srv/repo-pw");
+}
+
+/// A worktree no agent holds that no agent can start in is listed apart from
+/// the worktrees agents hold, with the engine's words for why, its names
+/// chipped.
+#[test]
+fn the_worktree_picker_says_why_a_worktree_no_agent_holds_cannot_be_picked() {
+    let mut app = test_app(default_bindings());
+    let project = named_project(&app, "proj-pw", "/srv/repo-pw");
+    let entry = |path: &str, checkout, folder_gone| crate::app::ProjectWorktreeEntry {
+        path: std::path::PathBuf::from(path),
+        branch_name: "feature".to_string(),
+        branch: Some("feature".to_string()),
+        made_by: dux_core::worker::WorktreeMaker::Person,
+        checkout,
+        holder: None,
+        in_project_folder: false,
+        folder_gone,
+        locked: false,
+    };
+    let entries = vec![
+        entry("/srv/gone-pw", None, true),
+        entry(
+            "/srv/other-pw",
+            Some(dux_core::worker::WorktreeCheckout::OtherProject {
+                name: "proj-other".to_string(),
+            }),
+            false,
+        ),
+    ];
+    let rows = crate::app::project_worktree_visual_rows(&entries, Listing::Loaded, None);
+    assert!(
+        !rows.iter().any(|row| matches!(
+            row,
+            crate::app::ProjectWorktreeVisualRow::Header("Already Has Agent")
+        )),
+        "{rows:?}"
+    );
+
+    let buf = open(
+        &mut app,
+        PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries,
+            loading: false,
+            selected: None,
+            error: None,
+        }),
+    );
+
+    let flat = screen(&buf)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("Its folder is gone."), "{flat}");
+    assert!(
+        flat.contains("This is the checkout of project proj-other ."),
+        "{flat}"
+    );
+    let dim = Style::default().fg(app.theme.hint_dim_desc_fg);
+    assert_chipped_as(&buf, "proj-other", app.theme.name_style_in(dim));
+}
+
+/// The row of a worktree an agent holds names that agent as the person knows
+/// it, never by its id.
+#[test]
+fn the_worktree_picker_names_the_agent_that_holds_a_worktree() {
+    let mut app = test_app(default_bindings());
+    let project = named_project(&app, "proj-pw", "/srv/repo-pw");
+    let entries = vec![crate::app::ProjectWorktreeEntry {
+        path: std::path::PathBuf::from("/srv/held-pw"),
+        branch_name: "feature".to_string(),
+        branch: Some("feature".to_string()),
+        made_by: dux_core::worker::WorktreeMaker::Dux,
+        checkout: None,
+        holder: Some(dux_core::worker::WorktreeHolder {
+            session_id: "7ad645bb-e470".to_string(),
+            name: "retry-review".to_string(),
+        }),
+        in_project_folder: true,
+        folder_gone: false,
+        locked: false,
+    }];
+
+    let buf = open(
+        &mut app,
+        PromptState::PickProjectWorktree(PickProjectWorktreePrompt {
+            project,
+            entries,
+            loading: false,
+            selected: None,
+            error: None,
+        }),
+    );
+
+    let shown = screen(&buf);
+    assert!(shown.contains("retry-review"), "{shown}");
+    assert!(!shown.contains("7ad645bb"), "{shown}");
 }
 
 #[test]
@@ -2220,7 +2665,7 @@ fn dialog_body_text_is_the_themes_text_color_on_a_light_theme() {
             worktree_files: Vec::new(),
         },
     );
-    assert_body_text(&app, &buf, "This is irreversible.");
+    assert_body_text(&app, &buf, "The source checkout is kept.");
     assert_chipped(&app, &buf, "proj-light");
 
     let buf = open(

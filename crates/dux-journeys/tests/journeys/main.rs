@@ -30,4 +30,5 @@ mod auth_network;
 mod auth_proxies;
 mod cli;
 mod continuation;
+mod external_worktree;
 mod smoke;

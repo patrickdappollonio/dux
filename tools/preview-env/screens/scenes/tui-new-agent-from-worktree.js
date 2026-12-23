@@ -1,6 +1,6 @@
 // The terminal UI's worktree picker for a new agent: a worktree the person made
 // with git, labelled as theirs, beside one dux made that no agent holds, above
-// the one an agent already works in.
+// the one an agent already works in and one whose folder is gone.
 const { spawnSync } = require("child_process")
 
 module.exports = async ({ createAgent, palette, repos, seedLooseWorktree, sendKeys, sendText, sleep, waitFor }) => {
@@ -15,6 +15,13 @@ module.exports = async ({ createAgent, palette, repos, seedLooseWorktree, sendKe
     { cwd: `${repos}/demo-api`, encoding: "utf8" },
   )
   if (made.status !== 0) throw new Error(`git worktree add failed: ${made.stderr || made.status}`)
+  // A worktree no agent holds whose folder is gone, which no agent can start in.
+  const gone = spawnSync(
+    "sh",
+    ["-c", "git worktree add -q -b old-spike /capture/work/old-spike HEAD && rm -rf /capture/work/old-spike"],
+    { cwd: `${repos}/demo-api`, encoding: "utf8" },
+  )
+  if (gone.status !== 0) throw new Error(`the gone worktree failed: ${gone.stderr || gone.status}`)
   await palette("new-agent-from-worktree")
   await waitFor("New agent from worktree", 15000)
   sendKeys("/")
@@ -27,7 +34,7 @@ module.exports = async ({ createAgent, palette, repos, seedLooseWorktree, sendKe
   await sleep(1200)
 }
 
-module.exports.expectText = ["New Agent From Worktree", "retry-budget", "external", "docs-pass", "managed", "cache-warmup"]
+module.exports.expectText = ["New Agent From Worktree", "retry-budget", "external", "docs-pass", "managed", "cache-warmup", "Unavailable", "old-spike"]
 
 module.exports.file = "tui-new-agent-from-worktree.png"
 module.exports.cols = 140

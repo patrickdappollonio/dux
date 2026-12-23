@@ -46,6 +46,19 @@ enum FolderNow {
     Silent(PathBuf),
     /// It has not answered within the short wait.
     NotYet,
+    /// No answer will come: the look's thread could not start, or it stopped
+    /// without an answer.
+    NoAnswerWillCome,
+}
+
+/// Why the folder a terminal opens in gave a fresh look no answer in time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoAnswer {
+    /// It has not answered within the short wait.
+    NotYet,
+    /// No answer will come: the look's thread could not start, or it stopped
+    /// without an answer.
+    WillNotCome,
 }
 
 /// What a fresh look at `folder` finds by `deadline`, which is at most
@@ -54,19 +67,30 @@ fn folder_for_a_terminal(folder: &Path, deadline: std::time::Instant) -> FolderN
     if let Some(silent) = crate::folder_wait::silent_folder_holding(folder) {
         return FolderNow::Silent(silent);
     }
-    match crate::folder_wait::look(folder).wait_until(deadline) {
+    folder_now(crate::folder_wait::look(folder).wait_until(deadline))
+}
+
+/// What the look at a terminal's folder found, as the terminal reads it.
+fn folder_now(found: crate::folder_wait::Late<crate::folder_wait::Place>) -> FolderNow {
+    match found {
         crate::folder_wait::Late::Answered(place) if place.is_gone() => FolderNow::Gone,
         crate::folder_wait::Late::Answered(_) => FolderNow::Answers,
-        crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => FolderNow::NotYet,
+        crate::folder_wait::Late::Waiting => FolderNow::NotYet,
+        crate::folder_wait::Late::Never => FolderNow::NoAnswerWillCome,
     }
 }
 
 /// The refusal to open a terminal in `cwd` when a fresh look by `deadline`
-/// finds it gone or silent; otherwise whether the folder answered in time.
-fn refuse_a_folder_that_does_not_answer(cwd: &Path, deadline: std::time::Instant) -> Result<bool> {
+/// finds it gone or silent; otherwise why the folder did not answer in time,
+/// `None` when it did.
+fn refuse_a_folder_that_does_not_answer(
+    cwd: &Path,
+    deadline: std::time::Instant,
+) -> Result<Option<NoAnswer>> {
     match folder_for_a_terminal(cwd, deadline) {
-        FolderNow::Answers => Ok(true),
-        FolderNow::NotYet => Ok(false),
+        FolderNow::Answers => Ok(None),
+        FolderNow::NotYet => Ok(Some(NoAnswer::NotYet)),
+        FolderNow::NoAnswerWillCome => Ok(Some(NoAnswer::WillNotCome)),
         FolderNow::Gone => bail!(crate::answer::Refused::prose(
             crate::prose::Prose::new()
                 .text("The folder ")
@@ -139,13 +163,37 @@ fn why_not_confirmed(
         ),
         crate::folder_wait::Late::Never => Some(
             crate::prose::Prose::new()
-                .text("dux could not ask git whether ")
+                .text("dux has no answer from git whether ")
                 .then(asked)
                 .text(
                     ": the check could not start or stopped without an answer. Open \
                      another terminal to try again.",
                 ),
         ),
+    }
+}
+
+/// Why a terminal's project variables are held back when its folder did not
+/// answer the look in time (`no_answer`), so git was not asked whether
+/// `folder` is a worktree of `project`.
+fn why_the_folder_held_back_git(
+    no_answer: NoAnswer,
+    folder: String,
+    project: &str,
+) -> crate::prose::Prose {
+    let prose = crate::prose::Prose::new().text("The folder ").name(folder);
+    match no_answer {
+        NoAnswer::NotYet => prose
+            .text(" did not answer in time for git to confirm it is a worktree of project ")
+            .quoted(project)
+            .text(". Open another terminal once the folder answers."),
+        NoAnswer::WillNotCome => prose
+            .text(
+                " gave no answer: dux's look at it could not start or stopped without one, \
+                 so git was not asked whether it is a worktree of project ",
+            )
+            .quoted(project)
+            .text(". Open another terminal to try again."),
     }
 }
 
@@ -185,7 +233,7 @@ impl Engine {
         // The look at the folder and git's confirmation share one short wait.
         let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
         let cwd = Path::new(session.directory());
-        let answered = refuse_a_folder_that_does_not_answer(cwd, deadline)?;
+        let no_answer = refuse_a_folder_that_does_not_answer(cwd, deadline)?;
 
         // An agent's terminal runs with its agent's environment: the project's
         // overlaid on the global one, or the global one alone for a standalone
@@ -200,7 +248,7 @@ impl Engine {
                 None,
             ),
             crate::model::WorkspaceProbe::ProjectRepository => {
-                self.persons_worktree_terminal_env(&session, answered.then_some(deadline))?
+                self.persons_worktree_terminal_env(&session, no_answer, deadline)?
             }
         };
 
@@ -225,14 +273,15 @@ impl Engine {
 
     /// The environment a terminal of `session`, an agent in the person's own
     /// worktree, starts with: its project's variables only once git confirms by
-    /// `git_by`, in this start, that the folder is the project's worktree; `None`
-    /// when the folder did not answer, which git is then not asked about.
+    /// `git_by`, in this start, that the folder is the project's worktree; git
+    /// is asked only when the folder answered the look (`no_answer` is `None`).
     /// Otherwise it is the global variables alone, with why the project's were
     /// held back.
     fn persons_worktree_terminal_env(
         &self,
         session: &crate::model::AgentSession,
-        git_by: Option<std::time::Instant>,
+        no_answer: Option<NoAnswer>,
+        git_by: std::time::Instant,
     ) -> Result<crate::engine::HeldBackEnv> {
         let overlay = self.project_env_overlay(session);
         let crate::engine::EnvOverlay::Project { name: project, .. } = overlay else {
@@ -245,11 +294,13 @@ impl Engine {
         };
         let check = self.folder_check(session);
         let folder = crate::home_path::shorten_home(check.folder());
-        let why = if let Some(deadline) = git_by {
+        let why = if let Some(no_answer) = no_answer {
+            why_the_folder_held_back_git(no_answer, folder, project)
+        } else {
             let found = confirm_by(
                 check,
                 crate::engine::adding_project_variables(project),
-                deadline,
+                git_by,
             );
             let Some(why) = why_not_confirmed(found, folder, project) else {
                 let with_project = crate::engine::resolve_env_or_refuse(
@@ -260,13 +311,6 @@ impl Engine {
                 return Ok((with_project, None));
             };
             why
-        } else {
-            crate::prose::Prose::new()
-                .text("The folder ")
-                .name(folder)
-                .text(" did not answer in time for git to confirm it is a worktree of project ")
-                .quoted(project)
-                .text(". Open another terminal once the folder answers.")
         };
         let global = crate::engine::resolve_env_or_refuse(
             &self.config.env,
@@ -765,6 +809,39 @@ mod tests {
 
         assert!(!why.contains("in time"), "{why}");
         assert!(why.contains("stopped without an answer"), "{why}");
+        // The check may have stopped after git was asked.
+        assert!(!why.contains("could not ask git"), "{why}");
+    }
+
+    /// A look at a terminal's folder that will never answer is read as one,
+    /// and one still waiting as late.
+    #[test]
+    fn a_folder_look_that_never_answers_is_read_as_one() {
+        assert_eq!(
+            super::folder_now(crate::folder_wait::Late::Never),
+            super::FolderNow::NoAnswerWillCome
+        );
+        assert_eq!(
+            super::folder_now(crate::folder_wait::Late::Waiting),
+            super::FolderNow::NotYet
+        );
+    }
+
+    /// A look at the folder whose thread could not start, or that stopped
+    /// without an answer, is not reported as the folder being slow, and says
+    /// git was not asked.
+    #[test]
+    fn a_folder_look_that_never_answers_is_not_called_late() {
+        let why = super::why_the_folder_held_back_git(
+            super::NoAnswer::WillNotCome,
+            "~/work/mine".to_string(),
+            "p1",
+        )
+        .plain();
+
+        assert!(!why.contains("in time"), "{why}");
+        assert!(why.contains("could not start or stopped"), "{why}");
+        assert!(why.contains("git was not asked"), "{why}");
     }
 
     #[test]
@@ -1831,6 +1908,16 @@ mod tests {
             (opened, began.elapsed())
         };
         drop(silenced);
+        // The first half's look ends before the folder goes silent again, so
+        // the tab half meets a look of its own instead of one that answers.
+        assert!(
+            matches!(
+                crate::folder_wait::look(repo.path())
+                    .wait_within(std::time::Duration::from_secs(10)),
+                crate::folder_wait::Late::Answered(_)
+            ),
+            "the folder answers once it is no longer silent"
+        );
         let silenced = crate::folder_wait::silence(repo.path());
         let (added, added_took) = {
             let _engine_thread = crate::folder_wait::ask_nothing();
@@ -1842,6 +1929,11 @@ mod tests {
 
         opened.expect("the terminal opens once the wait is up");
         added.expect("the tab opens once the wait is up");
+        assert!(
+            opened_took >= wait,
+            "the terminal waited only {opened_took:?}"
+        );
+        assert!(added_took >= wait, "the tab waited only {added_took:?}");
         assert!(
             opened_took < wait + wait / 2,
             "the terminal waited {opened_took:?}"

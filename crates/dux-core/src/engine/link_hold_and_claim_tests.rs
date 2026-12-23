@@ -189,6 +189,68 @@ fn a_worker_that_never_starts_is_answered_for() {
     ));
 }
 
+/// The manager's worker lists a worktree dux cannot tell it made, as such,
+/// beside dux's own, and never the person's own worktree, which the new-agent
+/// picker's worker lists as theirs.
+#[test]
+fn the_managers_worker_lists_a_worktree_dux_cannot_place_and_not_the_persons() {
+    let (mut engine, tmp) = test_engine();
+    let free = free_worktree(&mut engine, tmp.path());
+    let repo = tmp.path().join("repo");
+    let inner = free.join("login");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "login", inner.to_str().unwrap()],
+    );
+    let persons = tmp.path().join("elsewhere").join("mine");
+    std::fs::create_dir_all(persons.parent().unwrap()).unwrap();
+    git(
+        &repo,
+        &["worktree", "add", "-b", "mine", persons.to_str().unwrap()],
+    );
+    let project = engine.projects[0].clone();
+    let canonical = |path: &Path| path.canonicalize().unwrap();
+
+    engine.spawn_manageable_worktrees_worker(project.clone(), None);
+    let listed = match engine.worker_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(crate::worker::WorkerEvent::ManageableWorktreesReady {
+            result: Ok(listed), ..
+        }) => listed,
+        other => panic!("expected the manager's listing, got {:?}", other.is_ok()),
+    };
+    let maker_of = |path: &Path| {
+        listed
+            .iter()
+            .find(|row| canonical(&row.path) == canonical(path))
+            .map(|row| row.maker)
+    };
+    assert_eq!(
+        maker_of(&free),
+        Some(crate::worktree_manager::ManagerMaker::Dux),
+        "{listed:?}"
+    );
+    assert_eq!(
+        maker_of(&inner),
+        Some(crate::worktree_manager::ManagerMaker::Unknown),
+        "{listed:?}"
+    );
+    assert_eq!(maker_of(&persons), None, "{listed:?}");
+
+    engine.spawn_project_worktrees_worker(project, None);
+    let entries = match engine.worker_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(crate::worker::WorkerEvent::ProjectWorktreesReady {
+            result: Ok(entries),
+            ..
+        }) => entries,
+        other => panic!("expected the picker's listing, got {:?}", other.is_ok()),
+    };
+    let theirs = entries
+        .iter()
+        .find(|entry| canonical(&entry.path) == canonical(&persons))
+        .unwrap_or_else(|| panic!("the person's worktree is listed: {entries:?}"));
+    assert_eq!(theirs.made_by, crate::worker::WorktreeMaker::Person);
+}
+
 /// A destructive claim on a link covers the link alone, under the same one
 /// comparison everything else uses: a hold in its target is not refused.
 #[test]

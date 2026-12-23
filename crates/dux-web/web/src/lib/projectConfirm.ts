@@ -1,6 +1,7 @@
 // Confirmation prose for deleting or removing a project; mirrors dux-core's `project_prose`
 // and is pinned by `crates/dux-core/tests/fixtures/prose_cross_language.json`.
 
+import type { UnpushedAnswer } from "./deleteAgent"
 import { formatRegularCount } from "./formatRegularCount"
 import { type Prose, chip, joinProse, quotedChip } from "./prose"
 
@@ -20,8 +21,6 @@ export interface ProjectWorktreeLabels {
   /** dux's worktrees it keeps, as another worktree is inside each. */
   holding_others: readonly string[]
 }
-
-const NONE: ProjectWorktreeLabels = { removed: [], holding: [], persons: [], holding_others: [] }
 
 /** How many paths a sentence names before it counts the rest; mirrors `PATHS_NAMED`. */
 const PATHS_NAMED = 3
@@ -54,28 +53,10 @@ function deletesProse(name: string | undefined, cascade: string): Prose {
   ]
 }
 
-/** The first sentences of the "delete project?" body: what goes, and that the source checkout stays. */
-export function deleteProjectLeadProse(
-  name: string | undefined,
-  agentCount: number,
-  worktrees: ProjectWorktreeLabels = NONE,
-): Prose {
-  const agents = formatRegularCount(agentCount, "agent")
-  const removed = worktrees.removed.length
-  const cascade =
-    agentCount === 0
-      ? ""
-      : !keepsAny(worktrees)
-        ? `, its ${agents}, and ${agentCount === 1 ? "its worktree" : "their worktrees"} on disk`
-        : removed === 0
-          ? ` and its ${agents}`
-          : `, its ${agents}, and ${formatRegularCount(removed, "worktree")} on disk`
-  return deletesProse(name, cascade)
-}
-
-/** The browser's description of the delete: what goes from dux, with the
- * worktrees left to the callout (`deleteProjectGoingProse`) whenever any stays. With
- * `worktrees` null, git has not answered, so no worktree is claimed. */
+/** The description of the delete: what goes from dux, with the worktrees
+ * left to the callout (`deleteProjectGoingProse`) whenever any stays. With
+ * `worktrees` null, git has not answered, so no worktree is claimed. Mirrors
+ * `delete_project_description_prose`. */
 export function deleteProjectDescriptionProse(
   name: string | undefined,
   agentCount: number,
@@ -132,16 +113,42 @@ export function deleteProjectKeptProse(worktrees: ProjectWorktreeLabels): Prose[
   return out
 }
 
-/** The whole "delete project?" body; mirrors `delete_project_confirm_prose`. */
-export function deleteProjectProse(
-  name: string | undefined,
-  agentCount: number,
-  worktrees: ProjectWorktreeLabels = NONE,
-): Prose {
-  return joinProse(
-    [deleteProjectLeadProse(name, agentCount, worktrees), ...deleteProjectKeptProse(worktrees)],
-    " ",
-  )
+/** What the dialog says while git has not said which worktrees go and which
+ * commits go with them; mirrors `delete_project_asking_git_prose`. */
+export function deleteProjectAskingGitProse(): Prose {
+  return ["Asking git which worktrees this delete removes and which commits go with them\u2026"]
+}
+
+/** Why the dialog takes no confirm yet; mirrors `delete_project_still_asking_prose`. */
+export function deleteProjectStillAskingProse(): Prose {
+  return [
+    "dux is still asking git which worktrees this delete removes and which commits go with them; confirm once it has answered.",
+  ]
+}
+
+/** What the dialog says when git could not be asked, before the reason;
+ * mirrors `delete_project_plan_failed_prose`. */
+export function deleteProjectPlanFailedProse(): Prose {
+  return ["dux could not ask git which worktrees this delete removes and which commits go with them."]
+}
+
+/** What a project delete loses in commits with `agent`'s branches, or null
+ * when git counted none; mirrors `project_lost_commits_prose`. */
+export function projectLostCommitsProse(agent: string, lost: UnpushedAnswer): Prose | null {
+  if ("failed" in lost) {
+    return [
+      "dux could not count the commits in ",
+      chip(agent),
+      ` that are on no branch that stays (${lost.failed}); check its branches before deleting the project.`,
+    ]
+  }
+  if (lost.count === 0) return null
+  const lead = lost.count === 1 ? "1 commit in " : `${lost.count} commits in `
+  const verb = lost.count === 1 ? " is" : " are"
+  const tail = lost.has_remote_refs
+    ? " on no branch that stays and on no remote, and will be deleted."
+    : " on no branch that stays and will be deleted; this repository has no remote."
+  return [lead, chip(agent), `${verb}${tail}`]
 }
 
 export function removeProjectProse(

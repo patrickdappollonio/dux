@@ -132,6 +132,19 @@ export interface DeleteWorktreesPlan {
   holding_others: string[]
   /** The person's worktrees the project's agents run in. */
   persons: string[]
+  /** For each agent whose worktree goes and whose branches go with it, the
+   * commits only those branches hold (mirrors `LostCommitsView`). */
+  lost_commits: LostCommitsView[]
+}
+
+/** What a project delete loses in commits with one agent's branches. */
+export interface LostCommitsView {
+  session_id: string
+  /** Commits on no branch that stays and no remote; `null` when git could not count. */
+  count: number | null
+  has_remote_refs: boolean | null
+  /** git's reason when it could not count; `null` when it could. */
+  error: string | null
 }
 
 /** The body of `POST /api/v1/projects`. */

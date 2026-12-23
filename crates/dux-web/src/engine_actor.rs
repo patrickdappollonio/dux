@@ -57,6 +57,13 @@ pub(crate) struct ProjectWorktreeInputs {
     pub(crate) busy: Vec<dux_core::worktree_manager::BusyFolder>,
 }
 
+/// What a delete of one project needs, read in one turn of the engine: the
+/// inputs to classify its agents' worktrees, and to plan their branches.
+pub(crate) struct ProjectDeleteInputs {
+    pub(crate) worktrees: ProjectWorktreeInputs,
+    pub(crate) branches: dux_core::branch_history::ProjectDeleteBranches,
+}
+
 /// A request to follow a tab or terminal change as an operation, its id minted
 /// before dispatch so the record exists before anything the change raises.
 pub(crate) struct OperationTicket {
@@ -475,6 +482,10 @@ pub(crate) enum EngineRequest {
     /// The inputs for classifying a project's managed worktrees. `None` when the
     /// project id is unknown; the git classification runs off-thread.
     ProjectWorktreeInputs(String, oneshot::Sender<Option<ProjectWorktreeInputs>>),
+    /// What a delete of the project needs to classify its agents' worktrees
+    /// and plan their branches, for git to be asked off-thread. `None` when the
+    /// project id is unknown.
+    ProjectDeleteInputs(String, oneshot::Sender<Option<ProjectDeleteInputs>>),
     /// The refusal a wire command would meet at admission now, so a route answers it
     /// before running slow checks.
     WireAdmissionRefusal(
@@ -2512,6 +2523,18 @@ impl EngineHandle {
             .await
     }
 
+    /// What a delete of `project_id` needs to classify its agents' worktrees
+    /// and plan their branches, as of one moment; `None` when the project id
+    /// is unknown.
+    pub(crate) async fn project_delete_inputs(
+        &self,
+        project_id: String,
+    ) -> Result<Option<ProjectDeleteInputs>, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(EngineRequest::ProjectDeleteInputs(project_id, tx), rx)
+            .await
+    }
+
     /// The refusal `command` would meet at admission now; `None` when it would be
     /// admitted.
     pub(crate) async fn wire_admission_refusal(
@@ -2827,6 +2850,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::FileDropRefreshTarget(..)
         | EngineRequest::ProjectPath(..)
         | EngineRequest::ProjectWorktreeInputs(..)
+        | EngineRequest::ProjectDeleteInputs(..)
         | EngineRequest::WireAdmissionRefusal(..)
         // Announces a removal in the worktree registry; no spine row changes
         // until the removal finishes and the listing is asked again.
@@ -4799,6 +4823,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::StandaloneShortcutInputs(..)
         | EngineRequest::RefreshChangedFiles(..)
         | EngineRequest::ProjectWorktreeInputs(..)
+        | EngineRequest::ProjectDeleteInputs(..)
         | EngineRequest::WireAdmissionRefusal(..)
         | EngineRequest::AdmitManagerRemoval { .. }
         | EngineRequest::AdmitLeftoverRemoval { .. }
@@ -5589,6 +5614,14 @@ fn handle_request(
         ),
         EngineRequest::ProjectWorktreeInputs(project_id, reply) => {
             answer(reply, project_worktree_inputs(engine, &project_id));
+        }
+        EngineRequest::ProjectDeleteInputs(project_id, reply) => {
+            let inputs =
+                project_worktree_inputs(engine, &project_id).map(|worktrees| ProjectDeleteInputs {
+                    worktrees,
+                    branches: engine.project_delete_branches(&project_id),
+                });
+            answer(reply, inputs);
         }
         EngineRequest::WireAdmissionRefusal(command, reply) => {
             answer(reply, engine.wire_admission_refusal(&command));
@@ -12150,6 +12183,11 @@ mod tests {
                 "CreateProjectTerminal",
                 EngineRequest::CreateProjectTerminal("p1".into(), None, dead_reply()),
                 true,
+            ),
+            (
+                "ProjectDeleteInputs",
+                EngineRequest::ProjectDeleteInputs("p1".into(), dead_reply()),
+                false,
             ),
         ];
         answers.extend(request_kind_answers_second());

@@ -396,11 +396,14 @@
       ]
     },
     {
-      "what": "deleting a project with no agents",
-      "sentence": "delete_project_confirm",
+      "what": "describing the delete of a project with no agents",
+      "sentence": "delete_project_description",
       "args": {
         "project_name": "dux",
-        "agent_count": 0
+        "agent_count": 0,
+        "worktrees": {
+          "removed": []
+        }
       },
       "segments": [
         "This deletes ",
@@ -412,11 +415,16 @@
       ]
     },
     {
-      "what": "deleting a project with one agent",
-      "sentence": "delete_project_confirm",
+      "what": "describing the delete of a project whose one worktree goes",
+      "sentence": "delete_project_description",
       "args": {
         "project_name": "dux",
-        "agent_count": 1
+        "agent_count": 1,
+        "worktrees": {
+          "removed": [
+            "/w/dux/one"
+          ]
+        }
       },
       "segments": [
         "This deletes ",
@@ -428,11 +436,18 @@
       ]
     },
     {
-      "what": "deleting a project with several agents",
-      "sentence": "delete_project_confirm",
+      "what": "describing the delete of a project whose every worktree goes",
+      "sentence": "delete_project_description",
       "args": {
         "project_name": "dux",
-        "agent_count": 3
+        "agent_count": 3,
+        "worktrees": {
+          "removed": [
+            "/w/dux/one",
+            "/w/dux/two",
+            "/w/dux/three"
+          ]
+        }
       },
       "segments": [
         "This deletes ",
@@ -444,128 +459,173 @@
       ]
     },
     {
-      "what": "deleting a project whose name is not known",
-      "sentence": "delete_project_confirm",
+      "what": "describing the delete of a project that keeps a worktree",
+      "sentence": "delete_project_description",
+      "args": {
+        "project_name": "demo-api",
+        "agent_count": 3,
+        "worktrees": {
+          "removed": [
+            "/w/demo-api/one",
+            "/w/demo-api/two"
+          ],
+          "persons": [
+            "/src/demo-api-mine"
+          ]
+        }
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "demo-api",
+          "quoted": true
+        },
+        " and its 3 agents from dux. This is irreversible. The source checkout is kept."
+      ]
+    },
+    {
+      "what": "describing the delete of a project before git has answered",
+      "sentence": "delete_project_description",
+      "args": {
+        "project_name": "dux",
+        "agent_count": 2,
+        "worktrees": null
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "dux",
+          "quoted": true
+        },
+        " and its 2 agents from dux. This is irreversible. The source checkout is kept."
+      ]
+    },
+    {
+      "what": "describing the delete of a project whose name is not known",
+      "sentence": "delete_project_description",
       "args": {
         "project_name": null,
-        "agent_count": 2
+        "agent_count": 2,
+        "worktrees": {
+          "removed": [
+            "/w/one",
+            "/w/two"
+          ]
+        }
       },
       "segments": [
         "This deletes this project, its 2 agents, and their worktrees on disk from dux. This is irreversible. The source checkout is kept."
       ]
     },
     {
-      "what": "deleting a project with an agent in a worktree the person made",
-      "sentence": "delete_project_confirm",
-      "args": {
-        "project_name": "dux",
-        "agent_count": 3,
-        "removed": [
-          "/w/dux/one",
-          "/w/dux/two"
-        ],
-        "persons": [
-          "/src/dux-mine"
-        ]
-      },
+      "what": "the delete project dialog while git is asked which worktrees and commits go",
+      "sentence": "delete_project_asking_git",
+      "args": {},
       "segments": [
-        "This deletes ",
-        {
-          "name": "dux",
-          "quoted": true
-        },
-        ", its 3 agents, and 2 worktrees on disk from dux. This is irreversible. The source checkout is kept. The worktree you made at ",
-        {
-          "name": "/src/dux-mine",
-          "quoted": false
-        },
-        " stays as it is."
+        "Asking git which worktrees this delete removes and which commits go with them…"
       ]
     },
     {
-      "what": "deleting a project whose only worktree of dux's holds one the person made",
-      "sentence": "delete_project_confirm",
-      "args": {
-        "project_name": "dux",
-        "agent_count": 2,
-        "holding": [
-          "/w/dux/one"
-        ],
-        "persons": [
-          "/w/dux/one/mine"
-        ]
-      },
+      "what": "a confirm of the delete project dialog before git has answered",
+      "sentence": "delete_project_still_asking",
+      "args": {},
       "segments": [
-        "This deletes ",
-        {
-          "name": "dux",
-          "quoted": true
-        },
-        " and its 2 agents from dux. This is irreversible. The source checkout is kept. The worktree you made at ",
-        {
-          "name": "/w/dux/one/mine",
-          "quoted": false
-        },
-        " stays as it is. The worktree at ",
-        {
-          "name": "/w/dux/one",
-          "quoted": false
-        },
-        ", which holds one you made, is kept too."
+        "dux is still asking git which worktrees this delete removes and which commits go with them; confirm once it has answered."
       ]
     },
     {
-      "what": "deleting a project with many worktrees the person made",
-      "sentence": "delete_project_confirm",
+      "what": "the delete project dialog when git could not be asked",
+      "sentence": "delete_project_plan_failed",
+      "args": {},
+      "segments": [
+        "dux could not ask git which worktrees this delete removes and which commits go with them."
+      ]
+    },
+    {
+      "what": "one commit a project delete loses with an agent's branch",
+      "sentence": "delete_project_lost_commits",
       "args": {
-        "project_name": "dux",
-        "agent_count": 7,
-        "removed": [
-          "/w/dux/one"
-        ],
-        "holding": [
-          "/w/dux/two",
-          "/w/dux/three"
-        ],
-        "persons": [
-          "/m/a",
-          "/m/b",
-          "/m/c",
-          "/w/dux/two/d"
-        ]
+        "agent": "cache-warmup",
+        "lost": {
+          "count": 1,
+          "has_remote_refs": true
+        }
       },
       "segments": [
-        "This deletes ",
+        "1 commit in ",
         {
-          "name": "dux",
-          "quoted": true
-        },
-        ", its 7 agents, and 1 worktree on disk from dux. This is irreversible. The source checkout is kept. The worktrees you made at ",
-        {
-          "name": "/m/a",
+          "name": "cache-warmup",
           "quoted": false
         },
-        ", ",
+        " is on no branch that stays and on no remote, and will be deleted."
+      ]
+    },
+    {
+      "what": "several commits a project delete loses with an agent's branch",
+      "sentence": "delete_project_lost_commits",
+      "args": {
+        "agent": "cache-warmup",
+        "lost": {
+          "count": 4,
+          "has_remote_refs": true
+        }
+      },
+      "segments": [
+        "4 commits in ",
         {
-          "name": "/m/b",
+          "name": "cache-warmup",
           "quoted": false
         },
-        ", ",
+        " are on no branch that stays and on no remote, and will be deleted."
+      ]
+    },
+    {
+      "what": "commits a project delete loses in a repository with no remote",
+      "sentence": "delete_project_lost_commits",
+      "args": {
+        "agent": "cache-warmup",
+        "lost": {
+          "count": 2,
+          "has_remote_refs": false
+        }
+      },
+      "segments": [
+        "2 commits in ",
         {
-          "name": "/m/c",
+          "name": "cache-warmup",
           "quoted": false
         },
-        " and 1 more stay as they are. The worktrees at ",
+        " are on no branch that stays and will be deleted; this repository has no remote."
+      ]
+    },
+    {
+      "what": "an agent's branch a project delete removes holds no commit of its own",
+      "sentence": "delete_project_lost_commits",
+      "args": {
+        "agent": "cache-warmup",
+        "lost": {
+          "count": 0,
+          "has_remote_refs": true
+        }
+      },
+      "segments": []
+    },
+    {
+      "what": "the commits a project delete loses when git could not count them",
+      "sentence": "delete_project_lost_commits",
+      "args": {
+        "agent": "cache-warmup",
+        "lost": {
+          "failed": "git rev-list failed"
+        }
+      },
+      "segments": [
+        "dux could not count the commits in ",
         {
-          "name": "/w/dux/two",
+          "name": "cache-warmup",
           "quoted": false
         },
-        " and ",
-        {
-          "name": "/w/dux/three",
-          "quoted": false
-        },
-        ", which hold ones you made, are kept too."
+        " that are on no branch that stays (git rev-list failed); check its branches before deleting the project."
       ]
     },
     {
@@ -2666,79 +2726,6 @@
           "quoted": true
         },
         " are your own: dux did not create them and will not remove them. The agent works in the folder as it is, so anything else working there, such as another tool, an editor or an agent outside dux, would conflict with it."
-      ]
-    },
-    {
-      "what": "deleting a project whose worktree of dux's holds another worktree",
-      "sentence": "delete_project_confirm",
-      "args": {
-        "project_name": "demo-api",
-        "agent_count": 2,
-        "removed": [
-          "/w/demo-api/one"
-        ],
-        "holding_others": [
-          "/w/demo-api/two"
-        ]
-      },
-      "segments": [
-        "This deletes ",
-        {
-          "name": "demo-api",
-          "quoted": true
-        },
-        ", its 2 agents, and 1 worktree on disk from dux. This is irreversible. The source checkout is kept. The worktree at ",
-        {
-          "name": "/w/demo-api/two",
-          "quoted": false
-        },
-        ", which holds another worktree, is kept too."
-      ]
-    },
-    {
-      "what": "deleting a project whose worktrees of dux's hold the person's and other worktrees",
-      "sentence": "delete_project_confirm",
-      "args": {
-        "project_name": "demo-api",
-        "agent_count": 4,
-        "holding": [
-          "/w/demo-api/one"
-        ],
-        "persons": [
-          "/w/demo-api/one/mine"
-        ],
-        "holding_others": [
-          "/w/demo-api/two",
-          "/w/demo-api/three"
-        ]
-      },
-      "segments": [
-        "This deletes ",
-        {
-          "name": "demo-api",
-          "quoted": true
-        },
-        " and its 4 agents from dux. This is irreversible. The source checkout is kept. The worktree you made at ",
-        {
-          "name": "/w/demo-api/one/mine",
-          "quoted": false
-        },
-        " stays as it is. The worktree at ",
-        {
-          "name": "/w/demo-api/one",
-          "quoted": false
-        },
-        ", which holds one you made, is kept too. The worktrees at ",
-        {
-          "name": "/w/demo-api/two",
-          "quoted": false
-        },
-        " and ",
-        {
-          "name": "/w/demo-api/three",
-          "quoted": false
-        },
-        ", which hold other worktrees, are kept too."
       ]
     },
     {
