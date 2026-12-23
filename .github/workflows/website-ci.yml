@@ -6,6 +6,9 @@ on:
   pull_request:
     paths:
       - "website/**"
+      # The site renders the web UI's own components into its demo and checks what they
+      # show, so a change to them has to run the site suite before a release's deploy does.
+      - "crates/dux-web/web/**"
       # The docs-screenshot loop test reads these, so deleting a scene has to run
       # the site suite even when nothing under website/ changed.
       - "tools/preview-env/screens/scenes/**"
@@ -18,6 +21,9 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      # The site renders the web UI's own components into its demo and checks what they
+      # show, so a change to them has to run the site suite before a release's deploy does.
+      - "crates/dux-web/web/**"
       # The docs-screenshot loop test reads these, so deleting a scene has to run
       # the site suite even when nothing under website/ changed.
       - "tools/preview-env/screens/scenes/**"

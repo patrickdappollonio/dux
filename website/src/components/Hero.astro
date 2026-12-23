@@ -1,49 +1,112 @@
 ---
 import WhatsNewBadge from "./WhatsNewBadge.astro";
-import {
-  fallbackBackgroundImage,
-  fallbackBackgroundPosition,
-  fallbackBackgroundSize,
-  inkCss,
-} from "../lib/heroFleet";
-import { getReleaseDownloads, getNpmTotal, formatCount } from "../lib/stats";
+import CountText from "./CountText.astro";
+import { getReleaseDownloads, getNpmTotal, formatCount, installTotal, type Count } from "../lib/stats";
 import { getLatestVersion } from "../lib/version";
+import tourUrl from "../data/tour.json?url";
+import momentsUrl from "../figure/moments.json?url";
+import phoneMomentsUrl from "../figure/phone-moments.json?url";
+import "../styles/tour-faces.css";
+import { STAGE_MIN_WIDTH } from "../lib/heroLayout";
+import { getImage } from "astro:assets";
+import still from "../assets/hero-still.webp";
+import paletteShot from "../../public/screens/tui-palette-matches.png";
 
 // Read at build time from the repository's latest published release, so the version
 // beside the logo cannot go stale; `null` on any lookup failure, and then it does not render.
 const version = await getLatestVersion("patrickdappollonio/dux");
 
-// Either half may fail, so each segment renders only when its own lookup resolved
-// and the total only when both did, leaving no hole either way.
+// Either half may fail, so each segment renders only when its own lookup resolved,
+// and the button's total only when both did, leaving no hole and no undercount.
 const [downloads, npm] = await Promise.all([
   getReleaseDownloads("patrickdappollonio/dux"),
   getNpmTotal("@patrickdappollonio/dux"),
 ]);
-const installSegments: string[] = [];
+const total = installTotal(downloads, npm);
+const installSegments: Array<{ count: Count; source: string }> = [];
 if (downloads !== null)
-  installSegments.push(`${formatCount(downloads)} GitHub + Homebrew`);
-if (npm !== null) installSegments.push(`${formatCount(npm)} npm`);
-if (downloads !== null && npm !== null)
-  installSegments.push(`${formatCount(downloads + npm)} installs total`);
+  installSegments.push({ count: formatCount(downloads), source: "GitHub + Homebrew" });
+if (npm !== null) installSegments.push({ count: formatCount(npm), source: "npm" });
 
-// Generated rather than written down, so the layer the canvas crossfades over
-// cannot drift from the shader it is standing in for.
-const fallback = [
-  `background-color: ${inkCss()}`,
-  `background-image: ${fallbackBackgroundImage("--hero-fold-h")}`,
-  `background-size: ${fallbackBackgroundSize()}`,
-  `background-position: ${fallbackBackgroundPosition("--hero-fold-h")}`,
+// Below the stage's width the hero shows the windows as one faint picture behind the
+// words instead: the same windows at rest, as reduced motion shows them, in the formats a
+// browser picks from and small enough for a phone.
+const [stillAvif, stillWebp, stillJpeg] = await Promise.all(
+  (["avif", "webp", "jpeg"] as const).map((format) =>
+    getImage({ src: still, width: 900, format, quality: format === "avif" ? 50 : 70 }),
+  ),
+);
+const stillVars = [
+  `--still-avif: url(${stillAvif.src})`,
+  `--still-webp: url(${stillWebp.src})`,
+  `--still-jpeg: url(${stillJpeg.src})`,
 ].join("; ");
+
+// The palette's window is 380 pixels wide; the screenshot is drawn for twice that.
+const palette = await getImage({ src: paletteShot, width: 760, format: "webp", quality: 75 });
+
+// The web UI window's page, which the hero fills itself; laid out at the app's
+// desktop width and scaled down to the window.
+const WEB_FRAME = {
+  src: "/figure/web-ui-moments",
+  width: 1440,
+  height: 900,
+  sandbox: "allow-same-origin",
+  tabindex: -1,
+  inert: true,
+  title: "The dux web UI",
+};
+
+// The phone window's page, laid out at a phone's width and scaled down to the window.
+const PHONE_FRAME = {
+  src: "/figure/phone-moments",
+  width: 390,
+  height: 844,
+  sandbox: "allow-same-origin",
+  tabindex: -1,
+  inert: true,
+  title: "The dux web UI on a phone",
+};
 ---
 
-<section class="hero-fold flex items-end" data-hero>
-  <div class="hero-base" aria-hidden="true" style={fallback}></div>
-  {/* The copy carries the whole meaning; the fleet is decoration. */}
-  <canvas data-hero-canvas aria-hidden="true"></canvas>
+<section class="hero-fold flex items-end" data-hero data-stage-min-width={STAGE_MIN_WIDTH}>
+  {/* The copy carries the whole meaning; the windows behind it are decoration. */}
+  <div class="hero-still" style={stillVars} aria-hidden="true"></div>
+  <div class="hero-dots" data-hero-dots aria-hidden="true"></div>
+  <div
+    class="hero-stage"
+    data-hero-stage
+    data-tour-src={tourUrl}
+    data-moments-src={momentsUrl}
+    data-phone-moments-src={phoneMomentsUrl}
+    aria-hidden="true"
+  >
+  </div>
   <div class="hero-scrim" aria-hidden="true"></div>
 
+  {/* The windows, put on the page by the script only where they show, so a phone
+      fetches none of what is in them. */}
+  <template data-hero-panes>
+    <div class="hero-world" data-world>
+      <div class="hero-pane" data-pane="palette">
+        <img class="hero-shot" src={palette.src} width={palette.attributes.width} height={palette.attributes.height} alt="" />
+      </div>
+      <div class="hero-pane" data-pane="web">
+        <div class="hero-web"><iframe data-web {...WEB_FRAME}></iframe></div>
+      </div>
+      <div class="hero-pane" data-pane="roster"><div data-grid="roster"></div></div>
+      <div class="hero-pane" data-pane="tui"><div data-grid="tui"></div></div>
+      <div class="hero-pane" data-pane="changes"><div data-grid="changes"></div></div>
+      <div class="hero-pane" data-pane="conversation"><div data-grid="conversation"></div></div>
+      <div class="hero-pane" data-pane="agents"><div data-grid="agents"></div></div>
+      <div class="hero-pane hero-phone" data-pane="phone">
+        <div class="hero-phone-screen"><iframe data-phone {...PHONE_FRAME}></iframe></div>
+      </div>
+    </div>
+  </template>
+
   <div class="container-app hero-copy pt-16 pb-20 sm:pt-24 sm:pb-24">
-    <div class="hero-column">
+    <div class="hero-column" data-hero-column>
       <div class="mb-7 flex flex-wrap items-center gap-3">
         <img
           src="/dux-logo.png"
@@ -83,7 +146,7 @@ const fallback = [
       </p>
 
       <div class="hero-cta">
-        <a class="btn-primary" href="#install">
+        <a class="btn-primary hero-install" href="#install">
           <svg
             width="14"
             height="14"
@@ -100,6 +163,14 @@ const fallback = [
             <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"></path>
           </svg>
           Install dux
+          {
+            total && (
+              <span class="hero-install-count">
+                <span class="sr-only">, </span>
+                <CountText count={total} /> downloads
+              </span>
+            )
+          }
         </a>
         <span class="hero-meta">
           <span class="hero-plat">macOS + Linux + WSL</span>
@@ -109,7 +180,9 @@ const fallback = [
                 <span class="hero-plat" aria-hidden="true">
                   &#183;
                 </span>
-                <span class="hero-plat">{seg}</span>
+                <span class="hero-plat">
+                  <CountText count={seg.count} /> {seg.source}
+                </span>
               </span>
             ))
           }
@@ -120,75 +193,217 @@ const fallback = [
 </section>
 
 <style>
-  /* The hero owns the fold, the viewport minus the sticky header; the custom property
-     is the CSS layer's idea of the hero's height, which the scene overwrites at mount. */
+  /* The hero owns the fold, the viewport minus the sticky header. */
   .hero-fold {
     position: relative;
     min-height: calc(100svh - 3.5rem);
     overflow: hidden;
     isolation: isolate;
-    --hero-fold-h: calc(100svh - 3.5rem);
   }
 
-  .hero-fold canvas {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    display: block;
-    z-index: 0;
-    /* Crossfades in over the CSS layer on its first rendered frame; with no script,
-       or WebGL refused, the CSS layer is the background. */
-    opacity: 0;
-    transition: opacity 260ms ease;
-  }
-
-  .hero-fold canvas.is-live {
-    opacity: 1;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .hero-fold canvas {
-      transition: none;
-    }
-  }
-
-  /* The pure-CSS rendition of the background pass, painted under the canvas; its
-     gradients are generated from the same field list the shader is. */
-  .hero-base {
+  /* The windows, in 3D, from the stage's width up. Dissolving them over the last
+     stretch keeps a hard edge from showing where the hero ends. */
+  .hero-stage {
     position: absolute;
     inset: 0;
     z-index: 0;
+    overflow: hidden;
+    perspective: 1400px;
     pointer-events: none;
-  }
-
-  /* Dissolving the background layers, never the copy, over the last stretch keeps
-     a hard edge from showing where the opaque layers stop. */
-  .hero-fold canvas,
-  .hero-base,
-  .hero-scrim {
+    opacity: 0;
+    transition: opacity 400ms ease;
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 9rem), transparent);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 9rem), transparent);
   }
 
+  .hero-stage:global(.is-live) {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .hero-stage {
+      transition: none;
+    }
+  }
+
+  /* The still grid the rings light up, from the stage's width up; the canvas the rings
+     are drawn on covers it. */
+  .hero-dots {
+    display: none;
+  }
+
+  @media (min-width: 1024px) {
+    .hero-dots {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background-image: radial-gradient(
+        circle at 50% 50%,
+        rgb(143 161 214 / 0.055) 0,
+        rgb(143 161 214 / 0.055) 1.1px,
+        rgb(143 161 214 / 0) 1.7px
+      );
+      background-size: 44px 44px;
+      -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 9rem), transparent);
+      mask-image: linear-gradient(to bottom, #000 calc(100% - 9rem), transparent);
+    }
+  }
+
+  .hero-dots :global(canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .hero-stage :global(.hero-world) {
+    position: absolute;
+    inset: 0;
+    transform-style: preserve-3d;
+  }
+
+  /* A window is one object whose content meets its own edges, sized by what it shows:
+     a recording's grid or a picture's width. */
+  .hero-stage :global(.hero-pane) {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-style: preserve-3d;
+    will-change: transform, opacity;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #0d1117;
+    opacity: 0;
+  }
+
+  .hero-stage :global([data-pane="palette"]) {
+    width: 380px;
+  }
+
+  .hero-stage :global(.hero-shot) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .hero-stage :global([data-pane="web"]) {
+    width: 560px;
+  }
+
+  .hero-stage :global(.hero-web) {
+    position: relative;
+    aspect-ratio: 1440 / 900;
+    overflow: hidden;
+  }
+
+  .hero-stage :global(.hero-web iframe) {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1440px;
+    height: 900px;
+    border: 0;
+    transform-origin: 0 0;
+    transform: scale(calc(560 / 1440));
+    pointer-events: none;
+  }
+
+  /* The phone: a thin bezel around the web UI as a phone lays it out. */
+  .hero-stage :global(.hero-phone) {
+    width: 158px;
+    border-radius: 14px;
+    padding: 4px;
+    background: #000;
+  }
+
+  .hero-stage :global(.hero-phone-screen) {
+    position: relative;
+    aspect-ratio: 390 / 844;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+
+  .hero-stage :global(.hero-phone-screen iframe) {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 390px;
+    height: 844px;
+    border: 0;
+    transform-origin: 0 0;
+    transform: scale(calc(150 / 390));
+    pointer-events: none;
+  }
+
+  /* Keeps the words the first thing read: the windows that drift under the text
+     column fade out towards it. */
   .hero-scrim {
     position: absolute;
     inset: 0;
     z-index: 1;
     pointer-events: none;
-    background:
-      linear-gradient(
-        to top,
-        color-mix(in oklab, var(--color-ink) 96%, transparent) 0%,
-        color-mix(in oklab, var(--color-ink) 84%, transparent) 34%,
-        transparent 66%
-      ),
-      linear-gradient(
-        to right,
-        color-mix(in oklab, var(--color-ink) 82%, transparent) 0%,
-        color-mix(in oklab, var(--color-ink) 40%, transparent) 30%,
-        transparent 52%
-      );
+    display: none;
+    background: linear-gradient(
+      to right,
+      color-mix(in oklab, var(--color-ink) 94%, transparent) 0,
+      color-mix(in oklab, var(--color-ink) 88%, transparent) calc(var(--hero-text-right, 40rem) - 6rem),
+      color-mix(in oklab, var(--color-ink) 45%, transparent) var(--hero-text-right, 40rem),
+      transparent calc(var(--hero-text-right, 40rem) + 8rem)
+    );
+  }
+
+  @media (min-width: 1024px) {
+    .hero-scrim {
+      display: block;
+    }
+  }
+
+  @media (max-width: 1023.98px) {
+    .hero-stage {
+      display: none;
+    }
+  }
+
+  .hero-still {
+    display: none;
+  }
+
+  /* The picture is named only here, so a computer never fetches it. */
+  @media (max-width: 1023.98px) {
+    .hero-still {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.2;
+      background-image: var(--still-jpeg);
+      background-repeat: no-repeat;
+      background-position: 35% 1.5rem;
+      background-size: max(150%, 34rem) auto;
+      -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent 85%);
+      mask-image: linear-gradient(to bottom, #000 45%, transparent 85%);
+    }
+  }
+
+  /* The picture in the formats a browser picks from, where it can. A declaration that holds
+     a var() is not checked when it is read but when it is used, and one a browser cannot use
+     gives no picture, with no earlier declaration to fall back to: so the browsers that
+     cannot read image-set() with type() are kept out by a condition that holds no var(),
+     and keep the jpeg above. */
+  @supports (background-image: image-set(url("a.webp") type("image/webp"))) {
+    @media (max-width: 1023.98px) {
+      .hero-still {
+        background-image: image-set(
+          var(--still-avif) type("image/avif"),
+          var(--still-webp) type("image/webp"),
+          var(--still-jpeg) type("image/jpeg")
+        );
+      }
+    }
   }
 
   .hero-copy {
@@ -231,6 +446,9 @@ const fallback = [
     color: var(--color-accent);
   }
 
+  /* Opaque, and the two bars overlap: two translucent slanted bars meeting edge to edge
+     leave a seam where their antialiased edges add up, a line through the gap between
+     the words. */
   .hero-mark-rule {
     position: absolute;
     left: 0;
@@ -238,13 +456,14 @@ const fallback = [
     bottom: -0.05em;
     height: 0.14em;
     transform: skewX(-12deg);
-    background: color-mix(in oklab, var(--color-accent) 22%, transparent);
+    background: color-mix(in oklab, var(--color-accent) 22%, var(--color-ink));
   }
 
   /* Bridges the space between the two accent units so the underline reads as one bar;
-     `ch` is the advance of a character cell, a space in a monospaced face. */
+     `ch` is the advance of a character cell, a space in a monospaced face, and the
+     extra reach puts the bar's end under the next one rather than beside it. */
   .hero-mark-rule-lead {
-    right: -1ch;
+    right: calc(-1ch - 0.1em);
   }
 
   .hero-sub {
@@ -261,6 +480,19 @@ const fallback = [
     align-items: flex-start;
     gap: 1rem;
     margin-top: 2.25rem;
+  }
+
+  /* The total sits in the button, after a rule, in the counters' monospace. */
+  .hero-install-count {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 0.25rem;
+    padding-left: 0.75rem;
+    border-left: 1px solid color-mix(in oklab, var(--color-accent) 40%, transparent);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-text);
   }
 
   .hero-meta {
@@ -293,19 +525,36 @@ const fallback = [
 </style>
 
 <script>
-  import { mountHeroScene } from "../lib/heroScene";
+  import { loadWhenWide } from "../lib/heroLoader";
 
+  // On a phone this is all the hero's windows cost: one listener, on the width, so that a
+  // resize across it brings them. Their code, the recording, the web UI and the pictures
+  // are fetched by `load`, after the page, and only where the windows show.
   const hero = document.querySelector<HTMLElement>("[data-hero]");
-  const canvas = hero?.querySelector<HTMLCanvasElement>("[data-hero-canvas]");
-  // A refused context leaves the CSS layer as the background, which is the same
-  // thing a scripts-off visitor gets.
-  const scene = hero && canvas ? mountHeroScene(hero, canvas) : null;
-  if (canvas && !scene) {
-    canvas.style.display = "none";
+  if (hero) {
+    loadWhenWide({
+      wide: matchMedia(`(min-width: ${hero.dataset.stageMinWidth}px)`),
+      pageLoaded: () => document.readyState === "complete",
+      onPageLoad: (fn) => addEventListener("load", fn, { once: true }),
+      load: () => {
+        void Promise.all([import("../lib/heroStage"), import("../lib/heroDots")]).then(
+          ([{ mountHeroStage }, { mountHeroDots }]) => {
+            const desktop = matchMedia(`(min-width: ${hero.dataset.stageMinWidth}px)`);
+            const stage = mountHeroStage(hero);
+            const dots = mountHeroDots(hero, desktop);
+            // The site has no view transitions today, so this never fires; it is the
+            // cheap insurance that adding them later does not leave a stage playing.
+            document.addEventListener(
+              "astro:before-swap",
+              () => {
+                stage?.destroy();
+                dots?.destroy();
+              },
+              { once: true },
+            );
+          },
+        );
+      },
+    });
   }
-  // The site has no view transitions today, so this never fires; it is the
-  // cheap insurance that adding them later does not leak a renderer per swap.
-  document.addEventListener("astro:before-swap", () => scene?.destroy(), {
-    once: true,
-  });
 </script>

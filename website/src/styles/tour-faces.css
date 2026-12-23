@@ -1,0 +1,37 @@
+/*
+  The faces the site's copies of the terminal UI draw in (the demo's recording and the
+  hero's windows): the web UI terminal's own faces and ranges (`crates/dux-web/web/src/index.css`),
+  under names of their own. A face downloads only once a character in its range shows.
+  The text faces take the symbol face's ascent and descent, so both share a baseline
+  and a block or a border fills its row exactly instead of standing 3% low.
+*/
+@font-face {
+  font-family: "Dux Tour Symbols";
+  src: url("../../../crates/dux-web/web/src/assets/fonts/dux-mono-symbols.woff2") format("woff2");
+  font-display: block;
+  unicode-range: U+2190-21FF, U+2300-23FF, U+2500-25FF, U+2600-27BF, U+2800-28FF, U+E0A0-E0D7;
+}
+@font-face {
+  font-family: "Dux Tour Mono";
+  src: url("../../../crates/dux-web/web/src/assets/fonts/dux-mono-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Dux Tour Mono";
+  src: url("../../../crates/dux-web/web/src/assets/fonts/dux-mono-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: block;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Dux Tour Fill";
+  src: url("../../../crates/dux-web/web/src/assets/fonts/dux-mono-fill.woff2") format("woff2");
+  font-display: block;
+  unicode-range: U+2000-2BFF, U+2E00-2E7F, U+1F000-1FBFF;
+}

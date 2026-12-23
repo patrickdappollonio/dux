@@ -1,25 +1,39 @@
-// The fabricated workspace the homepage figure renders. Everything is invented; what is
-// real is the SHAPES, the exact `Spine` / `Bootstrap` / `ChangedFileView` types the server
-// sends, so a changed contract stops this file type-checking.
+// The workspace the web UI figures render: the one the home page's terminal UI recording
+// was made in (`tools/preview-env/tour/journey.js`), two projects and four stand-in agents,
+// as the web UI's store would hold it at a moment of that recording. What is real is the
+// SHAPES, the exact `Spine` / `Bootstrap` / `ChangedFileView` types the server sends, so a
+// changed contract stops this file type-checking.
 
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { Spine } from "@/lib/workspaceApi"
-import type {
-  AgentTabView,
-  ChangedFileView,
-  ProjectView,
-  SessionView,
-  TerminalView,
-} from "@/lib/types"
+import type { ChangedFileView, ProjectView, SessionView } from "@/lib/types"
+
+import tourData from "../data/tour.json"
+import {
+  cutProblem,
+  diffOpensAt,
+  momentTimes,
+  OUTPUT_CUT,
+  PHONE_OUTPUT_CUT,
+  type AgentState,
+  type Expectation,
+} from "../lib/recordingMoments"
+import type { Tour } from "../lib/tour"
 
 // Fixed timestamps: a build-time render must be byte-identical from one build to the
 // next, so nothing here may read the clock; the components only show them as relative ages.
 const CREATED = "2025-03-11T09:12:00Z"
 const UPDATED = "2025-03-11T14:41:00Z"
 
-function project(over: Partial<ProjectView> & Pick<ProjectView, "id" | "name" | "path">): ProjectView {
+const API = "prj-demo-api"
+const WEB = "prj-demo-web"
+
+function project(id: string, name: string): ProjectView {
   return {
-    default_provider: "claude",
+    id,
+    name,
+    path: `/home/dev/code/${name}`,
+    default_provider: "demo",
     explicit_default_provider: null,
     auto_reopen_agents: null,
     startup_command: null,
@@ -30,245 +44,194 @@ function project(over: Partial<ProjectView> & Pick<ProjectView, "id" | "name" | 
     leading_branch: "main",
     created_at: CREATED,
     terminals: [],
-    ...over,
   }
 }
 
-function tab(id: string, provider: string, over: Partial<AgentTabView> = {}): AgentTabView {
+/** What an agent is doing, as its tab reports it. */
+export interface AgentActivity {
+  working?: boolean
+  needs_attention?: boolean
+  typing?: boolean
+}
+
+function agent(id: string, projectId: string, activity: AgentActivity): SessionView {
+  const working = !!activity.working
+  const typing = !!activity.typing
+  const needs_attention = !!activity.needs_attention
   return {
     id,
-    provider,
-    order: 0,
-    working: false,
-    typing: false,
-    needs_attention: false,
-    has_output: true,
-    has_live_process: true,
-    ...over,
-  }
-}
-
-function session(
-  over: Omit<Partial<SessionView>, "workspace"> &
-    Pick<SessionView, "id" | "title"> & {
-      project_id: string
-      branch_name: string
-      /** A STANDALONE agent's folder. Mutually exclusive with `project_id` in
-       * practice; when set, the row is seeded as a folder workspace instead. */
-      folder?: { path: string; label: string }
+    title: id,
+    provider: "demo",
+    workspace: {
+      kind: "managed",
+      project_id: projectId,
+      branch_name: id,
+      initial_branch: id,
+      branch_provenance: "created",
+      source_branch: "main",
+      worktree_path: `/home/dev/.local/share/dux/worktrees/${id}`,
     },
-): SessionView {
-  const branch = over.branch_name
-  const { project_id, branch_name: _branch, folder, ...rest } = over
-  return {
-    provider: "claude",
-    workspace: folder
-      ? {
-          kind: "folder",
-          folder_path: folder.path,
-          folder_label: folder.label,
-          // The figure's standalone agent points at a repository, so its
-          // changes panel is the ordinary one.
-          repo_status: "working_repo",
-          quiet_reason: "",
-        }
-      : {
-          kind: "managed",
-          project_id,
-          branch_name: branch,
-          initial_branch: branch,
-          branch_provenance: "created",
-          source_branch: "main",
-          worktree_path: `/home/dev/.local/share/dux/worktrees/${over.id}`,
-        },
     status: "active",
     auto_reopen_enabled: true,
     terminals: [],
-    tabs: [tab(over.id, over.provider ?? "claude")],
+    slot_tab_id: id,
+    tabs: [
+      {
+        id,
+        provider: "demo",
+        order: 0,
+        working,
+        typing,
+        needs_attention,
+        has_output: true,
+        has_live_process: true,
+      },
+    ],
     has_output: true,
-    working: false,
-    typing: false,
-    needs_attention: false,
+    working,
+    typing,
+    needs_attention,
     created_at: CREATED,
     updated_at: UPDATED,
     last_focused_tab: null,
-    ...rest,
   }
 }
 
-function terminal(
-  over: Partial<TerminalView> & Pick<TerminalView, "id" | "label">,
-): TerminalView {
+function file(
+  status: string,
+  path: string,
+  additions: number,
+  deletions: number,
+  extra: Partial<ChangedFileView> = {},
+): ChangedFileView {
+  return { status, path, additions, deletions, binary: false, ...extra }
+}
+
+// The files each agent has changed by the end of its part, as the recording's changes pane lists them.
+const RETRY_FILES = [file("M", "src/client.rs", 3, 1), file("?", "src/retry.rs", 3, 0)]
+const LOGIN_FILES = [
+  file("M", "src/client.rs", 4, 1),
+  file("?", "migrations", 1, 0, { kind: "directory", file_count: 1 }),
+  file("?", "tests/redirect.rs", 4, 0),
+]
+
+/** A moment of the recording, as far as the web UI shows it. */
+export interface Moment {
+  /** Milliseconds into the recording when this moment starts to hold; found in the recording, never written here. */
+  at: number
+  /** The agent the person has selected. */
+  focused: "retry-budget" | "login-redirect"
+  /** login-redirect is the agent whose state the recording follows. */
+  login: AgentActivity
+  /** The focused agent's changed files. */
+  files: ChangedFileView[]
+}
+
+type MomentScript = Omit<Moment, "at">
+
+/**
+ * Every moment the recording changes something the web UI shows, in order: retry-budget
+ * finishes its edits, login-redirect comes to need the person, the selection moves to it,
+ * the answer is typed, it works, its files appear, and it goes idle. A moment is what the
+ * recording's screen shows then (`expectationOf`), and its time is where the recording first shows it.
+ */
+const SCRIPT: MomentScript[] = [
+  { focused: "retry-budget", login: { working: true }, files: [] },
+  { focused: "retry-budget", login: { working: true }, files: RETRY_FILES },
+  { focused: "retry-budget", login: { needs_attention: true }, files: RETRY_FILES },
+  { focused: "login-redirect", login: { needs_attention: true }, files: [] },
+  { focused: "login-redirect", login: { typing: true }, files: [] },
+  { focused: "login-redirect", login: { working: true }, files: [] },
+  { focused: "login-redirect", login: { working: true }, files: LOGIN_FILES },
+  { focused: "login-redirect", login: {}, files: LOGIN_FILES },
+]
+
+const stateOf = (session: SessionView): AgentState =>
+  session.needs_attention ? "Needs you" : session.typing ? "Typing" : session.working ? "Working" : "Idle"
+
+/** What the recording's screen shows when the web UI shows `moment`: the same agents, states, selection and files. */
+export function expectationOf(moment: MomentScript): Expectation {
+  const spine = spineAt(moment)
   return {
-    has_output: true,
-    working: false,
-    typing: false,
-    foreground_cmd: null,
-    sort_order: 0,
-    list_after: null,
-    created_at: CREATED,
-    updated_at: UPDATED,
-    ...over,
+    focused: moment.focused,
+    roster: spine.sessions.map((session) => ({
+      agent: session.id,
+      project: spine.projects.find((p) => "project_id" in session.workspace && p.id === session.workspace.project_id)!.name,
+      state: stateOf(session),
+    })),
+    // A folder row's line counts are not printed: the recording shows its file count instead.
+    files: moment.files.map((f) =>
+      f.file_count !== undefined
+        ? { status: f.status, path: f.path, additions: 0, deletions: 0, files: f.file_count }
+        : { status: f.status, path: f.path, additions: f.additions, deletions: f.deletions },
+    ),
   }
 }
 
-// --- The projects ----------------------------------------------------------
+const recording = tourData as unknown as Tour
+const times = momentTimes(recording, SCRIPT.map(expectationOf))
 
-const STOREFRONT = "prj-storefront"
-const BILLING = "prj-billing-api"
-const DOCS = "prj-docs-site"
+/** The moments with the times the recording shows them at. */
+export const MOMENTS: Moment[] = SCRIPT.map((moment, i) => ({ ...moment, at: times[i] }))
 
-// A project terminal: owned by the project, spawned at its repo root, with no
-// agent attached. The dev server has been left running in it.
-const devServer = terminal({
-  id: "term-dev-server",
-  label: "Terminal 1",
-  working: true,
-  foreground_cmd: "npm run dev",
-  sort_order: 1,
-})
+/**
+ * When the recording turns its centre pane into a diff, which the web UI would show
+ * elsewhere: its terminals keep the output from before it.
+ */
+export const DIFF_AT = diffOpensAt(recording, MOMENTS[MOMENTS.length - 1].at)
 
-const projects: ProjectView[] = [
-  project({
-    id: STOREFRONT,
-    name: "storefront",
-    path: "/home/dev/code/storefront",
-  }),
-  project({
-    id: BILLING,
-    name: "billing-api",
-    path: "/home/dev/code/billing-api",
-    default_provider: "codex",
-    current_branch: "main",
-  }),
-  project({
-    id: DOCS,
-    name: "docs-site",
-    path: "/home/dev/code/docs-site",
-    leading_branch: "trunk",
-    current_branch: "trunk",
-  }),
-]
+/**
+ * The moment the demo's web UI still shows, login-redirect's work done, and the time of
+ * the recording whose output its terminal shows: the last before the diff.
+ */
+export const STILL_MOMENT = MOMENTS[MOMENTS.length - 1]
+export const STILL_AT = DIFF_AT - 1
 
-// --- The agents ------------------------------------------------------------
+// The panes the output is cut from must be where the cuts say, or the windows would show
+// a stripe of the pane's border or lose a column of text.
+for (const [name, cut, whole] of [
+  ["the web UI's output", OUTPUT_CUT, true],
+  ["the phone's output", PHONE_OUTPUT_CUT, false],
+] as const) {
+  const problem = cutProblem(recording, cut, whole, STILL_AT)
+  if (problem) throw new Error(`${name} is cut from the wrong place in the recording: ${problem}`)
+}
 
-// The focused agent: mid-turn, two provider tabs against the one worktree, and
-// an open pull request.
-const CHECKOUT = "agt-checkout-retry"
-
-const checkoutRetry = session({
-  id: CHECKOUT,
-  project_id: STOREFRONT,
-  title: "checkout-retry",
-  branch_name: "dux/checkout-retry",
-  working: true,
-  tabs: [
-    tab(CHECKOUT, "claude", { order: 0, working: true }),
-    tab("tab-checkout-review", "codex", { order: 1 }),
-  ],
-  pr: {
-    number: 482,
-    state: "open",
-    title: "Retry a failed payment authorization once before surfacing it",
-    url: "https://example.invalid/storefront/pull/482",
-  },
-})
-
-const sessions: SessionView[] = [
-  checkoutRetry,
-  session({
-    id: "agt-webhook-replay",
-    project_id: BILLING,
-    title: "webhook-replay",
-    provider: "codex",
-    branch_name: "dux/webhook-replay",
-    needs_attention: true,
-    tabs: [tab("agt-webhook-replay", "codex", { needs_attention: true })],
-  }),
-  session({
-    id: "agt-invoice-pdf",
-    project_id: BILLING,
-    title: "invoice-pdf-export",
-    provider: "codex",
-    branch_name: "dux/invoice-pdf-export",
-    // Idle: nothing running, nothing waiting on the user.
-  }),
-  // A standalone agent, seeded so the figure shows that row shape too: it belongs
-  // to no project, so its row names a folder where the others name a project.
-  session({
-    id: "agt-notes",
-    project_id: "",
-    title: "release-notes",
-    provider: "claude",
-    branch_name: "",
-    folder: { path: "/home/dev/work/release-notes", label: "~/work/release-notes" },
-  }),
-  session({
-    id: "agt-search-ranking",
-    project_id: STOREFRONT,
-    title: "search-ranking",
-    provider: "opencode",
-    branch_name: "dux/search-ranking",
-    status: "detached",
-    typing: true,
-    tabs: [
-      tab("agt-search-ranking", "opencode", {
-        typing: true,
-        has_live_process: false,
-      }),
+/** The workspace at `moment`, as the server would send it. */
+export function spineAt(moment: MomentScript): Spine {
+  return {
+    projects: [project(API, "demo-api"), project(WEB, "demo-web")],
+    sessions: [
+      agent("dark-mode", WEB, { working: true }),
+      agent("retry-budget", API, { working: true }),
+      agent("login-redirect", WEB, moment.login),
+      agent("cache-warmup", API, {}),
     ],
-  }),
-]
-
-// Terminals travel as one flat list, each carrying its owner: a project or standalone
-// terminal is a row of the agents list, and an agent's own terminal sits in that agent's dock.
-const terminals: TerminalView[] = [
-  { ...devServer, owner: { kind: "project", project_id: STOREFRONT } },
-  {
-    ...terminal({
-      id: "term-pytest-watch",
-      label: "Terminal 2",
-      foreground_cmd: null,
-      sort_order: 2,
-    }),
-    owner: { kind: "session", session_id: "agt-invoice-pdf" },
-  },
-]
-
-export const spine: Spine = {
-  projects,
-  sessions,
-  terminals,
-  sidebar: {
-    groups: [
-      {
-        project_id: STOREFRONT,
-        name: "storefront",
-        orphaned: false,
-        path_missing: false,
-        session_ids: [CHECKOUT, "agt-search-ranking"],
-      },
-      {
-        project_id: BILLING,
-        name: "billing-api",
-        orphaned: false,
-        path_missing: false,
-        session_ids: ["agt-webhook-replay", "agt-invoice-pdf"],
-      },
-      {
-        project_id: DOCS,
-        name: "docs-site",
-        orphaned: false,
-        path_missing: false,
-        session_ids: [],
-      },
-    ],
-    agentless_start: 2,
-  },
+    terminals: [],
+    sidebar: {
+      groups: [
+        {
+          project_id: API,
+          name: "demo-api",
+          orphaned: false,
+          path_missing: false,
+          session_ids: ["retry-budget", "cache-warmup"],
+        },
+        {
+          project_id: WEB,
+          name: "demo-web",
+          orphaned: false,
+          path_missing: false,
+          session_ids: ["dark-mode", "login-redirect"],
+        },
+      ],
+      agentless_start: 2,
+    },
+  }
 }
 
 export const bootstrap: Bootstrap = {
-  available_providers: ["claude", "codex", "opencode", "copilot", "grok", "agy"],
+  available_providers: ["demo"],
   macros: [],
   welcome_tips: [],
   dux_version: "development",
@@ -285,56 +248,3 @@ export const bootstrap: Bootstrap = {
   agent_sort: "active",
   title: "dux",
 }
-
-// The changed-files pane's contents for the focused agent: the diff a real
-// retry-once change would leave behind, staged and unstaged.
-export const stagedFiles: ChangedFileView[] = [
-  {
-    status: "M",
-    path: "src/checkout/payment-intent.ts",
-    additions: 64,
-    deletions: 11,
-    binary: false,
-  },
-  {
-    status: "A",
-    path: "src/checkout/retry-policy.ts",
-    additions: 87,
-    deletions: 0,
-    binary: false,
-  },
-]
-
-export const unstagedFiles: ChangedFileView[] = [
-  {
-    status: "M",
-    path: "src/checkout/__tests__/payment-intent.test.ts",
-    additions: 132,
-    deletions: 4,
-    binary: false,
-  },
-  {
-    status: "M",
-    path: "src/components/CheckoutSummary.tsx",
-    additions: 9,
-    deletions: 9,
-    binary: false,
-  },
-  {
-    status: "D",
-    path: "src/checkout/legacy-authorize.ts",
-    additions: 0,
-    deletions: 218,
-    binary: false,
-  },
-  {
-    status: "R",
-    path: "docs/payments/retries.md",
-    additions: 21,
-    deletions: 3,
-    binary: false,
-  },
-]
-
-/** The agent whose terminal and changed files the figure is showing. */
-export const focusedSessionId = CHECKOUT

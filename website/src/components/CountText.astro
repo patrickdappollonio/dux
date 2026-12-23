@@ -1,0 +1,21 @@
+---
+// A download or install count: the shortened form for the eye, the exact number for a
+// screen reader.
+import type { Count } from "../lib/stats";
+
+interface Props {
+  count: Count;
+}
+const { count } = Astro.props;
+---
+
+{
+  count.shown === count.spoken ? (
+    count.shown
+  ) : (
+    <>
+      <span aria-hidden="true">{count.shown}</span>
+      <span class="sr-only">{count.spoken}</span>
+    </>
+  )
+}
