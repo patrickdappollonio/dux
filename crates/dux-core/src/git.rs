@@ -63,8 +63,8 @@ thread_local! {
 
 /// While the returned mark lives, the git reads on this thread that go through
 /// [`read_output`] must all have answered within `limit` from now, in all: one
-/// still running then is stopped, and none starts after it, each failing
-/// saying git did not answer, so work that must answer cannot hang on git
+/// still running then is stopped, and none starts after it, each failing with
+/// [`did_not_finish_looking`], so work that must answer cannot hang on git
 /// without end. A mark taken while another lives keeps the earlier deadline.
 #[must_use = "the reads are limited only while the mark lives"]
 pub(crate) fn reads_limited_to(limit: std::time::Duration) -> ReadLimit {
@@ -109,6 +109,16 @@ impl Drop for ReadLimit {
     }
 }
 
+/// Why a git read under the mark of [`reads_limited_to`] failed when the
+/// mark's `limit` ran out: true whatever took the time, the read itself or
+/// what the thread did before it, such as walking a slow disk.
+pub(crate) fn did_not_finish_looking(limit: std::time::Duration) -> String {
+    format!(
+        "dux did not finish looking within {} seconds",
+        limit.as_secs()
+    )
+}
+
 /// Run the git read `command` and answer what it printed, stopped at the
 /// deadline [`reads_limited_to`] set on this thread, if any.
 ///
@@ -144,13 +154,15 @@ pub(crate) fn read_output(command: &mut Command) -> Result<std::process::Output>
                 .find(|arg| *arg == "-C")
                 .and_then(|_| args.next())
                 .map_or_default(PathBuf::from);
+            let lead = if left.is_zero() {
+                "git was not run, as the time to look had run out"
+            } else {
+                "git did not answer in time"
+            };
             Err(crate::command_output::CommandFailed::new(
-                "git did not answer",
+                lead,
                 folder,
-                &format!(
-                    "git did not answer within {} seconds",
-                    deadline.limit.as_secs()
-                ),
+                &did_not_finish_looking(deadline.limit),
             )
             .into())
         }
@@ -2228,17 +2240,28 @@ pub struct UnpushedCommits {
 
 /// Whether the repository has any remote-tracking refs at all: `for-each-ref`
 /// prints nothing for an empty namespace, so no output is the whole answer.
-pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> bool {
-    let repo = repo_path.to_string_lossy();
-    read_output(git_program().args([
+///
+/// # Errors
+///
+/// When git could not be run, did not answer in time or failed: no answer
+/// that there is no remote.
+pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> Result<bool> {
+    let output = read_output(git_program().args([
         "-C",
-        repo.as_ref(),
+        repo_path.to_string_lossy().as_ref(),
         "for-each-ref",
         "--count=1",
         "--format=%(refname)",
         "refs/remotes/",
-    ]))
-    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+    ]))?;
+    if !output.status.success() {
+        return Err(git_failed(
+            "git for-each-ref failed",
+            repo_path,
+            &output.stderr,
+        ));
+    }
+    Ok(!output.stdout.is_empty())
 }
 
 /// How many commits on `branches` are reachable from no remote-tracking ref,
@@ -2285,7 +2308,7 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
     if revisions.is_empty() {
         return Ok(UnpushedCommits {
             count: 0,
-            has_remote_refs: has_remote_tracking_refs(repo_path),
+            has_remote_refs: has_remote_tracking_refs(repo_path)?,
         });
     }
     let repo = repo_path.to_string_lossy();
@@ -2315,7 +2338,7 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
         .map_err(|_| anyhow!("git rev-list printed an unexpected count: {}", text.trim()))?;
     Ok(UnpushedCommits {
         count,
-        has_remote_refs: has_remote_tracking_refs(repo_path),
+        has_remote_refs: has_remote_tracking_refs(repo_path)?,
     })
 }
 
@@ -9802,8 +9825,9 @@ mod tests {
     const TEST_NETWORK_TIMEOUT: Option<std::time::Duration> =
         Some(std::time::Duration::from_secs(60));
 
-    /// Once the deadline of the reads has passed, a read fails saying git did
-    /// not answer and starts nothing; a mark taken inside keeps that deadline.
+    /// Once the deadline of the reads has passed, a read fails saying dux did
+    /// not finish looking in time and starts nothing; a mark taken inside
+    /// keeps that deadline.
     #[test]
     fn no_read_starts_once_the_deadline_has_passed() {
         let dir = crate::test_scratch::ScratchDir::new();
@@ -9820,8 +9844,28 @@ mod tests {
         );
 
         let err = read.expect_err("the deadline has passed");
-        assert!(format!("{err:#}").contains("did not answer"), "{err:#}");
+        assert_eq!(
+            unpushed_count_failure_text(&err),
+            "dux did not finish looking within 0 seconds"
+        );
         assert!(!ran.exists(), "a read started after the deadline");
+    }
+
+    /// A repository with a remote-tracking ref, whose read of whether it has
+    /// one was never started as the time to look had run out: the count says
+    /// it could not count, never that the repository has no remote.
+    #[test]
+    fn a_remote_read_that_never_ran_is_no_answer_that_there_is_no_remote() {
+        let repo = init_test_repo();
+        run_git(
+            repo.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        let _limit = reads_limited_to(std::time::Duration::ZERO);
+
+        let counted = unpushed_commit_count(repo.path(), &[]);
+
+        assert!(counted.is_err(), "{counted:?}");
     }
 
     #[test]

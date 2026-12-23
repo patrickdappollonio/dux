@@ -394,12 +394,15 @@ mod tests {
         }
     }
 
-    /// A command that is done at once returns at once: twenty of them take
-    /// less than twenty waits between two looks at the child would.
+    /// A command that is done at once returns before a pause between two
+    /// looks at the child would have ended: a wait after the spawn holds every
+    /// run back by that pause, so one run quicker than it is enough, and a
+    /// loaded machine gets several tries at one.
     #[test]
     fn a_quick_command_returns_the_moment_it_exits() {
-        let start = Instant::now();
-        for _ in 0..20 {
+        let mut quickest = Duration::MAX;
+        for _ in 0..50 {
+            let start = Instant::now();
             let outcome = run_command_with_timeout(
                 Command::new("true"),
                 ChildGroup::New,
@@ -407,15 +410,18 @@ mod tests {
                 DEFAULT_READER_DRAIN,
                 "true",
             );
+            quickest = quickest.min(start.elapsed());
             assert!(
                 matches!(outcome, CommandOutcome::Completed(_)),
                 "{outcome:?}"
             );
+            if quickest < POLL_INTERVAL {
+                break;
+            }
         }
-        let took = start.elapsed();
         assert!(
-            took < Duration::from_millis(50) * 20,
-            "twenty quick commands took {took:?}"
+            quickest < POLL_INTERVAL,
+            "the quickest of the runs took {quickest:?}"
         );
     }
 
@@ -528,10 +534,11 @@ mod tests {
 
     #[test]
     fn a_grandchild_holding_the_pipe_open_cannot_outlast_the_cap_plus_the_floor() {
-        // The child exits at once, so the wait loop is done immediately, but a
-        // background grandchild keeps stdout open for far longer than either
-        // bound. Spending the cap's leftover on the readers must not turn into
-        // waiting for the pipe: the call returns with what it has.
+        // The child exits at once, but a background grandchild keeps stdout
+        // open for far longer than either bound, so the pipes do not close as
+        // the child exits: the call waits for them until the cap, then at
+        // most the floor once it sees the child gone, and returns with what
+        // it has.
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "printf hello; sleep 30 &"]);
         let start = Instant::now();

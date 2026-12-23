@@ -1206,7 +1206,9 @@ fn keep_unaddable_clone(dest: &Path, address: &str) -> Option<CloneOutcome> {
             ", but git could not read its history, so dux did not add it as a project. \
                  The clone is still there: use Add project on it."
         ])),
-        crate::git::CommitState::Unborn if crate::git::has_remote_tracking_refs(dest) => {
+        crate::git::CommitState::Unborn
+            if crate::git::has_remote_tracking_refs(dest).is_ok_and(|has| has) =>
+        {
             Some(CloneOutcome::Kept(crate::status_text![
                 "Cloned ",
                 n(address),

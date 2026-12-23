@@ -5052,7 +5052,7 @@ impl App {
         let worktrees =
             dux_core::project_prose::ProjectWorktrees::of(&self.engine.sessions, &project.id);
         let asked_for = self.project_delete_question(&project.id);
-        let branches = asked_for.branches.clone();
+        let branches = self.engine.project_delete_branches(&project.id);
         self.project_delete_asked = Some((project.id.clone(), asked_for.clone()));
         let (project_id, repo) = (project.id.clone(), PathBuf::from(&project.path));
         let started = std::thread::Builder::new()

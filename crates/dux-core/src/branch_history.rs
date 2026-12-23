@@ -1837,7 +1837,9 @@ pub struct ProjectDeleteBranches {
 pub struct ProjectDeleteQuestion {
     /// Each of the project's agents, by id, with its folder.
     pub folders: Vec<(String, String)>,
-    /// What the delete would do with the agents' branches.
+    /// What the delete would do with the agents' branches, without the
+    /// deletions in a repository dux has learned is not the project's: only
+    /// to compare, as the count asks git about every deletion itself.
     pub branches: ProjectDeleteBranches,
 }
 
@@ -2157,29 +2159,34 @@ pub fn project_lost_commits(
 }
 
 /// How long a project delete's count waits, in all, for git to say which
-/// repository each deletion under way that dux has not learned it of is in,
-/// before it takes those it could not tell for the project's.
+/// repository each deletion under way is in, before it takes those it could
+/// not tell for the project's.
 const REPOSITORY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Which checkouts are of the repository checked out at one path, as dux
-/// learned it, else asked of git once for each, all of it within
-/// [`REPOSITORY_WAIT`] and the deadline of the thread's git reads.
+/// Which checkouts are of the repository checked out at one path, asked of
+/// git once for each, all of it within [`REPOSITORY_WAIT`] and the deadline of
+/// the thread's git reads; what dux learned of them before is not trusted, as
+/// a checkout may have become another repository's since.
 struct SameRepository {
+    /// The checkout as given.
+    path: std::path::PathBuf,
+    /// The checkout's real path, which another checkout is compared with.
     checkout: std::path::PathBuf,
-    common_dir: Option<std::path::PathBuf>,
+    /// The git common directory of the checkout, once asked.
+    common_dir: std::cell::OnceCell<Option<std::path::PathBuf>>,
     asked: std::collections::HashMap<std::path::PathBuf, bool>,
     by: std::time::Instant,
 }
 
 impl SameRepository {
-    /// For the repository checked out at `checkout`. Blocking: may run git.
+    /// For the repository checked out at `checkout`.
     fn as_checkout(checkout: &Path) -> Self {
-        let by = std::time::Instant::now() + REPOSITORY_WAIT;
         Self {
+            path: checkout.to_path_buf(),
             checkout: crate::worktree_ops::path_key(checkout),
-            common_dir: common_dir_by(checkout, by),
+            common_dir: std::cell::OnceCell::new(),
             asked: std::collections::HashMap::new(),
-            by,
+            by: std::time::Instant::now() + REPOSITORY_WAIT,
         }
     }
 
@@ -2188,28 +2195,30 @@ impl SameRepository {
     /// run git.
     fn holds(&mut self, checkout: &Path) -> bool {
         let key = crate::worktree_ops::path_key(checkout);
+        if key == self.checkout {
+            return true;
+        }
         if let Some(holds) = self.asked.get(&key) {
             return *holds;
         }
-        let holds = key == self.checkout
-            || match (common_dir_by(checkout, self.by), &self.common_dir) {
-                (Some(its), Some(ours)) => its == *ours,
-                _ => true,
-            };
+        let by = self.by;
+        let ours = self
+            .common_dir
+            .get_or_init(|| common_dir_by(&self.path, by))
+            .clone();
+        let holds = match (common_dir_by(checkout, by), ours) {
+            (Some(its), Some(ours)) => its == ours,
+            _ => true,
+        };
         self.asked.insert(key, holds);
         holds
     }
 }
 
-/// The git common directory of the checkout at `path`, as dux learned it, else
-/// asked of git until `by` or the deadline of the thread's git reads, the
-/// earlier; `None` when git names none or does not answer by then.
+/// The git common directory of the checkout at `path`, asked of git until `by`
+/// or the deadline of the thread's git reads, the earlier; `None` when git
+/// names none or does not answer by then.
 fn common_dir_by(path: &Path, by: std::time::Instant) -> Option<std::path::PathBuf> {
-    if let Some(crate::known_repositories::Repository::At(common)) =
-        crate::known_repositories::learned(path)
-    {
-        return Some(common);
-    }
     let left = by.saturating_duration_since(std::time::Instant::now());
     let left = crate::git::read_time_left().map_or(left, |read| read.min(left));
     crate::known_repositories::ask(path, left)

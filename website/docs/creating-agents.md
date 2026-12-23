@@ -1041,7 +1041,10 @@ project's name, its folder, its base branch and the branch the folder is on righ
     agent (an agent whose own delete was already under way goes by the answers you gave
     that delete), so an agent whose branches all stay gets no line. When dux cannot tell
     whether a branch goes, or git cannot count, the dialog says so for that agent and why,
-    rather than staying quiet: check that agent's branches before you delete. A branch that
+    rather than staying quiet: check that agent's branches before you delete. The whole look
+    gets ten seconds; for an agent it has not counted by then, as on a slow disk, in a very
+    large repository or with a git that does not answer, the dialog says it ran out of time
+    for that agent. A branch that
     another delete in the same repository removes counts as going while that delete runs,
     whether it deletes another project, one of its agents, or a worktree or left-over folder
     in the worktree manager. So does the new branch of an agent being created in the

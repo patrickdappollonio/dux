@@ -644,6 +644,70 @@ fn a_create_and_a_delete_in_another_repository_leave_the_question_as_it_was() {
     );
 }
 
+/// Project `p2`'s checkout was a repository of its own when dux learned it,
+/// and has since become a worktree of `p1`'s repository without dux being
+/// told: a deletion under way there that deletes `r` counts `r` as going, so
+/// `a`'s commit, which only `r` holds besides it, is counted as lost.
+#[test]
+fn a_deletion_in_a_checkout_that_became_the_projects_worktree_counts_its_branch_as_going() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, a) = a_forked_agent(&mut engine, tmp.path());
+    engine.sessions.retain(|session| session.id != "r");
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    commit(&other, "init");
+    engine
+        .projects
+        .push(sample_project("p2", other.to_str().unwrap()));
+    let _ = engine.project_delete_question("p1");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while [&repo, &other]
+        .iter()
+        .any(|checkout| crate::known_repositories::learned(checkout).is_none())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dux never learned the repositories"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::remove_dir_all(&other).unwrap();
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    let _deleting = engine.removal_coordination.ops.admit_branch_delete(
+        &other,
+        crate::worktree_ops::BranchesGoing::Named(vec!["r".to_string()]),
+    );
+
+    let said = answers_for_a(&engine, &repo, &a);
+
+    assert_eq!(said, [("a".to_string(), Ok(1))]);
+}
+
+/// Removing a project forgets which repository dux learned is at its folder,
+/// so a project added there later is learned afresh.
+#[test]
+fn removing_a_project_forgets_the_repository_learned_at_its_folder() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
+    let _ = engine.project_delete_question("p1");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while crate::known_repositories::learned(&repo).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dux never learned the repository"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    engine.remove_project_from_runtime("p1");
+
+    assert_eq!(crate::known_repositories::learned(&repo), None);
+}
+
 /// The browser's Delete project dialog asks git again when the project's
 /// `delete_question` in the workspace dux sends changes: it is the digest of
 /// the question the terminal UI compares, and changes with it.
@@ -1118,10 +1182,12 @@ fn a_failed_creates_rollback_counts_the_branch_it_made_as_going() {
 }
 
 /// git hangs in the project's own repository, though its folder answers: the
-/// count of two agents ends within its one time limit, however many reads it
-/// has to make, and says for each agent that it could not count, and why.
+/// whole look at a delete removing two agents' worktrees ends within its one
+/// time limit, however many reads it has to make, and says for each agent
+/// that dux did not finish looking in time, as is true of the reads it never
+/// started too.
 #[test]
-fn a_count_in_a_repository_where_git_hangs_ends_and_says_why() {
+fn a_look_in_a_repository_where_git_hangs_ends_and_says_why() {
     let (mut engine, tmp) = test_engine();
     let (repo, first) = repo_with_a_worktree(&mut engine, tmp.path());
     let second = tmp.path().join("w-second");
@@ -1171,18 +1237,20 @@ fn a_count_in_a_repository_where_git_hangs_ends_and_says_why() {
         // A shorter limit than the question's own, which a mark taken inside
         // keeps.
         let _limit = crate::git::reads_limited_to(limit);
-        let _ = tx.send(project_lost_commits(&repo, &inputs, &worktrees));
+        let _ = tx.send(crate::branch_history::project_delete_look(
+            &repo, worktrees, &inputs,
+        ));
     });
 
     let answered = rx.recv_timeout(std::time::Duration::from_secs(60));
 
     let took = started.elapsed();
     drop(hangs);
-    let lost = answered.expect("the count waited on the git that hangs");
+    let (_, lost) = answered.expect("the look waited on the git that hangs");
     assert_eq!(lost.len(), 2, "{lost:?}");
     for agent in &lost {
         let reason = agent.lost.as_ref().expect_err("nothing was counted");
-        assert!(reason.contains("did not answer"), "{reason}");
+        assert_eq!(reason, "dux did not finish looking within 3 seconds");
     }
     assert!(
         took < limit + std::time::Duration::from_secs(2),

@@ -1955,3 +1955,145 @@ mod review_copy_consent_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod branches_a_failure_deletes_tests {
+    use super::CreateAgentRequest;
+    use crate::engine::test_support::{sample_project, sample_session};
+
+    /// A create of an agent in project `p1` on a new branch.
+    fn new_branch(custom_name: Option<&str>) -> CreateAgentRequest {
+        CreateAgentRequest::NewProject {
+            project: sample_project("p1", "/repo"),
+            custom_name: custom_name.map(str::to_string),
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        }
+    }
+
+    /// A create of an agent in project `p1` on its existing branch `name`.
+    fn existing_branch(name: &str) -> CreateAgentRequest {
+        CreateAgentRequest::NewProject {
+            project: sample_project("p1", "/repo"),
+            custom_name: Some(name.to_string()),
+            use_existing_branch: true,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        }
+    }
+
+    /// A fork of an agent of project `p1`.
+    fn fork(custom_name: Option<&str>) -> CreateAgentRequest {
+        CreateAgentRequest::ForkSession {
+            project: sample_project("p1", "/repo"),
+            source_session: Box::new(sample_session("s1", "p1", "source")),
+            source_label: "source".to_string(),
+            custom_name: custom_name.map(str::to_string),
+        }
+    }
+
+    /// A create from a pull request of project `p1`.
+    fn pull_request(custom_name: Option<&str>) -> CreateAgentRequest {
+        CreateAgentRequest::PullRequest {
+            project: sample_project("p1", "/repo"),
+            host: "github.com".to_string(),
+            owner_repo: "owner/repo".to_string(),
+            number: 7,
+            title: "A change".to_string(),
+            state: "OPEN".to_string(),
+            head_branch: "their-branch".to_string(),
+            custom_name: custom_name.map(str::to_string),
+            use_existing_branch: false,
+            review_copy: super::ReviewCopyConsent::default(),
+            ask_id: None,
+            agents: Vec::new(),
+            cloned: None,
+        }
+    }
+
+    /// Each kind of create says which branches its failure deletes: the one a
+    /// typed name makes, none when it makes no branch, and that it does not
+    /// know yet when dux picks the branch's name along the way, as for a
+    /// generated name or a pull request's branch.
+    #[test]
+    fn each_kind_of_create_names_the_branches_its_failure_deletes() {
+        let project = sample_project("p1", "/repo");
+        let cases: Vec<(&str, CreateAgentRequest, Option<Vec<String>>)> = vec![
+            (
+                "a typed new branch",
+                new_branch(Some("typed")),
+                Some(vec!["typed".to_string()]),
+            ),
+            ("a generated name", new_branch(None), None),
+            (
+                "an existing branch",
+                existing_branch("there"),
+                Some(Vec::new()),
+            ),
+            ("a pull request", pull_request(None), None),
+            (
+                "a pull request under a typed name",
+                pull_request(Some("typed")),
+                None,
+            ),
+            (
+                "a fork under a typed name",
+                fork(Some("forked")),
+                Some(vec!["forked".to_string()]),
+            ),
+            (
+                "a fork with no name, which is refused",
+                fork(None),
+                Some(Vec::new()),
+            ),
+            (
+                "a worktree dux made",
+                CreateAgentRequest::ExistingManagedWorktree {
+                    project: project.clone(),
+                    worktree_path: "/wt/free".into(),
+                    branch_name: "free".to_string(),
+                    custom_name: None,
+                },
+                Some(Vec::new()),
+            ),
+            (
+                "a worktree the person made",
+                CreateAgentRequest::ExternalWorktree {
+                    project: project.clone(),
+                    worktree_path: "/wt/mine".into(),
+                    branch_name: "mine".to_string(),
+                    custom_name: None,
+                    agents: Vec::new(),
+                    projects: Vec::new(),
+                },
+                Some(Vec::new()),
+            ),
+            (
+                "a folder the person chose",
+                CreateAgentRequest::Standalone {
+                    folder: "/somewhere".into(),
+                    title: "here".to_string(),
+                    provider: crate::model::ProviderKind::new("claude"),
+                    working_copies: Vec::new(),
+                },
+                Some(Vec::new()),
+            ),
+            (
+                "a folder dux makes",
+                CreateAgentRequest::StandaloneInNewFolder {
+                    root: "/somewhere".into(),
+                    title: "here".to_string(),
+                    provider: crate::model::ProviderKind::new("claude"),
+                },
+                Some(Vec::new()),
+            ),
+        ];
+
+        for (what, request, going) in cases {
+            assert_eq!(request.branches_a_failure_deletes(), going, "{what}");
+        }
+    }
+}
