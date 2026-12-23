@@ -60,10 +60,10 @@ A handful of subcommands handle the file without you hunting for it:
     tells you to remove that file yourself.
   - `dux config reset --all` is the full factory reset: all of that, plus the session
     database, every worktree dux made for an agent it still lists, and every folder dux
-    created for a standalone agent that it still has a record of. A worktree or a folder you kept when
-    you deleted its agent stays. Of
-    its own records it keeps one, the note that you have
-    already seen the welcome screen, so the next start does not greet you as a stranger.
+    created for a standalone agent that it still has a record of. A worktree or a folder
+    you kept when you deleted its agent stays. Of its own records it keeps one, the note
+    that you have already seen the welcome screen, so the next start does not greet you as
+    a stranger.
     The `reporters/` folder stays too, since conversations you started in dux still use it.
     Browser tabs and saved remotes that knew it treat the reset dux as a different one.
     See the warning below.
@@ -288,9 +288,10 @@ Some things to know:
   keeps it, its files and its branch, and names each one that still has an agent among
   what it kept.
 - **A worktree no agent works in stays,** whoever made it, one you kept when you deleted
-  its agent included: the reset keeps every worktree git still lists in dux's `worktrees/`
-  directory and says which it kept. Its record goes with the database, so afterwards dux
-  cannot tell who made it.
+  its agent included: the reset keeps the whole folder of its project inside dux's
+  `worktrees/` directory and names one worktree it found there. Move that worktree out with
+  `git worktree move` or remove it with `git worktree remove`, then reset again. Its record
+  goes with the database, so afterwards dux cannot tell who made it.
 - **Branches kept with a left-over folder go too,** when dux created them and they still
   point where they did when the folder was left behind. A branch that existed before its
   agent is kept, as a delete keeps it.

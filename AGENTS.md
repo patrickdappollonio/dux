@@ -27,7 +27,8 @@ When a change conflicts with a rule here, the rule wins.
 - Worktrees are user data: never remove or change one without the user's explicit confirmation.
 - A standalone agent's folder that the user chose is never created, moved or removed by dux, and a request to remove it is refused. A folder dux created for a standalone agent is removed with the agent unless the delete says to keep it, and only while the folder still holds dux's mark. Several standalone agents may share a folder; it is removed only when no other agent uses it.
 - A project's git worktree that the person made and an agent runs in (external) is never created, moved or removed by dux, a request to remove it is refused, and dux never deletes its branch.
-- dux keeps a row in `worktree_records` for every worktree it created, imported or removed and a row in `agent_records` for every agent it created; no code deletes one, and only a factory reset clears them.
+- dux records in `worktree_records` each worktree it creates, imports or removes and in `agent_records` each agent it creates; a failed record write is logged and the action goes on, except a create, which is refused when its worktree's row cannot be written first. No code deletes a row, and only a factory reset clears them.
+- Whether dux made a worktree is read from its `created` row in `worktree_records`, never from where its folder is.
 - dux deletes only branches it created, unless the delete dialog's branch checkbox answers otherwise, and never the branch of an external worktree; with no dialog (project removal, create rollback, factory reset) the branch's recorded provenance decides.
 - Every destructive action asks first, in a dialog with Cancel focused and a destructive-styled confirm; a dialog keyed to a target closes when the target disappears.
 - Git operations are explicit and conservative; refreshing a source checkout uses `--ff-only`.

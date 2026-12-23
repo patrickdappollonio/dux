@@ -248,12 +248,16 @@ The records live in `sessions.sqlite3` with the rest of your session state:
 - `dux config reset` keeps the database, and the records with it.
 - `dux config reset --all` deletes the database, and the records go with it (see
   [factory reset in detail](/docs/configuration#factory-reset-in-detail)).
-- Copying or restoring `sessions.sqlite3` carries the records with it. A copy restored from
-  a backup knows only the worktrees dux had made when the copy was taken: a worktree dux
-  made since, inside its `worktrees/` directory, is one dux cannot tell who made, so dux
-  starts no agent in it and asks before removing it.
+- Copying or restoring `sessions.sqlite3` carries the records with it. Do it while dux is
+  stopped: while dux runs, its latest writes are in the database's `-wal` and `-shm` files
+  beside it. A copy restored from a backup knows only the worktrees dux had made when the
+  copy was taken. A worktree dux made since, inside its `worktrees/` directory, is one dux
+  cannot tell who made: dux starts no agent in it, and the worktree manager lists it apart
+  from dux's own and keeps its branch if you remove it (see
+  [a worktree dux cannot tell who made](/docs/creating-agents#a-worktree-dux-cannot-tell-who-made)).
 - A worktree that a dux older than these records made and kept after you deleted its agent
-  has no record either, and counts the same way.
+  has no record either, and counts the same way. An agent that a dux older than these
+  records created and deleted has no record.
 
 ## Where to go next
 

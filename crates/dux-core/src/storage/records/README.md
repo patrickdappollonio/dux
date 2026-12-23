@@ -5,8 +5,12 @@ it created, in two tables of `sessions.sqlite3`: `worktree_records` and `agent_r
 A row outlives its worktree and its agent. This page says what the rows hold, how a
 worktree's row moves between states, which rules the code keeps, and how to ask the
 database the questions an owner asks. `records.rs` beside this folder is the only
-production file that names the two tables; `crates/dux-core/tests/records_guard.rs` holds
-that, and holds which files may call the functions that read them.
+production file that names the two tables or the view `worktree_records_now`.
+`crates/dux-core/tests/records_guard.rs` holds that, and holds that each function in its
+`RECORD_READERS` list (`unsettled_worktree_records`, `dux_made_worktrees`,
+`worktree_record_to_remove`) is called from the one production file the list names. The
+guard reads source text and skips test code; the other public readers in `records.rs`, such
+as `agent_worktree_now`, are not on the list.
 
 ## `worktree_records`
 
@@ -23,7 +27,7 @@ removed, then made again at the same path); at most one of them is `present` or
 | `path` | The worktree's folder as dux spelled it. |
 | `path_in_root` | Its place under dux's `worktrees/` folder, which every spelling of that path shares; empty outside that folder. |
 | `branch_first`, `branch_last` | The branch it was made on, and the last branch dux saw checked out there while the row was live. |
-| `branch_origin` | How that first branch came to be: dux created it, it existed already, or the worktree was adopted. |
+| `branch_origin` | How that first branch came to be: `created` (dux created it), `attached` (it existed already and dux checked it out) or `adopted` (the worktree was adopted with its branch); empty when dux does not know. |
 | `made_at`, `first_known_at` | When git made it (empty when dux did not see that), and when the row was written. |
 | `state`, `state_changed_at`, `state_reason` | What the row says of the worktree now, when that last changed, and why. |
 | `folder_left_behind` | 1 while a removal left the folder on disk. |
@@ -50,28 +54,43 @@ removed, then made again at the same path); at most one of them is `present` or
 | `state` | Meaning |
 |---|---|
 | `creating` | dux claimed the path and is about to run `git worktree add`. |
-| `not_made` | `git worktree add` failed, or another claim made the worktree there first. |
+| `not_made` | `git worktree add` failed, another create made a worktree at that path, or a removal at that path found only this claim. |
 | `present` | On disk as of dux's last look. |
 | `removing` | dux is removing it, or a removal left its folder behind. |
-| `removed` | dux removed it. |
+| `removed` | dux removed it, or its removal left only a folder that git no longer counts as a worktree (`folder_left_behind` is 1). |
 | `gone` | It is no longer a worktree of its repository and dux did not remove it. |
 
 A row moves this way:
 
-- `creating` becomes `present` when git made the worktree, and `not_made` when it did not
-  or another create made one at that path.
+- `creating` becomes `present` when git made the worktree. It becomes `not_made` when git
+  did not make it, when another create made a worktree at that path (`path_reused`), or
+  when a removal at that path finds no `present` or `removing` row there (no
+  `state_reason`).
+- A failed create that takes its worktree back moves the row of that worktree, whether
+  `creating`, `present` or `removing`: to `removed` (`create_rollback`) when the folder is
+  missing or a removal left it behind, and to `present` when the worktree is still there.
+  When the take-back found nothing at the path and removed nothing, the row becomes
+  `present` (`not_removed`) while git still registers a worktree there or could not be
+  asked, and `gone` (`seen_missing`) otherwise.
 - `present` becomes `removing` when dux starts a removal or a removal leaves the folder
-  behind, `removed` when a failed create takes it back, and `gone` when a look finds the
-  folder missing, finds another folder there, or git no longer lists it, or when dux makes
-  another worktree at its path.
-- `removing` becomes `removed` when the removal ends with the folder gone, `present`
-  (`not_removed`) when the worktree is still there, and `gone` when another folder is at its
-  path or git no longer lists it.
+  behind (`left_behind`), and `gone` when a look finds the folder missing
+  (`seen_missing`), finds another folder there (`replaced`) or finds git no longer lists it
+  (`no_longer_a_worktree`), or when dux makes another worktree at its path (`path_reused`).
+- `removing` is settled when its removal ends, only while `removals` still holds the number
+  that removal started with. It becomes `removed` when the folder is gone, and also when
+  the folder is still on disk but the removal left it behind (`folder_left_behind` is 1);
+  `present` (`not_removed`) when the worktree is still there; and `gone` (`replaced`) when
+  another folder is at its path. A removal that found nothing at the path and removed
+  nothing makes it `present` (`not_removed`) while git still registers a worktree there or
+  could not be asked, and `gone` (`seen_missing`) otherwise. It also becomes `gone`
+  (`path_reused`) when dux makes another worktree at its path.
 - `gone` becomes `present` again in two cases only: dux recreates the working copy of a row
   gone as `seen_missing`, or the folder dux made is back at the path of a row gone as
   `replaced` (`returned`).
 - A factory reset that stops part-way marks every `creating`, `present` and `removing` row
-  of a folder it removed `removed`, for `factory_reset`.
+  at or inside a folder it removed `removed`, for `factory_reset`.
+- A row written at the first open by a dux that keeps records, for a folder a removal left
+  behind (`update_from_leftover`), is born `removed` with `folder_left_behind` 1.
 
 `state_reason` says why the state last changed:
 
@@ -124,14 +143,19 @@ with `deleted_how = 'not_recorded'`.
   `dux keeps every worktree record` or `dux keeps every agent record`.
 - Only a factory reset clears them: `dux config reset --all` deletes the database file.
   `dux config reset` keeps the database and the rows.
-- A create writes its `creating` row before git makes the worktree, and a create whose row
-  cannot be written is refused. A delete, a project delete and the worktree manager mark the
-  row `removing` before git removes the worktree; when that write fails, the failure goes
-  to `dux.log` and the removal goes on.
-- Every other write to the records runs in a savepoint (`keep_going`): a failure is
-  logged to `dux.log` and what dux was doing goes on. Each open of the database rebuilds
-  what is missing (`repair`): it closes the row of an agent whose row went, and records each
-  listed agent, unfinished removal and left-over folder that has none.
+- A create writes its `creating` row (`claim_worktree_record`) in a transaction of its
+  own before git makes the worktree, and a create whose row cannot be written is refused.
+- Every other failed record write is logged and dux goes on with what it was doing. Some
+  of these writes run in a savepoint inside a larger transaction (`keep_going`), which
+  undoes the record write alone and logs it to `dux.log`; the rest run in a transaction of
+  their own or as one statement, and their caller logs the failure to `dux.log`.
+  `dux config reset --all` prints its failure to record what it removed as a warning
+  instead. When a failure inside `keep_going` ends the transaction around it, `keep_going`
+  returns the error and the larger write fails with it.
+- Each open of the database rebuilds what is missing (`repair`), in a transaction of its
+  own whose failure is logged while the open goes on: it closes the row of an agent whose
+  row went, and records each listed agent, unfinished removal and left-over folder that has
+  none.
 - Whether dux made a worktree is read from `worktree_records` (`dux_made_worktrees`). In
   dux's `worktrees/` folder a worktree with no `created` row is one dux cannot tell who made,
   except one inside an agent's worktree under a folder whose name starts with a dot, which
@@ -252,3 +276,5 @@ a-heron   heron      created  /home/u/.config/dux/worktrees/widget/heron  remove
 a-kept    kept       created  /home/u/.config/dux/worktrees/widget/kept   present
 a-solo    scratch
 ```
+
+The `->>` operator in that last query needs SQLite 3.38 or later.
