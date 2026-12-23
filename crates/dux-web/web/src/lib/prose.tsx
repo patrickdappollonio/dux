@@ -338,8 +338,6 @@ export function unknownMakerRemovalProse(
             : `It has ${dirt.files} uncommitted files, and removing the worktree deletes them. `
       case "unchecked":
         return `dux could not count its uncommitted files (${dirt.reason.replace(/\.+$/, "")}), so removing the worktree may delete work. `
-      case "no_folder":
-        return ""
       default:
         return assertNever(dirt)
     }

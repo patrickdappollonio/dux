@@ -10448,6 +10448,13 @@ mod tests {
         let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
+        // dux removes only a worktree its records say it made, so git runs only for one.
+        dux_core::test_git::record_dux_worktree(
+            &app.engine.paths.sessions_db_path,
+            "project-1",
+            worktree_dir.path(),
+            None,
+        );
 
         let err = app
             .do_delete_session("s1", dux_core::engine::WorktreeOnDelete::Remove, None)
