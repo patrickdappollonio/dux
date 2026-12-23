@@ -196,6 +196,22 @@ fn settle_claimed_worktree(
     }
 }
 
+/// Whether git registers a worktree at `worktree` in `repo`, when nothing is at that path;
+/// `None` while something is there or the path cannot be read. Blocking: it runs git.
+fn registration_of_a_gone_folder(
+    repo: &Path,
+    worktree: &Path,
+) -> Option<crate::storage::Registration> {
+    if git::directory_presence(worktree) != git::DirectoryPresence::Missing {
+        return None;
+    }
+    Some(match git::worktree_registration_checked(repo, worktree) {
+        Ok(true) => crate::storage::Registration::Registered,
+        Ok(false) => crate::storage::Registration::Unregistered,
+        Err(_) => crate::storage::Registration::Unknown,
+    })
+}
+
 /// Records whether the worktree a failed create made, claimed as `record`, is gone after
 /// taking it back, by looking at its folder, or, when the take-back found nothing there and
 /// removed nothing, by whether git registers it, as `folder_gone` says. A failure is logged.
@@ -2618,17 +2634,24 @@ impl CreatePlanContext<'_> {
                 Ok(moved)
             }
             Err(sentence) => {
-                if let Err(err) = undo_new_worktree(fetch.repo_path, worktree_path) {
+                let undone = undo_new_worktree(fetch.repo_path, worktree_path);
+                if let Err(err) = &undone {
                     logger::error(&crate::format_whole!(
                         "could not remove {} after refusing to reuse \"{resolved_name}\": {err:#}",
                         worktree_path.display()
                     ));
                 }
+                // A take-back that removed nothing and finds no folder there leaves the record
+                // to what git registers at the path, as the other take-backs do.
+                let folder_gone = undone
+                    .is_err()
+                    .then(|| registration_of_a_gone_folder(fetch.repo_path, worktree_path))
+                    .flatten();
                 settle_rolled_back_worktree(
                     &self.paths.sessions_db_path,
                     self.claimed_record.get(),
                     worktree_path,
-                    None,
+                    folder_gone,
                 );
                 self.send_failure(sentence);
                 Err(FailureSent)

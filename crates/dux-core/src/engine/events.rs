@@ -908,9 +908,8 @@ pub(crate) fn perform_deferred_removal_in(
             place,
             &claim,
         )
-        .or_else(|| {
-            not_the_one_made_before_ending(&db_path, project_path, managed, branches, place)
-        }) {
+        .or_else(|| not_the_one_made_before_ending(&db_path, managed))
+        {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
@@ -1056,30 +1055,21 @@ fn not_the_one_made(
 }
 
 /// Why a removal keeps `managed`'s worktree before it ends anything: it is not the one dux
-/// made, or dux cannot tell it is, as the session database at `db_path` records it; a folder
-/// other than the one dux made has `plan`'s branches handled as [`left_in_place`] says. A
-/// folder that is not there is left to the last look, after whatever holds the path, such as
-/// a recreate, has let go. Blocking: it runs git.
+/// made, or dux cannot tell it is, as the session database at `db_path` records it. A folder
+/// that is not there, or one other than the one dux made, is left to the last look, which
+/// handles its branches after whatever holds the path, such as a recreate, has let go.
+/// Blocking: it reads the folder at the path.
 fn not_the_one_made_before_ending(
     db_path: &std::path::Path,
-    project_path: &str,
     managed: &crate::model::ManagedWorkspace,
-    plan: &crate::branch_history::BranchPlan,
-    place: RemovalPlace,
 ) -> Option<KeptReason> {
     let worktree = std::path::Path::new(&managed.worktree_path);
     match crate::worktree_manager::worktree_to_remove(db_path, worktree) {
         crate::worktree_manager::WorktreeToRemove::Kept(why) => {
             Some(KeptReason::NotTheOneMade(why))
         }
-        crate::worktree_manager::WorktreeToRemove::Replaced => Some(left_in_place(
-            project_path,
-            worktree,
-            plan,
-            place,
-            LeftBecause::Replaced,
-        )),
         crate::worktree_manager::WorktreeToRemove::Duxs
+        | crate::worktree_manager::WorktreeToRemove::Replaced
         | crate::worktree_manager::WorktreeToRemove::FolderGone => None,
     }
 }

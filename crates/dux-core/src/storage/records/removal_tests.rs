@@ -966,6 +966,44 @@ fn an_agent_delete_whose_worktree_was_replaced_deletes_duxs_branch_and_says_what
     }
 }
 
+/// An agent delete over a worktree a look found replaced deletes the branch dux created for the
+/// agent only once whatever holds the worktree's path has let go of it, as for a folder that is
+/// gone.
+#[test]
+fn an_agent_delete_whose_worktree_was_replaced_waits_for_the_path_before_its_branch() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+    let worktree = worktrees[0].clone();
+    put_the_persons_worktree_at(&repo, &worktree);
+    crate::worktree_manager::look_at_records(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &crate::worktree_ops::WorktreeOps::new(),
+    );
+    let ops = engine.worktree_ops().clone();
+    let hold = ops
+        .hold(&worktree, crate::worktree_ops::WorktreeOpKind::EditorWrite)
+        .expect("hold the path");
+    let ticked = ticking_everything_offered(&engine, "s-swapped");
+    let repo_seen = repo.clone();
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let there = crate::git::branch_exists(&repo_seen, "swapped").is_some();
+        drop(hold);
+        there
+    });
+
+    let reaction = delete_with(&mut engine, "s-swapped", &ticked);
+
+    assert!(
+        let_go.join().unwrap(),
+        "the branch was deleted while the path was held: {reaction:?}"
+    );
+    assert!(
+        crate::git::branch_exists(&repo, "swapped").is_none(),
+        "{reaction:?}"
+    );
+}
+
 /// Applies `command` as a client that follows it, and processes what the engine's workers send,
 /// as the server does, until its record ends; answers the record and every status it raised.
 fn followed(
