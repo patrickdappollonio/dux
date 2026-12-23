@@ -96,7 +96,10 @@ else
 fi
 echo "registered=$(git -C @REPO@ worktree list --porcelain | tr '\n' ';')"
 echo "registration=$(stat -c '%n %F mode %a inode %i born %w' @REGISTRATION@ 2>&1 | tr '\n' ';')"
-echo "registration files=$(cd @REGISTRATION@ 2>/dev/null && find . -type f ! -name '*.lock' | LC_ALL=C sort | xargs -d '\n' stat -c '%n mode %a inode %i born %w' 2>&1 | tr '\n' ';')"
+# Git's own index file is left out: any read that refreshes its cache of file times
+# rewrites it under a new inode, which dux's reads of an agent's changes can cause.
+# Its content is held by the index line above.
+echo "registration files=$(cd @REGISTRATION@ 2>/dev/null && find . -type f ! -name '*.lock' ! -path ./index | LC_ALL=C sort | xargs -d '\n' stat -c '%n mode %a inode %i born %w' 2>&1 | tr '\n' ';')"
 echo "registration link=$(cat @REGISTRATION@/gitdir 2>&1)"
 echo "branches=$(git -C @REPO@ for-each-ref --format='%(refname) %(objectname)' refs/heads | tr '\n' ';')"
 echo "stash=$(git -C @REPO@ stash list | tr '\n' ';')"
