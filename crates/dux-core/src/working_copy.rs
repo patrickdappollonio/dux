@@ -41,6 +41,9 @@ pub struct RecreateOwner {
     pub birth: Option<crate::branch_history::BranchHistoryEntry>,
     /// When the agent was created.
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// The branch dux last followed the agent's worktree onto, while its record is live at the
+    /// working copy's path; `None` when no live record of the agent's is there.
+    pub recorded_branch: Option<String>,
 }
 
 /// The refusal when git still registers a worktree at `folder`, on `branch` or detached, that
@@ -59,8 +62,8 @@ fn registered_elsewhere_refusal(
             lead,
             " on branch ",
             q(branch),
-            ", which dux did not create for this agent, so dux left git's registration and that \
-             branch as they are"
+            ", which dux cannot show it created for this agent, so dux left git's registration \
+             and that branch as they are"
         ]
     } else {
         crate::status_text![
@@ -70,7 +73,23 @@ fn registered_elsewhere_refusal(
     };
     crate::status_text![
         lead,
-        " and put no working copy there. Delete this agent if you no longer need it."
+        " and put no working copy there. If that worktree is gone for good, clear git's stale \
+         registration of it with ",
+        n("git worktree prune"),
+        ", then recreate the working copy; delete this agent if you no longer need it."
+    ]
+}
+
+/// The refusal when the registration git holds at `folder` is locked: dux removes no
+/// registration the person locked.
+fn locked_registration_refusal(folder: &Path) -> crate::status_text::StatusText {
+    crate::status_text![
+        "git's registration of the worktree at ",
+        n(shorten_home(folder)),
+        " is locked, so dux left it as it is and put no working copy there. If that worktree \
+         is gone for good, unlock it with ",
+        n("git worktree unlock"),
+        ", then recreate the working copy."
     ]
 }
 
@@ -111,18 +130,24 @@ pub fn recreate_working_copy(
         }
     }
     // git still registers the deleted directory and holds the branch checked out
-    // there; only this path's registration is forgotten, not a repository-wide prune, and only
-    // while it is the agent's own worktree on the branch dux created for it.
+    // there; only this path's registration is forgotten, not a repository-wide prune, never
+    // one the person locked, and only while it is the agent's own worktree on its branch: one
+    // its live record says it is on, or the branch dux created for it.
     if let Some(listed) = crate::git::listed_worktree_at(repo_path, worktree_path)? {
+        if listed.locked {
+            return Err(anyhow!("{}", locked_registration_refusal(worktree_path)));
+        }
         let on = listed.branch_name.as_deref();
+        let recorded = owner.recorded_branch.as_deref() == Some(branch_name);
         if on != Some(branch_name)
-            || !crate::branch_history::created_for_the_agent(
-                repo_path,
-                branch_name,
-                owner.birth.as_ref(),
-                owner.provenance,
-                owner.created_at,
-            )
+            || !(recorded
+                || crate::branch_history::created_for_the_agent(
+                    repo_path,
+                    branch_name,
+                    owner.birth.as_ref(),
+                    owner.provenance,
+                    owner.created_at,
+                ))
         {
             return Err(anyhow!(
                 "{}",
@@ -174,6 +199,7 @@ pub(crate) fn owner_for_tests(branch: &str) -> RecreateOwner {
             None,
         )),
         created_at: chrono::Utc::now(),
+        recorded_branch: None,
     }
 }
 
@@ -1702,5 +1728,77 @@ mod tests {
             "Recreated the working copy for agent \"v0\"; restarting its Codex and Opencode tabs \
              so they continue in the recreated copy…"
         );
+    }
+
+    /// Whether git lists a worktree at `worktree` in `repo`.
+    fn still_registered(repo: &Path, worktree: &Path) -> bool {
+        crate::git::listed_worktree_at(repo, worktree)
+            .expect("git lists the worktrees")
+            .is_some()
+    }
+
+    /// A registration the person locked is never removed by a recreate, whose refusal says so.
+    #[test]
+    fn a_locked_registration_is_refused_and_kept() {
+        let (repo, worktree) = repo_with_a_deleted_worktree();
+        run_git(
+            repo.path(),
+            &["worktree", "lock", "--", &worktree.to_string_lossy()],
+        );
+
+        let refused = recreate_working_copy(
+            repo.path(),
+            &worktree,
+            "feat",
+            "main",
+            &owner_for_tests("feat"),
+        )
+        .expect_err("the recreate refuses");
+
+        assert!(format!("{refused:#}").contains("locked"), "{refused:#}");
+        assert!(still_registered(repo.path(), &worktree));
+        assert!(!worktree.exists());
+    }
+
+    /// A registration on the agent's branch that dux cannot show it created for the agent, which
+    /// its live record says is the agent's own worktree on that branch, is the agent's: the
+    /// recreate puts the working copy back.
+    #[test]
+    fn the_agents_own_recorded_registration_is_recreated_over() {
+        let (repo, worktree) = repo_with_a_deleted_worktree();
+        let owner = RecreateOwner {
+            provenance: crate::model::BranchProvenance::AttachedExisting,
+            birth: None,
+            created_at: chrono::Utc::now(),
+            recorded_branch: Some("feat".to_string()),
+        };
+
+        let outcome = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
+            .expect("the agent's own worktree is put back");
+
+        assert_eq!(outcome, RecreatedBranch::CheckedOut);
+        assert!(worktree.join("on-the-branch.txt").exists());
+    }
+
+    /// A registration on a branch dux cannot show it created for the agent, and that no live
+    /// record says is the agent's, is refused with what the person can do besides deleting the
+    /// agent.
+    #[test]
+    fn a_registration_dux_cannot_show_is_the_agents_says_how_to_clear_it() {
+        let (repo, worktree) = repo_with_a_deleted_worktree();
+        let owner = RecreateOwner {
+            provenance: crate::model::BranchProvenance::AttachedExisting,
+            birth: None,
+            created_at: chrono::Utc::now(),
+            recorded_branch: None,
+        };
+
+        let refused = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
+            .expect_err("the recreate refuses");
+
+        let said = format!("{refused:#}");
+        assert!(said.contains("git worktree prune"), "{said}");
+        assert!(said.contains("then recreate"), "{said}");
+        assert!(still_registered(repo.path(), &worktree));
     }
 }

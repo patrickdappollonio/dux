@@ -1526,3 +1526,22 @@ fn a_resumed_removal_of_a_worktree_git_still_registers_leaves_its_record_present
         state("present", Some("not_removed"))
     );
 }
+
+/// A working copy deleted without a prune, on a branch dux cannot show it created for the
+/// agent, is recreated over git's registration of it, which the agent's live record says is
+/// its own worktree on that branch.
+#[test]
+fn a_working_copy_on_a_branch_dux_cannot_prove_is_recreated_over_its_recorded_registration() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    engine.sessions[0]
+        .workspace
+        .as_managed_mut()
+        .unwrap()
+        .branch_provenance = crate::model::BranchProvenance::AttachedExisting;
+    let before = record_id_at(&engine.session_store, worktree);
+    std::fs::remove_dir_all(worktree).unwrap();
+
+    recreated_on_its_record(&mut engine, "s-otter", worktree, before);
+}

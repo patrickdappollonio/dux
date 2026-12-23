@@ -339,7 +339,7 @@ pub struct HeldRecord {
 }
 
 /// The worktree record an agent's record names, as it stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentWorktree {
     /// The record.
     pub id: WorktreeRecordId,
@@ -349,6 +349,10 @@ pub struct AgentWorktree {
     pub reason: Option<WorktreeStateReason>,
     /// Its folder's identity when dux recorded it, `None` when dux did not read it.
     pub identity: Option<crate::leftover_folders::FolderIdentity>,
+    /// The path it names.
+    pub path: String,
+    /// The branch dux last followed the worktree onto while the record was live.
+    pub branch_last: Option<String>,
 }
 
 /// What a worktree record lets a recreate of its agent's working copy do.
@@ -364,6 +368,25 @@ pub enum RecordRecreate {
 }
 
 impl AgentWorktree {
+    /// The branch dux last followed the worktree at `path` onto, while this record is live and
+    /// names that path; `None` otherwise.
+    #[must_use]
+    pub fn live_branch_at(&self, path: &str) -> Option<&str> {
+        match self.state {
+            WorktreeState::Creating | WorktreeState::Present | WorktreeState::Removing
+                if self.path == path =>
+            {
+                self.branch_last.as_deref()
+            }
+            WorktreeState::Creating
+            | WorktreeState::Present
+            | WorktreeState::Removing
+            | WorktreeState::NotMade
+            | WorktreeState::Removed
+            | WorktreeState::Gone => None,
+        }
+    }
+
     /// What this record lets a recreate of its agent's working copy do.
     #[must_use]
     pub fn recreate(&self) -> RecordRecreate {
@@ -2546,7 +2569,8 @@ impl SessionStore {
         let found = self
             .conn
             .query_row(
-                "select w.id, w.state, w.state_reason, w.dev, w.ino, w.birth_ns \
+                "select w.id, w.state, w.state_reason, w.dev, w.ino, w.birth_ns, w.path, \
+                 w.branch_last \
                  from agent_records a join worktree_records w on w.id = a.worktree_id \
                  where a.agent_id = ?1 order by a.seq desc limit 1",
                 params![agent_id],
@@ -2556,18 +2580,24 @@ impl SessionStore {
                         row.get::<_, String>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         identity_in(row, 3)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(found.and_then(|(id, state, reason, identity)| {
-            Some(AgentWorktree {
-                id: WorktreeRecordId(id),
-                state: WorktreeState::from_stored(&state)?,
-                reason: reason.as_deref().and_then(WorktreeStateReason::from_stored),
-                identity,
-            })
-        }))
+        Ok(
+            found.and_then(|(id, state, reason, identity, path, branch_last)| {
+                Some(AgentWorktree {
+                    id: WorktreeRecordId(id),
+                    state: WorktreeState::from_stored(&state)?,
+                    reason: reason.as_deref().and_then(WorktreeStateReason::from_stored),
+                    identity,
+                    path,
+                    branch_last,
+                })
+            }),
+        )
     }
 
     /// Records that the worktree of record `id`, while live, is on `branch` now.

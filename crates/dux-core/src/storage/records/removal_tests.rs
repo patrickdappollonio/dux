@@ -1159,7 +1159,7 @@ fn a_recreate_leaves_the_persons_worktree_whose_folder_is_gone() {
             "{swap:?}: nothing was checked out there"
         );
         assert!(
-            format!("{refused:#}").contains("dux did not create for this agent"),
+            format!("{refused:#}").contains("dux cannot show it created for this agent"),
             "{swap:?}: {refused:#}"
         );
     }

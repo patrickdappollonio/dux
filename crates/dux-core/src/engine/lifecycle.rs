@@ -2080,7 +2080,23 @@ impl Engine {
                 .into_iter()
                 .find(|entry| entry.born_here),
             created_at: session.created_at,
+            recorded_branch: self.recorded_worktree_branch(session_id, &managed.worktree_path),
         })
+    }
+
+    /// The branch dux last followed agent `session_id`'s worktree at `worktree` onto, while its
+    /// record is live there; `None` otherwise, a failed read included, which is logged. Reads
+    /// the session database.
+    fn recorded_worktree_branch(&self, session_id: &str, worktree: &str) -> Option<String> {
+        match self.session_store.agent_worktree_now(session_id) {
+            Ok(record) => record?.live_branch_at(worktree).map(str::to_string),
+            Err(err) => {
+                crate::logger::warn(&format!(
+                    "could not read the worktree record of agent {session_id}: {err:#}"
+                ));
+                None
+            }
+        }
     }
 
     /// The file name of the command `provider` runs, which names the CLI
