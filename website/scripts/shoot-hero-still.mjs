@@ -2,7 +2,7 @@
 // Takes the hero's still, the faint picture of its windows that phones show behind the
 // words: the windows at rest, as a computer shows them under reduced motion, cut from the
 // built home page. It needs a headless Chromium, so a person or an agent runs it when the
-// still is stale, and `npm run build` only checks (`verify-figure.mjs`).
+// site's tests say the still is stale (`src/lib/heroStill.test.ts`).
 //
 //   npm run build                          the site, which the picture is cut from
 //   node scripts/shoot-hero-still.mjs      rewrites src/assets/hero-still.webp and its record
@@ -12,15 +12,14 @@
 // in CHROME, else a cached Playwright build, else one on the PATH; puppeteer-core comes from
 // tools/preview-env, whose `npm install` fetches it.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-
-import { BUILD_STAMP, buildInputs, buildProblem, STILL_IMAGE, STILL_RECORD, stillInputs, stillRecord } from "../src/lib/heroStill.mjs";
+import { createServer as createViteServer } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = resolve(root, process.argv[2] === "--dist" ? process.argv[3] : "dist");
@@ -37,12 +36,30 @@ function fail(message) {
 
 if (!existsSync(join(dist, "index.html"))) fail(`${dist} holds no build of the site. Run \`npm run build\` first.`);
 
-// The picture must show what the inputs make, so the build it is cut from must be made from
-// them, and the record names the inputs as they were checked.
-const stampFile = join(dist, BUILD_STAMP);
-const offBuild = buildProblem(existsSync(stampFile) ? JSON.parse(readFileSync(stampFile, "utf8")) : null, buildInputs(root));
-if (offBuild) fail(`${offBuild} Run \`npm run build\` first.`);
-const inputs = stillInputs(root);
+// Read as the site's tests read it, so the layout resolves its imports as the site does.
+const vite = await createViteServer({
+  configFile: resolve(root, "vitest.config.ts"),
+  logLevel: "error",
+  appType: "custom",
+  server: { middlewareMode: true, hmr: false },
+});
+let stillModule;
+let inputs;
+try {
+  stillModule = await vite.ssrLoadModule(resolve(root, "src/lib/heroStill.ts"));
+  inputs = await stillModule.stillInputs(root);
+} catch (error) {
+  fail(`could not read what the hero's still is made from: ${error.message}`);
+} finally {
+  await vite.close();
+}
+const { PICTURE_SOURCES, STILL_IMAGE, STILL_RECORD, stillRecord } = stillModule;
+
+// The record names the inputs as they are now, so the build the picture is cut from must be
+// newer than every file it draws the windows from.
+const builtAt = statSync(join(dist, "index.html")).mtimeMs;
+const newer = PICTURE_SOURCES.filter((file) => statSync(resolve(root, file)).mtimeMs > builtAt);
+if (newer.length > 0) fail(`the build in ${dist} is older than ${newer.join(", ")}, which the hero's still is made from. Run \`npm run build\` first.`);
 
 // The web UI's pages are not inputs, but a picture of an older build of them would be older
 // than the site it is put on.

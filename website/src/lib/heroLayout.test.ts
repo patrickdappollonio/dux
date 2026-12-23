@@ -111,19 +111,22 @@ const WIDTHS: Record<PaneKey, number> = {
   agents: 29 * 6,
 };
 
+// Each window's 1 px border, on every edge, outside the sizes above.
+const BORDER = 1;
+
 /**
- * The lowest point of a window on the screen, `drop` pixels below its resting place: its four
- * corners turned about its centre as CSS turns them, the set scaled about the windows' area,
- * then seen through the stage's perspective.
+ * The lowest point of a window on the screen, `drop` pixels below its resting place and turned
+ * `sway` degrees further about the vertical: its four corners turned about its centre as CSS
+ * turns them, the set scaled about the windows' area, then seen through the stage's perspective.
  */
-function lowestOnScreen(key: PaneKey, stage: Stage, drop: number): number {
+function lowestOnScreen(key: PaneKey, stage: Stage, drop: number, sway: number): number {
   const { scale } = area(stage);
   const [, y, z, ry, rx] = /translate3d\(([-\d.]+)px, ([-\d.]+)px, ([-\d.]+)px\) rotateY\(([-\d.]+)deg\) rotateX\(([-\d.]+)deg\)/
     .exec(paneFrame(key, stage, 0, true).transform)!
     .slice(1)
     .map(Number);
-  const [w, h] = [WIDTHS[key], HEIGHTS[key]];
-  const [turnX, turnY] = [(rx * Math.PI) / 180, (ry * Math.PI) / 180];
+  const [w, h] = [WIDTHS[key] + 2 * BORDER, HEIGHTS[key] + 2 * BORDER];
+  const [turnX, turnY] = [(rx * Math.PI) / 180, ((ry + sway) * Math.PI) / 180];
   const originY = stage.height * 0.45;
   let lowest = -Infinity;
   for (const [cx, cy] of [[-w / 2, -h / 2], [w / 2, -h / 2], [-w / 2, h / 2], [w / 2, h / 2]]) {
@@ -135,13 +138,28 @@ function lowestOnScreen(key: PaneKey, stage: Stage, drop: number): number {
   return lowest;
 }
 
-// How far below its resting place a window bobs, read from its flight once it has arrived.
-const lowest = (key: PaneKey, stage: Stage) => {
-  const rest = paneTop(paneFrame(key, stage, 0, true).transform);
-  let low = rest;
-  for (let seconds = 2; seconds < 60; seconds += 0.05) low = Math.max(low, paneTop(paneFrame(key, stage, seconds, false).transform));
-  return low - rest;
+const turnY = (transform: string) => Number(/rotateY\(([-\d.]+)deg\)/.exec(transform)![1]);
+
+// How far below its resting place a window bobs and how far it sways either way, read from its
+// flight once it has arrived. Each is taken at its worst, whether or not the two meet.
+const reach = (key: PaneKey, stage: Stage) => {
+  const rest = paneFrame(key, stage, 0, true).transform;
+  let [drop, sway] = [0, 0];
+  for (let seconds = 2; seconds < 60; seconds += 0.05) {
+    const moving = paneFrame(key, stage, seconds, false).transform;
+    drop = Math.max(drop, paneTop(moving) - paneTop(rest));
+    sway = Math.max(sway, Math.abs(turnY(moving) - turnY(rest)));
+  }
+  return { drop, sway };
 };
+
+const lowestReached = (key: PaneKey, stage: Stage) => {
+  const { drop, sway } = reach(key, stage);
+  return Math.max(lowestOnScreen(key, stage, drop, sway), lowestOnScreen(key, stage, drop, -sway));
+};
+
+/** How far every window ends above the hero's bottom edge, at the lowest it reaches. */
+const SPARE = 8;
 
 // The hero is the screen less the site's 56-pixel header.
 const screens = [
@@ -164,9 +182,9 @@ describe("the terminal UI and the web UI windows", () => {
     expect(PLACEMENTS.tui.z).toBeGreaterThan(PLACEMENTS.web.z);
   });
 
-  it.each(screens.map((stage) => [`${stage.width}x${stage.height + 56}`, stage]))("keep the terminal UI clear of the hero's fade and every window inside the hero, at the lowest of its bob, on a %s screen", (_, stage) => {
+  it.each(screens.map((stage) => [`${stage.width}x${stage.height + 56}`, stage]))("keep the terminal UI clear of the hero's fade and every window inside the hero with room to spare, at the lowest of its bob and sway, on a %s screen", (_, stage) => {
     expect(edges("tui", stage).bottom).toBeLessThanOrEqual(stage.height - FADE);
-    for (const key of PANE_ORDER) expect(lowestOnScreen(key, stage, lowest(key, stage)), key).toBeLessThanOrEqual(stage.height);
+    for (const key of PANE_ORDER) expect(lowestReached(key, stage), key).toBeLessThanOrEqual(stage.height - SPARE);
   });
 });
 

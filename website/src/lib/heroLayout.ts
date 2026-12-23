@@ -54,7 +54,7 @@ export const PLACEMENTS: Record<PaneKey, Placement> = {
   changes: { side: "right", x: 0.7, y: 0.16, z: 150, ry: -22, rx: 2, opacity: 1 },
   phone: { side: "right", x: 0.72, y: 0.46, z: 190, ry: -16, rx: -2, opacity: 1 },
   conversation: { side: "left", x: -70, y: 0.08, z: 0, ry: 18, rx: 4, opacity: LEFT_WINDOWS_OPACITY },
-  agents: { side: "left", x: -90, y: 0.47, z: -80, ry: 14, rx: -3, opacity: LEFT_WINDOWS_OPACITY },
+  agents: { side: "left", x: -90, y: 0.455, z: -80, ry: 14, rx: -3, opacity: LEFT_WINDOWS_OPACITY },
 };
 
 export const PANE_ORDER = Object.keys(PLACEMENTS) as PaneKey[];

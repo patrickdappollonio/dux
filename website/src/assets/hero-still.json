@@ -2,13 +2,13 @@
   "still": "0d635fed28116d22",
   "inputs": {
     "src/data/tour.json": "4de0370176eb0e78",
-    "src/lib/tour.ts": "ca142e3d600a719f",
+    "src/lib/tour.ts": "739436fbed4abc6f",
     "src/styles/tour-faces.css": "6fe0c82cce302a8b",
-    "src/figure/figure.css": "ec23db76ec9660e0",
+    "src/figure/figure.css": "34b8693182bca828",
     "public/screens/tui-palette-matches.png": "65c7562c3cc30ece",
-    "src/lib/heroStage.ts": "961ba0a9dbd55fed",
+    "src/lib/heroStage.ts": "99e5a5e1773eec64",
     "src/lib/heroLayout.ts (the windows at rest)": "bf7e7bc1f16c09ed",
     "src/components/Hero.astro (the windows' styles)": "8302affa9b7fc81d",
-    "scripts/shoot-hero-still.mjs": "25d12eac7a7fbbaa"
+    "scripts/shoot-hero-still.mjs": "596736e099c9d40e"
   }
 }

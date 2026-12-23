@@ -3,14 +3,13 @@
 // deploy workflow does not run `npm test`. It asserts what `astro build` will not:
 // the page exists and carries the recording's workspace, the app's stylesheet, no
 // script at all, and the homepage's demo embeds it once, opening on the terminal UI. It also
-// checks the hero's two pages and that the hero's still on phones is as new as what it pictures.
+// checks the hero's two pages.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { momentsProblems, pageProblems } from "../src/lib/figure-checks.mjs";
-import { RETAKE, stillHash, stillInputs, stillProblem, STILL_RECORD } from "../src/lib/heroStill.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, "..", "dist");
@@ -121,12 +120,4 @@ for (const [label, name, attribute, needles] of heroPages) {
   if (problems.length > 0) fail(problems.join(" "));
 }
 
-// The hero's still on phones is a picture of the windows above, taken by a script, so it
-// is out of date when anything it pictures has changed since.
-const siteRoot = resolve(here, "..");
-if (!existsSync(join(siteRoot, STILL_RECORD))) fail(`${STILL_RECORD} is missing, so nothing says what the hero's still pictures. ${RETAKE}`);
-const stillRecorded = JSON.parse(readFileSync(join(siteRoot, STILL_RECORD), "utf8"));
-const stillOff = stillProblem(stillRecorded, { inputs: stillInputs(siteRoot) }, stillHash(siteRoot));
-if (stillOff) fail(`${stillOff} ${RETAKE}`);
-
-console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen; the hero's two pages are present, script-free and not collapsed, and its still is as new as what it pictures.");
+console.log("verify-figure: the web-UI figure is present, populated, script-free and in the demo, fetched only once the web UI is chosen; the hero's two pages are present, script-free and not collapsed.");

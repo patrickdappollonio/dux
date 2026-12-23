@@ -12,7 +12,6 @@ import rehypeProseImages from "./src/lib/rehype-prose-images.mjs";
 import remarkGemoji from "remark-gemoji";
 import remarkAdmonitions from "./src/lib/remark-admonitions.mjs";
 import remarkGraphviz from "./src/lib/remark-graphviz.mjs";
-import { stampHeroStill } from "./src/lib/heroStill.mjs";
 
 export default defineConfig({
   site: "https://getdux.app",
@@ -34,9 +33,6 @@ export default defineConfig({
         !page.includes("/newsletter/") &&
         !page.includes("/figure/"),
     }),
-    // Says in the build what the hero's still on phones would be taken from, for the script
-    // that takes it.
-    stampHeroStill(),
   ],
   build: {
     inlineStylesheets: "auto",
