@@ -231,6 +231,30 @@ A `config.toml` that is a symlink (into a dotfiles repository, say) **stays a sy
 - A mode dux cannot set is a warning, not an error, so a directory on a volume without
   `chmod` still works and dux still starts.
 
+### What dux remembers, and for how long
+
+dux keeps a record of every agent it creates and every worktree it makes, removes or
+starts an agent in. A record stays for good: deleting the agent or removing the worktree
+closes it and keeps it. An agent's record holds every name the agent had, its project, the
+providers it ran, its folder, its branches, the pull requests attached to it, its tabs and
+the ids of the conversations they held, and when it was created and deleted.
+
+Nothing in dux lists deleted agents or shows these records. dux reads them to tell which
+worktrees it made, which decides what it offers to start an agent in and what it removes
+(see [a worktree dux made](/docs/creating-agents#a-worktree-dux-made)).
+
+The records live in `sessions.sqlite3` with the rest of your session state:
+
+- `dux config reset` keeps the database, and the records with it.
+- `dux config reset --all` deletes the database, and the records go with it (see
+  [factory reset in detail](/docs/configuration#factory-reset-in-detail)).
+- Copying or restoring `sessions.sqlite3` carries the records with it. A copy restored from
+  a backup knows only the worktrees dux had made when the copy was taken: a worktree dux
+  made since, inside its `worktrees/` directory, is one dux cannot tell who made, so dux
+  starts no agent in it and asks before removing it.
+- A worktree that a dux older than these records made and kept after you deleted its agent
+  has no record either, and counts the same way.
+
 ## Where to go next
 
 - [Server mode overview](/docs/server-mode): the web UI, how to start it, and who can

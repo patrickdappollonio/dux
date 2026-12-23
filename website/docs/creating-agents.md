@@ -833,7 +833,8 @@ says so. The record stays when you delete the agent and keep its worktree, so th
 is still dux's afterwards, even once you rename its project. After a rename it no longer
 sits in the project's folder, so dux starts no agent of the project in it, and it is never
 taken for one you made. The project's worktree manager still lists it as dux's and removes
-it.
+it. The record lives in dux's session database, and a factory reset deletes it; see
+[what dux remembers](/docs/introduction#what-dux-remembers-and-for-how-long).
 
 A record ends for good when its worktree does. If you delete dux's worktree by hand, or put
 a worktree of your own in its place, dux takes whatever is at that path afterwards, inside
