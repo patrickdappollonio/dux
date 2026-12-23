@@ -687,16 +687,17 @@ pub fn classify_project_worktrees(
     use crate::worker::{WorktreeCheckout, WorktreeHolder};
 
     let folders = DuxFolders::of(paths, &project.name);
-    let dux_made = DuxMadeWorktrees::read(paths, sessions, &project.id);
+    let dux_made = DuxMadeWorktrees::read(paths, &folders.dux, sessions, &project.id);
     let dux_folder = &folders.dux;
     let project_checkout_path = canonical_or_original(Path::new(&project.path));
     let holder_by_path = sessions
         .iter()
-        .map(|session| {
+        .zip(&dux_made.agents)
+        .map(|(session, real)| {
             (
-                // The directory this agent occupies, canonical and remembered, so a
-                // symlinked standalone folder still reads as occupied here.
-                resolve_path_key(session.directory()),
+                // The directory this agent occupies, canonical, so a symlinked
+                // standalone folder still reads as occupied here.
+                real.clone(),
                 WorktreeHolder {
                     session_id: session.id.clone(),
                     name: session.display_label(),
@@ -830,6 +831,9 @@ struct DuxMadeWorktrees {
     /// Whether the session database could be read; without it, a worktree that
     /// looks like the person's may still be one dux made.
     complete: bool,
+    /// The folder of each agent the listing was given, in its order, the real one when a
+    /// look answered in time.
+    agents: Vec<PathBuf>,
 }
 
 /// The project dux made a worktree for, as the one a listing is of sees it.
@@ -860,6 +864,7 @@ enum MadeHere {
 
 /// A worktree dux has a record of making: where, for which project, and what is there now.
 struct MadeRecord {
+    /// Its path, the real one when a look found a folder there.
     path: PathBuf,
     project_id: String,
     project_name: Option<String>,
@@ -868,19 +873,30 @@ struct MadeRecord {
 
 impl DuxMadeWorktrees {
     /// The records of `sessions` and the session database at `paths`, as the
-    /// listing of project `project_id` sees them; no database file means nothing
-    /// was recorded there. Blocking.
-    fn read(paths: &DuxPaths, sessions: &[AgentSession], project_id: &str) -> Self {
-        let (complete, stored, projects) = match recorded_in_database(paths) {
-            Ok((stored, projects)) => (true, stored, projects),
-            Err(err) => {
-                crate::logger::warn(&format!(
-                    "could not read the worktrees dux made from {}: {err:#}",
-                    paths.sessions_db_path.display()
-                ));
-                (false, Vec::new(), HashMap::new())
-            }
-        };
+    /// listing of project `project_id` sees them, with dux's worktree folder really at
+    /// `dux_root`; no database file means nothing was recorded there. Blocking for
+    /// [`crate::folder_wait::START_WAIT`] at most on the folders it looks at.
+    fn read(
+        paths: &DuxPaths,
+        dux_root: &Path,
+        sessions: &[AgentSession],
+        project_id: &str,
+    ) -> Self {
+        let agents: Vec<PathBuf> = sessions
+            .iter()
+            .map(|session| PathBuf::from(session.directory()))
+            .collect();
+        let (complete, stored, agents, projects) =
+            match recorded_in_database(paths, dux_root, &agents) {
+                Ok((stored, agents, projects)) => (true, stored, agents, projects),
+                Err(err) => {
+                    crate::logger::warn(&format!(
+                        "could not read the worktrees dux made from {}: {err:#}",
+                        paths.sessions_db_path.display()
+                    ));
+                    (false, Vec::new(), real_paths(&agents), HashMap::new())
+                }
+            };
         let made_for = |made_for_id: &str, name: Option<String>| match projects.get(made_for_id) {
             Some(known) if made_for_id != project_id => MadeFor::OtherProject(
                 known
@@ -897,7 +913,7 @@ impl DuxMadeWorktrees {
             if record.path.as_os_str().is_empty() {
                 continue;
             }
-            let path = canonical_or_original(&record.path);
+            let path = record.path;
             match record.here {
                 MadeHere::Made => {
                     made.insert(path, made_for(&record.project_id, record.project_name));
@@ -917,14 +933,14 @@ impl DuxMadeWorktrees {
         }
         doubted.retain(|path, _| !made.contains_key(path));
         // An agent's worktree whose record was not written yet, or could not be read.
-        for managed in sessions
+        for (managed, path) in sessions
             .iter()
-            .filter_map(|session| session.workspace.as_managed())
-            .filter(|managed| !managed.worktree_path.is_empty())
+            .zip(&agents)
+            .filter_map(|(session, path)| Some((session.workspace.as_managed()?, path)))
+            .filter(|(managed, _)| !managed.worktree_path.is_empty())
         {
-            let path = canonical_or_original(Path::new(&managed.worktree_path));
-            if !doubted.contains_key(&path) && !once.contains(&path) {
-                made.entry(path)
+            if !doubted.contains_key(path) && !once.contains(path) {
+                made.entry(path.clone())
                     .or_insert_with(|| made_for(&managed.project_id, None));
             }
         }
@@ -933,20 +949,27 @@ impl DuxMadeWorktrees {
             doubted,
             once,
             complete,
+            agents,
         }
     }
 }
 
 /// Every worktree the session database at `paths` records dux created, present, being removed
-/// or gone, by its path and by its place in dux's worktree folder, which still leads to it
-/// after that folder moved, each with what is there now: a folder that is not the one dux
-/// recorded, or a record that is gone, is one dux made there once; and the name of each
-/// project the database has, by id. Blocking: it looks at each folder, waiting a short while
-/// at most for each.
-fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<(Vec<MadeRecord>, ProjectNames)> {
+/// or gone, by its path and by its place in dux's worktree folder, really at `dux_root`, which
+/// still leads to it after that folder moved, each with what is there now: a folder that is not
+/// the one dux recorded, or a record that is gone, is one dux made there once; with each of
+/// `agents`, the agents' folders, and the name of each project the database has, by
+/// id. A record that is gone is not looked at; the others and `agents` are looked at together,
+/// waiting [`crate::folder_wait::START_WAIT`] at most in all, and each path a look answered is
+/// the real one. Blocking.
+fn recorded_in_database(
+    paths: &DuxPaths,
+    dux_root: &Path,
+    agents: &[PathBuf],
+) -> anyhow::Result<(Vec<MadeRecord>, Vec<PathBuf>, ProjectNames)> {
     let db = &paths.sessions_db_path;
     if !db.try_exists()? {
-        return Ok((Vec::new(), HashMap::new()));
+        return Ok((Vec::new(), real_paths(agents), HashMap::new()));
     }
     let store = crate::storage::SessionStore::open_live(db)?;
     let projects = store
@@ -962,42 +985,63 @@ fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<(Vec<MadeRecord>, Pr
             (project.id, name)
         })
         .collect();
-    let made = store
-        .dux_made_worktrees()?
-        .into_iter()
-        .flat_map(|made| {
-            let place = made
-                .path_in_root
-                .as_ref()
-                .map(|place| paths.worktrees_root.join(place));
-            std::iter::once(PathBuf::from(&made.path))
-                .chain(place)
-                .map(|path| MadeRecord {
-                    here: if made.gone {
-                        MadeHere::Gone
-                    } else {
-                        made_here(&path, made.identity)
-                    },
-                    path,
-                    project_id: made.project_id.clone(),
-                    project_name: made.project_name.clone(),
-                })
-                .collect::<Vec<_>>()
-        })
+    let mut records = Vec::new();
+    let mut looked_at = Vec::new();
+    for made in store.dux_made_worktrees()? {
+        let at = std::iter::once(PathBuf::from(&made.path))
+            .chain(made.path_in_root.as_ref().map(|place| dux_root.join(place)));
+        for path in at {
+            if !made.gone {
+                looked_at.push((records.len(), made.identity));
+            }
+            records.push(MadeRecord {
+                path,
+                project_id: made.project_id.clone(),
+                project_name: made.project_name.clone(),
+                here: MadeHere::Gone,
+            });
+        }
+    }
+    let asked: Vec<_> = looked_at
+        .iter()
+        .map(|(at, identity)| (records[*at].path.clone(), *identity))
+        .chain(agents.iter().map(|path| (path.clone(), None)))
         .collect();
-    Ok((made, projects))
+    let mut found =
+        crate::leftover_folders::recorded_folders_within(&asked, crate::folder_wait::START_WAIT)
+            .into_iter();
+    for ((at, _), (folder, real)) in looked_at.iter().zip(found.by_ref()) {
+        let record = &mut records[*at];
+        record.here = made_here(folder);
+        if let Some(real) = real {
+            record.path = real;
+        }
+    }
+    let agents = agents
+        .iter()
+        .zip(found)
+        .map(|(path, (_, real))| real.unwrap_or_else(|| path.clone()))
+        .collect();
+    Ok((records, agents, projects))
 }
 
-/// What the folder at `path` is against `identity`, the one dux recorded for the worktree it
-/// made there: one with no recorded identity is trusted, and nothing there is a worktree
-/// whose folder is gone. Blocking for a short while at most.
-fn made_here(path: &Path, identity: Option<crate::leftover_folders::FolderIdentity>) -> MadeHere {
+/// Each of `paths` as it really is, when a look answers within
+/// [`crate::folder_wait::START_WAIT`] in all, else as it is. Blocking for that long at most.
+fn real_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let asked: Vec<_> = paths.iter().map(|path| (path.clone(), None)).collect();
+    crate::leftover_folders::recorded_folders_within(&asked, crate::folder_wait::START_WAIT)
+        .into_iter()
+        .zip(paths)
+        .map(|((_, real), path)| real.unwrap_or_else(|| path.clone()))
+        .collect()
+}
+
+/// What a look that found `folder` against the identity dux recorded for the worktree it made
+/// there says: one with no recorded identity is trusted, and nothing there is a worktree whose
+/// folder is gone.
+fn made_here(folder: crate::leftover_folders::RecordedFolder) -> MadeHere {
     use crate::leftover_folders::RecordedFolder;
-    match crate::leftover_folders::recorded_folder_within(
-        path,
-        identity,
-        crate::folder_wait::START_WAIT,
-    ) {
+    match folder {
         RecordedFolder::Same | RecordedFolder::Missing => MadeHere::Made,
         RecordedFolder::Other => MadeHere::Other,
         RecordedFolder::Unread => MadeHere::Unread,
@@ -2006,6 +2050,95 @@ mod tests {
             branch_name: Some(branch.to_string()),
             ..git::GitWorktree::default()
         }
+    }
+
+    /// A listing whose recorded worktrees, an agent's among them, lie on a folder that does not
+    /// answer waits for them once, not once each, and reads no record that is gone: it answers
+    /// within one bounded wait.
+    #[test]
+    fn a_listing_waits_once_for_recorded_folders_that_do_not_answer() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        let far = root.join("far");
+        fs::create_dir_all(&repo).unwrap();
+        let project = Project {
+            id: "project-1".to_string(),
+            name: "demo".to_string(),
+            path: repo.to_string_lossy().to_string(),
+            explicit_default_provider: None,
+            default_provider: ProviderKind::new("codex"),
+            leading_branch: Some("main".to_string()),
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::default(),
+            current_branch: "main".to_string(),
+            branch_status: ProjectBranchStatus::Leading,
+            path_missing: false,
+            created_at: None,
+        };
+        let paths = DuxPaths {
+            root: root.clone(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        for name in ["a", "b", "c", "gone"] {
+            fs::create_dir_all(far.join(name)).unwrap();
+            crate::test_git::record_dux_worktree(
+                &paths.sessions_db_path,
+                &project.id,
+                &far.join(name),
+                Some(name),
+            );
+        }
+        let store = crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+        let gone = store
+            .record_worktree(
+                &crate::storage::NewWorktreeRecord {
+                    project: crate::storage::RecordProject {
+                        id: &project.id,
+                        name: None,
+                        path: None,
+                    },
+                    path: &far.join("gone").to_string_lossy(),
+                    path_in_root: None,
+                    branch: None,
+                    branch_origin: None,
+                },
+                crate::storage::WorktreeOrigin::Created,
+                crate::storage::WorktreeRecordedHow::AtCreate,
+            )
+            .unwrap();
+        store
+            .note_worktree_gone(gone, crate::storage::WorktreeStateReason::SeenMissing)
+            .unwrap();
+        let mut agent = crate::engine::test_support::sample_session("s1", &project.id, "d");
+        if let Some(managed) = agent.workspace.as_managed_mut() {
+            managed.worktree_path = far.join("d").to_string_lossy().into_owned();
+        }
+        let silenced = crate::folder_wait::silence(&far);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = std::time::Instant::now();
+        std::thread::spawn(move || {
+            let entries = classify_project_worktrees(
+                &project,
+                &paths,
+                &[agent],
+                &[],
+                vec![listed_worktree(&repo, "0000000", "main")],
+            );
+            let _ = tx.send(entries.len());
+        });
+        let answered = rx
+            .recv_timeout(crate::folder_wait::START_WAIT + std::time::Duration::from_millis(1500));
+        let waited = asked.elapsed();
+        drop(silenced);
+
+        assert_eq!(answered, Ok(1), "the listing waited {waited:?}");
     }
 
     #[test]

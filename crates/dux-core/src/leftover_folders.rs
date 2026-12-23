@@ -95,10 +95,11 @@ pub enum RecordedFolder {
     Unread,
 }
 
-/// What a look at a path found, as [`identity_look`] answers it.
+/// What a look at a path found, as [`identity_look`] answers it: a folder with its identity
+/// and the real path the path leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum IdentityAt {
-    Folder(FolderIdentity),
+    Folder(FolderIdentity, PathBuf),
     NotAFolder,
     Missing,
     Unread,
@@ -126,7 +127,7 @@ fn identity_look(path: &Path) -> crate::folder_wait::Look<IdentityAt> {
             }
         };
         match folder_identity(&real) {
-            Ok(Some(identity)) => IdentityAt::Folder(identity),
+            Ok(Some(identity)) => IdentityAt::Folder(identity, real),
             Ok(None) => IdentityAt::NotAFolder,
             Err(_) => IdentityAt::Unread,
         }
@@ -140,16 +141,41 @@ pub(crate) fn recorded_folder_within(
     recorded: Option<FolderIdentity>,
     limit: std::time::Duration,
 ) -> RecordedFolder {
-    match identity_look(path).wait_within(limit) {
-        crate::folder_wait::Late::Answered(IdentityAt::Folder(now)) => match recorded {
-            Some(recorded) if !recorded.is(&now) => RecordedFolder::Other,
-            Some(_) | None => RecordedFolder::Same,
+    against_record(identity_look(path).wait_within(limit), recorded).0
+}
+
+/// What is at each of `paths` against the identity a record holds for it, as
+/// [`recorded_folder_within`] says, by looks begun together that share one deadline, `limit`
+/// from now, with the real folder the path leads to when a folder answered. Blocking for
+/// `limit` at most in all.
+pub(crate) fn recorded_folders_within(
+    paths: &[(PathBuf, Option<FolderIdentity>)],
+    limit: std::time::Duration,
+) -> Vec<(RecordedFolder, Option<PathBuf>)> {
+    let deadline = std::time::Instant::now() + limit;
+    let looks: Vec<_> = paths.iter().map(|(path, _)| identity_look(path)).collect();
+    looks
+        .iter()
+        .zip(paths)
+        .map(|(look, (_, recorded))| against_record(look.wait_until(deadline), *recorded))
+        .collect()
+}
+
+/// What a look's answer `found` says against `recorded`, with the real folder it found.
+fn against_record(
+    found: crate::folder_wait::Late<IdentityAt>,
+    recorded: Option<FolderIdentity>,
+) -> (RecordedFolder, Option<PathBuf>) {
+    match found {
+        crate::folder_wait::Late::Answered(IdentityAt::Folder(now, real)) => match recorded {
+            Some(recorded) if !recorded.is(&now) => (RecordedFolder::Other, Some(real)),
+            Some(_) | None => (RecordedFolder::Same, Some(real)),
         },
-        crate::folder_wait::Late::Answered(IdentityAt::NotAFolder) => RecordedFolder::Other,
-        crate::folder_wait::Late::Answered(IdentityAt::Missing) => RecordedFolder::Missing,
+        crate::folder_wait::Late::Answered(IdentityAt::NotAFolder) => (RecordedFolder::Other, None),
+        crate::folder_wait::Late::Answered(IdentityAt::Missing) => (RecordedFolder::Missing, None),
         crate::folder_wait::Late::Answered(IdentityAt::Unread)
         | crate::folder_wait::Late::Waiting
-        | crate::folder_wait::Late::Never => RecordedFolder::Unread,
+        | crate::folder_wait::Late::Never => (RecordedFolder::Unread, None),
     }
 }
 

@@ -754,7 +754,8 @@ fn listed_repository(
 
 /// What `listed` says of each of `records`, matched by path, place, or the real folder the path
 /// leads to, a listed one whose folder is not the one recorded being replaced; one whose answer
-/// needs a folder that does not answer is left out. Blocking.
+/// needs a folder that does not answer is left out. Blocking for
+/// [`crate::folder_wait::START_WAIT`] at most on the folders it looks at, in all.
 fn seen_by_git(
     store: &crate::storage::SessionStore,
     records: Vec<crate::storage::HeldRecord>,
@@ -763,6 +764,7 @@ fn seen_by_git(
     use crate::folder_wait::{FolderLead, Late};
     use crate::leftover_folders::RecordedFolder;
     use crate::storage::GitListing;
+    let deadline = std::time::Instant::now() + crate::folder_wait::START_WAIT;
     let names: Vec<(String, Option<String>)> = listed
         .iter()
         .map(|worktree| {
@@ -772,28 +774,13 @@ fn seen_by_git(
         })
         .collect();
     let mut seen = Vec::new();
-    let mut unnamed = Vec::new();
-    for record in records {
-        // A worktree git still lists is present even when git would prune it for its folder
-        // being gone: a disk that is not mounted must not read as a worktree deleted.
-        if names.iter().any(|(path, place)| {
+    // A worktree git still lists is present even when git would prune it for its folder
+    // being gone: a disk that is not mounted must not read as a worktree deleted.
+    let (named, unnamed): (Vec<_>, Vec<_>) = records.into_iter().partition(|record| {
+        names.iter().any(|(path, place)| {
             *path == record.path || (record.path_in_root.is_some() && *place == record.path_in_root)
-        }) {
-            match crate::leftover_folders::recorded_folder_within(
-                Path::new(&record.path),
-                record.identity,
-                crate::folder_wait::START_WAIT,
-            ) {
-                RecordedFolder::Same | RecordedFolder::Missing => {
-                    seen.push((record, GitListing::Listed));
-                }
-                RecordedFolder::Other => seen.push((record, GitListing::Replaced)),
-                RecordedFolder::Unread => {}
-            }
-        } else {
-            unnamed.push(record);
-        }
-    }
+        })
+    });
     let looks: Vec<_> = unnamed
         .into_iter()
         .map(|record| {
@@ -801,15 +788,36 @@ fn seen_by_git(
             (record, look)
         })
         .collect();
+    let asked: Vec<_> = named
+        .iter()
+        .map(|record| (PathBuf::from(&record.path), record.identity))
+        .collect();
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    for (record, (folder, _)) in
+        named
+            .into_iter()
+            .zip(crate::leftover_folders::recorded_folders_within(
+                &asked, left,
+            ))
+    {
+        match folder {
+            RecordedFolder::Same | RecordedFolder::Missing => {
+                seen.push((record, GitListing::Listed));
+            }
+            RecordedFolder::Other => seen.push((record, GitListing::Replaced)),
+            RecordedFolder::Unread => {}
+        }
+    }
     let mut listed_folders = None;
     for (record, look) in looks {
-        let Late::Answered(place) = look.wait_within(crate::folder_wait::START_WAIT) else {
+        let Late::Answered(place) = look.wait_until(deadline) else {
             continue;
         };
         match place.lead {
             FolderLead::NoSuchFolder => seen.push((record, GitListing::Missing)),
             FolderLead::Real(real) => {
-                if let Some(folders) = listed_folders.get_or_insert_with(|| real_folders_of(listed))
+                if let Some(folders) =
+                    listed_folders.get_or_insert_with(|| real_folders_of(listed, deadline))
                 {
                     let listing = if folders.contains(&real) {
                         GitListing::Listed
@@ -826,8 +834,11 @@ fn seen_by_git(
 }
 
 /// The real folder of each worktree in `listed` whose folder is there, or `None` when one
-/// does not answer. Blocking.
-fn real_folders_of(listed: &[git::GitWorktree]) -> Option<Vec<PathBuf>> {
+/// does not answer by `deadline`. Blocking until then at most.
+fn real_folders_of(
+    listed: &[git::GitWorktree],
+    deadline: std::time::Instant,
+) -> Option<Vec<PathBuf>> {
     use crate::folder_wait::{FolderLead, Late};
     let looks: Vec<_> = listed
         .iter()
@@ -836,7 +847,7 @@ fn real_folders_of(listed: &[git::GitWorktree]) -> Option<Vec<PathBuf>> {
         .collect();
     let mut folders = Vec::new();
     for look in looks {
-        match look.wait_within(crate::folder_wait::START_WAIT) {
+        match look.wait_until(deadline) {
             Late::Answered(place) => match place.lead {
                 FolderLead::Real(real) => folders.push(real),
                 FolderLead::NoSuchFolder => {}
