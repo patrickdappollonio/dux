@@ -15,7 +15,7 @@ mod records;
 
 pub use records::{
     AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord,
-    NewWorktreeRecord, RecordProject, RecordToRemove, RemovalMark, UnsettledWorktree,
+    NewWorktreeRecord, RecordProject, RecordToRemove, Registration, RemovalMark, UnsettledWorktree,
     WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow,
     WorktreeState, WorktreeStateReason,
 };
@@ -2499,8 +2499,8 @@ impl SessionStore {
 
     /// Forget the pending worktree removal of agent `session_id` that found nothing at its
     /// worktree's path, settling the record it marked in the same transaction: still present
-    /// while git `registered` a worktree there, which the removal left, else gone, seen
-    /// missing. Answers nothing once the record was marked again or settled.
+    /// while git registers a worktree there, as `registration` says, which the removal left,
+    /// else gone, seen missing. Changes no record marked again or settled since.
     ///
     /// # Errors
     ///
@@ -2508,7 +2508,7 @@ impl SessionStore {
     pub fn delete_pending_worktree_removal_folder_gone(
         &self,
         session_id: &str,
-        registered: bool,
+        registration: records::Registration,
     ) -> Result<()> {
         let tx = immediate_tx(&self.conn)?;
         let mark = tx
@@ -2529,7 +2529,7 @@ impl SessionStore {
             records::keep_going(
                 &tx,
                 "settle the record of a worktree whose folder is gone",
-                |tx| records::settle_folder_gone_in(tx, mark, registered),
+                |tx| records::settle_folder_gone_in(tx, mark, registration),
             )?;
         }
         tx.commit()?;

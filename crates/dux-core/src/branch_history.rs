@@ -1254,7 +1254,7 @@ fn resolve_plan_with(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderGone {
     /// Whether git registers a worktree at the folder's path.
-    pub registered: bool,
+    pub registration: crate::storage::Registration,
     /// What became of each branch the plan named, the current one first.
     pub branches: Vec<BranchOutcome>,
 }
@@ -1273,10 +1273,14 @@ pub fn remove_branches_with_folder_gone(
     worktree: &Path,
     plan: &BranchPlan,
 ) -> Result<FolderGone> {
-    let registered = crate::git::worktree_registration_checked(repo, worktree)?;
+    let registration = if crate::git::worktree_registration_checked(repo, worktree)? {
+        crate::storage::Registration::Registered
+    } else {
+        crate::storage::Registration::Unregistered
+    };
     let (resolved, _) = resolve_plan_with(repo, plan, &Ok(None), Pins::ProvenDuxs);
     Ok(FolderGone {
-        registered,
+        registration,
         branches: execute_plan(repo, &resolved),
     })
 }

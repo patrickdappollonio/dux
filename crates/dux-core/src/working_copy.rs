@@ -54,15 +54,23 @@ fn registered_elsewhere_refusal(
         "git still registers a worktree at ",
         n(shorten_home(folder))
     ];
-    let lead = match branch {
-        Some(branch) => crate::status_text![lead, " on branch ", q(branch)],
-        None => crate::status_text![lead, " with no branch checked out"],
+    let lead = if let Some(branch) = branch {
+        crate::status_text![
+            lead,
+            " on branch ",
+            q(branch),
+            ", which dux did not create for this agent, so dux left git's registration and that \
+             branch as they are"
+        ]
+    } else {
+        crate::status_text![
+            lead,
+            " with no branch checked out, so dux left git's registration as it is"
+        ]
     };
     crate::status_text![
         lead,
-        ", which dux did not create for this agent, so dux left git's registration and the \
-         branch as they are and put no working copy there. Delete this agent if you no longer \
-         need it."
+        " and put no working copy there. Delete this agent if you no longer need it."
     ]
 }
 

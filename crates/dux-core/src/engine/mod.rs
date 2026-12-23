@@ -3918,12 +3918,10 @@ type BranchSyncFailures = crate::command_output::RepeatedFailures<(String, &'sta
 /// folder. `None` when it is the one, or nothing is there, or the look failed. Blocking.
 fn folder_replaced(entry: &BranchSyncEntry) -> Option<crate::worker::BranchSyncUpdate> {
     let (record, recorded) = entry.recorded_folder?;
-    let worktree = Path::new(&entry.worktree_path);
-    crate::folder_wait::reach_disk(worktree);
-    let real = worktree.canonicalize().ok()?;
-    let another = match crate::leftover_folders::folder_identity(&real).ok()? {
-        Some(now) => !recorded.is(&now),
-        None => true,
+    let another = match crate::leftover_folders::worktree_look(Path::new(&entry.worktree_path))? {
+        crate::storage::WorktreeLook::Folder(now) => !recorded.is(&now),
+        crate::storage::WorktreeLook::NotAFolder => true,
+        crate::storage::WorktreeLook::There | crate::storage::WorktreeLook::Missing => false,
     };
     another.then(|| crate::worker::BranchSyncUpdate {
         session_id: entry.session_id.clone(),

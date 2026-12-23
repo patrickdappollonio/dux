@@ -543,7 +543,7 @@ pub fn folder_gone_prose(
 ) -> crate::prose::Prose {
     use crate::branch_history::{BranchFate, BranchRole};
     let path = crate::home_path::shorten_home(worktree);
-    let mut prose = if gone.registered {
+    let mut prose = if gone.registration == crate::storage::Registration::Registered {
         let prose = crate::prose::Prose::new()
             .text("The folder of the worktree at ")
             .name(&path)
@@ -765,7 +765,7 @@ fn seen_by_git(
     use crate::leftover_folders::RecordedFolder;
     use crate::storage::GitListing;
     let deadline = std::time::Instant::now() + crate::folder_wait::START_WAIT;
-    let names: Vec<(String, Option<String>)> = listed
+    let listed_at: Vec<(String, Option<String>)> = listed
         .iter()
         .map(|worktree| {
             let path = worktree.path.to_string_lossy().into_owned();
@@ -777,7 +777,7 @@ fn seen_by_git(
     // A worktree git still lists is present even when git would prune it for its folder
     // being gone: a disk that is not mounted must not read as a worktree deleted.
     let (named, unnamed): (Vec<_>, Vec<_>) = records.into_iter().partition(|record| {
-        names.iter().any(|(path, place)| {
+        listed_at.iter().any(|(path, place)| {
             *path == record.path || (record.path_in_root.is_some() && *place == record.path_in_root)
         })
     });

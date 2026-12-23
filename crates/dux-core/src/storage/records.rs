@@ -360,6 +360,15 @@ pub struct DuxMadeWorktree {
     pub gone: bool,
 }
 
+/// Whether git registers a worktree at a path whose folder is not there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registration {
+    /// git still lists a worktree there.
+    Registered,
+    /// git lists none there.
+    Unregistered,
+}
+
 /// What the live record at a worktree's path says to a removal of dux's own worktree there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordToRemove {
@@ -1865,17 +1874,16 @@ pub(super) fn settle_removal_in(
 }
 
 /// Settles the record `mark` names, while it is still removing as that removal marked it, for
-/// a removal that found nothing at its path and removed nothing: present while git
-/// `registered` a worktree there, else gone, seen missing.
+/// a removal that found nothing at its path and removed nothing: present while git registers
+/// a worktree there, as `registration` says, else gone, seen missing.
 pub(super) fn settle_folder_gone_in(
     conn: &Connection,
     mark: RemovalMark,
-    registered: bool,
+    registration: Registration,
 ) -> Result<()> {
-    let (state, reason) = if registered {
-        (WorktreeState::Present, WorktreeStateReason::NotRemoved)
-    } else {
-        (WorktreeState::Gone, WorktreeStateReason::SeenMissing)
+    let (state, reason) = match registration {
+        Registration::Registered => (WorktreeState::Present, WorktreeStateReason::NotRemoved),
+        Registration::Unregistered => (WorktreeState::Gone, WorktreeStateReason::SeenMissing),
     };
     conn.execute(
         "update worktree_records set state = ?3, state_reason = ?4, state_changed_at = ?5, \

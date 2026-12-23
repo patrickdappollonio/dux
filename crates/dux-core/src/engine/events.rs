@@ -925,19 +925,15 @@ pub(crate) fn perform_deferred_removal_in(
         };
         processes_ended?;
         let leading: &crate::worktree_ops::RemovalLease = leading;
+        let last_look = |leading| {
+            kept_at_the_last_look(project_path, managed, branches, leading, place, &db_path)
+        };
         let look = || {
             wait_then_last_look_in(
                 leading,
                 &managed.worktree_path,
                 wait,
-                |holders| {
-                    if let Some(tx) = waiting_tx {
-                        let _ = tx.send(crate::worker::WorkerEvent::WorktreeRemoveWaiting {
-                            session_id: session_id.to_string(),
-                            waiting_for: crate::worktree_ops::describe_holders(holders),
-                        });
-                    }
-                },
+                say_waiting(waiting_tx, session_id),
                 &[&registry, &live],
                 place,
                 || {
@@ -948,10 +944,7 @@ pub(crate) fn perform_deferred_removal_in(
                         processes,
                         Some((&db_path, Some(session_id))),
                     )
-                    .or_else(|| {
-                        let plan = branches.renamed(|name| leading.renamed(name));
-                        kept_at_the_last_look(project_path, managed, &plan, place, &db_path)
-                    })
+                    .or_else(|| last_look(leading))
                 },
             )
         };
@@ -990,18 +983,36 @@ pub(crate) fn perform_deferred_removal_in(
     result
 }
 
+/// What tells the engine, through `tx` when there is one, that the removal for agent
+/// `session_id` waits for the operations it is given.
+fn say_waiting<'a>(
+    tx: Option<&'a std::sync::mpsc::Sender<crate::worker::WorkerEvent>>,
+    session_id: &'a str,
+) -> impl FnOnce(&[crate::worktree_ops::WorktreeOpKind]) + 'a {
+    move |holders| {
+        if let Some(tx) = tx {
+            let _ = tx.send(crate::worker::WorkerEvent::WorktreeRemoveWaiting {
+                session_id: session_id.to_string(),
+                waiting_for: crate::worktree_ops::describe_holders(holders),
+            });
+        }
+    }
+}
+
 /// Why a removal's last look keeps `managed`'s worktree, as nothing in it does: a worktree is
-/// inside it, it is not the one dux made, or its folder is gone, when `plan`'s branches are
-/// handled as [`not_the_one_made`] says. Blocking.
+/// inside it, it is not the one dux made, or its folder is gone, when `branches`, under the
+/// names a rename `leading` saw gave them, are handled as [`not_the_one_made`] says. Blocking.
 fn kept_at_the_last_look(
     project_path: &str,
     managed: &crate::model::ManagedWorkspace,
-    plan: &crate::branch_history::BranchPlan,
+    branches: &crate::branch_history::BranchPlan,
+    leading: &crate::worktree_ops::RemovalLease,
     place: RemovalPlace,
     db_path: &std::path::Path,
 ) -> Option<KeptReason> {
+    let plan = branches.renamed(|name| leading.renamed(name));
     super::removal::managed_worktree_inside_keeps(project_path, managed, place)
-        .or_else(|| not_the_one_made(db_path, project_path, managed, plan, place))
+        .or_else(|| not_the_one_made(db_path, project_path, managed, &plan, place))
 }
 
 /// Why a removal keeps `managed`'s worktree, in the repository at `project_path`, as the
@@ -1068,7 +1079,7 @@ fn folder_gone_kept(
     ) {
         Ok(gone) => KeptReason::FolderGone {
             prose: crate::worktree_manager::folder_gone_prose(worktree, &gone, unregister),
-            registered: gone.registered,
+            registration: gone.registration,
         },
         Err(err) => {
             logger::warn(&format!(
@@ -1467,7 +1478,7 @@ pub enum KeptReason {
         /// What the removal did and left.
         prose: crate::prose::Prose,
         /// Whether git still registers a worktree at the path.
-        registered: bool,
+        registration: crate::storage::Registration,
     },
 }
 
@@ -1546,7 +1557,10 @@ impl KeptReason {
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
             Self::WorktreeInside(_) => Self::WorktreeInside(prose),
             Self::NotTheOneMade(_) => Self::NotTheOneMade(prose),
-            Self::FolderGone { registered, .. } => Self::FolderGone { prose, registered },
+            Self::FolderGone { registration, .. } => Self::FolderGone {
+                prose,
+                registration,
+            },
         }
     }
 
@@ -1999,13 +2013,34 @@ pub(crate) fn forget_ran_removal_in(db_path: &std::path::Path, session_id: &str,
     crate::agent_job::settle_removal_record_later(db_path.to_path_buf(), worktree.into(), mark);
 }
 
+/// Clear the pending removal of agent `session_id` in `managed`'s worktree once it ended with
+/// `outcome`, settling the record it marked: by what a removal whose folder was gone found,
+/// else by a look at the folder.
+fn forget_finished_removal(
+    db_path: &std::path::Path,
+    session_id: &str,
+    managed: &crate::model::ManagedWorkspace,
+    outcome: &Result<RemovedBranches, KeptReason>,
+) {
+    match outcome {
+        Err(KeptReason::FolderGone { registration, .. }) => {
+            forget_removal_with_folder_gone(db_path, session_id, *registration);
+        }
+        Ok(_) | Err(_) => forget_ran_removal_in(db_path, session_id, &managed.worktree_path),
+    }
+}
+
 /// Clear the pending removal of agent `session_id` that found its worktree's folder gone, on
-/// a connection of its own, settling the record it marked as `registered` says. A failure is
-/// logged.
-fn forget_removal_with_folder_gone(db_path: &std::path::Path, session_id: &str, registered: bool) {
-    if let Err(err) = crate::storage::SessionStore::open_live(db_path)
-        .and_then(|store| store.delete_pending_worktree_removal_folder_gone(session_id, registered))
-    {
+/// a connection of its own, settling the record it marked as `registration` says. A failure
+/// is logged.
+fn forget_removal_with_folder_gone(
+    db_path: &std::path::Path,
+    session_id: &str,
+    registration: crate::storage::Registration,
+) {
+    if let Err(err) = crate::storage::SessionStore::open_live(db_path).and_then(|store| {
+        store.delete_pending_worktree_removal_folder_gone(session_id, registration)
+    }) {
         logger::warn(&format!(
             "could not clear the finished worktree removal of agent {session_id}: {err:#}"
         ));
@@ -4559,14 +4594,7 @@ impl Engine {
                     );
                     // Finished either way: a failure has told the user what is left,
                     // and running it again at the next start would say it twice.
-                    match &outcome {
-                        Err(KeptReason::FolderGone { registered, .. }) => {
-                            forget_removal_with_folder_gone(&db_path, &session_id, *registered);
-                        }
-                        Ok(_) | Err(_) => {
-                            forget_ran_removal_in(&db_path, &session_id, &managed.worktree_path);
-                        }
-                    }
+                    forget_finished_removal(&db_path, &session_id, &managed, &outcome);
                     unwatch.unwatch_pending(&session_id);
                     outcome
                 }
