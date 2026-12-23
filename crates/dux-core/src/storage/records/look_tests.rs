@@ -60,7 +60,10 @@ fn a_connection_opened_while_the_worktrees_folder_is_silent_matches_by_place_onc
         .as_ref()
         .is_some_and(|read| read.contains_key(&spelled))
     {
-        assert!(std::time::Instant::now() < deadline, "the read never answered");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the read never answered"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 
@@ -217,7 +220,12 @@ fn the_worktree_managers_listing_holds_each_record_against_what_git_lists() {
     let (engine, _tmp, repo, worktrees) = engine_with_records(&["byhand", "kept"]);
     crate::engine::test_support::git(
         &repo,
-        &["worktree", "remove", "--force", worktrees[0].to_str().unwrap()],
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            worktrees[0].to_str().unwrap(),
+        ],
     );
 
     crate::worktree_manager::list_manageable_worktrees(
@@ -243,7 +251,12 @@ fn the_adopt_pickers_listing_holds_each_record_against_what_git_lists() {
     let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["byhand"]);
     crate::engine::test_support::git(
         &repo,
-        &["worktree", "remove", "--force", worktrees[0].to_str().unwrap()],
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            worktrees[0].to_str().unwrap(),
+        ],
     );
 
     let project = engine.projects[0].clone();
@@ -266,85 +279,139 @@ fn the_adopt_pickers_listing_holds_each_record_against_what_git_lists() {
     );
 }
 
-/// The ways a record was found to say present, or being removed, for a worktree a removal
-/// took, each built as the code that leaves it so does, end true after the next look.
+/// A way a removal left a record saying present for the worktree it took, built with the
+/// writes the code that leaves it so makes.
+type LeftWrong = fn(&crate::engine::Engine, &std::path::Path, &std::path::Path);
+
+/// Two agents share one worktree and both are deleted: the second delete's settle lands while
+/// the first removal still runs, and the first removal's settle names a mark no longer the newest.
+fn two_removals_overlap(
+    engine: &crate::engine::Engine,
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+) {
+    let store = &engine.session_store;
+    pending_removal(store, repo, worktree, "s-shared");
+    pending_removal(store, repo, worktree, "s-shared-too");
+    store
+        .delete_pending_worktree_removal_settled("s-shared-too", Some(WorktreeLook::There))
+        .unwrap();
+    remove(repo, worktree);
+    let first = store
+        .delete_pending_worktree_removal_settled("s-shared", None)
+        .unwrap()
+        .expect("a mark");
+    store
+        .settle_removed_worktree(first, WorktreeLook::Missing)
+        .unwrap();
+}
+
+/// A removal refused at dispatch, while an earlier removal of the same worktree runs, settles
+/// the newest mark as still there with no look.
+fn a_refused_removal_beside_a_running_one(
+    engine: &crate::engine::Engine,
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+) {
+    let store = &engine.session_store;
+    pending_removal(store, repo, worktree, "s-shared");
+    pending_removal(store, repo, worktree, "s-shared-too");
+    remove(repo, worktree);
+    store
+        .delete_pending_worktree_removal_settled("s-shared-too", Some(WorktreeLook::There))
+        .unwrap();
+    let first = store
+        .delete_pending_worktree_removal_settled("s-shared", None)
+        .unwrap()
+        .expect("a mark");
+    store
+        .settle_removed_worktree(first, WorktreeLook::Missing)
+        .unwrap();
+}
+
+/// The worktree manager's first record write was skipped on a busy database, so its removal
+/// has no mark to settle.
+fn a_manager_removal_with_no_mark(
+    _: &crate::engine::Engine,
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+) {
+    remove(repo, worktree);
+}
+
+/// A create's rollback removed the worktree it made and could not look afterwards.
+fn a_rollback_that_could_not_look(
+    engine: &crate::engine::Engine,
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+) {
+    let store = &engine.session_store;
+    let claim = store
+        .claim_worktree_record(&NewWorktreeRecord {
+            project: RecordProject {
+                id: "p1",
+                name: None,
+                path: repo.to_str(),
+            },
+            path: worktree.to_str().unwrap(),
+            path_in_root: None,
+            branch: Some("otter"),
+            branch_origin: Some(WorktreeBranchOrigin::Created),
+        })
+        .unwrap();
+    store
+        .worktree_record_made(claim, worktree.to_str().unwrap(), None)
+        .unwrap();
+    remove(repo, worktree);
+}
+
+/// An older dux left a pending removal for a worktree whose record already existed, which the
+/// update keeps present with no mark, and the resumed removal took the worktree.
+fn an_older_duxs_pending_removal(
+    engine: &crate::engine::Engine,
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+) {
+    engine
+        .session_store
+        .conn
+        .execute(
+            "insert into pending_worktree_removals (session_id, label, project_id, \
+             project_path, worktree_path, source_branch, branch_name, initial_branch, \
+             branch_provenance, created_at) values ('s-old', 'old', 'p1', ?1, ?2, \
+             'main', 'shared', 'shared', 'created_by_dux', '2026-01-01T00:00:00Z')",
+            rusqlite::params![repo.to_str().unwrap(), worktree.to_str().unwrap()],
+        )
+        .unwrap();
+    let reopened = SessionStore::open(&engine.paths.sessions_db_path).unwrap();
+    remove(repo, worktree);
+    reopened
+        .delete_pending_worktree_removal_settled("s-old", Some(WorktreeLook::Missing))
+        .unwrap();
+}
+
+/// Each way a removal left a record saying present for the worktree it took ends true after
+/// the next look.
 #[test]
 fn every_record_a_removal_left_wrong_is_true_after_the_next_look() {
-    type Case = fn(&crate::engine::Engine, &std::path::Path, &std::path::Path);
-    let cases: [(&str, Case); 5] = [
-        ("two agents in one worktree, the second settle first", |engine, repo, worktree| {
-            let store = &engine.session_store;
-            pending_removal(store, repo, worktree, "s-shared");
-            pending_removal(store, repo, worktree, "s-shared-too");
-            store
-                .delete_pending_worktree_removal_settled("s-shared-too", Some(WorktreeLook::There))
-                .unwrap();
-            remove(repo, worktree);
-            let first = store
-                .delete_pending_worktree_removal_settled("s-shared", None)
-                .unwrap()
-                .expect("a mark");
-            store
-                .settle_removed_worktree(first, WorktreeLook::Missing)
-                .unwrap();
-        }),
-        ("a removal refused while another runs", |engine, repo, worktree| {
-            let store = &engine.session_store;
-            pending_removal(store, repo, worktree, "s-shared");
-            pending_removal(store, repo, worktree, "s-shared-too");
-            remove(repo, worktree);
-            store
-                .delete_pending_worktree_removal_settled("s-shared-too", Some(WorktreeLook::There))
-                .unwrap();
-            let first = store
-                .delete_pending_worktree_removal_settled("s-shared", None)
-                .unwrap()
-                .expect("a mark");
-            store
-                .settle_removed_worktree(first, WorktreeLook::Missing)
-                .unwrap();
-        }),
-        ("a manager removal whose first write was skipped", |_, repo, worktree| {
-            remove(repo, worktree);
-        }),
-        ("a rollback that could not look after", |engine, repo, worktree| {
-            let store = &engine.session_store;
-            let claim = store
-                .claim_worktree_record(&NewWorktreeRecord {
-                    project: RecordProject {
-                        id: "p1",
-                        name: None,
-                        path: repo.to_str(),
-                    },
-                    path: worktree.to_str().unwrap(),
-                    path_in_root: None,
-                    branch: Some("otter"),
-                    branch_origin: Some(WorktreeBranchOrigin::Created),
-                })
-                .unwrap();
-            store
-                .worktree_record_made(claim, worktree.to_str().unwrap(), None)
-                .unwrap();
-            remove(repo, worktree);
-        }),
-        ("a pending removal an older dux left", |engine, repo, worktree| {
-            engine
-                .session_store
-                .conn
-                .execute(
-                    "insert into pending_worktree_removals (session_id, label, project_id, \
-                     project_path, worktree_path, source_branch, branch_name, initial_branch, \
-                     branch_provenance, created_at) values ('s-old', 'old', 'p1', ?1, ?2, \
-                     'main', 'shared', 'shared', 'created_by_dux', '2026-01-01T00:00:00Z')",
-                    rusqlite::params![repo.to_str().unwrap(), worktree.to_str().unwrap()],
-                )
-                .unwrap();
-            let reopened = SessionStore::open(&engine.paths.sessions_db_path).unwrap();
-            remove(repo, worktree);
-            reopened
-                .delete_pending_worktree_removal_settled("s-old", Some(WorktreeLook::Missing))
-                .unwrap();
-        }),
+    let cases: [(&str, LeftWrong); 5] = [
+        ("two removals of one worktree overlap", two_removals_overlap),
+        (
+            "a removal refused while another runs",
+            a_refused_removal_beside_a_running_one,
+        ),
+        (
+            "a manager removal with no mark",
+            a_manager_removal_with_no_mark,
+        ),
+        (
+            "a rollback that could not look",
+            a_rollback_that_could_not_look,
+        ),
+        (
+            "a pending removal an older dux left",
+            an_older_duxs_pending_removal,
+        ),
     ];
     let mut still_wrong = Vec::new();
     for (case, left_wrong) in cases {
@@ -379,7 +446,12 @@ fn every_record_a_removal_left_wrong_is_true_after_the_next_look() {
 
 /// Writes down a removal of `worktree` by the deleted agent `session_id`, as an agent
 /// delete does before git runs.
-fn pending_removal(store: &SessionStore, repo: &std::path::Path, worktree: &std::path::Path, session_id: &str) {
+fn pending_removal(
+    store: &SessionStore,
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+    session_id: &str,
+) {
     let mut session = crate::engine::test_support::sample_session(session_id, "p1", "shared");
     let managed = session.workspace.as_managed_mut().unwrap();
     managed.worktree_path = worktree.to_string_lossy().into_owned();
@@ -453,7 +525,10 @@ fn a_look_settles_a_record_left_removing_only_while_nothing_is_to_settle_it() {
         state_at(store, left),
         state("removed", Some("worktree_manager"))
     );
-    assert_eq!(state_at(store, pending), state("removing", Some("agent_delete")));
+    assert_eq!(
+        state_at(store, pending),
+        state("removing", Some("agent_delete"))
+    );
     assert_eq!(
         state_at(store, running),
         state("removing", Some("worktree_manager"))
@@ -530,7 +605,10 @@ fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
     assert!(worktree.is_dir());
     let store = &engine.session_store;
     assert_eq!(record_id_at(store, worktree), before);
-    assert_eq!(state_at(store, worktree), state("present", Some("recreated")));
+    assert_eq!(
+        state_at(store, worktree),
+        state("present", Some("recreated"))
+    );
     let recreated: i64 = store
         .conn
         .query_row(
@@ -560,7 +638,10 @@ fn a_renamed_agent_and_branch_follow_on_their_records_and_keep_the_first() {
         )
         .expect("the branch rename starts");
     pump_until(&mut engine, |event| {
-        matches!(event, crate::worker::WorkerEvent::BranchRenameCompleted { .. })
+        matches!(
+            event,
+            crate::worker::WorkerEvent::BranchRenameCompleted { .. }
+        )
     });
 
     let store = &engine.session_store;
@@ -581,8 +662,5 @@ fn a_renamed_agent_and_branch_follow_on_their_records_and_keep_the_first() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(
-        branches,
-        ("old-name".to_string(), "new-name".to_string())
-    );
+    assert_eq!(branches, ("old-name".to_string(), "new-name".to_string()));
 }

@@ -15,8 +15,8 @@ mod records;
 
 pub use records::{
     ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord, NewWorktreeRecord,
-    RecordProject, RemovalMark, UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId,
-    WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
+    RecordProject, RemovalMark, UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook,
+    WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.
@@ -2409,7 +2409,11 @@ impl SessionStore {
             .context("failed to keep a left-over folder's branches")?;
         if kept > 0 {
             records::keep_going(&tx, "record that a left-behind folder went", |tx| {
-                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root.now(), path)
+                records::worktree_folder_no_longer_left_behind_in(
+                    tx,
+                    &self.worktrees_root.now(),
+                    path,
+                )
             })?;
         }
         tx.commit()?;
@@ -2442,7 +2446,11 @@ impl SessionStore {
             .context("failed to forget a left-over worktree folder")?;
         if forgotten > 0 {
             records::keep_going(&tx, "record that a left-behind folder went", |tx| {
-                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root.now(), path)
+                records::worktree_folder_no_longer_left_behind_in(
+                    tx,
+                    &self.worktrees_root.now(),
+                    path,
+                )
             })?;
         }
         tx.commit()?;
@@ -3822,13 +3830,7 @@ impl SessionStore {
         )?;
         if updated > 0 {
             records::keep_going(conn, "record an agent's name and branch", |conn| {
-                records::follow_agent_name(conn, &session.id, session.title.as_deref())?;
-                match worktree {
-                    Some(worktree) if !worktree.branch_name.is_empty() => {
-                        records::follow_agent_branch(conn, &session.id, worktree.branch_name)
-                    }
-                    _ => Ok(()),
-                }
+                records::follow_agent(conn, session)
             })?;
             return Ok(());
         }

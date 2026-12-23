@@ -275,9 +275,6 @@ impl Engine {
     /// when git answers with an error after that, or that dux could not ask when the
     /// question never ran.
     fn take_unsettled_worktrees(&mut self) {
-        self.start_folders
-            .holds
-            .retain(|look| matches!(look.take(), Late::Waiting));
         let mut answered = Vec::new();
         self.start_folders
             .unsettled
@@ -597,6 +594,10 @@ impl Engine {
         let _quiet = crate::folder_wait::ask_nothing();
         self.take_branch_tips();
         self.take_unsettled_worktrees();
+        // A hold writes its records itself; what is left is to stop waiting for it.
+        self.start_folders
+            .holds
+            .retain(|look| matches!(look.take(), Late::Waiting));
         self.take_removal_folders();
         self.take_agent_folders();
         self.take_project_folders();

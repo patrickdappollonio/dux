@@ -334,14 +334,17 @@ pub(crate) fn hold_records_at_start(db: &Path, project: &Project, ops: &Worktree
     }
 }
 
-/// Holds dux's records of the worktrees of `project`, in the session database at `db`,
-/// against `listed`, git's listing of its repository just read, as [`seen_by_git`] decides.
-/// A record of a folder something dux runs holds, a create, a removal or a recreate, is left
-/// to it, compared by what dux has learned of the folder, so a folder that does not answer
-/// holds nothing up. A failure is logged. Blocking: it may look at the folders of records git
-/// no longer names.
-pub(crate) fn hold_records(db: &Path, project: &Project, listed: &[git::GitWorktree], ops: &WorktreeOps) {
+/// Holds dux's records of `project`'s worktrees in the database at `db` against `listed`, git's
+/// listing just read, leaving a record whose folder a create, removal or recreate holds; a
+/// failure is logged. Blocking: it may look at folders git no longer names.
+pub(crate) fn hold_records(
+    db: &Path,
+    project: &Project,
+    listed: &[git::GitWorktree],
+    ops: &WorktreeOps,
+) {
     let free = |record: &crate::storage::HeldRecord| {
+        // Compared by what dux has learned, so a silent folder holds nothing up.
         let _quiet = crate::folder_wait::ask_nothing();
         ops.holders(&record.path).is_empty() && !ops.is_being_removed(&record.path)
     };
@@ -370,12 +373,9 @@ pub(crate) fn hold_records(db: &Path, project: &Project, listed: &[git::GitWorkt
     }
 }
 
-/// What `listed`, git's listing of a repository, says of each of `records`. git lists a
-/// record's worktree when it names its path or its place under dux's worktrees folder, or
-/// the real folder its path leads to; it lists it no more when it names none of those and
-/// the folder is gone or leads where no worktree git lists is. A gone record is listed again
-/// only for a worktree whose folder git finds there. A record whose folder does not answer,
-/// or that needs the folders of the listed worktrees when one does not, is left out. Blocking.
+/// What `listed` says of each of `records`, matched by path, place, or the real folder the path
+/// leads to; a gone record comes back only for a worktree whose folder git finds, and one whose
+/// answer needs a folder that does not answer is left out. Blocking.
 fn seen_by_git(
     store: &crate::storage::SessionStore,
     records: Vec<crate::storage::HeldRecord>,
@@ -423,7 +423,8 @@ fn seen_by_git(
         match place.lead {
             FolderLead::NoSuchFolder => seen.push((record, GitListing::NotListed)),
             FolderLead::Real(real) => {
-                if let Some(folders) = listed_folders.get_or_insert_with(|| real_folders_of(listed)) {
+                if let Some(folders) = listed_folders.get_or_insert_with(|| real_folders_of(listed))
+                {
                     let listing = if folders.contains(&real) {
                         GitListing::Listed
                     } else {

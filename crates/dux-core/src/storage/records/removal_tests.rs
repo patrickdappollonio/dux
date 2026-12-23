@@ -379,7 +379,10 @@ fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     while record_at(&writer, &worktrees[0]).state != "removing" {
-        assert!(Instant::now() < deadline, "the removal never marked its record");
+        assert!(
+            Instant::now() < deadline,
+            "the removal never marked its record"
+        );
     }
     writer.run_sql_for_tests("begin immediate");
     let held_before_the_settle = record_at(&writer, &worktrees[0]).state == "removing";
