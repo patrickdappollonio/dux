@@ -519,9 +519,7 @@ printf 'mine\n' > {EGRET_PLACE}/MINE.md
     )
     .await;
     assert!(
-        deleted
-            .output()
-            .contains("cannot confirm the folder there is the one it made"),
+        deleted.output().contains("cannot confirm the folder at"),
         "the delete says why it kept the worktree: {}",
         deleted.output()
     );

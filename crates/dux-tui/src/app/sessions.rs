@@ -9295,7 +9295,9 @@ mod tests {
         );
         assert!(matches!(app.prompt, PromptState::None));
         assert!(
-            app.status.message().contains("cannot confirm is the one it made"),
+            app.status
+                .message()
+                .contains("cannot confirm is the one it made"),
             "got {}",
             app.status.message()
         );

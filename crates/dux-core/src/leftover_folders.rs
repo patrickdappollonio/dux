@@ -1722,10 +1722,7 @@ mod tests {
             ino: 42,
             birth_ns: Some(5),
         };
-        let remounted = FolderIdentity {
-            dev: 8,
-            ..recorded
-        };
+        let remounted = FolderIdentity { dev: 8, ..recorded };
         assert!(recorded.is(&remounted), "the same folder after a remount");
         assert!(
             !recorded.is(&FolderIdentity {

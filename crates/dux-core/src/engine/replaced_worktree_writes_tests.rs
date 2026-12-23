@@ -53,7 +53,14 @@ fn replaced() -> (Engine, crate::test_scratch::ScratchDir, PathBuf, PathBuf) {
     );
     git(
         &repo,
-        &["worktree", "add", "-q", "-b", "mine", worktree.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            worktree.to_str().unwrap(),
+        ],
     );
     std::fs::write(worktree.join("untracked.txt"), "the person's\n").unwrap();
     std::fs::write(worktree.join("staged.txt"), "staged\n").unwrap();
@@ -71,7 +78,10 @@ fn untouched(repo: &Path, worktree: &Path) -> Vec<String> {
     let read = |name: &str| std::fs::read_to_string(worktree.join(name)).unwrap_or_default();
     vec![
         git(worktree, &["rev-parse", "HEAD"]),
-        git(worktree, &["status", "--porcelain=v1", "--untracked-files=all"]),
+        git(
+            worktree,
+            &["status", "--porcelain=v1", "--untracked-files=all"],
+        ),
         git(repo, &["for-each-ref"]),
         read("untracked.txt"),
         read("staged.txt"),

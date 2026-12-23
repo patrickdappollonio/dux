@@ -972,7 +972,10 @@ fn followed(
     engine: &mut Engine,
     command: crate::wire::WireCommand,
     kind: crate::operations::OperationKind,
-) -> (crate::operations::OperationView, Vec<crate::wire::WireStatus>) {
+) -> (
+    crate::operations::OperationView,
+    Vec<crate::wire::WireStatus>,
+) {
     let outcome = engine.apply_wire_operation(command, kind).unwrap();
     let id = outcome.operation_id.clone().expect("an operation id");
     let mut statuses: Vec<_> = outcome.status.into_iter().collect();
@@ -996,7 +999,10 @@ fn followed(
         if view.state != crate::operations::OperationState::Running {
             return (view, statuses);
         }
-        assert!(Instant::now() < deadline, "the change never ended: {view:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the change never ended: {view:?}"
+        );
         for removal in engine.reap_terminating_ptys().removals {
             let _ = engine.dispatch_deferred_worktree_removal(removal);
         }

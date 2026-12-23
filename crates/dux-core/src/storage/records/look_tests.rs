@@ -1511,7 +1511,10 @@ fn a_resumed_removal_of_a_worktree_git_still_registers_leaves_its_record_present
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while state_at(&engine.session_store, worktree).0 == "removing" {
-        assert!(std::time::Instant::now() < deadline, "the record never settled");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the record never settled"
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(

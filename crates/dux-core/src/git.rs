@@ -4769,8 +4769,7 @@ pub(crate) mod unregister_hooks {
     type BeforeRemoval = (PathBuf, Box<dyn FnOnce() + Send>);
 
     /// The hooks set, each for one worktree.
-    static BEFORE_REMOVAL: std::sync::Mutex<Vec<BeforeRemoval>> =
-        std::sync::Mutex::new(Vec::new());
+    static BEFORE_REMOVAL: std::sync::Mutex<Vec<BeforeRemoval>> = std::sync::Mutex::new(Vec::new());
 
     /// Sets `run` to run, once, before an unregister removes the entry of the worktree at
     /// `worktree`.

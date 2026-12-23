@@ -3338,9 +3338,7 @@ mod tests {
         store
             .note_worktree_gone(gone, WorktreeStateReason::SeenMissing)
             .unwrap();
-        store
-            .note_worktree_replaced(replaced, None)
-            .unwrap();
+        store.note_worktree_replaced(replaced, None).unwrap();
         store.worktree_record_recreated(gone, None).unwrap();
         store.worktree_record_recreated(replaced, None).unwrap();
         assert_eq!(

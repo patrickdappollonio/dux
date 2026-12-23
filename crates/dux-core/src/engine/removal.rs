@@ -289,12 +289,11 @@ pub(crate) fn kept_for_a_deleted_project(
     use crate::engine::KeptReason;
     use crate::storage::Registration;
     use crate::worktree_manager::UnregisterFrom;
-    let registered = |branches: &[crate::branch_history::BranchOutcome]| {
-        crate::branch_history::FolderGone {
+    let registered =
+        |branches: &[crate::branch_history::BranchOutcome]| crate::branch_history::FolderGone {
             registration: Registration::Registered,
             branches: branches.to_vec(),
-        }
-    };
+        };
     let prose = match reason {
         KeptReason::WorktreeInside(prose) => prose,
         KeptReason::FolderGone {
@@ -323,7 +322,11 @@ pub(crate) fn kept_for_a_deleted_project(
         } => {
             let gone = registered(branches);
             return KeptReason::Replaced {
-                prose: crate::worktree_manager::replaced_prose(worktree, &gone, UnregisterFrom::Git),
+                prose: crate::worktree_manager::replaced_prose(
+                    worktree,
+                    &gone,
+                    UnregisterFrom::Git,
+                ),
                 worktree: worktree.clone(),
                 registration: gone.registration,
                 branches: gone.branches,
@@ -676,10 +679,9 @@ impl Engine {
         agent_label: &str,
         worktree_path: &str,
     ) -> Result<StartupRerunClaim, StatusText> {
-        if let Some(refusal) = self
-            .session_by_id(session_id)
-            .and_then(|session| self.replaced_worktree_refusal(session, "rerun its startup command"))
-        {
+        if let Some(refusal) = self.session_by_id(session_id).and_then(|session| {
+            self.replaced_worktree_refusal(session, "rerun its startup command")
+        }) {
             return Err(refusal.into());
         }
         let Some(run) = self.process_registry.begin_startup_run(session_id) else {
@@ -1383,8 +1385,7 @@ impl Engine {
                 }];
                 parts.extend(
                     failure
-                        .map(crate::engine::KeptReason::branch_outcomes)
-                        .unwrap_or_default()
+                        .map_or_default(crate::engine::KeptReason::branch_outcomes)
                         .iter()
                         .map(crate::operations::branch_outcome_part),
                 );

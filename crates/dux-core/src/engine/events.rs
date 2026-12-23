@@ -910,8 +910,7 @@ pub(crate) fn perform_deferred_removal_in(
         )
         .or_else(|| {
             not_the_one_made_before_ending(&db_path, project_path, managed, branches, place)
-        })
-        {
+        }) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }

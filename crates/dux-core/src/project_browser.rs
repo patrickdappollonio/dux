@@ -2624,7 +2624,10 @@ mod tests {
         let entry = entry_at(&entries, &real);
         assert!(entry.folder_gone, "{entry:?}");
         assert_eq!(
-            entry.holder.as_ref().map(|holder| holder.session_id.as_str()),
+            entry
+                .holder
+                .as_ref()
+                .map(|holder| holder.session_id.as_str()),
             Some("s1"),
             "{entry:?}"
         );

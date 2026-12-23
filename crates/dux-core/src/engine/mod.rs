@@ -91,11 +91,11 @@ mod pull_guard_tests;
 #[cfg(test)]
 mod recursing_switch_tests;
 #[cfg(test)]
-mod replaced_worktree_writes_tests;
-#[cfg(test)]
 mod removal_coordination_tests;
 #[cfg(test)]
 mod removal_project_and_registry_tests;
+#[cfg(test)]
+mod replaced_worktree_writes_tests;
 #[cfg(test)]
 mod restore_file_over_held_path_tests;
 #[cfg(test)]

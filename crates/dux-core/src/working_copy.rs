@@ -1778,7 +1778,10 @@ mod tests {
         let refused = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
             .expect_err("the recreate refuses");
 
-        assert!(format!("{refused:#}").contains("cannot show"), "{refused:#}");
+        assert!(
+            format!("{refused:#}").contains("cannot show"),
+            "{refused:#}"
+        );
         assert!(still_registered(repo.path(), &worktree));
     }
 
