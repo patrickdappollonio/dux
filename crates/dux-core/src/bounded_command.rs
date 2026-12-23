@@ -5,9 +5,11 @@
 //! park a worker thread forever. Unlike `git::wait_child_or_kill`, it drains
 //! stdout, so it fits where the output is the answer.
 
+use rustix::process::{WaitId, WaitIdOptions, waitid};
 use std::collections::BTreeSet;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -125,6 +127,19 @@ pub(crate) fn run_with_timeout(
     reader_drain: Duration,
     label: &str,
 ) -> CommandOutcome {
+    run_with_poll_interval(cmd, group, timeout, reader_drain, label, POLL_INTERVAL)
+}
+
+/// [`run_with_timeout`], pausing `poll_interval` between looks at the child
+/// once nothing is left to wake the call as it exits.
+fn run_with_poll_interval(
+    cmd: &mut Command,
+    group: ChildGroup,
+    timeout: Duration,
+    reader_drain: Duration,
+    label: &str,
+    poll_interval: Duration,
+) -> CommandOutcome {
     match group {
         ChildGroup::New => {
             cmd.process_group(0);
@@ -159,14 +174,10 @@ pub(crate) fn run_with_timeout(
         return CommandOutcome::Failed(format!("{label} stdout/stderr pipe unavailable"));
     }
 
+    let exited = watch_for_exit(&child);
     let start = Instant::now();
     let deadline = start + timeout;
-    let mut pipes = Pipes::default();
-    // A child closes its pipes as it exits, so waiting for both to close ends
-    // the moment it is gone; one that closed them early and runs on is looked
-    // at again below.
-    pipes.read_until(&rx, deadline);
-    let mut pause = FIRST_PAUSE;
+    let pipes = Pipes::default();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -190,8 +201,10 @@ pub(crate) fn run_with_timeout(
                     let _ = pipes.finish(&rx, Instant::now() + reader_drain);
                     return CommandOutcome::TimedOut;
                 }
-                std::thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
-                pause = (pause * 2).min(POLL_INTERVAL);
+                let left = deadline.saturating_duration_since(Instant::now());
+                if let Err(RecvTimeoutError::Disconnected) = exited.recv_timeout(left) {
+                    std::thread::sleep(poll_interval.min(left));
+                }
             }
             Err(err) => {
                 kill_with_group(&mut child);
@@ -202,6 +215,21 @@ pub(crate) fn run_with_timeout(
             }
         }
     }
+}
+
+/// A channel that hears once, as `child` can be reaped, then closes. The
+/// watcher's `waitid` passes `WNOWAIT`, so the child is left for
+/// [`std::process::Child::try_wait`] to reap and its pid stays its own until then.
+fn watch_for_exit(child: &std::process::Child) -> Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
+        std::thread::spawn(move || {
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            while let Err(rustix::io::Errno::INTR) = waitid(WaitId::Pid(pid), options) {}
+            let _ = tx.send(());
+        });
+    }
+    rx
 }
 
 /// Which of the child's pipes a reader drained.
@@ -269,12 +297,8 @@ fn kill_with_group(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// The first pause between two looks at a child that closed its pipes and
-/// has not exited yet; each pause doubles, up to [`POLL_INTERVAL`].
-const FIRST_PAUSE: Duration = Duration::from_millis(1);
-
-/// The longest pause between two looks at a child that closed its pipes and
-/// runs on: long enough that a long timeout costs few wakeups.
+/// The pause between two looks at a child once its exit watcher has stopped
+/// and it still runs: long enough that a long timeout costs few wakeups.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
@@ -394,46 +418,87 @@ mod tests {
         }
     }
 
-    /// A command returns as it exits. The child sleeps three quarters of
-    /// [`POLL_INTERVAL`]. Certain: a call that returns as the child exits
-    /// takes about that long, and one that sleeps the whole interval once it
-    /// finds the child running takes at least the interval. Likely: such a
-    /// call's first look, right after the spawn, finds the child running,
-    /// unless its thread is paused for tens of milliseconds there. A loaded
-    /// machine gets several runs to come in under the interval.
+    /// A command returns as it exits, whether it held its pipes open to the
+    /// end or closed them early and ran on. The runner pauses far longer
+    /// between looks than any child here lives, so a call that sleeps a
+    /// pause instead of waking on the exit takes at least that pause.
     #[test]
-    fn a_quick_command_returns_the_moment_it_exits() {
-        let child_sleeps = POLL_INTERVAL * 3 / 4;
-        let mut quickest = Duration::MAX;
-        for _ in 0..20 {
-            let mut sleeps = Command::new("sleep");
-            sleeps.arg(format!("{}", child_sleeps.as_secs_f64()));
+    fn a_command_returns_as_it_exits_not_at_the_next_look() {
+        let pause = Duration::from_secs(30);
+        let lives = Duration::from_millis(300);
+        let sleep = format!("sleep {}", lives.as_secs_f64());
+        let closes_its_pipes_first = format!("exec >/dev/null 2>&1; {sleep}");
+        for script in [sleep.as_str(), closes_its_pipes_first.as_str()] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
             let start = Instant::now();
-            let outcome = run_command_with_timeout(
-                sleeps,
+            let outcome = run_with_poll_interval(
+                &mut cmd,
                 ChildGroup::New,
-                Duration::from_secs(5),
+                Duration::from_secs(60),
                 DEFAULT_READER_DRAIN,
-                "sleep",
+                "sh",
+                pause,
             );
             let took = start.elapsed();
             assert!(
                 matches!(&outcome, CommandOutcome::Completed(output) if output.status.success()),
-                "{outcome:?}"
+                "{script}: {outcome:?}"
             );
             assert!(
-                took >= child_sleeps,
-                "the child ran {took:?}, less than it sleeps"
+                took >= lives,
+                "{script}: returned after {took:?}, before the child exited"
             );
-            quickest = quickest.min(took);
-            if quickest < POLL_INTERVAL {
-                break;
+            assert!(took < pause / 3, "{script}: returned after {took:?}");
+        }
+    }
+
+    /// The cap still ends a call, and the child's whole group, when the
+    /// pause between looks is far longer than the cap.
+    #[test]
+    fn the_cap_ends_the_call_and_the_group_however_long_the_pause() {
+        let pause = Duration::from_secs(30);
+        let dir = crate::test_scratch::ScratchDir::new();
+        let pid_file = dir.path().join("grandchild.pid");
+        for script in [
+            format!("sleep 60 & echo $! > '{}'; wait", pid_file.display()),
+            format!(
+                "exec >/dev/null 2>&1; sleep 60 & echo $! > '{}'; wait",
+                pid_file.display()
+            ),
+        ] {
+            let _ = std::fs::remove_file(&pid_file);
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c").arg(&script);
+            let start = Instant::now();
+            let outcome = run_with_poll_interval(
+                &mut cmd,
+                ChildGroup::New,
+                Duration::from_millis(300),
+                DEFAULT_READER_DRAIN,
+                "sh",
+                pause,
+            );
+            let took = start.elapsed();
+            assert!(
+                matches!(outcome, CommandOutcome::TimedOut),
+                "{script}: {outcome:?}"
+            );
+            assert!(took < pause / 3, "{script}: returned after {took:?}");
+            let pid: u32 = std::fs::read_to_string(&pid_file)
+                .expect("the grandchild started")
+                .trim()
+                .parse()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while crate::file_drop::process_can_answer(pid) {
+                assert!(
+                    Instant::now() < deadline,
+                    "{script}: the grandchild outlived the command's group"
+                );
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
-        assert!(
-            quickest < POLL_INTERVAL,
-            "the quickest of the runs took {quickest:?}"
-        );
     }
 
     #[test]
