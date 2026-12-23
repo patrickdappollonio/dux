@@ -18,9 +18,14 @@ impl TerminalOwner {
     /// Where the next tab of this owner's terminal row spawns: a project's
     /// terminal at its repo root, a standalone terminal in the user's home.
     /// An agent keeps its own terminals, so a row it owned adds no tab.
-    fn row_tab_spawn(&self, engine: &Engine) -> Result<(PathBuf, Vec<(String, String)>)> {
+    /// A look at the folder waits until `deadline` at most.
+    fn row_tab_spawn(
+        &self,
+        engine: &Engine,
+        deadline: std::time::Instant,
+    ) -> Result<(PathBuf, Vec<(String, String)>)> {
         match self {
-            Self::Project(project_id) => engine.project_terminal_spawn(project_id),
+            Self::Project(project_id) => engine.project_terminal_spawn(project_id, deadline),
             Self::Standalone => engine.standalone_terminal_spawn(),
             Self::Session(_) => bail!(
                 "That terminal belongs to an agent, which keeps its terminals itself, so dux \
@@ -261,13 +266,16 @@ impl Engine {
         rows: u16,
         cols: u16,
     ) -> Result<(String, String)> {
-        let (dir, env) = self.project_terminal_spawn(project_id)?;
+        // Every look at the folder in this start shares one short wait.
+        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
+        let (dir, env) = self.project_terminal_spawn(project_id, deadline)?;
         self.spawn_terminal(
             TerminalOwner::Project(project_id.to_string()),
             &dir,
             &env,
             (rows, cols),
             None,
+            deadline,
         )
     }
 
@@ -279,8 +287,16 @@ impl Engine {
     /// Returns an error when a removal has claimed the directory, the
     /// environment cannot be resolved, or the shell fails to spawn.
     pub fn create_standalone_terminal(&mut self, rows: u16, cols: u16) -> Result<(String, String)> {
+        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
         let (dir, env) = self.standalone_terminal_spawn()?;
-        self.spawn_terminal(TerminalOwner::Standalone, &dir, &env, (rows, cols), None)
+        self.spawn_terminal(
+            TerminalOwner::Standalone,
+            &dir,
+            &env,
+            (rows, cols),
+            None,
+            deadline,
+        )
     }
 
     /// Spawn a terminal as the last tab of the project or standalone terminal
@@ -307,8 +323,10 @@ impl Engine {
             bail!("{full}");
         }
         let owner = row.owner.clone();
-        let (dir, env) = owner.row_tab_spawn(self)?;
-        self.spawn_terminal(owner, &dir, &env, (rows, cols), Some(row_id))
+        // Every look at the folder in this start shares one short wait.
+        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
+        let (dir, env) = owner.row_tab_spawn(self, deadline)?;
+        self.spawn_terminal(owner, &dir, &env, (rows, cols), Some(row_id), deadline)
     }
 
     /// Why terminal row `row_id` takes no more tabs, `None` while it has room
@@ -359,8 +377,13 @@ impl Engine {
     }
 
     /// Where a project terminal opens and the environment it gets, refused for
-    /// an unknown project, a missing directory, or an unresolvable environment.
-    fn project_terminal_spawn(&self, project_id: &str) -> Result<(PathBuf, Vec<(String, String)>)> {
+    /// an unknown project, a directory a look by `deadline` finds missing, or
+    /// an unresolvable environment.
+    fn project_terminal_spawn(
+        &self,
+        project_id: &str,
+        deadline: std::time::Instant,
+    ) -> Result<(PathBuf, Vec<(String, String)>)> {
         let project = self
             .projects
             .iter()
@@ -369,7 +392,6 @@ impl Engine {
                 crate::answer::Refused::unknown(crate::answer::Subject::Project, "unknown project")
             })?;
 
-        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
         if folder_for_a_terminal(Path::new(&project.path), deadline) == FolderNow::Gone {
             bail!(crate::answer::Refused::status(crate::status_text![
                 "the project's path ",
@@ -403,6 +425,7 @@ impl Engine {
 
     /// Shared spawn for every owner: register a fresh `term-N` PTY. A project
     /// or standalone terminal joins row `join` as its last tab, or opens a new row.
+    /// The look at `cwd` waits until `deadline` at most.
     fn spawn_terminal(
         &mut self,
         owner: TerminalOwner,
@@ -410,8 +433,8 @@ impl Engine {
         env: &[(String, String)],
         size: (u16, u16),
         join: Option<&str>,
+        deadline: std::time::Instant,
     ) -> Result<(String, String)> {
-        let deadline = std::time::Instant::now() + crate::folder_wait::short_wait();
         refuse_a_folder_that_does_not_answer(cwd, deadline)?;
         self.spawn_terminal_in(owner, cwd, env, size, join)
     }
@@ -1745,6 +1768,50 @@ mod tests {
         drop(silenced);
     }
 
+    /// A project's folder that has not answered yet holds a new project
+    /// terminal, and a tab added to its row, no longer than the engine's
+    /// thread may wait for a folder: every look in one start shares one wait.
+    #[test]
+    fn a_project_terminal_whose_folder_does_not_answer_waits_once() {
+        let (mut engine, _tmp, repo) = engine_with_a_project_that_reports_its_terminals();
+        let (first, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let row = engine
+            .terminal_row_id(&first)
+            .expect("a project terminal is a row")
+            .to_string();
+        let wait = crate::folder_wait::short_wait();
+
+        let silenced = crate::folder_wait::silence(repo.path());
+        let (opened, opened_took) = {
+            let _engine_thread = crate::folder_wait::ask_nothing();
+            let began = std::time::Instant::now();
+            let opened = engine.create_project_terminal("p1", 24, 80);
+            (opened, began.elapsed())
+        };
+        drop(silenced);
+        let silenced = crate::folder_wait::silence(repo.path());
+        let (added, added_took) = {
+            let _engine_thread = crate::folder_wait::ask_nothing();
+            let began = std::time::Instant::now();
+            let added = engine.create_terminal_row_tab(&row, 24, 80);
+            (added, began.elapsed())
+        };
+        drop(silenced);
+
+        opened.expect("the terminal opens once the wait is up");
+        added.expect("the tab opens once the wait is up");
+        assert!(
+            opened_took < wait + wait / 2,
+            "the terminal waited {opened_took:?}"
+        );
+        assert!(
+            added_took < wait + wait / 2,
+            "the tab waited {added_took:?}"
+        );
+    }
+
     #[test]
     fn create_project_terminal_path_missing_errors() {
         let (mut engine, _tmp) = test_engine();
@@ -2120,7 +2187,7 @@ mod tests {
     fn an_agent_owned_row_takes_no_next_tab() {
         let (engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
         let refused = TerminalOwner::Session("s1".to_string())
-            .row_tab_spawn(&engine)
+            .row_tab_spawn(&engine, std::time::Instant::now())
             .expect_err("an agent's row takes no tab")
             .to_string();
         assert!(refused.contains("belongs to an agent"), "{refused}");
