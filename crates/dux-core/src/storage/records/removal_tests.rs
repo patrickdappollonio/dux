@@ -312,6 +312,50 @@ fn a_folder_a_removal_leaves_behind_is_marked_until_it_is_deleted() {
     );
 }
 
+/// A removal a start finds for an agent still listed, which dux quit in the middle
+/// of, is settled by a look at its folder: with the worktree gone, it was removed.
+#[test]
+fn a_resumed_removal_of_a_listed_agent_is_settled_by_a_look() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["half"]);
+    let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+    engine
+        .session_store
+        .insert_pending_worktree_removal(&crate::storage::PendingWorktreeRemoval {
+            session_id: "s-half".to_string(),
+            label: "half".to_string(),
+            project_path: repo.to_string_lossy().into_owned(),
+            managed: managed.clone(),
+            branches: crate::branch_history::BranchPlan::legacy(&managed, None, Some(false)),
+            process_sessions: Vec::new(),
+            process_snapshot: Vec::new(),
+            process_registry: crate::process_sessions::RegistrySnapshot::default(),
+        })
+        .unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            worktrees[0].to_str().unwrap(),
+        ],
+    );
+
+    engine.resume_pending_worktree_removals();
+
+    assert_eq!(
+        settled_record_at(&engine.session_store, &worktrees[0]),
+        record("created", "at_create", "removed", Some("agent_delete"))
+    );
+    assert_eq!(
+        engine
+            .session_store
+            .load_pending_worktree_removals()
+            .unwrap(),
+        Vec::new()
+    );
+}
+
 /// The worktree manager's outcome waits for no write of its removal's record after git
 /// ran: with the database held by another writer, it comes once the write before git
 /// gives up, not after a second wait for the settle.

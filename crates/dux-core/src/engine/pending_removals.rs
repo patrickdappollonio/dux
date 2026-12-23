@@ -205,6 +205,26 @@ impl Engine {
         }
     }
 
+    /// Clear the row of a pending removal git may have run for before dux stopped,
+    /// leaving its worktree's record to be settled by a look on a thread of its own.
+    fn forget_interrupted_removal(&self, row: &PendingWorktreeRemoval) {
+        self.process_registry.unwatch_pending(&row.session_id);
+        if let Err(err) = self
+            .session_store
+            .delete_pending_worktree_removal_settled(&row.session_id, None)
+        {
+            crate::logger::warn(&format!(
+                "could not clear the worktree removal of agent {}: {err:#}",
+                row.session_id
+            ));
+            return;
+        }
+        crate::agent_job::settle_removal_record_later(
+            self.paths.sessions_db_path.clone(),
+            row.managed.worktree_path.clone().into(),
+        );
+    }
+
     /// Finishes every worktree removal a delete has started, bounded: a second
     /// interrupt stops the wait and leaves the rest for the next start. The wait
     /// is said through `on_note` when it begins and when it ends, and `on_wait`
@@ -319,7 +339,7 @@ impl Engine {
                     "not finishing the worktree removal of agent {}: the agent is still here",
                     row.session_id
                 ));
-                self.forget_pending_removal(&row.session_id);
+                self.forget_interrupted_removal(&row);
                 continue;
             }
             if let Some(message) =
