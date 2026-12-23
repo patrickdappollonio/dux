@@ -14,9 +14,9 @@ use crate::text::count_of;
 mod records;
 
 pub use records::{
-    DuxMadeWorktree, NewWorktreeRecord, RecordProject, UnsettledWorktree, WorktreeBranchOrigin,
-    WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow, WorktreeState,
-    WorktreeStateReason,
+    CreatedFolderFate, DuxMadeWorktree, NewWorktreeRecord, RecordProject, UnsettledWorktree,
+    WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow,
+    WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.
@@ -2362,18 +2362,26 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Forget a pending folder removal once it has ended, whichever way.
+    /// Forget a pending folder removal once it has ended, whichever way, recording
+    /// `fate` with the deleted agent's record in the same transaction.
     ///
     /// # Errors
     ///
-    /// Returns an error when the row cannot be deleted.
-    pub fn delete_pending_folder_removal(&self, session_id: &str) -> Result<()> {
-        self.conn
-            .execute(
-                "delete from pending_folder_removals where session_id = ?1",
-                params![session_id],
-            )
-            .context("failed to clear a pending folder removal")?;
+    /// Returns an error when the row cannot be deleted or the fate cannot be
+    /// recorded; nothing is changed then.
+    pub fn delete_pending_folder_removal(
+        &self,
+        session_id: &str,
+        fate: CreatedFolderFate,
+    ) -> Result<()> {
+        let tx = immediate_tx(&self.conn)?;
+        tx.execute(
+            "delete from pending_folder_removals where session_id = ?1",
+            params![session_id],
+        )
+        .context("failed to clear a pending folder removal")?;
+        records::settle_created_folder(&tx, session_id, fate)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3147,6 +3155,9 @@ impl SessionStore {
             let rows = stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<String>>>()?
         };
+        for id in &ids {
+            records::close_agent_record(&tx, id, records::AgentDeletedHow::ProjectRemoved)?;
+        }
         tx.execute(
             "delete from session_prs where session_id in \
              (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
@@ -3534,6 +3545,7 @@ impl SessionStore {
         )
         .with_context(|| format!("failed to write the first tab of agent {}", session.id))?;
         Self::upsert_session_in(&tx, session)?;
+        records::record_created_agent(&tx, session)?;
         if let Some(managed) = session.workspace.as_managed()
             && !managed.initial_branch.is_empty()
         {
@@ -3648,7 +3660,7 @@ impl SessionStore {
             ],
         )?;
         if updated > 0 {
-            return Ok(());
+            return records::follow_agent_name(conn, &session.id, &session.display_label());
         }
         // A new session lands one above the overall minimum (agents are one global list;
         // a per-project minimum would collide with another project's row).
@@ -3934,6 +3946,7 @@ impl SessionStore {
         if let Some(folder) = folder {
             insert_pending_folder_removal(&tx, folder)?;
         }
+        records::close_agent_record(&tx, id, records::AgentDeletedHow::AgentDelete)?;
         tx.execute("delete from session_prs where session_id = ?1", params![id])?;
         tx.execute(
             "delete from session_pr_overrides where session_id = ?1",

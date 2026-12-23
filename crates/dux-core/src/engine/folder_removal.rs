@@ -248,7 +248,10 @@ impl Engine {
     }
 
     fn forget_pending_folder_removal(&self, session_id: &str) {
-        if let Err(err) = self.session_store.delete_pending_folder_removal(session_id) {
+        if let Err(err) = self
+            .session_store
+            .delete_pending_folder_removal(session_id, crate::storage::CreatedFolderFate::Kept)
+        {
             crate::logger::warn(&format!(
                 "could not clear the folder deletion of agent {session_id}: {err:#}"
             ));
@@ -316,7 +319,7 @@ impl Engine {
                             std::thread::spawn(move || crate::agent_folders::let_go(&path, mark));
                         }
                     }
-                    forget_pending_folder_removal_in(&db_path, &session_id);
+                    forget_pending_folder_removal_in(&db_path, &session_id, folder_fate(&result));
                     result
                 }
             });
@@ -675,11 +678,28 @@ pub fn program_working_in(folder: &Path) -> Option<String> {
     }
 }
 
+/// What became of the folder, as a removal's result says.
+fn folder_fate(
+    result: &Result<crate::agent_folders::RemovedFolder, FolderKept>,
+) -> crate::storage::CreatedFolderFate {
+    use crate::storage::CreatedFolderFate;
+    match result {
+        Ok(crate::agent_folders::RemovedFolder::Removed) => CreatedFolderFate::Removed,
+        Ok(crate::agent_folders::RemovedFolder::AlreadyGone) => CreatedFolderFate::Missing,
+        Err(kept) if kept.deleted_some => CreatedFolderFate::PartlyRemoved,
+        Err(_) => CreatedFolderFate::Kept,
+    }
+}
+
 /// Forget a written-down folder removal on a connection of its own. A failure is
 /// logged; the next start then runs the removal again, finding the folder gone or kept.
-fn forget_pending_folder_removal_in(db_path: &Path, session_id: &str) {
+fn forget_pending_folder_removal_in(
+    db_path: &Path,
+    session_id: &str,
+    fate: crate::storage::CreatedFolderFate,
+) {
     let cleared = crate::storage::SessionStore::open_live(db_path)
-        .and_then(|store| store.delete_pending_folder_removal(session_id));
+        .and_then(|store| store.delete_pending_folder_removal(session_id, fate));
     if let Err(err) = cleared {
         crate::logger::warn(&format!(
             "could not clear the finished folder deletion of agent {session_id}: {err:#}"

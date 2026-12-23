@@ -6,6 +6,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{SessionStore, immediate_tx};
+use crate::model::AgentSession;
 
 /// The states in which a worktree record names a worktree that is, or is about to
 /// be, on disk; one such row per path.
@@ -230,6 +231,52 @@ pub struct DuxMadeWorktree {
     pub path_in_root: Option<String>,
 }
 
+/// What became of a folder dux created for a standalone agent once its agent
+/// was deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreatedFolderFate {
+    /// dux deleted it with everything in it.
+    Removed,
+    /// Nothing was at its path when dux went to delete it.
+    Missing,
+    /// dux deleted part of it and kept the rest.
+    PartlyRemoved,
+    /// dux kept it.
+    Kept,
+}
+
+impl CreatedFolderFate {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Missing => "missing",
+            Self::PartlyRemoved => "partly_removed",
+            Self::Kept => "kept",
+        }
+    }
+}
+
+/// How an agent's record was closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgentDeletedHow {
+    /// The agent was deleted on its own.
+    AgentDelete,
+    /// Its project was removed.
+    ProjectRemoved,
+    /// Its row went without its record being closed: an older dux deleted it.
+    NotRecorded,
+}
+
+impl AgentDeletedHow {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentDelete => "agent_delete",
+            Self::ProjectRemoved => "project_removed",
+            Self::NotRecorded => "not_recorded",
+        }
+    }
+}
+
 /// Whether this open is the first by a dux that keeps records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecordsOpen {
@@ -331,6 +378,163 @@ pub(super) fn migrate(conn: &Connection) -> Result<RecordsOpen> {
     } else {
         RecordsOpen::First
     })
+}
+
+/// Writes the record of `session`, an agent being created, after closing any
+/// live record under its id: a reused id is a new agent with a record of its own.
+pub(super) fn record_created_agent(conn: &Connection, session: &AgentSession) -> Result<()> {
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "update agent_records set deleted_at = ?2, deleted_how = ?3 \
+         where agent_id = ?1 and deleted_at is null",
+        params![session.id, now, AgentDeletedHow::NotRecorded.as_str()],
+    )?;
+    let worktree = session.workspace.project_worktree();
+    let folder_origin = match &session.workspace {
+        crate::model::AgentWorkspace::Folder(folder) => Some(folder.origin.as_str()),
+        crate::model::AgentWorkspace::Managed(_) | crate::model::AgentWorkspace::External(_) => {
+            None
+        }
+    };
+    conn.execute(
+        &format!(
+            "insert into agent_records \
+             (agent_id, recorded_how, names, project_id, project_name, project_path, \
+              provider_first, workspace_kind, worktree_id, directory, folder_origin, created_at) \
+             values (?1, 'at_create', json_array(?2), ?3, \
+              (select name from projects where id = ?3), \
+              coalesce(?4, (select path from projects where id = ?3)), ?5, ?6, \
+              (select id from worktree_records where path = ?7 and state in {LIVE_STATES}), \
+              ?8, ?9, ?10)"
+        ),
+        params![
+            session.id,
+            session.display_label(),
+            worktree.map(|w| w.project_id),
+            worktree.and_then(|w| w.project_path),
+            session.provider.as_str(),
+            session.workspace.kind().as_str(),
+            worktree.map(|w| w.worktree_path),
+            session.directory(),
+            folder_origin,
+            session.created_at.to_rfc3339(),
+        ],
+    )
+    .with_context(|| format!("failed to record agent {}", session.id))?;
+    Ok(())
+}
+
+/// Adds `name` to the names of `agent_id`'s live record when it differs from the last.
+pub(super) fn follow_agent_name(conn: &Connection, agent_id: &str, name: &str) -> Result<()> {
+    conn.execute(
+        "update agent_records set names = json_insert(names, '$[#]', ?2) \
+         where agent_id = ?1 and deleted_at is null and (names ->> '$[#-1]') is not ?2",
+        params![agent_id, name],
+    )
+    .with_context(|| format!("failed to record the name of agent {agent_id}"))?;
+    Ok(())
+}
+
+/// Closes the live record of `agent_id` with a copy of what its delete drops: its
+/// branches, pull requests, tabs and their conversations, its providers, and whether
+/// a folder dux created for it is being removed (a pending removal is written first)
+/// or kept. Runs inside the delete's transaction, before its rows go.
+pub(super) fn close_agent_record(
+    conn: &Connection,
+    agent_id: &str,
+    how: AgentDeletedHow,
+) -> Result<()> {
+    conn.execute(
+        r"
+        update agent_records set
+            deleted_at = ?2,
+            deleted_how = ?3,
+            provider_last = (select provider from agent_sessions where id = ?1),
+            providers_started = (select started_providers from agent_sessions where id = ?1),
+            folder_fate = case
+                when exists (select 1 from pending_folder_removals where session_id = ?1)
+                    then 'removing'
+                when workspace_kind = 'folder' and folder_origin = 'created' then 'kept'
+            end,
+            branches = (
+                select json_group_array(json_object(
+                    'name', h.branch_name,
+                    'born_here', h.born_here,
+                    'identity_unix', h.identity_unix,
+                    'identity_oid', h.identity_oid,
+                    'tip_oid', h.tip_oid,
+                    'first_seen_at', h.first_seen_at,
+                    'former_names', json((
+                        select json_group_array(json_object(
+                            'name', f.former_name, 'renamed_at', f.renamed_at
+                        ) order by f.renamed_at)
+                        from session_branch_former_names f
+                        where f.session_id = h.session_id and f.branch_name = h.branch_name
+                    ))
+                ) order by h.first_seen_at, h.branch_name)
+                from session_branch_history h where h.session_id = ?1
+            ),
+            pull_requests = (
+                select json_group_array(json_object(
+                    'host', p.host,
+                    'owner_repo', p.owner_repo,
+                    'pr_number', p.pr_number,
+                    'state', p.state,
+                    'is_draft', p.is_draft,
+                    'title', p.title,
+                    'url', p.url,
+                    'head_branch', p.head_branch,
+                    'found', p.found,
+                    'attached', p.attached,
+                    'hidden', p.hidden,
+                    'gh_created_at', p.gh_created_at,
+                    'gh_updated_at', p.gh_updated_at,
+                    'gh_closed_at', p.gh_closed_at,
+                    'gh_merged_at', p.gh_merged_at,
+                    'first_recorded_at', p.first_recorded_at,
+                    'last_refreshed_at', p.last_refreshed_at
+                ) order by p.first_recorded_at, p.owner_repo, p.pr_number)
+                from session_pull_requests p where p.session_id = ?1
+            ),
+            tabs = (
+                select json_group_array(json_object(
+                    'id', t.id,
+                    'provider', t.provider,
+                    'sort_order', t.sort_order,
+                    'created_at', t.created_at,
+                    'conversations', json((
+                        select json_group_array(json_object(
+                            'provider', c.provider,
+                            'cli', c.cli,
+                            'conversation_id', c.conversation_id,
+                            'updated_at', c.updated_at
+                        ) order by c.provider)
+                        from tab_conversations c where c.tab_id = t.id
+                    ))
+                ) order by t.sort_order, t.created_at, t.id)
+                from agent_tabs t where t.session_id = ?1
+            )
+        where agent_id = ?1 and deleted_at is null
+        ",
+        params![agent_id, Utc::now().to_rfc3339(), how.as_str()],
+    )
+    .with_context(|| format!("failed to close the record of agent {agent_id}"))?;
+    Ok(())
+}
+
+/// Records what became of the folder whose removal `agent_id`'s delete wrote down.
+pub(super) fn settle_created_folder(
+    conn: &Connection,
+    agent_id: &str,
+    fate: CreatedFolderFate,
+) -> Result<()> {
+    conn.execute(
+        "update agent_records set folder_fate = ?2 where seq = \
+         (select max(seq) from agent_records where agent_id = ?1 and folder_fate = 'removing')",
+        params![agent_id, fate.as_str()],
+    )
+    .with_context(|| format!("failed to record the folder of agent {agent_id}"))?;
+    Ok(())
 }
 
 /// The live worktree record at `path`.
@@ -668,6 +872,9 @@ impl SessionStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
+
+#[cfg(test)]
+mod agent_tests;
 
 #[cfg(test)]
 mod tests {
