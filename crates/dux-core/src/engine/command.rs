@@ -2075,8 +2075,8 @@ impl Engine {
         let timeout = self.config.git.network_timeout();
         let rule = self.remote_rule_at(&repo_path);
         let check = match &target {
-            PullTarget::Project { .. } => None,
-            PullTarget::Session => self.folder_check_at(&repo_path),
+            PullTarget::Project { .. } => Ok(None),
+            PullTarget::Session => self.git_check_at(&repo_path, "pull"),
         };
         self.spawn_command_worker(
             CommandWorkerSpec {
@@ -2101,7 +2101,7 @@ impl Engine {
                         run_project_refresh(&repo_path, leading_branch.clone(), &guard, timeout)
                     }
                     PullTarget::Session => {
-                        run_session_pull(&repo_path, check.as_ref(), &guard, timeout, rule)
+                        run_session_pull(&repo_path, check, &guard, timeout, rule)
                     }
                 };
                 let status = op.resolve(&result).with_scope(origin.clone());
@@ -2985,15 +2985,17 @@ fn session_pull_status_op(
 }
 
 /// A pull of the agent's branch in `repo_path`, under `rule`, once `check`
-/// finds the folder still what the agent's verdict says.
+/// finds the folder still what the agent's verdict says; refused, as
+/// [`Engine::git_check_at`] answers, in a folder no agent or project has.
 fn run_session_pull(
     repo_path: &std::path::Path,
-    check: Option<&crate::engine::FolderCheck>,
+    check: Result<Option<crate::engine::FolderCheck>, crate::engine::FolderRefused>,
     guard: &crate::checkout_move::CheckoutMoveGuard,
     timeout: Option<std::time::Duration>,
     rule: crate::git::RemoteRule,
 ) -> anyhow::Result<PullOutcome> {
-    if let Some(Err(refused)) = check.map(|check| check.confirm("pull")) {
+    if let Err(refused) = check.and_then(|check| check.map_or(Ok(()), |check| check.confirm("pull")))
+    {
         return Err(anyhow::Error::new(crate::answer::Refused::prose(
             refused.into_prose(),
         )));
@@ -4956,6 +4958,64 @@ mod tests {
             update.message
         );
         assert!(!staged_names(repo.path()).contains("new.txt"));
+    }
+
+    /// A pull asked in a folder no agent or project checkout has pulls
+    /// nothing there, as a push does not push: one answer for both.
+    #[test]
+    fn a_pull_in_a_folder_no_agent_or_project_has_runs_no_git() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let run = |dir: &std::path::Path, args: &[&str]| {
+            let ok = crate::git::test_support::git_command()
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .expect("spawn git")
+                .success();
+            assert!(ok, "git {args:?} failed");
+        };
+        let origin = root.path().join("origin.git");
+        run(root.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        let ahead = root.path().join("ahead");
+        run(root.path(), &["clone", "-q", "origin.git", "ahead"]);
+        run(&ahead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        run(&ahead, &["push", "-q", "origin", "HEAD:main"]);
+        let behind = root.path().join("behind");
+        run(root.path(), &["clone", "-q", origin.to_str().unwrap(), "behind"]);
+        run(&ahead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "two"]);
+        run(&ahead, &["push", "-q", "origin", "HEAD:main"]);
+        let head = |dir: &std::path::Path| {
+            let out = crate::git::test_support::git_command()
+                .args(["rev-parse", "HEAD"])
+                .current_dir(dir)
+                .output()
+                .expect("git rev-parse");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let before = head(&behind);
+        let (mut engine, _tmp) = test_engine();
+
+        engine
+            .apply(Command::Pull {
+                repo_path: behind.clone(),
+                target: PullTarget::Session,
+                busy_message: "Pulling...".into(),
+                already_running_message: "Already pulling.".into(),
+            })
+            .expect("dispatched");
+        let result = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the pull reports");
+            if let WorkerEvent::PullCompleted { result, .. } = event {
+                break result;
+            }
+        };
+
+        let refused = result.expect_err("the pull is refused");
+        assert!(refused.contains("no agent dux knows works in"), "{refused}");
+        assert_eq!(head(&behind), before);
     }
 
     fn staged_names(repo: &std::path::Path) -> String {
