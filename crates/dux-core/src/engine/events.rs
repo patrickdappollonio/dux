@@ -805,7 +805,8 @@ pub(crate) struct RemovalCoordinationInputs<'a> {
 
 /// A deferred worktree removal: end the agent's processes, wait for operations
 /// in the worktree, then let git remove it and its branches. Blocking; a panic
-/// becomes an `Err`, and a leading claim is finished on every exit.
+/// becomes an `Err`, and a leading claim is finished on every exit. Test builds only.
+#[cfg(test)]
 pub(crate) fn perform_deferred_removal(
     session_id: &str,
     project_path: &str,

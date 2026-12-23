@@ -34,11 +34,13 @@ enum HeadMismatch {
 }
 
 /// Roll back a create that failed after its worktree existed: the worktree goes
-/// when dux made the folder, and the branch only when dux also minted it.
+/// when dux made the folder, and the branch only when dux also minted it, for the agent
+/// created at `created_at`, as git shows when the folder is gone.
 fn rollback_created_worktree(
     repo_path: &Path,
     managed: &ManagedWorkspace,
     session_id: &str,
+    created_at: chrono::DateTime<Utc>,
     rollback: Option<&Rollback>,
 ) {
     let worktree = Path::new(&managed.worktree_path);
@@ -88,12 +90,13 @@ fn rollback_created_worktree(
         rollback.create_key.clone(),
     ));
     // No answer from a dialog: the provenance decides, so only a branch this
-    // create minted goes with the worktree.
-    let result = crate::engine::perform_deferred_removal(
+    // create minted goes with the worktree. The agent's creation time is what lets
+    // git show the branch is the one minted when the folder is already gone.
+    let result = crate::engine::perform_deferred_removal_in(
         session_id,
         &repo_path.to_string_lossy(),
         managed,
-        &crate::branch_history::BranchPlan::legacy(managed, None, None),
+        &crate::branch_history::BranchPlan::legacy(managed, Some(created_at), None),
         &processes,
         crate::engine::RemovalCoordinationInputs {
             claim,
@@ -103,6 +106,7 @@ fn rollback_created_worktree(
             live: registry.clone(),
             db_path: rollback.db_path.clone(),
         },
+        crate::engine::RemovalPlace::Worktree,
     );
     settle_rolled_back_worktree(&rollback.db_path, rollback.record, worktree);
     match result {
@@ -128,16 +132,24 @@ fn rollback_created_worktree(
             }
         }
         Err(reason) => {
+            let told = match reason {
+                // Whole sentences already: nothing of the folder was there to keep.
+                crate::engine::KeptReason::FolderGone { prose, .. } => crate::status_text![
+                    "The agent was not created. ",
+                    crate::status_text::StatusText::from(prose)
+                ],
+                reason => crate::status_text![
+                    "The agent was not created, and its new worktree was kept: ",
+                    crate::status_text::StatusText::from(reason.into_prose())
+                ],
+            };
             logger::warn(&format!(
-                "a failed agent create could not remove its worktree at {}: {reason}",
+                "a failed agent create could not remove its worktree at {}: {told}",
                 worktree.display()
             ));
-            let _ = rollback.worker_tx.send(WorkerEvent::PollerStatus(
-                crate::engine::StatusUpdate::warning(crate::status_text![
-                    "The agent was not created, and its new worktree was kept: ",
-                    reason
-                ]),
-            ));
+            let _ = rollback
+                .worker_tx
+                .send(WorkerEvent::PollerStatus(crate::engine::StatusUpdate::warning(told)));
         }
     }
 }
@@ -3166,7 +3178,13 @@ fn rollback_managed_create(
     if ownership == WorktreeOwnership::CreatedByThisJob
         && let Some(managed) = session.workspace.as_managed()
     {
-        rollback_created_worktree(repo_path, managed, &session.id, Some(rollback));
+        rollback_created_worktree(
+            repo_path,
+            managed,
+            &session.id,
+            session.created_at,
+            Some(rollback),
+        );
     }
 }
 
@@ -4247,7 +4265,13 @@ impl CreateFailure<'_> {
         if self.ownership == WorktreeOwnership::CreatedByThisJob
             && let Some(managed) = session.workspace.as_managed()
         {
-            rollback_created_worktree(self.repo_path, managed, &session.id, Some(self.rollback));
+            rollback_created_worktree(
+                self.repo_path,
+                managed,
+                &session.id,
+                session.created_at,
+                Some(self.rollback),
+            );
         }
         let _ = self.worker_tx.send(WorkerEvent::CreateAgentFailed {
             status_op_id: self.create_key.to_string(),
@@ -4655,7 +4679,13 @@ fn roll_back_failed_create(
         && *owns_worktree
         && let Some(managed) = request.session.workspace.as_managed()
     {
-        rollback_created_worktree(Path::new(repo_path), managed, &request.session.id, rollback);
+        rollback_created_worktree(
+            Path::new(repo_path),
+            managed,
+            &request.session.id,
+            request.session.created_at,
+            rollback,
+        );
     }
     match request.kind {
         AgentLaunchKind::Create { .. } => failed_create_told(&request.session, message),
@@ -5182,7 +5212,7 @@ mod tests {
             record: Some(claimed),
         };
         let mounted = crate::agent_folders::mounted_at(&["deep/mnt"]);
-        rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
+        rollback_created_worktree(&repo, &managed, "s-1", session.created_at, Some(&rollback));
         drop(mounted);
         assert_eq!(record(), ("present".to_string(), None));
 
@@ -5301,13 +5331,74 @@ mod tests {
             record: Some(claimed),
         };
 
-        rollback_created_worktree(&repo, &managed, "s-1", Some(&rollback));
+        rollback_created_worktree(&repo, &managed, "s-1", session.created_at, Some(&rollback));
 
         assert!(!worktree.exists());
         assert_eq!(
             record(),
             ("removed".to_string(), Some("create_rollback".to_string()))
         );
+    }
+
+    /// A create that fails after the folder of the worktree it made is gone, deleted and pruned,
+    /// still deletes the branch it made for the agent, and says so in whole sentences.
+    #[test]
+    fn a_failed_create_whose_worktree_folder_is_gone_deletes_the_branch_it_made() {
+        let dir = init_test_repo();
+        let repo = dir.path().to_path_buf();
+        let worktree = repo.join("wt-gone");
+        let out = crate::git::test_support::git_command()
+            .args([
+                "-C",
+                repo.to_string_lossy().as_ref(),
+                "worktree",
+                "add",
+                "-b",
+                "minted",
+            ])
+            .arg(&worktree)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut session = crate::engine::test_support::sample_session("s-1", "p1", "minted");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            worktree.to_string_lossy().into_owned();
+        let managed = session.workspace.as_managed().unwrap().clone();
+        std::fs::remove_dir_all(&worktree).unwrap();
+        let out = crate::git::test_support::git_command()
+            .args(["-C", repo.to_string_lossy().as_ref(), "worktree", "prune"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let (tx, rx) = mpsc::channel();
+        let db_path = repo.join("sessions.sqlite3");
+        drop(crate::storage::SessionStore::open(&db_path).expect("session store"));
+        let rollback = Rollback {
+            moved_forward: None,
+            registries: CreateJobRegistries::default(),
+            create_key: "create-1".to_string(),
+            grace: std::time::Duration::ZERO,
+            wait: std::time::Duration::from_secs(1),
+            worker_tx: tx,
+            db_path,
+            record: None,
+        };
+
+        rollback_created_worktree(&repo, &managed, "s-1", session.created_at, Some(&rollback));
+
+        let said = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map(|event| match event {
+                WorkerEvent::PollerStatus(status) => status.message.clone(),
+                other => panic!("expected PollerStatus, got {other:?}"),
+            })
+            .expect("the rollback says what it found");
+        assert!(
+            crate::git::branch_exists(&repo, "minted").is_none(),
+            "{said}"
+        );
+        assert!(said.starts_with("The agent was not created. "), "{said}");
+        assert!(!said.contains(": The"), "{said}");
     }
 
     /// Initialize a throwaway git repo with a single commit on `main`.

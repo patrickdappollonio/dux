@@ -140,11 +140,13 @@ pub use events::{
 pub use events::{FolderFate, FolderOnDelete, KeptReason, KeptSaid, ProgramsKept};
 pub(crate) use events::{
     RemovalCoordinationInputs, RemovalPlace, cwd_keeps_reason, end_agent_processes_before_removal,
-    look_again_at_folders, occupant_after_wait, perform_deferred_removal, push_started_in_folders,
+    look_again_at_folders, occupant_after_wait, perform_deferred_removal_in, push_started_in_folders,
     remove_after_last_look_with, strip_trailing_period, wait_then_last_look_in,
 };
 #[cfg(test)]
-pub(crate) use events::{forget_ran_removal_in, remove_after_last_look, wait_then_last_look};
+pub(crate) use events::{
+    forget_ran_removal_in, perform_deferred_removal, remove_after_last_look, wait_then_last_look,
+};
 pub(crate) use folder_check::adding_project_variables;
 pub use folder_check::{FolderCheck, FolderRefused};
 pub use folder_looks::{FolderLooks, ProbeToken};
