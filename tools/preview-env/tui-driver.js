@@ -134,13 +134,19 @@ async function setFixture(name) {
   await waitFor("Configuration reloaded", 60000)
 }
 
-// Seed a worktree no agent holds, with something uncommitted, for the manager's
-// removable row.
-function seedLooseWorktree(project, branch) {
-  const repo = path.join(repos, project)
-  const at = path.join(duxHome, "worktrees", project, branch)
-  fs.mkdirSync(path.dirname(at), { recursive: true })
-  git(repo, "worktree", "add", "-q", "-b", branch, at, "HEAD")
+// Seed a worktree dux made that no agent holds, with something uncommitted, for the
+// manager's removable row: an agent created and then deleted keeping its worktree,
+// which leaves dux's record that it made the worktree.
+async function seedLooseWorktree(project, name) {
+  const env = { ...process.env, DUX_HOME: duxHome }
+  run("dux", ["agents", "add", "--project", project, "--name", name, "--yes"], { env })
+  await waitFor(name, 30000)
+  const at = run("dux", ["agents", "show", name], { env })
+    .split("\n")
+    .find((line) => line.startsWith("worktree_path: "))
+    ?.slice("worktree_path: ".length)
+  if (!at) throw new Error(`dux agents show ${name} names no worktree`)
+  run("dux", ["agents", "rm", name, "--yes"], { env })
   fs.appendFileSync(path.join(at, "README.md"), "\nA note left in this worktree.\n")
 }
 

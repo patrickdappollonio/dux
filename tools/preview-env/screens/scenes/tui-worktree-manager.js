@@ -5,9 +5,9 @@ const { spawnSync } = require("child_process")
 module.exports = async ({ createAgent, palette, repos, seedLooseWorktree, sendKeys, sendText, sleep, waitFor }) => {
   await createAgent(0, "retry-budget")
   await createAgent(0, "cache-warmup")
-  // A worktree no agent holds, the only kind this dialog can remove, made with git
-  // directly because dux leaves one behind only by deleting an agent and keeping it.
-  seedLooseWorktree("demo-api", "docs-pass")
+  // A worktree no agent holds, the only kind this dialog can remove: dux leaves one
+  // behind when an agent is deleted keeping its worktree.
+  await seedLooseWorktree("demo-api", "docs-pass")
   // The person's own worktree, outside dux's worktrees folder.
   const made = spawnSync(
     "git",
