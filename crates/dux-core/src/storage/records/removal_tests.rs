@@ -372,21 +372,29 @@ fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
         panic!("admitted, got {admission:?}");
     };
     let writer = SessionStore::open_live(&engine.paths.sessions_db_path).unwrap();
+    let (marked_tx, marked) = std::sync::mpsc::channel();
+    let (held_tx, held) = std::sync::mpsc::channel::<()>();
+    crate::worktree_manager::ONCE_REMOVAL_MARKED
+        .lock()
+        .unwrap()
+        .push((
+            worktrees[0].to_string_lossy().into_owned(),
+            Box::new(move || {
+                let _ = marked_tx.send(());
+                let _ = held.recv_timeout(Duration::from_secs(10));
+            }),
+        ));
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(ticket.run().is_ok());
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while record_at(&writer, &worktrees[0]).state != "removing" {
-        assert!(
-            Instant::now() < deadline,
-            "the removal never marked its record"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    marked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the removal marked its record");
     writer.run_sql_for_tests("begin immediate");
     let held_before_the_settle = record_at(&writer, &worktrees[0]).state == "removing";
+    let _ = held_tx.send(());
     let outcome = rx.recv_timeout(Duration::from_secs(3));
     writer.run_sql_for_tests("rollback");
 

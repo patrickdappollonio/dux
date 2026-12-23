@@ -686,12 +686,23 @@ pub(crate) static BETWEEN_READ_AND_LISTING: BetweenHooks = BetweenHooks::new(Vec
 /// between its read of the records and git's listing.
 #[cfg(test)]
 fn between_read_and_listing(checkout: &str) {
+    run_hook(&BETWEEN_READ_AND_LISTING, Path::new(checkout));
+}
+
+/// Test builds only: what a test runs once the manager's removal of the worktree at the path
+/// given has marked its record being removed, before git runs.
+#[cfg(test)]
+pub(crate) static ONCE_REMOVAL_MARKED: BetweenHooks = BetweenHooks::new(Vec::new());
+
+/// Test builds only: takes the first of `hooks` set for `path` and runs it.
+#[cfg(test)]
+fn run_hook(hooks: &BetweenHooks, path: &Path) {
     let ran = {
-        let mut set = BETWEEN_READ_AND_LISTING
+        let mut set = hooks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         set.iter()
-            .position(|(path, _)| path == checkout)
+            .position(|(set_for, _)| Path::new(set_for) == path)
             .map(|at| set.remove(at).1)
     };
     if let Some(run) = ran {
@@ -1685,6 +1696,8 @@ fn recorded_removal(
     branch: Option<&crate::worktree_ops::BranchDeleteTicket>,
 ) -> anyhow::Result<RemovalOutcome> {
     let mark = record_removal_begun(paths, project, worktree);
+    #[cfg(test)]
+    run_hook(&ONCE_REMOVAL_MARKED, worktree);
     let removed = remove_managed_worktree_once(project, paths, &[], worktree, asked, branch)
         .map_err(|err| {
             crate::leftover_folders::record_if_leftover(
