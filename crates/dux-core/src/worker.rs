@@ -13,8 +13,7 @@ use crate::pty::PtyClient;
 /// Who made one of a project's worktrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorktreeMaker {
-    /// dux made it: dux has a record of it, or it lies in dux's worktree folder
-    /// for the project, inside no other worktree there.
+    /// dux made it: dux has a record of making it, wherever it lies.
     Dux,
     /// The person made it: outside dux's worktree folder, or inside another
     /// worktree there under a name dux never gave a folder.
@@ -28,8 +27,7 @@ pub enum WorktreeMaker {
 #[serde(rename_all = "snake_case")]
 pub enum MakerDoubt {
     /// It lies in dux's worktree folder, where dux may have made it, and dux
-    /// has no record of it: outside the project's folder there, or inside
-    /// another worktree under a name an older dux gave its folders.
+    /// has no record of making it.
     InDuxFolder,
     /// The path git records for it leads through a link into or out of dux's
     /// worktree folder.

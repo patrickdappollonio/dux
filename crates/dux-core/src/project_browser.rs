@@ -803,8 +803,8 @@ enum Nesting {
 }
 
 /// The worktrees dux has a record of making, where each really is: its agents'
-/// worktrees, in memory and in the session database, those of the deletes it
-/// has not finished, and the folders deletes left behind.
+/// worktrees in memory, and those the session database records dux created
+/// that are still there or left their folder behind.
 struct DuxMadeWorktrees {
     /// The real paths.
     paths: std::collections::HashSet<PathBuf>,
@@ -817,8 +817,12 @@ impl DuxMadeWorktrees {
     /// The records of `sessions` and the session database at `paths`; no
     /// database file means nothing was recorded there. Blocking.
     fn read(paths: &DuxPaths, sessions: &[AgentSession]) -> Self {
-        let mut recorded = managed_worktrees(sessions);
-        let complete = match recorded_in_database(&paths.sessions_db_path) {
+        let mut recorded: Vec<PathBuf> = sessions
+            .iter()
+            .filter_map(|session| session.workspace.as_managed())
+            .map(|managed| PathBuf::from(&managed.worktree_path))
+            .collect();
+        let complete = match recorded_in_database(paths) {
             Ok(stored) => {
                 recorded.extend(stored);
                 true
@@ -834,55 +838,45 @@ impl DuxMadeWorktrees {
         Self {
             paths: recorded
                 .iter()
-                .filter(|path| !path.is_empty())
-                .map(|path| canonical_or_original(Path::new(path)))
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(|path| canonical_or_original(path))
                 .collect(),
             complete,
         }
     }
 }
 
-/// The worktree paths of the managed agents among `sessions`.
-fn managed_worktrees(sessions: &[AgentSession]) -> Vec<String> {
-    sessions
-        .iter()
-        .filter_map(|session| session.workspace.as_managed())
-        .map(|managed| managed.worktree_path.clone())
-        .collect()
-}
-
-/// Every worktree path the session database at `db` records as dux's.
-fn recorded_in_database(db: &Path) -> anyhow::Result<Vec<String>> {
+/// Every worktree the session database at `paths` records dux created and
+/// still holds or left behind, by its path and by its place in dux's worktree
+/// folder, which still leads to it after that folder moved.
+fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<Vec<PathBuf>> {
+    let db = &paths.sessions_db_path;
     if !db.try_exists()? {
         return Ok(Vec::new());
     }
     let store = crate::storage::SessionStore::open_live(db)?;
-    let mut recorded = managed_worktrees(&store.load_sessions()?);
-    recorded.extend(
-        store
-            .load_pending_worktree_removals()?
-            .into_iter()
-            .map(|removal| removal.managed.worktree_path),
-    );
-    recorded.extend(
-        store
-            .load_all_leftover_folders()?
-            .into_iter()
-            .map(|leftover| leftover.path),
-    );
-    Ok(recorded)
+    Ok(store
+        .dux_made_worktrees()?
+        .into_iter()
+        .flat_map(|made| {
+            let place = made
+                .path_in_root
+                .map(|place| paths.worktrees_root.join(place));
+            std::iter::once(PathBuf::from(made.path)).chain(place)
+        })
+        .collect())
 }
 
 /// Who made the worktree git records at `listed`, which really is at `canonical`
 /// and lies as `nesting` says.
 ///
 /// A path that leads through a link into or out of dux's folder is in doubt. A
-/// worktree dux has a record of is dux's. Outside dux's folder it is the
-/// person's. In dux's folder it is dux's where dux puts its worktrees, in the
-/// project's folder and inside no other worktree; elsewhere there dux cannot
-/// tell, and inside another worktree it is the person's unless an older dux
-/// could have named the folder so. Without the records, a worktree that looks
-/// like the person's is in doubt.
+/// worktree dux has a record of making is dux's, wherever it lies. Outside
+/// dux's folder it is the person's. In dux's folder, inside another worktree,
+/// it is the person's unless an older dux could have named the folder so;
+/// anywhere else there dux cannot tell. Without the records, a worktree that
+/// looks like the person's, or lies alone in the project's folder, is in doubt
+/// because the records went unread.
 fn worktree_maker(
     folders: &DuxFolders,
     dux_made: &DuxMadeWorktrees,
@@ -910,8 +904,14 @@ fn worktree_maker(
         return persons;
     }
     match canonical.strip_prefix(&folders.project) {
-        Ok(_) if nesting == Nesting::Alone => WorktreeMaker::Dux,
-        Ok(relative) if !could_be_an_older_duxs_folder(relative) => persons,
+        Ok(_) if nesting == Nesting::Alone && !dux_made.complete => {
+            WorktreeMaker::Unknown(MakerDoubt::RecordsUnread)
+        }
+        Ok(relative)
+            if nesting == Nesting::InsideAnother && !could_be_an_older_duxs_folder(relative) =>
+        {
+            persons
+        }
         Ok(_) | Err(_) => WorktreeMaker::Unknown(MakerDoubt::InDuxFolder),
     }
 }
@@ -1878,6 +1878,12 @@ mod tests {
             lock_path: root.join("lock"),
             socket_path: root.join("dux.sock"),
         };
+        crate::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &project.id,
+            &managed,
+            Some("managed-orphan"),
+        );
         let sessions = vec![AgentSession {
             id: "session-1".to_string(),
             slot_tab_id: "session-1-slot".to_string(),
@@ -2083,6 +2089,34 @@ mod tests {
         assert!(!said.contains("Move it"), "{said}");
     }
 
+    /// A worktree whose agent was deleted keeping it stays dux's once the project
+    /// is renamed and the worktree lies outside the project's folder: dux reads
+    /// who made it from its record, not from where it lies.
+    #[test]
+    fn a_kept_worktree_stays_duxs_after_its_project_is_renamed() {
+        use crate::worker::{WorktreeMaker as Maker, WorktreeUnavailable as Why};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (mut project, paths) = demo_repository(scratch.path());
+        let kept = add_worktree(
+            &project,
+            "kept",
+            &paths.worktrees_root.join("demo").join("kept"),
+        );
+        let store = crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+        store
+            .create_session(&dux_agent_in("s1", "kept", &kept))
+            .unwrap();
+        store.delete_session("s1").unwrap();
+        drop(store);
+        project.name = "renamed".to_string();
+
+        let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+        let entries = classify_project_worktrees(&project, &paths, &[], &[], worktrees);
+        let entry = entry_at(&entries, &kept);
+        assert_eq!(entry.made_by, Maker::Dux);
+        assert_eq!(entry.unavailable(), Some(Why::OutsideProjectFolder));
+    }
+
     /// A worktree git records at a path that is now a link into dux's folder is
     /// not taken for dux's: dux cannot tell who made it.
     #[test]
@@ -2120,10 +2154,17 @@ mod tests {
         let root = scratch.path();
         let (project, paths) = demo_repository(root);
         let repo = PathBuf::from(&project.path).canonicalize().unwrap();
-        let dux = add_worktree(
-            &project,
+        let dux = crate::test_git::add_dux_worktree(
+            &repo,
             "dux-one",
             &paths.worktrees_root.join("demo").join("dux-one"),
+            &paths.sessions_db_path,
+            "p1",
+        );
+        let by_hand = add_worktree(
+            &project,
+            "by-hand",
+            &paths.worktrees_root.join("demo").join("by-hand"),
         );
         let mine = add_worktree(&project, "mine", &root.join("mine"));
         crate::engine::test_support::git(&repo, &["worktree", "lock", mine.to_str().unwrap()]);
@@ -2166,6 +2207,14 @@ mod tests {
             (entry.made_by, entry.unavailable())
         };
         assert_eq!(said(&dux), (Maker::Dux, None));
+        assert_eq!(
+            said(&by_hand),
+            (
+                Maker::Unknown(crate::worker::MakerDoubt::InDuxFolder),
+                Some(Why::MakerUnknown(crate::worker::MakerDoubt::InDuxFolder))
+            ),
+            "a worktree in dux's folder that dux has no record of making"
+        );
         assert_eq!(said(&mine), (Maker::Person, None));
         assert!(entry_at(&entries, &mine).locked);
         assert_eq!(said(&repo), (Maker::Person, Some(Why::ProjectCheckout)));
