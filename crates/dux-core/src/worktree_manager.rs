@@ -3,11 +3,12 @@
 //! one place so both surfaces answer the same.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 
 use crate::config::DuxPaths;
 use crate::git;
 use crate::model::{AgentSession, Project};
-use crate::worker::ProjectWorktreeEntry;
+use crate::worker::{ProjectWorktreeEntry, WorkerEvent};
 use crate::worktree_ops::{WorktreeOps, describe_holders};
 
 /// What git said about a worktree's uncommitted work, or that dux could not ask:
@@ -675,26 +676,36 @@ static RECORD_LOOKS: crate::folder_wait::Looks<PathBuf, ()> = crate::folder_wait
 
 /// Begins a look at dux's records of `project`'s worktrees in the session database at `db` on a
 /// thread of its own, unless one for the project is under way, which this joins: nothing waits
-/// for it, so a listing answers first.
+/// for it, so a listing answers first. The agents whose worktree it found replaced or back are
+/// told to the engine on `tx`.
 pub fn look_at_records_later(
     db: &Path,
     project: &Project,
     ops: &WorktreeOps,
+    tx: &Sender<WorkerEvent>,
 ) -> crate::folder_wait::Look<()> {
-    let (db, project, ops) = (db.to_path_buf(), project.clone(), ops.clone());
+    let (db, project, ops, tx) = (db.to_path_buf(), project.clone(), ops.clone(), tx.clone());
     RECORD_LOOKS.ask(&PathBuf::from(&project.path), move || {
-        look_at_records(&db, &project, &ops);
+        let verdicts = look_at_records(&db, &project, &ops);
+        if !verdicts.is_empty() {
+            let _ = tx.send(WorkerEvent::WorktreeVerdicts(verdicts));
+        }
     })
 }
 
 /// Reads dux's records of `project`'s worktrees in the session database at `db`, then lists
 /// the worktrees of its repository and holds the records against that listing, so a record
 /// written while git lists is left for the next look; a git that fails changes nothing, which
-/// dux.log says. Blocking: it runs git.
-pub(crate) fn look_at_records(db: &Path, project: &Project, ops: &WorktreeOps) {
-    let held = (|| -> anyhow::Result<()> {
+/// dux.log says. Answers the agents whose worktree it found replaced or back. Blocking: it runs
+/// git.
+pub(crate) fn look_at_records(
+    db: &Path,
+    project: &Project,
+    ops: &WorktreeOps,
+) -> crate::storage::HeldVerdicts {
+    let held = (|| -> anyhow::Result<crate::storage::HeldVerdicts> {
         if !db.try_exists()? {
-            return Ok(());
+            return Ok(crate::storage::HeldVerdicts::default());
         }
         let store = crate::storage::SessionStore::open_live(db)?;
         let records = store.worktree_records_to_hold(&project.path, &project.id)?;
@@ -708,18 +719,19 @@ pub(crate) fn look_at_records(db: &Path, project: &Project, ops: &WorktreeOps) {
                      against what git lists, so the records stay as they are: {err:#}",
                     project.name
                 ));
-                return Ok(());
+                return Ok(crate::storage::HeldVerdicts::default());
             }
         };
         hold_records(&store, project, records, &listed, ops)
     })();
-    if let Err(err) = held {
+    held.unwrap_or_else(|err| {
         crate::logger::warn(&format!(
             "could not hold dux's records of the worktrees of project {} against what git \
              lists: {err:#}",
             project.name
         ));
-    }
+        crate::storage::HeldVerdicts::default()
+    })
 }
 
 /// Test builds only: what tests run between a look's read of the records and its listing.
@@ -770,14 +782,14 @@ fn hold_records(
     records: Vec<crate::storage::HeldRecord>,
     listed: &[git::GitWorktree],
     ops: &WorktreeOps,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<crate::storage::HeldVerdicts> {
     let Some(repository) = listed_repository(project, listed) else {
         crate::logger::warn(&format!(
             "the checkout of project {} at {} is not the top level of a repository that git \
              listed, so dux left its records of the project's worktrees as they are",
             project.name, project.path
         ));
-        return Ok(());
+        return Ok(crate::storage::HeldVerdicts::default());
     };
     let free = |record: &crate::storage::HeldRecord| {
         // Compared by what dux has learned, so a silent folder holds nothing up.
@@ -860,15 +872,19 @@ fn seen_by_git(
                 &asked, left,
             ))
     {
-        match folder {
-            RecordedFolder::Same | RecordedFolder::Missing => {
+        match (record.replaced, folder) {
+            (false, RecordedFolder::Same | RecordedFolder::Missing) => {
                 seen.push((record, GitListing::Listed));
             }
-            RecordedFolder::Other => seen.push((record, GitListing::Replaced)),
-            RecordedFolder::Unread => {}
+            (false, RecordedFolder::Other) => seen.push((record, GitListing::Replaced)),
+            (true, RecordedFolder::Same) => seen.push((record, GitListing::Returned)),
+            (true, RecordedFolder::Missing | RecordedFolder::Other)
+            | (_, RecordedFolder::Unread) => {}
         }
     }
     let mut listed_folders = None;
+    // A record found replaced comes back only where git lists the folder dux made.
+    let looks = looks.into_iter().filter(|(record, _)| !record.replaced);
     for (record, look) in looks {
         let Late::Answered(place) = look.wait_until(deadline) else {
             continue;

@@ -15,9 +15,9 @@ mod records;
 
 pub use records::{
     AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord,
-    NewWorktreeRecord, RecordProject, RecordRecreate, RecordToRemove, Registration, RemovalMark,
-    UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId,
-    WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
+    HeldVerdicts, NewWorktreeRecord, RecordProject, RecordRecreate, RecordToRemove, Registration,
+    RemovalMark, UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin,
+    WorktreeRecordId, WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.
@@ -138,6 +138,30 @@ pub struct SessionStore {
     worktrees_root: records::RootBeside,
     /// How many rows of `tab_conversations` this connection has changed.
     tab_conversation_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl SessionStore {
+    /// Test builds only: refuses every read and write of this connection from now on and counts
+    /// each one tried, so a test shows a question is answered without the database.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the refusal cannot be set.
+    #[must_use]
+    pub fn refuse_every_read_for_tests(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        let tried = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&tried);
+        // A cached statement was authorized when it was first prepared.
+        self.conn.flush_prepared_statement_cache();
+        self.conn
+            .authorizer(Some(move |_: rusqlite::hooks::AuthContext<'_>| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                rusqlite::hooks::Authorization::Deny
+            }))
+            .expect("set the authorizer");
+        tried
+    }
 }
 
 /// SQLite appends its journal suffix to the whole file name (`sessions.sqlite3-wal`),

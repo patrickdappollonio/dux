@@ -599,8 +599,11 @@ async fn upload_dropped_file(State(state): State<AppState>, request: Request) ->
         None => state.engine.file_drop_destination(pty.clone()).await,
     };
     let destination = match destination {
-        Ok(Some(destination)) => destination,
-        Ok(None) => return unknown_pane(&query.pty).into_response(),
+        Ok(Ok(Some(destination))) => destination,
+        Ok(Ok(None)) => return unknown_pane(&query.pty).into_response(),
+        Ok(Err(refusal)) => {
+            return Answer::prose(Reason::Refused, lowercase_lead_prose(&refusal)).into_response();
+        }
         Err(unanswered) => return unanswered.into_response(),
     };
 
@@ -883,7 +886,7 @@ mod tests {
             );
             let want = std::fs::canonicalize(dir).unwrap();
             for _ in 0..300 {
-                if let Ok(Some(dest)) = self
+                if let Ok(Ok(Some(dest))) = self
                     .handle
                     .file_drop_destination(terminal_id.to_string())
                     .await
@@ -1792,7 +1795,7 @@ mod tests {
         let want = std::fs::canonicalize(&elsewhere).unwrap();
         let mut arrived = false;
         for _ in 0..200 {
-            if let Ok(Some(dest)) = handle.file_drop_destination(terminal_id.clone()).await
+            if let Ok(Ok(Some(dest))) = handle.file_drop_destination(terminal_id.clone()).await
                 && let Ok(dir) = dest.open()
                 && std::fs::canonicalize(dir.path()).ok() == Some(want.clone())
             {

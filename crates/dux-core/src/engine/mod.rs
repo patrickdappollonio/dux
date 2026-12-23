@@ -1091,9 +1091,10 @@ pub struct Engine {
     /// Agents whose worktree branch sync last found with no branch checked out (a
     /// detached checkout, rebase or bisect). Runtime only; read through [`Engine::no_branch_checked_out`].
     pub no_branch_checked_out: HashSet<String>,
-    /// Managed agents whose working copy is missing and whose worktree record a look found
-    /// replaced by a folder dux cannot confirm it made, so no recreate is offered for them. Runtime only;
-    /// read through [`Engine::worktree_replaced`].
+    /// Managed agents whose worktree record a look or a branch-sync pass found replaced by a
+    /// folder dux cannot confirm it made, so nothing dux does reaches their folder and no
+    /// recreate is offered for them. Learned once from the records at start and then from
+    /// what the looks and the passes report; read through [`Engine::worktree_replaced`].
     pub replaced_worktrees: HashSet<String>,
     /// The changed-files failure streaks, shared by both pollers so both surfaces say
     /// the same thing. Fed through [`Engine::note_changed_files_outcome`], never directly.
@@ -2300,14 +2301,12 @@ pub enum SessionGitAccess {
         /// What git must find there before a git command runs in it.
         check: FolderCheck,
     },
-    /// A managed working copy where a look found a folder other than the one dux made: the
-    /// panel reads what is there, and every write refuses with `refusal`.
+    /// A managed working copy where a look found a folder other than the one dux made: out of
+    /// reach as a gone one is, so the panel reads nothing there and says `refusal`.
     Replaced {
         /// The working copy's path.
         worktree: PathBuf,
-        /// What git must find there before a read runs git in it.
-        check: FolderCheck,
-        /// Why nothing is written there.
+        /// Why nothing is read or written there.
         refusal: crate::prose::Prose,
     },
     /// A managed working copy whose directory is gone: the panel is quiet and says
@@ -2361,8 +2360,9 @@ impl SessionGitAccess {
     /// Whether the changes panel shows a real repository view.
     pub fn changes_panel_works(&self) -> bool {
         match self {
-            Self::Full { .. } | Self::Replaced { .. } | Self::ChangesOnly { .. } => true,
-            Self::WorkingCopyMissing { .. }
+            Self::Full { .. } | Self::ChangesOnly { .. } => true,
+            Self::Replaced { .. }
+            | Self::WorkingCopyMissing { .. }
             | Self::PlainFolder { .. }
             | Self::NoRepository { .. } => false,
         }
@@ -2397,10 +2397,9 @@ impl SessionGitAccess {
     /// where no git command may run.
     pub fn folder_check(&self) -> Option<&FolderCheck> {
         match self {
-            Self::Full { check, .. }
-            | Self::Replaced { check, .. }
-            | Self::ChangesOnly { check, .. } => Some(check),
-            Self::WorkingCopyMissing { .. }
+            Self::Full { check, .. } | Self::ChangesOnly { check, .. } => Some(check),
+            Self::Replaced { .. }
+            | Self::WorkingCopyMissing { .. }
             | Self::PlainFolder { .. }
             | Self::NoRepository { .. } => None,
         }
@@ -2420,8 +2419,7 @@ impl SessionGitAccess {
         }
     }
 
-    /// Why the changes region is quiet, or refuses every write while it reads, or `None` when
-    /// it does neither.
+    /// Why the changes region is quiet, or `None` when it is not.
     pub fn quiet_reason(&self) -> Option<String> {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => None,
@@ -3868,6 +3866,12 @@ impl Engine {
                 for entry in &snapshot {
                     #[cfg(test)]
                     branch_sync_hooks::looking(&entry.worktree_path);
+                    // A worktree a look found replaced is read no more: the pass only sees
+                    // whether the folder dux made is back.
+                    if entry.awaits_return {
+                        updates.extend(folder_returned(entry));
+                        continue;
+                    }
                     // Another folder where dux made the agent's worktree holds a branch that
                     // is not the agent's, so nothing is read there.
                     if let Some(replaced) = folder_replaced(entry) {
@@ -3965,8 +3969,16 @@ pub(crate) mod in_flight_hooks {
 /// What the records say of the worktree dux made for a managed agent, as the branch sync
 /// enrolls it.
 pub(crate) enum MadeWorktreeNow {
-    /// It is gone: the folder there is not the one dux made, so the agent is not enrolled.
+    /// It is gone, and not by a look finding another folder there.
     Gone,
+    /// A look found a folder other than the one dux made at its path: its record and the
+    /// identity it holds, which a pass compares to see that folder come back.
+    Replaced(
+        (
+            crate::storage::WorktreeRecordId,
+            crate::leftover_folders::FolderIdentity,
+        ),
+    ),
     /// Its record and the folder identity it holds, to compare before each branch read;
     /// `None` when there is nothing to compare.
     Present(
@@ -3979,6 +3991,29 @@ pub(crate) enum MadeWorktreeNow {
 
 /// The failures branch sync has logged: a worktree's path and which read of it failed.
 type BranchSyncFailures = crate::command_output::RepeatedFailures<(String, &'static str)>;
+
+/// The update that says the folder dux made is back at `entry`'s worktree path, a worktree of
+/// its project's repository, after a look found another there: a folder with the identity the
+/// record holds that git finds the top level of a work tree of that repository. `None`
+/// otherwise. Blocking: it runs git.
+fn folder_returned(entry: &BranchSyncEntry) -> Option<crate::worker::BranchSyncUpdate> {
+    let (record, recorded) = entry.recorded_folder?;
+    let crate::storage::WorktreeLook::Folder(now) =
+        crate::leftover_folders::worktree_look(Path::new(&entry.worktree_path))?
+    else {
+        return None;
+    };
+    (recorded.is(&now) && entry.check.worktree_of_its_project()).then(|| {
+        crate::worker::BranchSyncUpdate {
+            session_id: entry.session_id.clone(),
+            moved_to: None,
+            seen: Vec::new(),
+            birth_identity: None,
+            replaced: None,
+            returned: Some((record, recorded)),
+        }
+    })
+}
 
 /// The update that says the folder at `entry`'s worktree path is not the one its record
 /// names, when a look read something else there: another folder, or something that is not a
@@ -3996,6 +4031,7 @@ fn folder_replaced(entry: &BranchSyncEntry) -> Option<crate::worker::BranchSyncU
         seen: Vec::new(),
         birth_identity: None,
         replaced: Some((record, recorded)),
+        returned: None,
     })
 }
 
@@ -4156,6 +4192,7 @@ fn branch_sync_update(
             seen,
             birth_identity,
             replaced: None,
+            returned: None,
         }
     })
 }
@@ -4643,16 +4680,24 @@ impl Engine {
         answer
     }
 
-    /// The sentence a surface owes before it touches an agent's directory, or `None`
-    /// when it is there; one question for every door onto that directory.
-    pub fn missing_directory_reason(&self, session_id: &str) -> Option<String> {
-        self.missing_directory_prose(session_id)
+    /// The sentence a surface owes before it touches an agent's directory, or `None` when it
+    /// is in reach: not gone, and not a folder dux cannot confirm it made; one question for
+    /// every door onto that directory. Asks memory only.
+    pub fn directory_out_of_reach_reason(&self, session_id: &str) -> Option<String> {
+        self.directory_out_of_reach_prose(session_id)
             .map(|prose| prose.plain())
     }
 
-    /// [`Self::missing_directory_reason`] as prose segments so the path renders as a name chip.
-    pub fn missing_directory_prose(&self, session_id: &str) -> Option<crate::prose::Prose> {
+    /// [`Self::directory_out_of_reach_reason`] as prose segments so the path renders as a
+    /// name chip.
+    pub fn directory_out_of_reach_prose(&self, session_id: &str) -> Option<crate::prose::Prose> {
         let session = self.session_by_id(session_id)?;
+        if self.worktree_replaced(session_id) {
+            return Some(crate::working_copy::replaced_working_copy_prose(
+                &session.display_label(),
+                Path::new(session.directory()),
+            ));
+        }
         let status = self.folder_repo_status(session_id);
         if status != crate::git::FolderRepoStatus::Missing {
             return None;
@@ -4672,84 +4717,46 @@ impl Engine {
             && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
     }
 
-    /// Whether agent `session_id`'s working copy is missing and its worktree record says a look
-    /// found a folder at its path dux cannot confirm it made, so no recreate is offered for it.
+    /// Whether a look or a branch-sync pass found a folder at managed agent `session_id`'s
+    /// worktree other than the one dux made, so its folder is out of reach and no recreate is
+    /// offered for it. Asks memory only.
     pub fn worktree_replaced(&self, session_id: &str) -> bool {
         self.replaced_worktrees.contains(session_id)
     }
 
-    /// The refusal of `doing` in managed agent `session`'s working copy once its worktree record
-    /// says a look found a folder there other than the one dux made, `None` otherwise. Reads the
-    /// session database; a failed read is logged and refuses nothing, as git's own check before
-    /// the write still runs.
-    pub(crate) fn replaced_worktree_refusal(
-        &self,
-        session: &AgentSession,
-        doing: impl Into<crate::prose::Prose>,
-    ) -> Option<crate::prose::Prose> {
-        let worktree = session.workspace.managed_worktree()?;
-        let replaced = match self.session_store.agent_worktree_now(&session.id) {
-            Ok(record) => record.is_some_and(|record| {
-                record.recreate() == crate::storage::RecordRecreate::Replaced
-            }),
-            Err(err) => {
-                crate::logger::warn(&format!(
-                    "could not read the worktree record of agent {}: {err:#}",
-                    session.id
-                ));
-                false
-            }
-        };
-        replaced.then(|| {
-            crate::working_copy::replaced_working_copy_write_refusal(
-                &session.display_label(),
-                doing.into(),
-                Path::new(worktree),
-            )
-        })
-    }
-
-    /// Reads, once a managed agent's working copy is found missing with `status`, whether its
-    /// worktree record says it was replaced, and forgets that once it is no longer missing.
-    /// Reads the session database; a failed read is logged and offers the recreate, whose own
-    /// read refuses then.
-    fn note_worktree_replaced_now(
-        &mut self,
-        session_id: &str,
-        status: crate::git::FolderRepoStatus,
-    ) {
-        let replaced = self.working_copy_missing(session_id)
-            && status == crate::git::FolderRepoStatus::Missing
-            && match self.session_store.agent_worktree_now(session_id) {
-                Ok(record) => record.is_some_and(|record| {
-                    record.recreate() == crate::storage::RecordRecreate::Replaced
-                }),
-                Err(err) => {
-                    crate::logger::warn(&format!(
-                        "could not read the worktree record of agent {session_id}: {err:#}"
-                    ));
-                    false
-                }
-            };
-        if replaced {
-            self.replaced_worktrees.insert(session_id.to_string());
+    /// Learn whether managed agent `session_id`'s worktree is one a look found replaced by a
+    /// folder dux cannot confirm it made; on a change, the branch and pull-request plans and
+    /// the changes watch follow it. Answers whether it changed.
+    pub(crate) fn learn_worktree_replaced(&mut self, session_id: &str, replaced: bool) -> bool {
+        let changed = if replaced {
+            self.session_by_id(session_id)
+                .is_some_and(|session| session.workspace.as_managed().is_some())
+                && self.replaced_worktrees.insert(session_id.to_string())
         } else {
-            self.replaced_worktrees.remove(session_id);
+            self.replaced_worktrees.remove(session_id)
+        };
+        if changed {
+            self.update_branch_sync_sessions();
+            self.update_pr_sync_sessions();
+            self.rewatch_if_watched(session_id);
         }
+        changed
     }
 
     /// Whether an agent's project worktree is somewhere background git must not run: a
-    /// managed working copy that is gone, or a worktree the person made that was not last
+    /// managed working copy that is gone or that a look found replaced by a folder dux cannot
+    /// confirm it made, or a worktree the person made that was not last
     /// found a worktree of its project's repository. False for a standalone folder, whose
     /// enumerators ask their own questions.
     pub(crate) fn worktree_out_of_reach(&self, session_id: &str) -> bool {
-        self.session_by_id(session_id).is_some_and(|session| {
-            session.workspace.project_worktree().is_some()
-                && !session
-                    .workspace
-                    .probe()
-                    .git_may_run(self.folder_repo_status(session_id))
-        })
+        self.worktree_replaced(session_id)
+            || self.session_by_id(session_id).is_some_and(|session| {
+                session.workspace.project_worktree().is_some()
+                    && !session
+                        .workspace
+                        .probe()
+                        .git_may_run(self.folder_repo_status(session_id))
+            })
     }
 
     /// Managed working-copy paths and current repository verdicts for `session_ids`.
@@ -4796,7 +4803,6 @@ impl Engine {
         if !changed {
             return false;
         }
-        self.note_worktree_replaced_now(session_id, status);
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
         // The read made when the agent was loaded met a verdict not given yet, so a
@@ -4808,6 +4814,13 @@ impl Engine {
         {
             self.spawn_checkout_repository_read(session_id);
         }
+        self.rewatch_if_watched(session_id);
+        true
+    }
+
+    /// Point the changed-files watch again when it watches agent `session_id`, whose folder's
+    /// verdict changed, emptying the lists until the new watch reads.
+    fn rewatch_if_watched(&mut self, session_id: &str) {
         if self.watched_session_id.as_deref() == Some(session_id) {
             let visibility =
                 lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
@@ -4828,7 +4841,6 @@ impl Engine {
                 self.spawn_changed_files_refresh(worktree);
             }
         }
-        true
     }
 
     /// Apply a live repository verdict a surface read with [`crate::git::folder_repo_status`]
@@ -5237,6 +5249,7 @@ impl Engine {
                     &paths.sessions_db_path,
                     &project,
                     &ops,
+                    &tx,
                 );
             },
         );
@@ -5314,6 +5327,7 @@ impl Engine {
                     &paths.sessions_db_path,
                     &project,
                     &ops,
+                    &tx,
                 );
             },
         );
@@ -6248,11 +6262,12 @@ impl Engine {
         // The database is read outside the plan's lock, so the branch-sync worker
         // never waits on a rebuild for a plan to read; the plan is swapped in below.
         // A standalone agent has no branch to keep in step with, and a worktree that is
-        // gone or not its project's has no directory git may run in, so none is enrolled.
+        // gone or not its project's has no directory git may run in, so none is enrolled;
+        // one a look found replaced is enrolled only to see the folder dux made come back.
         let plan: Vec<BranchSyncEntry> = self
             .sessions
             .iter()
-            .filter(|s| !self.worktree_out_of_reach(&s.id))
+            .filter(|s| self.worktree_replaced(&s.id) || !self.worktree_out_of_reach(&s.id))
             .filter_map(|s| self.branch_sync_entry(s, &previous))
             .collect();
         *self
@@ -6269,9 +6284,26 @@ impl Engine {
         previous: &[BranchSyncEntry],
     ) -> Option<BranchSyncEntry> {
         let worktree = session.workspace.project_worktree()?;
-        let recorded_folder = match self.made_worktree_now(session) {
-            MadeWorktreeNow::Gone => return None,
-            MadeWorktreeNow::Present(recorded) => recorded,
+        let recorded_folder = match (
+            self.made_worktree_now(session),
+            self.worktree_replaced(&session.id),
+        ) {
+            (MadeWorktreeNow::Present(recorded), false) => recorded,
+            (MadeWorktreeNow::Replaced(recorded), true) => {
+                return Some(BranchSyncEntry {
+                    session_id: session.id.clone(),
+                    worktree_path: worktree.worktree_path.to_string(),
+                    check: self.folder_check(session),
+                    branch_name: worktree.branch_name.to_string(),
+                    created_at: session.created_at,
+                    unidentified_birth: None,
+                    recorded_tips: Vec::new(),
+                    recorded_folder: Some(recorded),
+                    awaits_return: true,
+                });
+            }
+            (MadeWorktreeNow::Gone | MadeWorktreeNow::Replaced(_), _)
+            | (MadeWorktreeNow::Present(_), true) => return None,
         };
         let history = match self.session_store.load_branch_history(&session.id) {
             Ok(history) => history,
@@ -6291,6 +6323,7 @@ impl Engine {
                     unidentified_birth: known.and_then(|entry| entry.unidentified_birth.clone()),
                     recorded_tips: known.map_or_default(|entry| entry.recorded_tips.clone()),
                     recorded_folder,
+                    awaits_return: false,
                 });
             }
         };
@@ -6317,12 +6350,14 @@ impl Engine {
             unidentified_birth,
             recorded_tips,
             recorded_folder,
+            awaits_return: false,
         })
     }
 
-    /// What the records say of the worktree dux made for `session`, a managed agent: gone, or
-    /// present with the record and folder identity a branch-sync pass compares, `None` when
-    /// there is nothing to compare. Reads the session database.
+    /// What the records say of the worktree dux made for `session`, a managed agent: gone,
+    /// replaced with the record and folder identity a pass watches for, or present with the
+    /// record and folder identity a branch-sync pass compares, `None` when there is nothing
+    /// to compare. Reads the session database.
     pub(crate) fn made_worktree_now(
         &self,
         session: &crate::model::AgentSession,
@@ -6332,7 +6367,12 @@ impl Engine {
         }
         match self.session_store.agent_worktree_now(&session.id) {
             Ok(Some(record)) => match record.state {
-                crate::storage::WorktreeState::Gone => MadeWorktreeNow::Gone,
+                crate::storage::WorktreeState::Gone => match (record.reason, record.identity) {
+                    (Some(crate::storage::WorktreeStateReason::Replaced), Some(identity)) => {
+                        MadeWorktreeNow::Replaced((record.id, identity))
+                    }
+                    _ => MadeWorktreeNow::Gone,
+                },
                 crate::storage::WorktreeState::Present => {
                     MadeWorktreeNow::Present(record.identity.map(|identity| (record.id, identity)))
                 }
@@ -7185,6 +7225,13 @@ impl Engine {
         Some(match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
                 let worktree = PathBuf::from(&managed.worktree_path);
+                if let Some(refusal) = self
+                    .worktree_replaced(session_id)
+                    .then(|| self.directory_out_of_reach_prose(session_id))
+                    .flatten()
+                {
+                    return Some(SessionGitAccess::Replaced { worktree, refusal });
+                }
                 match status {
                     crate::git::FolderRepoStatus::Missing => {
                         SessionGitAccess::WorkingCopyMissing { worktree }
@@ -7199,17 +7246,9 @@ impl Engine {
                             directory: worktree,
                         }
                     }
-                    _ => match self.replaced_worktree_refusal(session, "write in its working copy")
-                    {
-                        Some(refusal) => SessionGitAccess::Replaced {
-                            worktree,
-                            check: self.folder_check(session),
-                            refusal,
-                        },
-                        None => SessionGitAccess::Full {
-                            worktree,
-                            check: self.folder_check(session),
-                        },
+                    _ => SessionGitAccess::Full {
+                        worktree,
+                        check: self.folder_check(session),
                     },
                 }
             }
@@ -7356,14 +7395,16 @@ impl Engine {
     }
 
     /// The question git answers, in the work that runs a git command in `session`'s
-    /// folder, before the command runs; a stale verdict it finds comes back here.
+    /// folder, before the command runs; a stale verdict it finds comes back here. For a
+    /// worktree a look found replaced, it refuses without asking git.
     pub(crate) fn folder_check(&self, session: &AgentSession) -> FolderCheck {
         FolderCheck::new(session, self.project_checkout(session))
             .reporting_to(self.worker_tx.clone())
+            .refusing_if_replaced(self.worktree_replaced(&session.id))
     }
 
     /// What git confirms before dux runs git in `directory` to `doing`: the
-    /// check of the agent whose folder it is, or a refusal once a look found a folder
+    /// check of the agent whose folder it is, which refuses once a look found a folder
     /// there other than the one dux made for it; none for a project's own
     /// checkout, which the project's own rule guards (its path is gone or not,
     /// and a branch switch there waits for its turn); and a refusal for any
@@ -7374,9 +7415,6 @@ impl Engine {
         doing: &str,
     ) -> Result<Option<FolderCheck>, FolderRefused> {
         if let Some(session) = self.session_at(directory) {
-            if let Some(refusal) = self.replaced_worktree_refusal(session, doing) {
-                return Err(FolderRefused::because(refusal));
-            }
             return Ok(Some(self.folder_check(session)));
         }
         if self
@@ -7604,6 +7642,14 @@ impl Engine {
             self.spawn_folder_repo_probe(session_id);
             return Ok(ReconnectPlan::WorktreeMissing {
                 message: reconnect_directory_missing_message(&session),
+            });
+        }
+        // Refused before a forced reconnect stops the provider running there.
+        if self.worktree_replaced(session_id)
+            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
+        {
+            return Ok(ReconnectPlan::WorktreeMissing {
+                message: refusal.into(),
             });
         }
 
@@ -8275,6 +8321,11 @@ impl Engine {
         if self.closing_sessions.contains(session_id) {
             anyhow::bail!("this agent is being deleted; cannot start a new tab");
         }
+        if self.worktree_replaced(session_id)
+            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
+        {
+            anyhow::bail!(crate::answer::Refused::prose(refusal));
+        }
 
         if !self
             .config
@@ -8836,8 +8887,9 @@ pub enum ReconnectPlan {
         /// The sentence to show.
         message: StatusText,
     },
-    /// The session's worktree is gone. The caller surfaces `message` as an error
-    /// (the TUI as a status error, the web as a 400).
+    /// The session's worktree is gone, or a look found a folder dux cannot confirm it made
+    /// there. The caller surfaces `message` as an error (the TUI as a status error, the web
+    /// as a 400).
     WorktreeMissing {
         /// The error to show.
         message: StatusText,
@@ -9227,6 +9279,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             recorded_tips: Vec::new(),
             recorded_folder: None,
+            awaits_return: false,
             unidentified_birth: None,
         };
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -14124,6 +14177,7 @@ mod tests {
             unidentified_birth: None,
             recorded_tips: Vec::new(),
             recorded_folder: None,
+            awaits_return: false,
         };
         let mut cursors = HashMap::new();
         let mut unprovable = HashSet::new();
@@ -14224,6 +14278,7 @@ mod tests {
             unidentified_birth: None,
             recorded_tips: vec![("spike".to_string(), recorded)],
             recorded_folder: None,
+            awaits_return: false,
         };
         let update = branch_sync_update(
             &entry,
@@ -14269,6 +14324,7 @@ mod tests {
                 unidentified_birth: None,
                 recorded_tips: Vec::new(),
                 recorded_folder: None,
+                awaits_return: false,
                 session_id: "session-1".to_string(),
                 worktree_path: worktree.to_string_lossy().to_string(),
                 check: FolderCheck::top_level_for_test("session-1", &worktree),
@@ -14328,6 +14384,7 @@ mod tests {
                 unidentified_birth: None,
                 recorded_tips: Vec::new(),
                 recorded_folder: None,
+                awaits_return: false,
                 session_id: "session-1".to_string(),
                 worktree_path: worktree_path.clone(),
                 check: FolderCheck::top_level_for_test("session-1", Path::new(&worktree_path)),
@@ -14424,6 +14481,7 @@ mod tests {
             unidentified_birth: None,
             recorded_tips: Vec::new(),
             recorded_folder: None,
+            awaits_return: false,
             session_id: session_id.to_string(),
             worktree_path: worktree.to_string_lossy().to_string(),
             check: FolderCheck::top_level_for_test(session_id, worktree),

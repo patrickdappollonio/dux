@@ -1284,6 +1284,9 @@ pub enum WorkerEvent {
     /// Agents whose worktree is on a branch other than the recorded one, as
     /// session id and branch.
     BranchSyncReady(Vec<BranchSyncUpdate>),
+    /// A look at dux's worktree records found agents' worktrees replaced by a folder dux
+    /// cannot confirm it made, or the folder dux made back.
+    WorktreeVerdicts(crate::storage::HeldVerdicts),
     /// A git branch rename for an agent finished.
     BranchRenameCompleted {
         /// The agent renamed.
@@ -1687,6 +1690,10 @@ pub struct BranchSyncEntry {
         crate::storage::WorktreeRecordId,
         crate::leftover_folders::FolderIdentity,
     )>,
+    /// Whether a look found a folder other than the one `recorded_folder` names at the
+    /// worktree, so the pass reads nothing there and only watches for the folder dux made to
+    /// come back.
+    pub(crate) awaits_return: bool,
 }
 
 /// What one branch-sync pass learned about one agent.
@@ -1703,6 +1710,13 @@ pub struct BranchSyncUpdate {
     /// The record of the worktree dux made for the agent and the identity the pass compared
     /// with, when the pass read another folder at its path: nothing else was read there.
     pub(crate) replaced: Option<(
+        crate::storage::WorktreeRecordId,
+        crate::leftover_folders::FolderIdentity,
+    )>,
+    /// The record of the worktree dux made for the agent and the identity the pass compared
+    /// with, when the pass found that folder back at its path, a worktree of the project's
+    /// repository, after a look found another there.
+    pub(crate) returned: Option<(
         crate::storage::WorktreeRecordId,
         crate::leftover_folders::FolderIdentity,
     )>,
@@ -1936,6 +1950,7 @@ impl WorkerEvent {
                     seen: Vec::new(),
                     birth_identity: None,
                     replaced: None,
+                    returned: None,
                 })
                 .collect(),
         )

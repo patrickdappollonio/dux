@@ -672,16 +672,15 @@ impl Engine {
     /// # Errors
     ///
     /// Returns the sentence to show when the startup command is already running, a removal
-    /// of the worktree is under way, or a look found a folder dux cannot confirm it made there.
+    /// of the worktree is under way, or the worktree is out of reach: gone, or a folder dux
+    /// cannot confirm it made.
     pub fn claim_startup_rerun(
         &self,
         session_id: &str,
         agent_label: &str,
         worktree_path: &str,
     ) -> Result<StartupRerunClaim, StatusText> {
-        if let Some(refusal) = self.session_by_id(session_id).and_then(|session| {
-            self.replaced_worktree_refusal(session, "rerun its startup command")
-        }) {
+        if let Some(refusal) = self.directory_out_of_reach_prose(session_id) {
             return Err(refusal.into());
         }
         let Some(run) = self.process_registry.begin_startup_run(session_id) else {

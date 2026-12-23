@@ -1781,6 +1781,7 @@ impl Engine {
     /// folder does not answer in time is `Detached` until it does; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
         let _quiet = crate::folder_wait::ask_nothing();
+        self.learn_replaced_worktrees();
         let moved = self.look_at_start_folders();
         // ONCE, after the whole workspace has been normalized. A rebuild per
         // agent would read the pull-request table once per agent at every boot.

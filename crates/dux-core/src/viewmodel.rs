@@ -549,6 +549,9 @@ pub enum AgentWorkspaceView {
         /// Whether that directory is gone from disk; the changes panel and the row
         /// both turn on it.
         worktree_missing: bool,
+        /// Whether a look found a folder at its path that dux cannot confirm it made, so
+        /// nothing dux does reaches it; the changes panel turns on it as on a gone one.
+        worktree_replaced: bool,
         /// The sentence explaining why the changes region is quiet, when it is.
         /// Empty while the working copy is there.
         quiet_reason: String,
@@ -633,6 +636,7 @@ impl AgentWorkspaceView {
         recreate: Option<RecreateView>,
         checkout: crate::worker::BranchCheckout,
         recreate_refused: Option<String>,
+        replaced: Option<String>,
     ) -> Self {
         match workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -646,12 +650,15 @@ impl AgentWorkspaceView {
                     worktree_path: managed.worktree_path.clone(),
                     worktree_label: crate::home_path::shorten_home(worktree),
                     worktree_missing: repo_status == crate::git::FolderRepoStatus::Missing,
-                    quiet_reason: crate::working_copy::quiet_reason(
-                        repo_status,
-                        worktree,
-                        crate::model::AgentWorkspaceKind::Managed,
-                    )
-                    .unwrap_or_default(),
+                    worktree_replaced: replaced.is_some(),
+                    quiet_reason: replaced.unwrap_or_else(|| {
+                        crate::working_copy::quiet_reason(
+                            repo_status,
+                            worktree,
+                            crate::model::AgentWorkspaceKind::Managed,
+                        )
+                        .unwrap_or_default()
+                    }),
                     no_branch_checked_out: checkout == crate::worker::BranchCheckout::NoBranch,
                     conversation_resumes: conversation == ConversationResume::Resumes,
                     recreate,
@@ -1697,6 +1704,9 @@ impl Engine {
                 },
                 self.worktree_replaced(&s.id)
                     .then(|| crate::working_copy::REPLACED_WORKING_COPY_INFO_LINE.to_string()),
+                self.worktree_replaced(&s.id)
+                    .then(|| self.directory_out_of_reach_reason(&s.id))
+                    .flatten(),
             ),
             status: s.status.as_str().to_string(),
             auto_reopen_enabled: s.auto_reopen_enabled,
@@ -2145,6 +2155,7 @@ mod tests {
                 worktree_path: "/tmp/s1-worktree".to_string(),
                 worktree_label: "/tmp/s1-worktree".to_string(),
                 worktree_missing: false,
+                worktree_replaced: false,
                 quiet_reason: String::new(),
                 no_branch_checked_out: false,
                 // The fixture agent runs claude, which resumes per directory.

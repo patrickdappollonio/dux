@@ -838,20 +838,27 @@ it.
 A record ends for good when its worktree does. If you delete dux's worktree by hand, or put
 a worktree of your own in its place, dux takes whatever is at that path afterwards, inside
 its `worktrees/` directory, for one it cannot tell who made, never for its own, however
-often it looks. Recreating an agent's working copy brings the same worktree back as dux's,
-also after dux has found its folder gone, as long as nothing is at its path. Once dux has
-found a folder at that path that it cannot confirm is the one it made, it no longer offers
-to recreate the working copy, and the agent's info says why. A recreate also stops while
-git still registers a worktree at that path that you locked, or that is on a branch dux
-cannot show it created for the agent: unlock it, or clear git's stale registration of it,
-then recreate.
+often it looks. The one way back is the folder dux made itself: move it back to its path,
+with git still listing it as a worktree of the project, and dux takes it for its own again
+the next time it looks. Recreating an agent's working copy brings the same worktree back as
+dux's, also after dux has found its folder gone, as long as nothing is at its path. Once dux
+has found a folder at that path that it cannot confirm is the one it made, it no longer
+offers to recreate the working copy, and the agent's info says why. A recreate also stops
+while git still registers a worktree at that path that you locked, or that is on a branch
+dux cannot show it created for the agent: unlock it, or clear git's registration of that one
+worktree with `git worktree remove` and its path, then recreate. That command leaves the
+registrations of your other worktrees as they are, a worktree on a disk that is not mounted
+included.
 
 While an agent runs, dux notices a worktree of yours put where the agent's was: the agent
 keeps the branch dux gave it, and its delete dialog offers none of your branches. From then
-on dux writes nothing in that folder for the agent: staging, unstaging, committing and
-discarding in the Changes pane, push, pull, the startup command's rerun and a terminal
-opened for the agent are refused and say why, while the Changes pane still shows what is
-there.
+on dux leaves that folder alone for the agent, as it does a folder that is gone: the Changes
+pane says why instead of listing what is there, and staging, unstaging, committing and
+discarding, push, pull, the startup command's rerun, a terminal, starting, restarting or
+adding a tab, a fork, renaming the agent together with its branch and, in the browser,
+opening, saving, creating, renaming or deleting a file in the editor and dropping a file
+for the agent are refused and say why. dux remembers this across a restart, and moving the
+folder dux made back to its path ends it.
 
 Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree
 only while it is still the one dux made. A delete leaves the folder you put in its place,
@@ -871,7 +878,8 @@ a plain success, saying its worktree was already gone.
 
 dux knows the folder it made, not just its path. If you restore dux's `worktrees/` directory
 from a backup, or copy it somewhere else, dux can no longer tell which worktrees in it it
-made, and lists them as ones it cannot tell who made.
+made, and lists them as ones it cannot tell who made. On a disk that keeps no creation time
+for folders and reuses their numbers, a different folder can pass for the one dux made.
 
 Pick one with no agent and dux starts a new session in it, on its branch, with its files as
 they are. The branch came with the worktree, so the agent's delete dialog later offers that

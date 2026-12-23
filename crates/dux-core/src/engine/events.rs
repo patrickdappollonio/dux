@@ -3841,7 +3841,7 @@ impl Engine {
             check: Some(self.folder_check(session)),
             worktree_gone: matches!(
                 self.made_worktree_now(session),
-                super::MadeWorktreeNow::Gone
+                super::MadeWorktreeNow::Gone | super::MadeWorktreeNow::Replaced(_)
             ),
         })
     }
@@ -5327,11 +5327,17 @@ impl Engine {
         let mut moved: Vec<String> = Vec::new();
         let mut unsaved: Vec<StatusUpdate> = Vec::new();
         let mut identified = false;
-        let mut replaced = false;
+        let mut verdict_changed = false;
         for update in updates {
             if let Some((record, compared)) = update.replaced {
                 self.note_worktree_replaced(&update.session_id, record, compared);
-                replaced = true;
+                verdict_changed |= self.learn_worktree_replaced(&update.session_id, true);
+                continue;
+            }
+            if let Some((record, compared)) = update.returned {
+                if self.note_worktree_returned(&update.session_id, record, compared) {
+                    verdict_changed |= self.learn_worktree_replaced(&update.session_id, false);
+                }
                 continue;
             }
             // Read before the verdict on its folder changed to one git may not run
@@ -5414,7 +5420,10 @@ impl Engine {
         }
         let mut reactions: Vec<EventReaction> =
             unsaved.into_iter().map(EventReaction::Status).collect();
-        if (identified || replaced) && moved.is_empty() {
+        if verdict_changed && moved.is_empty() {
+            reactions.push(EventReaction::RebuildLeftItems);
+        }
+        if identified && moved.is_empty() {
             self.update_branch_sync_sessions();
         }
         if !moved.is_empty() {
@@ -5455,6 +5464,35 @@ impl Engine {
             logger::warn(&format!(
                 "could not record that the worktree of agent {session_id} was replaced: {err:#}"
             ));
+        }
+    }
+
+    /// Record that a branch-sync pass found the folder dux made for agent `session_id` back at
+    /// its worktree, a worktree of its project's repository, comparing it with `compared`:
+    /// record `record` is present again while it is still gone, replaced, with that identity.
+    /// Answers whether it is; a failure is logged and answers no.
+    fn note_worktree_returned(
+        &self,
+        session_id: &str,
+        record: crate::storage::WorktreeRecordId,
+        compared: crate::leftover_folders::FolderIdentity,
+    ) -> bool {
+        match self.session_store.note_worktree_returned(record, compared) {
+            Ok(returned) => {
+                if returned {
+                    logger::info(&format!(
+                        "[{session_id}] the folder dux made is back at the agent's worktree, so \
+                         dux works in it again"
+                    ));
+                }
+                returned
+            }
+            Err(err) => {
+                logger::warn(&format!(
+                    "could not record that the worktree of agent {session_id} is back: {err:#}"
+                ));
+                false
+            }
         }
     }
 
@@ -7017,6 +7055,20 @@ impl Engine {
                 status,
             ),
             WorkerEvent::BranchSyncReady(updates) => self.process_branch_sync_ready(updates),
+            WorkerEvent::WorktreeVerdicts(verdicts) => {
+                let mut changed = false;
+                for session_id in &verdicts.replaced {
+                    changed |= self.learn_worktree_replaced(session_id, true);
+                }
+                for session_id in &verdicts.returned {
+                    changed |= self.learn_worktree_replaced(session_id, false);
+                }
+                if changed {
+                    EventReaction::RebuildLeftItems
+                } else {
+                    EventReaction::Nothing
+                }
+            }
             WorkerEvent::GhStatusChecked {
                 generation,
                 outcome,

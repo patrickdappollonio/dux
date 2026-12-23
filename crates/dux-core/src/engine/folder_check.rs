@@ -25,6 +25,9 @@ pub struct FolderCheck {
     project: Option<PathBuf>,
     /// Where the corrected verdict goes: the engine's own worker channel.
     report: Option<Sender<WorkerEvent>>,
+    /// Whether a look found a folder other than the one dux made at a managed agent's
+    /// worktree, so the check refuses without asking git.
+    replaced: bool,
 }
 
 impl PartialEq for FolderCheck {
@@ -35,6 +38,7 @@ impl PartialEq for FolderCheck {
             && self.folder == other.folder
             && self.kind == other.kind
             && self.project == other.project
+            && self.replaced == other.replaced
     }
 }
 
@@ -47,6 +51,7 @@ impl std::hash::Hash for FolderCheck {
         self.folder.hash(state);
         self.kind.hash(state);
         self.project.hash(state);
+        self.replaced.hash(state);
     }
 }
 
@@ -61,7 +66,27 @@ impl FolderCheck {
             kind: session.workspace.kind(),
             project,
             report: None,
+            replaced: false,
         }
+    }
+
+    /// This check, refusing without asking git when `replaced`: a look found a folder other
+    /// than the one dux made at the agent's worktree.
+    pub(crate) fn refusing_if_replaced(mut self, replaced: bool) -> Self {
+        self.replaced = replaced;
+        self
+    }
+
+    /// Whether git finds the folder a work tree's top level in the repository of the
+    /// project's checkout. Blocking: it runs git.
+    pub(crate) fn worktree_of_its_project(&self) -> bool {
+        let Some(common) = crate::git::top_level_common_dir(&self.folder) else {
+            return false;
+        };
+        self.project
+            .as_deref()
+            .and_then(crate::git::work_tree_identity)
+            .is_some_and(|(_, projects)| projects == common)
     }
 
     /// This check, reporting a stale verdict on `tx` as the engine's probe would.
@@ -84,6 +109,15 @@ impl FolderCheck {
     ///
     /// The refusal, when git finds anything else at the folder.
     pub fn confirm(&self, doing: impl Into<Prose>) -> Result<(), FolderRefused> {
+        if self.replaced {
+            return Err(FolderRefused(
+                crate::working_copy::replaced_working_copy_write_refusal(
+                    &self.agent,
+                    doing.into(),
+                    &self.folder,
+                ),
+            ));
+        }
         let looked = std::time::Instant::now();
         if self.holds() {
             // A confirmation is a look too: no look that began before it may
@@ -218,11 +252,6 @@ impl FolderRefused {
         )
     }
 
-    /// The refusal `sentence` gives.
-    pub(crate) fn because(sentence: Prose) -> Self {
-        Self(sentence)
-    }
-
     /// The sentence, with the folder as a name chip.
     pub fn prose(&self) -> &Prose {
         &self.0
@@ -266,6 +295,7 @@ impl FolderCheck {
             kind: AgentWorkspaceKind::Managed,
             project: None,
             report: None,
+            replaced: false,
         }
     }
 }

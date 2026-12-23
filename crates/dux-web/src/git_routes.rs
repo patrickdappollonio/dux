@@ -189,14 +189,15 @@ fn quiet_changes_refusal(access: &dux_core::engine::SessionGitAccess) -> RouteRe
 }
 
 /// Resolve the directory the editor may root at for an agent. Refused with `422`
-/// when the directory is gone, and deliberately not gated on the repository verdict.
+/// when the directory is out of reach, gone or a folder dux cannot confirm it made, and
+/// deliberately not gated on the repository verdict.
 pub(crate) async fn resolve_editor_worktree(
     state: &AppState,
     session_id: String,
 ) -> Result<PathBuf, RouteRejection> {
     match state
         .engine
-        .session_missing_directory_reason(session_id.clone())
+        .session_out_of_reach_reason(session_id.clone())
         .await
     {
         Ok(Some(prose)) => {

@@ -208,6 +208,12 @@ impl Engine {
         {
             return Err(crate::answer::Refused::status(refusal).into());
         }
+        // A branch rename runs git in the agent's folder.
+        if branch_rename == BranchRename::AlsoTheBranch
+            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
+        {
+            return Err(crate::answer::Refused::prose(refusal).into());
+        }
         let branch = session.branch_name().map(str::to_string);
         let scope = self.current_origin.clone();
         let status = match self.prepare_branch_rename(session_id, name, branch_rename) {

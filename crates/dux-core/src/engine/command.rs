@@ -1050,6 +1050,12 @@ impl Engine {
                 StatusUpdate::error(crate::operations::CREATE_IN_FLIGHT_REFUSAL),
             ));
         }
+        // A fork copies its source's folder, which dux reads only while it is in reach.
+        if let CreateAgentRequest::ForkSession { source_session, .. } = request
+            && let Some(refusal) = self.directory_out_of_reach_prose(&source_session.id)
+        {
+            return Some((crate::wire::NotMade::Refused, StatusUpdate::error(refusal)));
+        }
         // A project being deleted takes no new agents: the deletion
         // has already decided which agents it removes.
         let project_id = request.project_id()?;
@@ -1336,6 +1342,18 @@ impl Engine {
             let refusal = refused.sentence("start this agent there");
             crate::logger::warn(&format!(
                 "refused to launch tab \"{tab_id}\" for agent \"{branch_name}\": its folder is being removed"
+            ));
+            return Some(StatusUpdate::error(refusal));
+        }
+        // Nothing starts in a worktree a look found replaced by a folder dux
+        // cannot confirm it made. A gone folder is the launch's own to look at
+        // again, as it may be back.
+        if self.worktree_replaced(session_id)
+            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
+        {
+            crate::logger::warn(&format!(
+                "refused to launch tab \"{tab_id}\" for agent \"{branch_name}\": dux cannot confirm \
+                 the folder at its worktree is the one it made"
             ));
             return Some(StatusUpdate::error(refusal));
         }

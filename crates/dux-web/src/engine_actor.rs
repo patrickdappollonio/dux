@@ -192,6 +192,11 @@ pub(crate) struct PullRequestResolutionInputs {
     pub(crate) worktrees_root: std::path::PathBuf,
 }
 
+/// Where a dropped file is saved: `None` when nothing answers to the pane, the sentence
+/// saying why when the agent behind it has its directory out of reach.
+pub(crate) type DropDestination =
+    Result<Option<dux_core::file_drop::FileDropDestination>, dux_core::prose::Prose>;
+
 /// One unit of work for the engine thread.
 pub(crate) enum EngineRequest {
     ApplyWire(
@@ -381,8 +386,8 @@ pub(crate) enum EngineRequest {
         oneshot::Sender<bool>,
     ),
     /// The sentence a route owes before it touches an agent's directory, or `None`
-    /// when the directory is there.
-    SessionMissingDirectoryReason(String, oneshot::Sender<Option<dux_core::prose::Prose>>),
+    /// when the directory is in reach.
+    SessionOutOfReachReason(String, oneshot::Sender<Option<dux_core::prose::Prose>>),
     /// What a changed-files read answered for one agent: `None` for a success,
     /// `Some(message)` for a failure, which the engine turns into a status.
     NoteChangedFilesOutcome(String, dux_core::changes_status::ReadOutcome),
@@ -396,18 +401,13 @@ pub(crate) enum EngineRequest {
     /// per-agent spelling. `None` when nothing answers to the id.
     PtyKeyForPaneId(String, oneshot::Sender<Option<String>>),
     /// Where a file dropped onto the pane showing this pty id should be saved,
-    /// resolved for a terminal, an agent's first tab, or an extra tab.
-    FileDropDestination(
-        String,
-        oneshot::Sender<Option<dux_core::file_drop::FileDropDestination>>,
-    ),
+    /// resolved for a terminal, an agent's first tab, or an extra tab, or why it
+    /// is not saved for the agent behind it.
+    FileDropDestination(String, oneshot::Sender<DropDestination>),
     /// Where a file dropped onto the editor's file tree should be saved: the
-    /// root-relative directory, inside that editor's root.
-    FileDropTreeDestination(
-        String,
-        String,
-        oneshot::Sender<Option<dux_core::file_drop::FileDropDestination>>,
-    ),
+    /// root-relative directory, inside that editor's root, or why it is not
+    /// saved for the agent behind it.
+    FileDropTreeDestination(String, String, oneshot::Sender<DropDestination>),
     /// The agent pane a drop on this pty id could affect: its session id and its
     /// worktree. `None` when no agent is behind the pane.
     FileDropRefreshTarget(
@@ -981,6 +981,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             reload_surface: engine.surface.start_surface(),
             admission: process_admission(engine),
             worktree_ops: engine.worktree_ops().clone(),
+            worker_tx: engine.worker_tx.clone(),
             settled_programs: engine.removal_coordination.settled_programs.clone(),
             operations: engine.operations.clone(),
             attachments: engine.attachments.clone(),
@@ -1332,6 +1333,9 @@ pub struct EngineHandle {
     /// The engine's per-worktree registry of operations in flight, shared so the
     /// editor, upload and git routes can register the worktree they write into.
     worktree_ops: dux_core::worktree_ops::WorktreeOps,
+    /// The engine's worker channel, where a look a route begins on a thread of its own
+    /// tells the engine what it found.
+    worker_tx: std::sync::mpsc::Sender<dux_core::worker::WorkerEvent>,
     /// The engine's recent settles of the questions about programs in a worktree,
     /// shared by handle so a route answers off the engine thread.
     settled_programs: dux_core::folder_programs::SettledLedger,
@@ -2085,23 +2089,24 @@ impl EngineHandle {
     }
 
     /// Resolve `pty_id` to a file-drop destination. `None` when the pty id is
-    /// unknown.
+    /// unknown, the refusal when the agent's directory is out of reach.
     pub(crate) async fn file_drop_destination(
         &self,
         pty_id: String,
-    ) -> Result<Option<dux_core::file_drop::FileDropDestination>, Unanswered> {
+    ) -> Result<DropDestination, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::FileDropDestination(pty_id, tx), rx)
             .await
     }
 
     /// Resolve `pty_id` plus a root-relative directory to an editor file-tree drop
-    /// destination: an agent's worktree, or a terminal's spawn directory.
+    /// destination: an agent's worktree, or a terminal's spawn directory; the
+    /// refusal when the agent's directory is out of reach.
     pub(crate) async fn file_drop_tree_destination(
         &self,
         pty_id: String,
         dir: String,
-    ) -> Result<Option<dux_core::file_drop::FileDropDestination>, Unanswered> {
+    ) -> Result<DropDestination, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::FileDropTreeDestination(pty_id, dir, tx), rx)
             .await
@@ -2193,17 +2198,14 @@ impl EngineHandle {
         .await
     }
 
-    /// See [`EngineRequest::SessionMissingDirectoryReason`].
-    pub(crate) async fn session_missing_directory_reason(
+    /// See [`EngineRequest::SessionOutOfReachReason`].
+    pub(crate) async fn session_out_of_reach_reason(
         &self,
         session_id: String,
     ) -> Result<Option<dux_core::prose::Prose>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        self.question(
-            EngineRequest::SessionMissingDirectoryReason(session_id, tx),
-            rx,
-        )
-        .await
+        self.question(EngineRequest::SessionOutOfReachReason(session_id, tx), rx)
+            .await
     }
 
     /// See [`EngineRequest::StandaloneFolder`].
@@ -2382,6 +2384,11 @@ impl EngineHandle {
     /// The engine's per-worktree registry of operations in flight.
     pub fn worktree_ops(&self) -> &dux_core::worktree_ops::WorktreeOps {
         &self.worktree_ops
+    }
+
+    /// The engine's worker channel, for a look a route begins on a thread of its own.
+    pub fn worker_tx(&self) -> &std::sync::mpsc::Sender<dux_core::worker::WorkerEvent> {
+        &self.worker_tx
     }
 
     /// The `[server]` limits a reload changes while dux serves. Shared, not copied.
@@ -2843,7 +2850,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
         | EngineRequest::ManagedWorkingCopies(..)
-        | EngineRequest::SessionMissingDirectoryReason(..)
+        | EngineRequest::SessionOutOfReachReason(..)
         | EngineRequest::PtyKeyForPaneId(..)
         | EngineRequest::FileDropDestination(..)
         | EngineRequest::FileDropTreeDestination(..)
@@ -4799,7 +4806,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::ManagedWorkingCopies(..)
         | EngineRequest::RecordManagedWorktreeStatus(..)
         | EngineRequest::RecordFolderRepoStatus(..)
-        | EngineRequest::SessionMissingDirectoryReason(..)
+        | EngineRequest::SessionOutOfReachReason(..)
         | EngineRequest::NoteChangedFilesOutcome(..)
         | EngineRequest::RecordOfferedBranches(..)
         | EngineRequest::PtyKeyForPaneId(..)
@@ -5480,10 +5487,18 @@ fn handle_request(
             answer(reply, engine.pty_key_for_pane_id(&pane_id));
         }
         EngineRequest::FileDropDestination(pty_id, reply) => {
-            answer(reply, engine.file_drop_destination(&pty_id));
+            let destination = match engine.file_drop_refusal(&pty_id) {
+                Some(refusal) => Err(refusal),
+                None => Ok(engine.file_drop_destination(&pty_id)),
+            };
+            answer(reply, destination);
         }
         EngineRequest::FileDropTreeDestination(pty_id, dir, reply) => {
-            answer(reply, engine.file_drop_tree_destination(&pty_id, &dir));
+            let destination = match engine.file_drop_refusal(&pty_id) {
+                Some(refusal) => Err(refusal),
+                None => Ok(engine.file_drop_tree_destination(&pty_id, &dir)),
+            };
+            answer(reply, destination);
         }
         EngineRequest::FileDropRefreshTarget(pty_id, reply) => {
             answer(reply, engine.file_drop_refresh_target(&pty_id));
@@ -5537,8 +5552,8 @@ fn handle_request(
             engine.record_offered_branches(&session_id, &names);
         }
         EngineRequest::PostStatus(status) => engine.post_status(status),
-        EngineRequest::SessionMissingDirectoryReason(session_id, reply) => {
-            answer(reply, missing_directory_reason(engine, &session_id));
+        EngineRequest::SessionOutOfReachReason(session_id, reply) => {
+            answer(reply, out_of_reach_reason(engine, &session_id));
         }
         EngineRequest::SessionGitAccess(session_id, reply) => {
             answer(reply, session_git_access(engine, &session_id));
@@ -5866,14 +5881,12 @@ fn session_worktree(engine: &Engine, session_id: &str) -> Option<String> {
         .map(|s| s.directory().to_string())
 }
 
-/// Why an agent's directory is gone, if it is. Refreshed off-thread, so this call
-/// answers with the previous verdict and the next one sees the new answer.
-fn missing_directory_reason(
-    engine: &mut Engine,
-    session_id: &str,
-) -> Option<dux_core::prose::Prose> {
+/// Why an agent's directory is out of reach, if it is: gone, or a folder dux cannot confirm
+/// it made. Refreshed off-thread, so this call answers with the previous verdict and the
+/// next one sees the new answer.
+fn out_of_reach_reason(engine: &mut Engine, session_id: &str) -> Option<dux_core::prose::Prose> {
     engine.spawn_folder_repo_probe(session_id);
-    engine.missing_directory_prose(session_id)
+    engine.directory_out_of_reach_prose(session_id)
 }
 
 /// What git may do in an agent's folder. Refresh first: the probe is off-thread, so

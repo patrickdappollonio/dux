@@ -221,6 +221,7 @@ fn look_ended(engine: &crate::engine::Engine) {
         &engine.paths.sessions_db_path,
         &engine.projects[0],
         engine.worktree_ops(),
+        &engine.worker_tx,
     )
     .wait();
     assert!(
@@ -985,6 +986,8 @@ fn a_working_copy_whose_worktree_was_replaced_is_not_recreated() {
     std::fs::remove_dir_all(worktree).unwrap();
     crate::engine::test_support::git(&repo, &["worktree", "prune"]);
     engine.sessions = engine.session_store.load_sessions().unwrap();
+    // A start learns from the records what the looks found.
+    engine.learn_replaced_worktrees();
 
     found_missing(&mut engine, "s-swapped");
 
@@ -1565,4 +1568,133 @@ fn a_working_copy_on_a_branch_dux_cannot_prove_is_recreated_over_its_recorded_re
     std::fs::remove_dir_all(worktree).unwrap();
 
     recreated_on_its_record(&mut engine, "s-otter", worktree, before);
+}
+
+/// Waits until a branch-sync pass of `engine`'s running loop has looked at `worktree` once
+/// more after now and the pass before it has ended, handing the engine what its workers send.
+fn next_pass_over(engine: &mut crate::engine::Engine, worktree: &std::path::Path) {
+    for _ in 0..2 {
+        let (looked_tx, looked_rx) = std::sync::mpsc::channel();
+        crate::engine::branch_sync_hooks::before_look(
+            worktree,
+            Box::new(move || {
+                let _ = looked_tx.send(());
+            }),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while looked_rx.try_recv().is_err() {
+            assert!(std::time::Instant::now() < deadline, "no pass looked");
+            if let Ok(event) = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_millis(20))
+            {
+                let _ = engine.process_worker_event(event);
+            }
+        }
+    }
+    while let Ok(event) = engine
+        .worker_rx
+        .recv_timeout(std::time::Duration::from_millis(200))
+    {
+        let _ = engine.process_worker_event(event);
+    }
+}
+
+/// Puts a folder of its own, with a file in it, at `worktree`, as a person's copy is.
+fn another_folder_at(worktree: &std::path::Path) {
+    std::fs::create_dir(worktree).unwrap();
+    std::fs::write(worktree.join("theirs.txt"), "the person's\n").unwrap();
+}
+
+/// Whether a terminal opens for agent `s-agent`, as a write in its folder is let through;
+/// one that opens is closed again.
+fn a_terminal_opens(engine: &mut crate::engine::Engine) -> Result<(), String> {
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    let (terminal, _) = engine
+        .create_companion_terminal("s-agent", 24, 80)
+        .map_err(|err| format!("{err:#}"))?;
+    engine.companion_terminals.remove(&terminal);
+    Ok(())
+}
+
+/// The folder dux made, moved aside while another stood at its path and moved back, is dux's
+/// again after the next branch-sync pass, and dux works in it; another folder moved in instead
+/// never is.
+#[test]
+fn the_worktree_dux_made_moved_back_after_a_pass_found_it_replaced_is_in_reach_again() {
+    let (mut engine, tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = worktrees[0].clone();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let aside = tmp.path().join("aside");
+    std::fs::rename(&worktree, &aside).unwrap();
+    another_folder_at(&worktree);
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+    engine.spawn_branch_sync_worker();
+    next_pass_over(&mut engine, &worktree);
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("gone", Some("replaced"))
+    );
+    assert!(a_terminal_opens(&mut engine).is_err());
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    another_folder_at(&worktree);
+    next_pass_over(&mut engine, &worktree);
+    let other = a_terminal_opens(&mut engine);
+    std::fs::remove_dir_all(&worktree).unwrap();
+    std::fs::rename(&aside, &worktree).unwrap();
+    next_pass_over(&mut engine, &worktree);
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert!(other.is_err(), "another folder moved in is not dux's");
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("present", Some("returned"))
+    );
+    assert_eq!(a_terminal_opens(&mut engine), Ok(()));
+}
+
+/// A look at the records tells the engine an agent's worktree it found replaced, and found
+/// back once the folder dux made is at its path again, so dux leaves the folder alone and then
+/// works in it again.
+#[test]
+fn a_look_tells_the_engine_a_worktree_it_found_replaced_and_back() {
+    let (mut engine, tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = worktrees[0].clone();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let aside = tmp.path().join("aside");
+    std::fs::rename(&worktree, &aside).unwrap();
+    another_folder_at(&worktree);
+
+    look_ended(&engine);
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::WorktreeVerdicts(_))
+    });
+    let replaced = a_terminal_opens(&mut engine);
+    std::fs::remove_dir_all(&worktree).unwrap();
+    std::fs::rename(&aside, &worktree).unwrap();
+    look_ended(&engine);
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::WorktreeVerdicts(_))
+    });
+
+    assert!(
+        replaced
+            .as_ref()
+            .is_err_and(|said| said.contains("cannot confirm the folder at")),
+        "{replaced:?}"
+    );
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("present", Some("returned"))
+    );
+    assert_eq!(a_terminal_opens(&mut engine), Ok(()));
 }

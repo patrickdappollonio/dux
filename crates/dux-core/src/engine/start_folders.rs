@@ -207,13 +207,36 @@ impl Engine {
     fn hold_worktree_records(&mut self) {
         let db = &self.paths.sessions_db_path;
         let ops = self.worktree_ops();
+        let tx = &self.worker_tx;
         let holds = self
             .projects
             .iter()
             .filter(|project| !project.path_missing)
-            .map(|project| crate::worktree_manager::look_at_records_later(db, project, ops))
+            .map(|project| crate::worktree_manager::look_at_records_later(db, project, ops, tx))
             .collect();
         self.start_folders.holds = holds;
+    }
+
+    /// Learn, once at start, which agents' worktrees an earlier look found replaced by a
+    /// folder dux cannot confirm it made; the looks and the branch-sync passes tell the rest.
+    /// A read that fails is logged, and the next look tells them again.
+    pub(crate) fn learn_replaced_worktrees(&mut self) {
+        match self.session_store.agents_with_replaced_worktrees() {
+            Ok(agents) => {
+                for agent in agents {
+                    if self
+                        .session_by_id(&agent)
+                        .is_some_and(|session| session.workspace.as_managed().is_some())
+                    {
+                        self.replaced_worktrees.insert(agent);
+                    }
+                }
+            }
+            Err(err) => crate::logger::warn(&format!(
+                "could not read which agents' worktrees a look found replaced, so the next look \
+                 says it again: {err:#}"
+            )),
+        }
     }
 
     /// Begin settling each worktree record a create or a removal left unsettled: a

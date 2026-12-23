@@ -222,16 +222,14 @@ impl Engine {
                 crate::answer::Refused::unknown(crate::answer::Subject::Session, "unknown session")
             })?;
         // A shell cannot start in a directory that is gone, and the error the
-        // spawn would give says nothing about which directory or what to do.
-        if let Some(reason) = self.missing_directory_reason(session_id) {
-            anyhow::bail!("{reason}");
+        // spawn would give says nothing about which directory or what to do; nor
+        // does one start in a folder dux cannot confirm it made.
+        if let Some(reason) = self.directory_out_of_reach_prose(session_id) {
+            anyhow::bail!(crate::answer::Refused::prose(reason));
         }
         // Nothing new may start in a folder a removal has claimed.
         if let Some(refused) = self.worktree_ops().removal_refusal(session.directory()) {
             anyhow::bail!("{}", refused.sentence("open a terminal there"));
-        }
-        if let Some(refusal) = self.replaced_worktree_refusal(&session, "open a terminal") {
-            anyhow::bail!(crate::answer::Refused::prose(refusal));
         }
 
         // The look at the folder and git's confirmation share one short wait.
@@ -692,9 +690,10 @@ impl Engine {
             ));
         }
         let session = self.session_behind_pty(pty_id)?;
-        // No destination when the agent's directory is gone: the upload directory
-        // lives inside it, so creating one would name a path that leads nowhere.
-        if self.missing_directory_reason(&session.id).is_some() {
+        // No destination when the agent's directory is out of reach: the upload
+        // directory lives inside it, so creating one would name a path that leads
+        // nowhere or write in a folder dux cannot confirm it made.
+        if self.directory_out_of_reach_prose(&session.id).is_some() {
             return None;
         }
         Some(crate::file_drop::FileDropDestination::AgentUploads {
@@ -738,10 +737,25 @@ impl Engine {
             });
         }
         let session = self.session_behind_pty(pty_id)?;
+        if self.directory_out_of_reach_prose(&session.id).is_some() {
+            return None;
+        }
         Some(crate::file_drop::FileDropDestination::WorktreeDirectory {
             worktree: session.directory().into(),
             relative: relative.to_string(),
         })
+    }
+
+    /// Why a file dropped onto the pane showing `pty_id` is not saved for its agent: the
+    /// agent's directory is out of reach, gone or a folder dux cannot confirm it made. `None`
+    /// for a terminal's pane, whose drop lands where its shell stands, and for an agent in
+    /// reach.
+    pub fn file_drop_refusal(&self, pty_id: &str) -> Option<crate::prose::Prose> {
+        if self.companion_terminals.contains_key(pty_id) {
+            return None;
+        }
+        let session = self.session_behind_pty(pty_id)?;
+        self.directory_out_of_reach_prose(&session.id)
     }
 
     /// The agent pane whose changed files a drop on `pty_id` could affect, or
@@ -1326,7 +1340,7 @@ mod tests {
             .insert("s1".to_string(), crate::git::FolderRepoStatus::Missing);
 
         let reason = engine
-            .missing_directory_reason("s1")
+            .directory_out_of_reach_reason("s1")
             .expect("the one sentence");
         assert!(reason.contains("/tmp/s1-worktree"), "{reason}");
         assert!(reason.contains("recreated"), "{reason}");

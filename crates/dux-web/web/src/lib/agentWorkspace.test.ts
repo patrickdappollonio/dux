@@ -60,6 +60,22 @@ describe("a working copy that is gone", () => {
     expect(workingCopyMissing(missingCopy)).toBe(true)
   })
 
+  // A folder dux cannot confirm it made is out of reach as a gone one is: the
+  // pane says the server's sentence and its git items are greyed out.
+  it("makes the changes region quiet for a folder dux cannot confirm it made", () => {
+    const replaced: AgentWorkspaceWire = {
+      ...managed,
+      worktree_replaced: true,
+      quiet_reason:
+        'dux leaves the working copy of agent "feat" alone because it cannot confirm the folder at /managed/wt is the one it made; put the folder dux made back there, or delete the agent if you no longer need it.',
+    }
+    expect(changesQuietReason(replaced)).toBe(replaced.quiet_reason)
+    expect(changesGitBlockedReason(replaced)).toBe(
+      "dux cannot confirm the folder at this working copy is the one it made.",
+    )
+    expect(workingCopyMissing(replaced)).toBe(false)
+  })
+
   it("leaves a healthy managed agent exactly as it was", () => {
     expect(changesQuietReason(managed)).toBeNull()
     expect(workingCopyMissing(managed)).toBe(false)

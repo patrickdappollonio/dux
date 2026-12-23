@@ -400,9 +400,14 @@ pub(crate) fn folder_check_refusal(agent_name: &str, doing: Prose, state: Prose)
         .then(state)
 }
 
+/// What the person can do once a look found a folder other than the one dux made at an
+/// agent's working copy: the folder dux made coming back is the one way dux works there again.
+const REPLACED_WORKING_COPY_REMEDY: &str = " is the one it made; put the folder dux made back there, or delete the agent if you no \
+     longer need it.";
+
 /// The refusal of `doing` ("stage the file", "push") in agent `agent_name`'s working copy at
 /// `folder` once a look found a folder there other than the one dux made: dux cannot confirm
-/// the folder is its own, so it writes nothing there.
+/// the folder is its own, so it reads and writes nothing there.
 pub(crate) fn replaced_working_copy_write_refusal(
     agent_name: &str,
     doing: Prose,
@@ -415,7 +420,18 @@ pub(crate) fn replaced_working_copy_write_refusal(
         .quoted(agent_name)
         .text(" because it cannot confirm the folder at ")
         .name(shorten_home(folder))
-        .text(" is the one it made; delete the agent if you no longer need it.")
+        .text(REPLACED_WORKING_COPY_REMEDY)
+}
+
+/// Why nothing dux does reaches agent `agent_name`'s working copy at `folder` once a look found
+/// a folder there other than the one dux made.
+pub(crate) fn replaced_working_copy_prose(agent_name: &str, folder: &Path) -> Prose {
+    Prose::new()
+        .text("dux leaves the working copy of agent ")
+        .quoted(agent_name)
+        .text(" alone because it cannot confirm the folder at ")
+        .name(shorten_home(folder))
+        .text(REPLACED_WORKING_COPY_REMEDY)
 }
 
 /// The short label the agent row and the info panel show, where there is room

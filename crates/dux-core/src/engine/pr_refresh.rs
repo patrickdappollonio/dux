@@ -216,6 +216,13 @@ impl Engine {
                  working copy, then try again."
             ]));
         }
+        // Finding them by branch reads the folder, which dux does only while it is in reach.
+        if !has_prs
+            && self.worktree_replaced(session_id)
+            && let Some(reason) = self.directory_out_of_reach_prose(session_id)
+        {
+            return Err(refusal(reason.into()));
+        }
         if !has_prs && session.supports_branch_git() {
             // A worktree the person made is refused in its own words while it is
             // not a worktree of its project; a managed one always passes here.

@@ -49,6 +49,9 @@ export type AgentWorkspaceWire =
       /** True when the worktree directory is gone from disk (e.g. removed by the agent).
        *  Absent on older servers or before the first probe; treat as present. */
       worktree_missing?: boolean
+      /** True when a look found a folder at the worktree's path that dux cannot confirm it
+       *  made, so dux reads and writes nothing there. Absent on older servers. */
+      worktree_replaced?: boolean
       /** Whether this agent's provider picks its conversation back up in the
        * same directory. The recreate confirmation promises exactly that. */
       conversation_resumes?: boolean
@@ -233,7 +236,8 @@ export function changesQuietReason(
 ): string | null {
   if (isPlainFolderChanges(workspace)) return null
   const reason = matchWorkspace(workspace, {
-    managed: (w) => (w.worktree_missing ? w.quiet_reason : null),
+    managed: (w) =>
+      w.worktree_missing || w.worktree_replaced ? w.quiet_reason : null,
     folder: (w) => (w.repo_status === "working_repo" ? null : w.quiet_reason),
     external: (w) => w.quiet_reason,
   })
@@ -241,6 +245,8 @@ export function changesQuietReason(
 }
 
 const WORKING_COPY_GONE = "This working copy no longer exists on disk."
+const WORKING_COPY_REPLACED =
+  "dux cannot confirm the folder at this working copy is the one it made."
 const FOLDER_GONE = "This folder no longer exists on disk."
 const WORKTREE_GONE = "This worktree no longer exists on disk."
 
@@ -251,7 +257,8 @@ export function changesGitBlockedReason(
 ): string | null {
   if (changesQuietReason(workspace) === null) return null
   return matchWorkspace(workspace, {
-    managed: () => WORKING_COPY_GONE,
+    managed: (w) =>
+      w.worktree_replaced ? WORKING_COPY_REPLACED : WORKING_COPY_GONE,
     folder: (w) => {
       switch (w.repo_status) {
         case "working_repo":

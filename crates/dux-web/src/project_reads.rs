@@ -548,6 +548,7 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
         Ok(Some(inputs)) => {
             let project_name = inputs.project.name.clone();
             let ops = state.engine.worktree_ops().clone();
+            let worker_tx = state.engine.worker_tx().clone();
             match tokio::task::spawn_blocking(move || {
                 let entries = classify_managed_worktrees(&inputs, &ops)?;
                 let (persons, unknown) = unmanaged_worktree_views(&inputs)?;
@@ -558,6 +559,7 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
                     &inputs.paths.sessions_db_path,
                     &inputs.project,
                     &ops,
+                    &worker_tx,
                 );
                 Ok::<_, String>((entries, leftovers, persons, unknown))
             })

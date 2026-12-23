@@ -149,6 +149,9 @@ pub enum WorktreeStateReason {
     NoLongerAWorktree,
     /// A folder other than the one dux recorded is at its path now.
     Replaced,
+    /// The folder dux recorded is at its path again, and git lists it, after a look found
+    /// another there.
+    Returned,
 }
 
 impl WorktreeStateReason {
@@ -166,6 +169,7 @@ impl WorktreeStateReason {
             "left_behind" => Self::LeftBehind,
             "no_longer_a_worktree" => Self::NoLongerAWorktree,
             "replaced" => Self::Replaced,
+            "returned" => Self::Returned,
             _ => return None,
         })
     }
@@ -184,6 +188,7 @@ impl WorktreeStateReason {
             Self::LeftBehind => "left_behind",
             Self::NoLongerAWorktree => "no_longer_a_worktree",
             Self::Replaced => "replaced",
+            Self::Returned => "returned",
         }
     }
 }
@@ -336,6 +341,27 @@ pub struct HeldRecord {
     /// The git common directory of the repository a look found it listed in, or its create
     /// made it in; `None` while neither has.
     repository: Option<crate::leftover_folders::FolderIdentity>,
+    /// Whether a look found a folder other than the one recorded at its path, so the record
+    /// is gone, replaced; a look holds it only to see the folder dux made come back.
+    pub replaced: bool,
+}
+
+/// The live agents whose worktree record a look changed: found replaced by a folder dux cannot
+/// confirm it made, or found back after that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldVerdicts {
+    /// The agents whose worktree a look found replaced.
+    pub replaced: Vec<String>,
+    /// The agents whose worktree a look found back.
+    pub returned: Vec<String>,
+}
+
+impl HeldVerdicts {
+    /// Whether the look changed no agent's worktree record.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.replaced.is_empty() && self.returned.is_empty()
+    }
 }
 
 /// The worktree record an agent's record names, as it stands.
@@ -415,6 +441,9 @@ pub enum GitListing {
     Missing,
     /// git lists it no more, and its folder is still there.
     Unregistered,
+    /// git lists it, and the folder at its path is the one dux recorded again, after a look
+    /// found another there.
+    Returned,
 }
 
 /// A worktree the records say dux made, present or being removed.
@@ -2241,22 +2270,74 @@ pub(super) fn note_worktree_replaced_in(
     conn: &Connection,
     id: WorktreeRecordId,
     compared: Option<crate::leftover_folders::FolderIdentity>,
-) -> Result<()> {
-    conn.execute(
-        "update worktree_records set state = 'gone', state_reason = ?2, state_changed_at = ?3, \
+) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "update worktree_records set state = 'gone', state_reason = ?2, state_changed_at = ?3, \
          checked_at = ?3 where id = ?1 and state = 'present' \
          and dev is ?4 and ino is ?5 and birth_ns is ?6",
-        params![
-            id.0,
-            WorktreeStateReason::Replaced.as_str(),
-            Utc::now().to_rfc3339(),
-            compared.map(|i| i.dev.cast_signed()),
-            compared.map(|i| i.ino.cast_signed()),
-            compared.and_then(|i| i.birth_ns),
-        ],
+            params![
+                id.0,
+                WorktreeStateReason::Replaced.as_str(),
+                Utc::now().to_rfc3339(),
+                compared.map(|i| i.dev.cast_signed()),
+                compared.map(|i| i.ino.cast_signed()),
+                compared.and_then(|i| i.birth_ns),
+            ],
+        )
+        .context("failed to record that a look found another folder at a worktree")?;
+    Ok(changed > 0)
+}
+
+/// The condition, on the record aliased `record`, that no live record holds its path or its
+/// place under the worktrees folder.
+fn no_live_record_at_its_place(record: &str) -> String {
+    format!(
+        "not exists (select 1 from worktree_records live where live.state in {LIVE_STATES} \
+         and (live.path = {record}.path or (live.path_in_root is not null \
+         and live.path_in_root = {record}.path_in_root)))"
     )
-    .context("failed to record that a look found another folder at a worktree")?;
-    Ok(())
+}
+
+/// [`SessionStore::note_worktree_returned`] on `conn`, for a caller inside a transaction;
+/// whether the record changed.
+pub(super) fn note_worktree_returned_in(
+    conn: &Connection,
+    id: WorktreeRecordId,
+    compared: crate::leftover_folders::FolderIdentity,
+) -> Result<bool> {
+    let changed = conn
+        .execute(
+            &format!(
+                "update worktree_records set state = 'present', state_reason = ?2, \
+                 state_changed_at = ?3, checked_at = ?3 where id = ?1 and state = 'gone' \
+                 and state_reason = ?4 and dev is ?5 and ino is ?6 and birth_ns is ?7 and {}",
+                no_live_record_at_its_place("worktree_records")
+            ),
+            params![
+                id.0,
+                WorktreeStateReason::Returned.as_str(),
+                Utc::now().to_rfc3339(),
+                WorktreeStateReason::Replaced.as_str(),
+                compared.dev.cast_signed(),
+                compared.ino.cast_signed(),
+                compared.birth_ns,
+            ],
+        )
+        .context("failed to record that the folder dux made is back at a worktree")?;
+    Ok(changed > 0)
+}
+
+/// The live agents whose record names worktree record `id`.
+fn live_agents_of_in(conn: &Connection, id: WorktreeRecordId) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "select agent_id from agent_records where worktree_id = ?1 and deleted_at is null \
+         order by seq",
+    )?;
+    let agents = stmt
+        .query_map(params![id.0], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(agents)
 }
 
 /// [`SessionStore::follow_worktree_branch`] on `conn`, for a caller inside a transaction.
@@ -2537,7 +2618,44 @@ impl SessionStore {
         id: WorktreeRecordId,
         compared: Option<crate::leftover_folders::FolderIdentity>,
     ) -> Result<()> {
-        note_worktree_replaced_in(&self.conn, id, compared)
+        note_worktree_replaced_in(&self.conn, id, compared).map(drop)
+    }
+
+    /// Records that a look found the folder dux recorded for record `id` back at its path,
+    /// git listing it as a worktree of its project's repository, after a look found another
+    /// there: the record is present again, only while it is gone, replaced, still holds
+    /// `compared`, the identity the look read from it, and no live record holds its place.
+    /// Answers whether it changed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails.
+    pub fn note_worktree_returned(
+        &self,
+        id: WorktreeRecordId,
+        compared: crate::leftover_folders::FolderIdentity,
+    ) -> Result<bool> {
+        note_worktree_returned_in(&self.conn, id, compared)
+    }
+
+    /// The live agents whose worktree record a look found replaced by a folder dux cannot
+    /// confirm it made, which a start learns once.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn agents_with_replaced_worktrees(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "select a.agent_id from agent_records a join worktree_records w \
+             on w.id = a.worktree_id where a.deleted_at is null and w.state = 'gone' \
+             and w.state_reason = ?1 order by a.seq",
+        )?;
+        let agents = stmt
+            .query_map(params![WorktreeStateReason::Replaced.as_str()], |row| {
+                row.get(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(agents)
     }
 
     /// The record of the worktree the newest record of agent `agent_id` names, if any, the
@@ -2686,8 +2804,10 @@ impl SessionStore {
     }
 
     /// The present records a look holds against git's listing of the repository at `repo`,
-    /// project `project_id`'s; one that names no repository is taken by its project. A record
-    /// left removing is a start's to settle, and a gone one never names a worktree again.
+    /// project `project_id`'s, and the gone ones a look found replaced whose folder identity
+    /// dux recorded and whose place no live record holds, which only the folder dux made coming
+    /// back changes; one that names no repository is taken by its project. A record left
+    /// removing is a start's to settle, and any other gone one never names a worktree again.
     ///
     /// # Errors
     ///
@@ -2697,21 +2817,28 @@ impl SessionStore {
         repo: &str,
         project_id: &str,
     ) -> Result<Vec<HeldRecord>> {
-        let mut stmt = self.conn.prepare(
-            "select id, path, path_in_root, repo_dev, repo_ino, repo_birth_ns, dev, ino, birth_ns \
-             from worktree_records \
+        let mut stmt = self.conn.prepare(&format!(
+            "select id, path, path_in_root, repo_dev, repo_ino, repo_birth_ns, dev, ino, birth_ns, \
+             state \
+             from worktree_records w \
              where (project_path = ?1 or (project_path is null and project_id = ?2)) \
-             and state = 'present' order by id",
+             and (state = 'present' or (state = 'gone' and state_reason = ?3 \
+             and ino is not null and {})) order by id",
+            no_live_record_at_its_place("w")
+        ))?;
+        let rows = stmt.query_map(
+            params![repo, project_id, WorktreeStateReason::Replaced.as_str()],
+            |row| {
+                Ok(HeldRecord {
+                    id: WorktreeRecordId(row.get(0)?),
+                    path: row.get(1)?,
+                    path_in_root: row.get(2)?,
+                    repository: identity_in(row, 3)?,
+                    identity: identity_in(row, 6)?,
+                    replaced: row.get::<_, String>(9)? == "gone",
+                })
+            },
         )?;
-        let rows = stmt.query_map(params![repo, project_id], |row| {
-            Ok(HeldRecord {
-                id: WorktreeRecordId(row.get(0)?),
-                path: row.get(1)?,
-                path_in_root: row.get(2)?,
-                repository: identity_in(row, 3)?,
-                identity: identity_in(row, 6)?,
-            })
-        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2736,25 +2863,36 @@ impl SessionStore {
         &self,
         seen: &[(HeldRecord, GitListing)],
         repository: crate::leftover_folders::FolderIdentity,
-    ) -> Result<()> {
+    ) -> Result<HeldVerdicts> {
         let changes: Vec<_> = seen
             .iter()
             .filter(|(record, listing)| match (record.repository, listing) {
-                (None, GitListing::Listed | GitListing::Replaced) => true,
+                (None, GitListing::Listed | GitListing::Replaced | GitListing::Returned) => true,
                 (None, GitListing::Missing | GitListing::Unregistered)
                 | (Some(_), GitListing::Listed) => false,
                 (
                     Some(found_in),
-                    GitListing::Replaced | GitListing::Missing | GitListing::Unregistered,
+                    GitListing::Replaced
+                    | GitListing::Missing
+                    | GitListing::Unregistered
+                    | GitListing::Returned,
                 ) => found_in.is(&repository),
             })
             .collect();
+        let mut verdicts = HeldVerdicts::default();
         if changes.is_empty() {
-            return Ok(());
+            return Ok(verdicts);
         }
         let tx = immediate_tx(&self.conn).context("failed to start holding worktree records")?;
         for (record, listing) in changes {
             match listing {
+                GitListing::Returned => {
+                    if let Some(identity) = record.identity
+                        && note_worktree_returned_in(&tx, record.id, identity)?
+                    {
+                        verdicts.returned.extend(live_agents_of_in(&tx, record.id)?);
+                    }
+                }
                 GitListing::Listed => {
                     tx.execute(
                         "update worktree_records set repo_dev = ?2, repo_ino = ?3, \
@@ -2769,7 +2907,9 @@ impl SessionStore {
                     )?;
                 }
                 GitListing::Replaced => {
-                    note_worktree_replaced_in(&tx, record.id, record.identity)?;
+                    if note_worktree_replaced_in(&tx, record.id, record.identity)? {
+                        verdicts.replaced.extend(live_agents_of_in(&tx, record.id)?);
+                    }
                 }
                 GitListing::Missing => {
                     note_worktree_gone_in(&tx, record.id, WorktreeStateReason::SeenMissing)?;
@@ -2781,7 +2921,7 @@ impl SessionStore {
         }
         tx.commit()
             .context("failed to commit what git lists of worktree records")?;
-        Ok(())
+        Ok(verdicts)
     }
 
     /// What the newest record of a worktree dux made or adopted at `path` says to a removal of
