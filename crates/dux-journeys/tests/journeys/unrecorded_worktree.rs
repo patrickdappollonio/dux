@@ -1,0 +1,355 @@
+//! A git worktree the person added by hand inside dux's own worktrees folder,
+//! in the project's folder where dux puts its worktrees: dux has no record of
+//! making it, so it lists it as one it cannot tell who made, and no agent, delete,
+//! worktree-manager removal, project delete or restart changes it.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use reqwest::Method;
+use serde_json::Value;
+
+use dux_journeys::dux::{Exec, Stop};
+use dux_journeys::{Client, Dux, DuxOptions, eventually, journey};
+
+/// The project's repository, seeded by the image.
+const REPO: &str = "/repos/demo-api";
+
+/// The worktree the person adds by hand in dux's folder for the project.
+const BY_HAND: &str = "/data/dux/worktrees/demo-api/by-hand";
+
+/// The branch the person made the worktree on.
+const BRANCH: &str = "by-hand";
+
+/// The commit the person made on that branch.
+const OWN_COMMIT: &str = "Work of my own";
+
+/// The program the agent runs: the stand-in provider the image has.
+const FAKE_AGENT: &str = "fake";
+
+/// The sentence the listing gives a worktree in dux's folder that dux has no
+/// record of making.
+const NO_RECORD: &str =
+    "dux cannot tell who made it: it is in dux's own worktree folder, and dux has no record of \
+     making it.";
+
+/// What the person has of the worktree, by name.
+type Held = BTreeMap<String, String>;
+
+/// What the person has of the worktree, read as a shell script: the folder with
+/// its inode, birth and change time, each file with its mode, inode, change time
+/// and content, the status, the staged and unstaged work, the reflog, git's
+/// registration of the worktree, and every branch with its tip. A folder that is
+/// gone reads as such.
+const HELD: &str = r#"
+if cd @BY_HAND@ 2>/dev/null; then
+  echo "folder stat=$(stat -c 'type %F mode %a inode %i born %w changed %z' .)"
+  echo "gitlink=$(cat .git)"
+  echo "branch=$(git symbolic-ref --quiet --short HEAD)"
+  echo "commit=$(git rev-parse HEAD) $(git log -1 --format=%s)"
+  echo "status=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all | tr '\n' ';')"
+  echo "staged work=$(git --no-optional-locks -c color.diff=false diff --cached | sha256sum)"
+  echo "unstaged work=$(git --no-optional-locks -c color.diff=false diff | sha256sum)"
+  echo "reflog=$(git reflog show --format='%H %gs' HEAD | tr '\n' ';')"
+  echo "files=$(find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum | tr '\n' ';')"
+  echo "file stats=$(find . -path ./.git -prune -o -print | LC_ALL=C sort | xargs -d '\n' stat -c '%n %F mode %a inode %i size %s changed %z' | tr '\n' ';')"
+else
+  echo 'folder=gone'
+fi
+echo "registered=$(git -C @REPO@ worktree list --porcelain | grep -A2 -x 'worktree @BY_HAND@' | tr '\n' ';')"
+echo "branches=$(git -C @REPO@ for-each-ref --format='%(refname) %(objectname)' refs/heads/@BRANCH@ | tr '\n' ';')"
+"#;
+
+/// [`HELD`], read now.
+async fn held(dux: &Dux) -> Held {
+    let script = HELD
+        .replace("@BY_HAND@", BY_HAND)
+        .replace("@REPO@", REPO)
+        .replace("@BRANCH@", BRANCH);
+    dux.exec(&script)
+        .await
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(what, value)| (what.to_string(), value.to_string()))
+        .collect()
+}
+
+/// Fail naming everything of the worktree that is not as the person left it.
+fn assert_untouched(before: &Held, after: &Held, how: &str) {
+    let changed: Vec<String> = before
+        .iter()
+        .filter(|(what, was)| after.get(*what) != Some(was))
+        .map(|(what, was)| {
+            format!(
+                "{what}: was {was}, is now {}",
+                after.get(what).map_or("gone", String::as_str)
+            )
+        })
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "after {how}, the worktree is not as the person left it:\n  {}",
+        changed.join("\n  ")
+    );
+}
+
+/// `dux <args>` inside the container, against its running dux.
+async fn cli(dux: &Dux, args: &str) -> Exec {
+    dux.exec(&format!("dux {args}")).await
+}
+
+/// [`cli`], panicking with what it printed unless it exited 0.
+async fn cli_ok(dux: &Dux, args: &str) -> Exec {
+    let run = cli(dux, args).await;
+    assert_eq!(run.code, 0, "dux {args}:\n{}", run.output());
+    run
+}
+
+/// The last line a command printed: the id a create prints after its sentence.
+fn last_line(run: &Exec) -> String {
+    run.stdout.lines().last().unwrap_or_default().to_string()
+}
+
+/// The worktree, added by hand in dux's folder for the project on a branch of
+/// its own, with a commit of its own, a changed file, a staged new file and a
+/// file git does not know; what it holds, checked against what was made.
+async fn the_persons_worktree(dux: &Dux) -> Held {
+    dux.exec_ok(&format!(
+        "set -e\n\
+         mkdir -p $(dirname {BY_HAND})\n\
+         git -C {REPO} worktree add -q -b {BRANCH} {BY_HAND}\n\
+         cd {BY_HAND}\n\
+         printf 'mine\\n' > MINE.md && git add MINE.md && git commit -qm '{OWN_COMMIT}'\n\
+         printf 'changed, not staged\\n' >> MINE.md\n\
+         printf 'new, staged\\n' > staged-new.txt && git add staged-new.txt\n\
+         printf 'not committed\\n' > draft.txt\n"
+    ))
+    .await;
+    let made = held(dux).await;
+    for (what, expected) in [
+        ("branch", BRANCH),
+        ("gitlink", "gitdir: /repos/demo-api/.git/worktrees/by-hand"),
+    ] {
+        assert_eq!(
+            made.get(what).map(String::as_str),
+            Some(expected),
+            "the worktree was not made as asked: {made:?}"
+        );
+    }
+    assert!(
+        made.get("commit")
+            .is_some_and(|commit| commit.ends_with(OWN_COMMIT))
+            && made.get("status").is_some_and(|status| {
+                [" M MINE.md;", "A  staged-new.txt;", "?? draft.txt;"]
+                    .iter()
+                    .all(|entry| status.contains(entry))
+            })
+            && made
+                .get("registered")
+                .is_some_and(|registered| registered.contains(BY_HAND)),
+        "the worktree was not made as asked: {made:?}"
+    );
+    made
+}
+
+/// Fail unless the command line and the browser's route list the worktree as
+/// one dux cannot tell who made, because it is in dux's folder with no record,
+/// and offer no agent start in it.
+async fn listed_as_of_unknown_maker(dux: &Dux, client: &Client, project: &str, when: &str) {
+    let run = cli_ok(dux, "projects worktrees ls demo-api --format json").await;
+    let rows: Value = serde_json::from_str(&run.stdout)
+        .unwrap_or_else(|err| panic!("{when}, the listing is JSON: {err}: {}", run.stdout));
+    let row = rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["worktree_path"] == BY_HAND))
+        .unwrap_or_else(|| panic!("{when}, the command line lists the worktree: {rows}"));
+    assert_eq!(row["made_by"], "unknown", "{when}: {row}");
+    assert_eq!(row["maker_doubt"], "in_dux_folder", "{when}: {row}");
+    assert_eq!(row["agent_can_start"], false, "{when}: {row}");
+    let table = cli_ok(dux, "projects worktrees ls demo-api").await.stdout;
+    assert!(
+        table.contains(NO_RECORD),
+        "{when}, the command line's table says why dux cannot tell: {table}"
+    );
+
+    let listed = client
+        .get(&format!("/api/v1/projects/{project}/worktrees"))
+        .await;
+    assert_eq!(listed.status, 200, "{when}: {}", listed.describe());
+    let body = listed.json();
+    let entry = body["entries"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["worktree_path"] == BY_HAND))
+        .unwrap_or_else(|| panic!("{when}, the browser's manager lists the worktree: {body}"));
+    assert_eq!(entry["maker"], "unknown", "{when}: {entry}");
+    assert_eq!(entry["maker_doubt"], "in_dux_folder", "{when}: {entry}");
+    assert_eq!(entry["adoptable"], false, "{when}: {entry}");
+}
+
+/// Ask for an agent in the worktree from the command line: dux refuses, saying it
+/// cannot tell who made it. Then start a standalone agent in the worktree's
+/// folder, a folder the person chose, and delete it, asking for its folder too
+/// and then plainly.
+async fn an_agent_started_in_it_and_deleted(dux: &Dux, client: &Client, made: &Held) {
+    let refused = cli(
+        dux,
+        &format!("agents add --project demo-api --from-worktree {BY_HAND} --name heron --yes"),
+    )
+    .await;
+    assert!(
+        refused.code != 0 && refused.output().contains("dux cannot tell whether it made it"),
+        "an agent of the project in the worktree is refused: {}",
+        refused.output()
+    );
+    assert_untouched(made, &held(dux).await, "the refused agent of the project");
+
+    let created = cli_ok(
+        dux,
+        &format!("agents add --standalone {BY_HAND} --name otter --provider {FAKE_AGENT} --yes"),
+    )
+    .await;
+    let otter = last_line(&created);
+    eventually(
+        "the standalone agent's tab to run",
+        Duration::from_secs(60),
+        || async {
+            let sessions = client.get("/api/v1/sessions").await.json();
+            let session = sessions
+                .as_array()?
+                .iter()
+                .find(|s| s["id"].as_str() == Some(otter.as_str()))?
+                .clone();
+            session["tabs"]
+                .as_array()?
+                .iter()
+                .all(|t| t["has_live_process"].as_bool() == Some(true))
+                .then_some(())
+        },
+    )
+    .await;
+    assert_untouched(made, &held(dux).await, "a standalone agent started in it");
+
+    let asked = cli(dux, &format!("agents rm {otter} --delete-folder --yes")).await;
+    assert_ne!(
+        asked.code,
+        0,
+        "a delete of a folder the person chose is refused: {}",
+        asked.output()
+    );
+    assert_untouched(made, &held(dux).await, "a delete asking for its folder");
+    cli_ok(dux, &format!("agents rm {otter} --yes")).await;
+    assert_untouched(made, &held(dux).await, "the standalone agent's delete");
+}
+
+/// The worktree manager never removes it as one of dux's own: the command line
+/// refuses to delete its branch, and the route refuses a removal that does not
+/// say the person was told dux cannot tell who made it, with its branch kept or
+/// deleted.
+async fn the_worktree_manager_removes_nothing(
+    dux: &Dux,
+    client: &Client,
+    project: &str,
+    made: &Held,
+    when: &str,
+) {
+    for worktree in [BY_HAND, "by-hand"] {
+        let asked = cli(
+            dux,
+            &format!("projects worktrees rm demo-api {worktree} --delete-branch --yes"),
+        )
+        .await;
+        assert!(
+            asked.code == 2 && asked.stderr.contains("so it does not delete its branch"),
+            "{when}, projects worktrees rm {worktree} --delete-branch is refused: {}",
+            asked.output()
+        );
+        assert_untouched(
+            made,
+            &held(dux).await,
+            &format!("{when}, projects worktrees rm {worktree} --delete-branch"),
+        );
+    }
+    for tail in ["&delete_branch=false", "&delete_branch=true"] {
+        let route = format!("/api/v1/projects/{project}/worktrees?path={BY_HAND}{tail}");
+        let answered = client.send(Method::DELETE, &route, None).await;
+        assert!(
+            !(200..300).contains(&answered.status),
+            "{when}, the worktree manager's route {tail} is refused: {}",
+            answered.describe()
+        );
+        assert_untouched(
+            made,
+            &held(dux).await,
+            &format!("{when}, the worktree manager's route {tail}"),
+        );
+    }
+}
+
+/// Situation: a `dux server` with a project on the demo repository, and a git
+/// worktree the person added by hand with `git worktree add` inside dux's own
+/// worktrees folder, in the project's folder there, on a branch of their own
+/// with a commit of its own, a changed file, a staged new file and a file git
+/// does not know.
+///
+/// Task: the person relies on dux never taking that worktree for one it made,
+/// since dux has no record of making it, and so never removing it, its files or
+/// its branch as its own.
+///
+/// Action: list the project's worktrees from the command line and the browser's
+/// route; ask for an agent of the project in it; start a standalone agent in its
+/// folder and delete it; ask `dux projects worktrees rm` and its route to remove
+/// it in the ways that would treat it as dux's; quit dux with Ctrl-C and start it
+/// again; delete the project with `--delete-worktrees`; and start dux once more.
+///
+/// Result: both list it as one dux cannot tell who made, because it is in dux's
+/// folder and dux has no record of making it, and offer no agent start in it.
+/// The agent of the project is refused, and every removal that would treat it
+/// as dux's is refused. At every step, across both restarts and the project's
+/// delete, the worktree's folder (its inode and birth time), files, changed,
+/// staged and untracked work, commit, reflog, registration with git and branch
+/// are exactly as the person left them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_added_by_hand_in_duxs_folder_is_never_taken_for_duxs() {
+    journey("unrecorded-worktree", Duration::from_secs(420), async {
+        let dux = Dux::start(DuxOptions::exposed().with_restart_loop()).await;
+        let client = dux.client().await;
+        cli_ok(&dux, &format!("config set defaults.provider {FAKE_AGENT}")).await;
+        cli_ok(&dux, &format!("projects add {REPO} --yes")).await;
+        let project = last_line(&cli_ok(&dux, "projects ls -q").await);
+
+        let made = the_persons_worktree(&dux).await;
+        listed_as_of_unknown_maker(&dux, &client, &project, "once it was made").await;
+
+        an_agent_started_in_it_and_deleted(&dux, &client, &made).await;
+        the_worktree_manager_removes_nothing(&dux, &client, &project, &made, "before a restart")
+            .await;
+
+        dux.restart_process_by(Stop::Interrupt).await;
+        assert_untouched(&made, &held(&dux).await, "a Ctrl-C and a new start");
+        listed_as_of_unknown_maker(&dux, &client, &project, "after a restart").await;
+        the_worktree_manager_removes_nothing(&dux, &client, &project, &made, "after a restart")
+            .await;
+
+        let removed = cli_ok(&dux, "projects rm demo-api --delete-worktrees --yes").await;
+        assert_eq!(
+            cli_ok(&dux, "projects ls -q").await.stdout,
+            "",
+            "{}",
+            removed.output()
+        );
+        assert_untouched(
+            &made,
+            &held(&dux).await,
+            "the project's delete with its worktrees",
+        );
+
+        dux.restart_process_by(Stop::Interrupt).await;
+        assert_untouched(
+            &made,
+            &held(&dux).await,
+            "a restart after the project's delete",
+        );
+    })
+    .await;
+}

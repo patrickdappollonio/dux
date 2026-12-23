@@ -32,3 +32,4 @@ mod cli;
 mod continuation;
 mod external_worktree;
 mod smoke;
+mod unrecorded_worktree;
