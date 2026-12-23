@@ -1834,7 +1834,7 @@ pub(super) fn worktree_removing_in(
 /// [`SessionStore::worktree_folder_left_behind`] on `conn`, for a caller inside a
 /// transaction. A record being removed stays so for its removal's settle, which ends it
 /// removed; a present one is marked being removed because its folder was left, which a
-/// start ends.
+/// start ends. A claim still creating there is no worktree that was there, and is left as it is.
 pub(super) fn worktree_folder_left_behind_in(
     conn: &Connection,
     root: &WorktreesRoot,
@@ -1847,7 +1847,7 @@ pub(super) fn worktree_folder_left_behind_in(
              state_reason = case state when 'present' then ?4 else state_reason end, \
              state_changed_at = case state when 'present' then ?3 else state_changed_at end, \
              removals = removals + (state = 'present') \
-             where {AT_PATH} and state in {LIVE_STATES}"
+             where {AT_PATH} and state in ('present', 'removing')"
         ),
         params![
             path,
@@ -3236,6 +3236,28 @@ mod tests {
                 Some("agent_delete".to_string())
             )
         );
+    }
+
+    /// A folder left behind at a path is marked only on a record of a worktree that was
+    /// there, never on a claim still creating.
+    #[test]
+    fn a_folder_left_behind_never_marks_a_claim_still_creating() {
+        let (_dir, store) = store();
+        let claim = store
+            .claim_worktree_record(&worktree("/w/a", "p1"))
+            .unwrap();
+
+        store.worktree_folder_left_behind("/w/a").unwrap();
+
+        let marked: (String, bool) = store
+            .conn
+            .query_row(
+                "select state, folder_left_behind from worktree_records where id = ?1",
+                params![claim.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(marked, ("creating".to_string(), false));
     }
 
     /// The forms that take a connection write inside the caller's transaction
