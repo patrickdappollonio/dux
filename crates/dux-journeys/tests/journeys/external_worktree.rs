@@ -319,8 +319,9 @@ async fn assert_runs_in_the_persons_worktree(dux: &Dux, client: &Client, id: &st
 }
 
 /// The worktree manager does not take the person's worktree for one of its own,
-/// whether or not an agent runs in it: the command line finds no such worktree
-/// by any name it takes, with the branch kept or asked for, and the delete route
+/// whether or not an agent runs in it: the command line lists it as the person's
+/// and refuses to remove it by any name it takes, with the branch kept or asked
+/// for, naming the worktree's folder, and the delete route
 /// behind it says the same to a request for the path, with the branch asked for
 /// and with the answer a command line gives for a worktree dux cannot tell who
 /// made. The worktree is as the person left it.
@@ -345,11 +346,12 @@ async fn the_worktree_manager_does_not_remove_it(
         )
         .await;
         assert!(
-            asked.code == 1
-                && asked
-                    .stderr
-                    .contains("has no worktree whose folder or branch is"),
-            "{when}, projects worktrees rm {worktree}{flags} finds no worktree of the project: {}",
+            asked.code == 2
+                && asked.stderr.contains(&format!(
+                    "dux did not create the worktree at {MINE}: it is yours, so dux never \
+                     removes it or its branch."
+                )),
+            "{when}, projects worktrees rm {worktree}{flags} says the worktree is the person's and refuses: {}",
             asked.output()
         );
         assert_untouched(

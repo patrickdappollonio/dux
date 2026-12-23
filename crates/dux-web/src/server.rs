@@ -1257,13 +1257,25 @@ enum ForwarderEnd {
     PtyGone,
 }
 
+/// How a PTY forwarder's task ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForwarderStop {
+    /// The PTY's output ended: the terminal is gone, or dux is shutting down.
+    OutputEnded,
+    /// A send to the socket failed: its peer is gone.
+    SendFailed,
+}
+
 /// Forward std-mpsc PTY bytes into the socket as binary frames, off the async runtime;
 /// the blocking reader polls `shutdown` and a closed channel, so aborting the pump also ends it.
-fn spawn_pty_forwarder(
-    sink: SharedSink,
+fn spawn_pty_forwarder<S>(
+    sink: Arc<tokio::sync::Mutex<S>>,
     rx: std::sync::mpsc::Receiver<Vec<u8>>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<ForwarderStop>
+where
+    S: futures_util::Sink<Message> + Unpin + Send + 'static,
+{
     let (tx, mut async_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
     tokio::task::spawn_blocking(move || {
         loop {
@@ -1286,9 +1298,10 @@ fn spawn_pty_forwarder(
         while let Some(chunk) = async_rx.recv().await {
             let mut guard = sink.lock().await;
             if guard.send(Message::Binary(chunk.into())).await.is_err() {
-                break;
+                return ForwarderStop::SendFailed;
             }
         }
+        ForwarderStop::OutputEnded
     })
 }
 
@@ -2311,7 +2324,7 @@ impl AttachedPtySocket<'_> {
     async fn receive(
         &self,
         mut stream: futures_util::stream::SplitStream<WebSocket>,
-        mut pty_forwarder: AbortOnDrop,
+        mut pty_forwarder: AbortOnDrop<ForwarderStop>,
         mut grid_changes: tokio::sync::broadcast::Receiver<crate::pty_sizes::PtyGridChange>,
         mut last_grid_seq: u64,
         mut socket_auth: crate::auth::SocketAuth,
@@ -2339,7 +2352,10 @@ impl AttachedPtySocket<'_> {
                 change = grid_changes.recv() => {
                     self.handle_grid_change(change, &mut last_grid_seq).await
                 }
-                _ = &mut pty_forwarder.0 => self.close_after_forwarder_end().await,
+                stop = &mut pty_forwarder.0 => match stop {
+                    Ok(ForwarderStop::SendFailed) => PtyLoopAction::Break,
+                    _ => self.close_after_forwarder_end().await,
+                },
                 next = stream.next() => match next {
                     Some(Ok(message)) => {
                         self.heard.touch();
@@ -4020,9 +4036,9 @@ fn start_quiet_watch(watch: QuietWatch) -> QuietWatchdog {
 
 /// A task that ends with the future holding it: dropping the handle aborts it,
 /// so a socket cancelled anywhere also stops the task writing to it.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+struct AbortOnDrop<T = ()>(tokio::task::JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -6675,6 +6691,46 @@ mod tests {
         })
         .await
         .expect("the forwarder was aborted");
+    }
+
+    /// A PTY forwarder whose send to the socket fails ends as a lost peer even
+    /// when the PTY's output ends right behind the chunk it failed to send,
+    /// and one whose output ends with every chunk sent ends as output ended: a
+    /// socket broken while its terminal prints is never taken for the terminal
+    /// closing on purpose.
+    #[tokio::test]
+    async fn a_pty_forwarder_tells_a_failed_send_from_the_end_of_output() {
+        async fn forward_one_chunk_then_end<S>(sink: S) -> ForwarderStop
+        where
+            S: futures_util::Sink<Message> + Unpin + Send + 'static,
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(b"output".to_vec()).expect("queue a chunk");
+            drop(tx);
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                spawn_pty_forwarder(
+                    Arc::new(tokio::sync::Mutex::new(sink)),
+                    rx,
+                    Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                ),
+            )
+            .await
+            .expect("the forwarder ended")
+            .expect("the forwarder did not panic")
+        }
+
+        let peer_gone = Box::pin(futures_util::sink::unfold((), |(), _: Message| async {
+            Err::<(), ()>(())
+        }));
+        assert_eq!(
+            forward_one_chunk_then_end(peer_gone).await,
+            ForwarderStop::SendFailed
+        );
+        assert_eq!(
+            forward_one_chunk_then_end(futures_util::sink::drain()).await,
+            ForwarderStop::OutputEnded
+        );
     }
 
     /// The spine-change forwarder maps each [`SpineChange`] onto the matching coarse

@@ -658,6 +658,60 @@ fn a_removal_waits_for_a_startup_command_spawned_before_it_registered() {
     assert_removed_cleanly(&fx, &result);
 }
 
+/// The same window, with the order made certain: the startup command registers
+/// its session after the removal was dispatched, and the removal's first look
+/// at who stands in the worktree comes after that registration, while the
+/// command (which ignores the polite signals) is still running. It is the
+/// deleted agent's own command, so the removal ends it and removes the
+/// worktree rather than asking about it as a program dux did not start.
+#[test]
+fn a_startup_command_registered_after_the_removal_began_is_ended_with_the_worktree() {
+    let mut fx = fixture();
+    crate::startup::tests_hooks::delay_registration_in(
+        std::path::Path::new(&fx.engine.sessions[0].directory().to_string()),
+        Duration::from_millis(400),
+    );
+    crate::engine::events::first_look_hooks::hold_until_registered_in(&fx.worktree);
+    let script = writer_script(&fx.pidfile);
+    let session = fx.engine.sessions[0].clone();
+    let run = crate::startup::StartupCommandRun {
+        project: fx.engine.projects[0].clone(),
+        worktree: session
+            .workspace
+            .project_worktree()
+            .expect("managed test session")
+            .into(),
+        session,
+        command: format!("sh '{}'", script.display()),
+        terminal: crate::config::StartupCommandTerminalConfig {
+            command: "/bin/sh".to_string(),
+            args: vec!["-c".to_string()],
+        },
+        env: Vec::new(),
+    };
+    let paths = fx.engine.paths.clone();
+    let registry = fx.engine.process_registry.clone();
+    let handle =
+        std::thread::spawn(move || crate::startup::run_startup_command(&paths, run, &registry));
+    wait_for_writers(&fx.pidfile, 1);
+    assert!(
+        fx.engine
+            .process_registry
+            .sessions_in(&fx.worktree)
+            .is_empty(),
+        "the delete lands before the registration"
+    );
+
+    let result = delete_and_wait(&mut fx.engine);
+    for pid in writer_pids(&fx.pidfile) {
+        if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+    let _ = handle.join().expect("startup thread");
+    assert_removed_cleanly(&fx, &result);
+}
+
 /// The flake, made deterministic. A startup command whose shell does not
 /// exec into its job (`sh script; :`), and whose job ignores SIGTERM: the
 /// delete's TERM kills the command but not the job, and the job keeps

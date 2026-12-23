@@ -81,7 +81,8 @@ reopened the file in, so those survive a refresh too. A link taken with the head
 tab icon (right-click, Copy link) also names your line and scroll position; the editor goes
 there once when the link opens. Opening the editor is one step in your browser history, and switching
 files inside it updates the address in place, so one press of Back closes the editor and
-returns you to whatever was behind it. Closing it that way loses nothing (see below).
+returns you to whatever was behind it. On a phone, a file you open from the file tree is one
+more step, so Back from it shows the tree first. Closing it that way loses nothing (see below).
 
 ## The layout
 

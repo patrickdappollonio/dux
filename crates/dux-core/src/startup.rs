@@ -381,8 +381,7 @@ fn execute_startup_command(
     tests_hooks::delay_registration(worktree);
     // Ended at once, by the registration itself, when the agent was
     // deleted between the check above and here.
-    let _ended = guard.register_session(process, worktree);
-    drop(spawning);
+    let _ended = guard.register_session(process, worktree, Some(spawning));
     guard.label(process, "an agent's startup command");
     drop(command);
     // The command (the session's leader) is waited for WITHOUT being

@@ -2277,6 +2277,7 @@ mod tests {
             !run.register_session(
                 crate::process_sessions::ProcessSession::started_now(startup.id()),
                 &worktree,
+                None,
             ),
             "the agent was already deleted"
         );

@@ -1009,8 +1009,8 @@ and the next **Save** sends only those still unsaved.
 
 A setting that differs from what dux ships with carries a dot and its own reset button, and
 its small line names the default. **Changed from default**, at the top of the side list,
-gathers every such setting in one place, with **Reset all** (it shows how many) to put them all
-back after you confirm. Like any other change, a reset only writes `config.toml` when you save, and a
+gathers every such setting in one place, with a reset button that says how many it puts back
+and puts them all back after you confirm. Like any other change, a reset only writes `config.toml` when you save, and a
 setting you reset stays in that list, with the button that puts it back, until you leave it.
 
 Lost in there? Type in **Search settings** at the top and every topic is searched at once,

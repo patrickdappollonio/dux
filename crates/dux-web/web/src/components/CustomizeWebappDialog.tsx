@@ -149,8 +149,9 @@ function FaviconControl({
   onChange: (v: string) => void
   disabled: boolean
 }) {
+  // Columns as wide as a `size-10` swatch, so the row ends at its last swatch.
   return (
-    <div role="group" {...field} className="flex max-w-[15.5rem] flex-wrap gap-2">
+    <div role="group" {...field} className="grid grid-cols-[repeat(5,2.5rem)] gap-2">
       {SWATCHES.map((swatch) => {
         const selected = swatch.value === value
         return (
@@ -574,7 +575,9 @@ function SettingRow({
   rowRef: (el: HTMLDivElement | null) => void
 }) {
   const zero = zeroText(d)
-  const wide = d.control.kind === "text" || d.control.kind === "favicon"
+  // On a phone a value goes under its help text, so the help keeps the full
+  // width; a switch is narrow enough to stay beside its label.
+  const wide = d.control.kind !== "bool"
   const notes: NoteLine[] = [
     { words: zero ? <MatchHighlight text={zero} ranges={matchCharRanges(zero, words)} /> : null },
     saved === null
@@ -1451,7 +1454,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
           })
         }
       >
-        {`Reset all ${changedSettings.length}…`}
+        {changedSettings.length === 1 ? "Reset 1 setting…" : `Reset all ${changedSettings.length}…`}
       </ActionButton>
     ) : null
 
