@@ -838,8 +838,10 @@ it.
 A record ends for good when its worktree does. If you delete dux's worktree by hand, or put
 a worktree of your own in its place, dux takes whatever is at that path afterwards, inside
 its `worktrees/` directory, for one it cannot tell who made, never for its own, however
-often it looks. Recreating an agent's working copy brings the same worktree back as dux's
-only until dux has found it gone; after that, dux refuses to recreate it. While an agent
+often it looks. Recreating an agent's working copy brings the same worktree back as dux's,
+also after dux has found its folder gone, as long as nothing is at its path. Once dux has
+found a folder it did not make at that path, it no longer offers to recreate the working
+copy, and the agent's info says why. While an agent
 runs, dux notices a worktree of yours put where the agent's was: the agent keeps the branch
 dux gave it, and its delete dialog offers none of your branches.
 Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree

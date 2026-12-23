@@ -317,7 +317,9 @@ heading: **Tabs and project**, **Running**, **Agent**, **Startup**, **Worktree**
   dux kept from the agent's CLI, never their values; see
   [which variables an agent inherits](/docs/configuration#which-variables-an-agent-inherits).
 - **Recreate working copy…**, which only appears when the worktree of an agent dux manages
-  has gone missing. A standalone agent, and an agent in a worktree you made, never get it.
+  has gone missing and dux has not found a folder it did not make at its path since; then
+  **Agent info…** says why it is not offered. A standalone agent, and an agent in a worktree
+  you made, never get it.
 - The **auto-reopen** toggle, and **Delete agent…**.
 
 These entries are about a project's branch, so a standalone agent does not get them at all.

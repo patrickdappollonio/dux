@@ -958,8 +958,12 @@ pub(crate) enum AgentsSub {
     Start(StartArgs),
     /// Recreate an agent's working copy whose folder is gone, by checking its
     /// branch out again at the same path. dux looks at the folder first, and a
-    /// folder that is there is refused. Asks first, naming the agent, the
-    /// folder and the branch, and prints how the checkout ended.
+    /// folder that is there is refused. It is refused too for an agent in a
+    /// worktree you made or in a standalone folder, once dux has found a
+    /// folder it did not make at that path, and while git still registers a
+    /// worktree there on a branch dux did not create for the agent. Asks
+    /// first, naming the agent, the folder and the branch, and prints how the
+    /// checkout ended.
     Recreate(RecreateArgs),
     /// The startup command of an agent's project, as it runs in the agent's
     /// worktree.
