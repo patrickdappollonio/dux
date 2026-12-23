@@ -5291,11 +5291,9 @@ impl App {
         }
         if stopped {
             for entry in worktree_files.iter_mut().filter(|e| e.answer.is_none()) {
-                entry.answer = Some(Err(
-                    "the uncommitted-file check stopped unexpectedly"
-                        .to_string()
-                        .into(),
-                ));
+                entry.answer = Some(Err("the uncommitted-file check stopped unexpectedly"
+                    .to_string()
+                    .into()));
             }
         }
     }

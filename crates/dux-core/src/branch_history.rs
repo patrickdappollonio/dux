@@ -1815,11 +1815,7 @@ fn reads_in_worktree(
         .as_ref()
         .and_then(|check| check.confirm("count the uncommitted files").err())
     {
-        return (
-            Some(refused.into_prose().plain().into()),
-            Vec::new(),
-            None,
-        );
+        return (Some(refused.into_prose().plain().into()), Vec::new(), None);
     }
     // Another folder holds the person's branches, which no box may offer.
     if inputs.worktree_gone {

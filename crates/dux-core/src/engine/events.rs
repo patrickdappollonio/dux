@@ -5406,17 +5406,14 @@ impl Engine {
         }
         let mut reactions: Vec<EventReaction> =
             unsaved.into_iter().map(EventReaction::Status).collect();
-        if verdict_changed && moved.is_empty() {
-            reactions.push(EventReaction::RebuildLeftItems);
-        }
-        if (identified || !self.unread_worktrees.is_empty()) && moved.is_empty() {
-            let unread = self.unread_worktrees.clone();
-            self.update_branch_sync_sessions();
-            if self.unread_worktrees != unread {
+        if moved.is_empty() {
+            // A birth branch identified, or a record unread, has the plan read again.
+            let unread_changed = (identified || !self.unread_worktrees.is_empty())
+                && self.rebuild_plan_reporting_unread();
+            if verdict_changed || unread_changed {
                 reactions.push(EventReaction::RebuildLeftItems);
             }
-        }
-        if !moved.is_empty() {
+        } else {
             self.update_branch_sync_sessions();
             // The pull-request plan names the branch too, and the branch moved to
             // may already have a pull request, so ask about it once now.
@@ -5431,6 +5428,14 @@ impl Engine {
             1 => reactions.pop().unwrap_or(EventReaction::Nothing),
             _ => EventReaction::Multi(reactions),
         }
+    }
+
+    /// Rebuild the branch-sync plan, which reads every agent's worktree record; answers
+    /// whether which records are unread changed.
+    fn rebuild_plan_reporting_unread(&mut self) -> bool {
+        let unread = self.unread_worktrees.clone();
+        self.update_branch_sync_sessions();
+        self.unread_worktrees != unread
     }
 
     /// Record that a pass found another folder at agent `session_id`'s worktree while record

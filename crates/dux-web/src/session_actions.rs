@@ -728,11 +728,14 @@ fn uncommitted_payload(
 #[derive(Serialize)]
 struct UncommittedFilesResponse {
     /// The count, or `null` when git could not look.
-    uncommitted_files: Option<u32>,
+    #[serde(rename = "uncommitted_files")]
+    count: Option<u32>,
     /// Why git could not look, `null` when it counted.
-    uncommitted_files_error: Option<String>,
+    #[serde(rename = "uncommitted_files_error")]
+    error: Option<String>,
     /// The folder dux does not look in, and why, when it did not count for that.
-    uncommitted_files_unlooked: Option<dux_core::delete_agent_prose::NotLooked>,
+    #[serde(rename = "uncommitted_files_unlooked")]
+    unlooked: Option<dux_core::delete_agent_prose::NotLooked>,
 }
 
 /// How many files a worktree removal would delete with the folder, read off the
@@ -757,12 +760,11 @@ async fn session_uncommitted_files(
             return answer::task_failed("check uncommitted files", &error).into_response();
         }
     };
-    let (uncommitted_files, uncommitted_files_error, uncommitted_files_unlooked) =
-        uncommitted_payload(answer);
+    let (count, error, unlooked) = uncommitted_payload(answer);
     axum::Json(UncommittedFilesResponse {
-        uncommitted_files,
-        uncommitted_files_error,
-        uncommitted_files_unlooked,
+        count,
+        error,
+        unlooked,
     })
     .into_response()
 }

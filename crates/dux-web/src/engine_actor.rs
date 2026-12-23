@@ -7565,8 +7565,7 @@ mod tests {
             for id in ["s-read", "s-unread"] {
                 let folder = paths.root.join(id);
                 std::fs::create_dir_all(&folder).unwrap();
-                let mut session =
-                    sample_session(id, "p1", id, folder.to_string_lossy().as_ref());
+                let mut session = sample_session(id, "p1", id, folder.to_string_lossy().as_ref());
                 session.auto_reopen_enabled = true;
                 store.create_session(&session).unwrap();
                 store

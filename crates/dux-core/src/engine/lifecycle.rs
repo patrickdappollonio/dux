@@ -7552,7 +7552,12 @@ mod tests {
         engine.replaced_worktrees.insert("s1".to_string());
         let while_replaced = engine.search_repository("s1").cloned();
         let out = crate::git::test_support::git_command()
-            .args(["remote", "set-url", "origin", "git@forge.invalid:acme/moved.git"])
+            .args([
+                "remote",
+                "set-url",
+                "origin",
+                "git@forge.invalid:acme/moved.git",
+            ])
             .current_dir(&checkout)
             .output()
             .expect("git remote set-url");

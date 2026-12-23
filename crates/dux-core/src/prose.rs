@@ -646,11 +646,11 @@ mod tests {
                 let files = &args["files"];
                 let answer = match (files["failed"].as_str(), files.get("unlooked")) {
                     (Some(reason), _) => Err(reason.to_string().into()),
-                    (None, Some(unlooked)) => Err(
-                        crate::delete_agent_prose::NotCounted::NotLooked(
+                    (None, Some(unlooked)) => {
+                        Err(crate::delete_agent_prose::NotCounted::NotLooked(
                             serde_json::from_value(unlooked.clone()).expect("unlooked"),
-                        ),
-                    ),
+                        ))
+                    }
                     (None, None) => Ok(
                         u32::try_from(files["count"].as_u64().expect("count")).expect("a count")
                     ),

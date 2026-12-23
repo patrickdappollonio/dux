@@ -2988,12 +2988,12 @@ impl BranchOfferReply {
 /// without touching any branch.
 #[derive(Deserialize)]
 struct UncommittedReply {
-    #[serde(default)]
-    uncommitted_files: Option<u32>,
-    #[serde(default)]
-    uncommitted_files_error: Option<String>,
-    #[serde(default)]
-    uncommitted_files_unlooked: Option<crate::delete_agent_prose::NotLooked>,
+    #[serde(default, rename = "uncommitted_files")]
+    count: Option<u32>,
+    #[serde(default, rename = "uncommitted_files_error")]
+    error: Option<String>,
+    #[serde(default, rename = "uncommitted_files_unlooked")]
+    unlooked: Option<crate::delete_agent_prose::NotLooked>,
 }
 
 /// A file count as the server answered it, or why it did not count.
@@ -3024,13 +3024,7 @@ fn read_uncommitted_files(
         ))
         .map_or_else(
             |error| Err(error.message.into()),
-            |reply| {
-                uncommitted_answer(
-                    reply.uncommitted_files,
-                    reply.uncommitted_files_error.as_ref(),
-                    reply.uncommitted_files_unlooked.as_ref(),
-                )
-            },
+            |reply| uncommitted_answer(reply.count, reply.error.as_ref(), reply.unlooked.as_ref()),
         )
 }
 
