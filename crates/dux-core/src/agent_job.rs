@@ -4147,16 +4147,19 @@ fn run_create_startup_command(
         ],
     });
     let result = run_startup_command(paths, run, registry);
+    let log = if result.log_kept {
+        format!(" (log: {})", result.log_path.display())
+    } else {
+        String::new()
+    };
     match &result.status {
         Ok(()) => logger::info(&format!(
-            "startup command succeeded for {} (log: {})",
-            result.session_id,
-            result.log_path.display()
+            "startup command succeeded for {}{log}",
+            result.session_id
         )),
         Err(err) => logger::error(&format!(
-            "startup command failed for {}: {err} (log: {})",
-            result.session_id,
-            result.log_path.display()
+            "startup command failed for {}: {err}{log}",
+            result.session_id
         )),
     }
     result
@@ -4672,6 +4675,64 @@ mod tests {
 
     use super::*;
     use crate::model::{Project, ProjectBranchStatus, ProviderKind};
+
+    /// dux.log's line for a create's startup run names a log only when the
+    /// run kept one: here git refuses the folder, so nothing ran and no log
+    /// was written.
+    #[test]
+    fn a_create_startup_run_that_kept_no_log_names_none_in_dux_log() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("not-a-worktree");
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths = DuxPaths {
+            root: root.path().join("dux"),
+            config_path: root.path().join("dux/config.toml"),
+            sessions_db_path: root.path().join("dux/sessions.sqlite3"),
+            worktrees_root: root.path().join("dux/worktrees"),
+            lock_path: root.path().join("dux/dux.lock"),
+            socket_path: root.path().join("dux/dux.sock"),
+        };
+        let mut session = crate::engine::test_support::sample_session("s1", "p1", "feature");
+        if let crate::model::AgentWorkspace::Managed(copy) = &mut session.workspace {
+            copy.worktree_path = folder.to_string_lossy().into_owned();
+        }
+        let run = StartupCommandRun {
+            project: crate::engine::test_support::sample_project(
+                "p1",
+                root.path().to_string_lossy().as_ref(),
+            ),
+            worktree: session
+                .workspace
+                .project_worktree()
+                .expect("a managed agent")
+                .into(),
+            session,
+            command: "true".to_string(),
+            terminal: crate::config::StartupCommandTerminalConfig {
+                command: "/bin/sh".to_string(),
+                args: vec!["-c".to_string()],
+            },
+            env: Vec::new(),
+        };
+        let (tx, _rx) = mpsc::channel();
+
+        let (result, logged) = crate::logger::capture_for_test(|| {
+            run_create_startup_command(
+                &paths,
+                run,
+                &crate::process_sessions::AgentProcessRegistry::default(),
+                &tx,
+                "create-1",
+            )
+        });
+
+        assert!(!result.log_kept, "{:?}", result.status);
+        let line = logged
+            .iter()
+            .find(|line| line.contains("startup command"))
+            .unwrap_or_else(|| panic!("{logged:?}"));
+        assert!(!line.contains("log:"), "{line}");
+    }
 
     #[test]
     fn the_launch_sees_duxs_report_secret_over_one_the_person_set() {

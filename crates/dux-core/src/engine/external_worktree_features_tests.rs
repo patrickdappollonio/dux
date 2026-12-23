@@ -801,6 +801,28 @@ fn a_refused_startup_rerun_points_at_no_log() {
     assert!(!said.contains("logs"), "{said}");
 }
 
+/// A rerun that ran but whose log could not be kept, here because its log
+/// folder was gone by the time the log was written, says so and sends nobody
+/// to the logs.
+#[test]
+fn a_startup_rerun_that_kept_no_log_points_at_none() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    engine.projects[0].startup_command =
+        Some("rm -rf \"$(dirname \"$DUX_STARTUP_COMMAND_LOG\")\"; exit 7".to_string());
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::RerunStartupCommand {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(said.contains("its log was not kept"), "{said}");
+    assert!(!said.contains("Open the startup command logs"), "{said}");
+}
+
 /// A project whose person's worktree lives inside the main checkout, at
 /// `.worktrees/mine`, the way many people keep them; the main checkout on
 /// `main` tracking origin's, with work staged, a change not staged, a file

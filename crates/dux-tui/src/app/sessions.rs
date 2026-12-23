@@ -20803,6 +20803,33 @@ mod tests {
         }
     }
 
+    /// A rerun that kept no log ends on its own sentence and sends nobody to
+    /// the logs.
+    #[test]
+    fn a_startup_rerun_that_kept_no_log_points_at_none() {
+        let mut app = test_app(default_bindings());
+        let project = app.engine.projects[0].clone();
+        let op = app.startup_rerun_op("fix-it", &project.name);
+        let pending = app.engine.begin_status_op(&op);
+        app.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+
+        app.apply_reaction(
+            op.resolve(&Err(crate::startup::StartupRunFailed {
+                said: dux_core::status_text::StatusText::plain(
+                    "it exited 1, and its log was not kept",
+                ),
+                log_kept: false,
+            }))
+            .into_reaction(),
+        );
+
+        let (_, _, shown) = app
+            .status
+            .most_recent_tui_status()
+            .expect("the rerun's ending is on the line");
+        assert_eq!(shown.message(), "it exited 1, and its log was not kept");
+    }
+
     fn clipboard_fail(_: &str) -> anyhow::Result<()> {
         Err(anyhow::anyhow!("linux clipboard unavailable"))
     }
