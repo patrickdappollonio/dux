@@ -3821,8 +3821,14 @@ impl SessionStore {
             ],
         )?;
         if updated > 0 {
-            records::keep_going(conn, "record an agent's name", |conn| {
-                records::follow_agent_name(conn, &session.id, session.title.as_deref())
+            records::keep_going(conn, "record an agent's name and branch", |conn| {
+                records::follow_agent_name(conn, &session.id, session.title.as_deref())?;
+                match worktree {
+                    Some(worktree) if !worktree.branch_name.is_empty() => {
+                        records::follow_agent_branch(conn, &session.id, worktree.branch_name)
+                    }
+                    _ => Ok(()),
+                }
             })?;
             return Ok(());
         }

@@ -459,3 +459,130 @@ fn a_look_settles_a_record_left_removing_only_while_nothing_is_to_settle_it() {
         state("removing", Some("worktree_manager"))
     );
 }
+
+/// The id of the newest record at `path`.
+fn record_id_at(store: &SessionStore, path: &std::path::Path) -> i64 {
+    store
+        .conn
+        .query_row(
+            "select id from worktree_records where path = ?1 order by id desc limit 1",
+            rusqlite::params![path.to_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Hand the engine every event its workers send until one `matches`.
+fn pump_until(
+    engine: &mut crate::engine::Engine,
+    matches: impl Fn(&crate::worker::WorkerEvent) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+        else {
+            continue;
+        };
+        let hit = matches(&event);
+        let _ = engine.process_worker_event(event);
+        if hit {
+            return;
+        }
+    }
+    panic!("the expected worker event never arrived");
+}
+
+/// A working copy deleted by hand, which a look found gone, and recreated keeps its one
+/// record: present again, recreated, its count one higher.
+#[test]
+fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let before = record_id_at(&engine.session_store, worktree);
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+    crate::worktree_manager::hold_records_at_start(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &crate::worktree_ops::WorktreeOps::new(),
+    );
+    assert_eq!(
+        state_at(&engine.session_store, worktree),
+        state("gone", Some("seen_missing"))
+    );
+    engine
+        .folder_repo_statuses
+        .insert("s-otter".to_string(), crate::git::FolderRepoStatus::Missing);
+
+    engine
+        .begin_recreate_working_copy("s-otter", crate::engine::TabsAfterRecreate::Leave)
+        .expect("the recreate starts");
+    pump_until(&mut engine, |event| {
+        matches!(
+            event,
+            crate::worker::WorkerEvent::WorkingCopyRecreated { outcome: Ok(_), .. }
+        )
+    });
+
+    assert!(worktree.is_dir());
+    let store = &engine.session_store;
+    assert_eq!(record_id_at(store, worktree), before);
+    assert_eq!(state_at(store, worktree), state("present", Some("recreated")));
+    let recreated: i64 = store
+        .conn
+        .query_row(
+            "select recreated_count from worktree_records where id = ?1",
+            rusqlite::params![before],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(recreated, 1);
+}
+
+/// Renaming an agent, then its branch with it, adds the new name to its record and the
+/// new branch to its worktree's record as the last ones, keeping the first.
+#[test]
+fn a_renamed_agent_and_branch_follow_on_their_records_and_keep_the_first() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["old-name"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+
+    engine
+        .rename_agent("s-old-name", "Otter", crate::engine::BranchRename::NameOnly)
+        .expect("the agent is renamed");
+    engine
+        .rename_agent(
+            "s-old-name",
+            "new-name",
+            crate::engine::BranchRename::AlsoTheBranch,
+        )
+        .expect("the branch rename starts");
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::BranchRenameCompleted { .. })
+    });
+
+    let store = &engine.session_store;
+    let names: String = store
+        .conn
+        .query_row(
+            "select names from agent_records where agent_id = 's-old-name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(names, r#"["s-old-name-title","Otter","new-name"]"#);
+    let branches: (String, String) = store
+        .conn
+        .query_row(
+            "select branch_first, branch_last from worktree_records where id = ?1",
+            rusqlite::params![record_id_at(store, &worktrees[0])],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        branches,
+        ("old-name".to_string(), "new-name".to_string())
+    );
+}

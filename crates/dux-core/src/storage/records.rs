@@ -887,6 +887,21 @@ pub(super) fn follow_agent_name(
     Ok(())
 }
 
+/// Makes `branch` the last branch of the live worktree record that `agent_id`'s live record
+/// names, when it differs.
+pub(super) fn follow_agent_branch(conn: &Connection, agent_id: &str, branch: &str) -> Result<()> {
+    conn.execute(
+        &format!(
+            "update worktree_records set branch_last = ?2 where id = (select worktree_id \
+             from agent_records where agent_id = ?1 and deleted_at is null) \
+             and branch_last is not ?2 and state in {LIVE_STATES}"
+        ),
+        params![agent_id, branch],
+    )
+    .with_context(|| format!("failed to record the branch of agent {agent_id}"))?;
+    Ok(())
+}
+
 /// Closes the live record of `agent_id` with a copy of what its delete drops; callers run
 /// it in the delete's transaction after writing any pending folder removal, before the rows go.
 pub(super) fn close_agent_record(
@@ -1791,9 +1806,15 @@ pub(super) fn worktree_record_recreated_in(
     identity: Option<crate::leftover_folders::FolderIdentity>,
 ) -> Result<()> {
     conn.execute(
-        "update worktree_records set state = 'present', state_reason = 'recreated', \
-         state_changed_at = ?2, recreated_count = recreated_count + 1, \
-         dev = ?3, ino = ?4, birth_ns = ?5 where id = ?1",
+        &format!(
+            "update worktree_records set state = 'present', state_reason = 'recreated', \
+             state_changed_at = ?2, checked_at = ?2, recreated_count = recreated_count + 1, \
+             dev = ?3, ino = ?4, birth_ns = ?5 where id = ?1 and state in ('present', 'gone') \
+             and not exists (select 1 from worktree_records o \
+             where (o.path = worktree_records.path \
+                    or o.path_in_root = worktree_records.path_in_root) \
+             and o.id <> ?1 and o.state in {LIVE_STATES})"
+        ),
         params![
             id.0,
             Utc::now().to_rfc3339(),
@@ -2108,8 +2129,9 @@ impl SessionStore {
         set_worktree_state_in(&self.conn, id, state, reason)
     }
 
-    /// Records that dux recreated the working copy of record `id`, which now has
-    /// `identity`.
+    /// Records that dux recreated the working copy of record `id`, present or gone, which now
+    /// has `identity`, unknown when `None`: it is present again, its count one higher, while
+    /// no other record is live at its path.
     ///
     /// # Errors
     ///
@@ -2200,6 +2222,24 @@ impl SessionStore {
         tx.commit()
             .context("failed to commit what a look at a worktree found")?;
         Ok(())
+    }
+
+    /// The record of the worktree the live record of agent `agent_id` names, if any.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn agent_worktree_record(&self, agent_id: &str) -> Result<Option<WorktreeRecordId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "select worktree_id from agent_records where agent_id = ?1 and deleted_at is null",
+                params![agent_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map(WorktreeRecordId))
     }
 
     /// Records that the worktree of record `id`, while live, is on `branch` now.
