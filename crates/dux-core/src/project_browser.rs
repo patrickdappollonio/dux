@@ -1211,10 +1211,13 @@ pub fn worktree_unavailable_prose(
         WorktreeUnavailable::FolderGone => worktree()
             .text(
                 " has no folder any more, so dux did not start an agent in it. Bring the folder \
-             back, or remove the worktree with ",
+             back, or make git forget that one worktree by running ",
             )
-            .name("git worktree prune")
-            .text("."),
+            .name(format!(
+                "git worktree remove {}",
+                crate::shell_quote::single_quote(&path)
+            ))
+            .text(" in the project folder."),
         WorktreeUnavailable::NoBranch => {
             crate::route_checks::no_branch_checked_out_prose(path.as_ref())
         }
@@ -1554,6 +1557,25 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    /// A worktree whose folder is gone is cleared from git's list alone, by the command that
+    /// names its path, quoted for a shell, never by a prune of every worktree whose folder is
+    /// not there at that moment.
+    #[test]
+    fn a_worktree_with_its_folder_gone_names_the_one_worktree_step() {
+        let said = worktree_unavailable_prose(
+            &crate::worker::WorktreeUnavailable::FolderGone,
+            Path::new("/work/my trees/feat"),
+            "app",
+        )
+        .plain();
+
+        assert!(
+            said.contains("git worktree remove '/work/my trees/feat'"),
+            "{said}"
+        );
+        assert!(!said.contains("prune"), "{said}");
+    }
     use crate::config::Config;
     use crate::model::{ProviderKind, SessionStatus};
 

@@ -554,3 +554,21 @@ fn the_chokepoint_refuses_a_replaced_worktree() {
     let said = format!("{:#}", refused.expect_err("the chokepoint refuses"));
     assert!(said.contains(CANNOT_CONFIRM), "{said}");
 }
+
+/// The delete dialog of an agent whose worktree was replaced says dux does not look in that
+/// folder, as a sentence about the dialog, rather than refusing and sending the person to put
+/// a folder back.
+#[test]
+fn the_delete_dialog_says_it_does_not_look_in_a_replaced_worktree() {
+    let (engine, _tmp, _repo, _worktree) = replaced();
+    let inputs = engine
+        .branch_delete_inputs("s-agent")
+        .expect("the dialog's inputs");
+
+    let offer = crate::branch_history::delete_branch_offer(&inputs);
+
+    let reason = offer.uncommitted_files.expect_err("nothing is counted");
+    assert!(reason.contains("does not look in the folder at"), "{reason}");
+    assert!(!reason.contains("put the folder"), "{reason}");
+    assert!(!reason.contains("did not"), "{reason}");
+}

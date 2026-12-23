@@ -1799,7 +1799,8 @@ pub(crate) fn identities_of(repo: &Path, names: Vec<String>) -> Vec<SeenBranch> 
 /// What the offer reads in the agent's `worktree`: the branches its HEAD
 /// reflog names since the agent was created and the branch checked out there,
 /// once git confirms the worktree is the agent's; when it is not, nothing is
-/// read and the refusal says why.
+/// read and the refusal says why, or, for a folder dux cannot confirm it made,
+/// that it does not look there.
 fn reads_in_worktree(
     inputs: &crate::engine::BranchDeleteInputs,
     worktree: &Path,
@@ -1808,6 +1809,13 @@ fn reads_in_worktree(
     Vec<String>,
     Option<String>,
 ) {
+    if let Some(unlooked) = inputs
+        .check
+        .as_ref()
+        .and_then(crate::engine::FolderCheck::unlooked)
+    {
+        return (Some(unlooked), Vec::new(), None);
+    }
     if let Some(refused) = inputs
         .check
         .as_ref()

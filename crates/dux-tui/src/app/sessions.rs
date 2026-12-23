@@ -9286,6 +9286,25 @@ mod tests {
         assert!(said.contains("cannot confirm the folder at"), "{said}");
     }
 
+    /// A recreate asked for an agent whose worktree holds a folder dux cannot confirm it made
+    /// says no working copy is put back there without claiming the working copy is gone, and
+    /// names the way back: the folder dux made, put back at its path.
+    #[test]
+    fn a_recreate_over_a_replaced_worktree_names_the_way_back() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        let id = app.engine.sessions[0].id.clone();
+        app.engine.replaced_worktrees.insert(id);
+
+        app.confirm_recreate_selected_working_copy();
+
+        let said = app.status.message().to_string();
+        assert!(matches!(app.prompt, PromptState::None));
+        assert!(!said.contains("no longer exists"), "{said}");
+        assert!(said.contains("Put the folder dux made back"), "{said}");
+    }
+
     /// An agent whose missing working copy a look found replaced by a folder dux cannot confirm it made
     /// is offered no recreate: the palette hides it, the info panel says why in place of the
     /// line that offers it, and a recreate asked for anyway says why.

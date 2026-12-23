@@ -550,16 +550,20 @@ impl FreshCopy {
     }
 
     /// Where the busy branch is held, finishing a sentence that has just named it: a
-    /// listed worktree whose folder is gone still reserves the branch until git prunes it.
+    /// listed worktree whose folder is gone still reserves the branch until git forgets that
+    /// one worktree.
     fn busy_clause(holder: &git::BranchHolder) -> crate::status_text::StatusText {
         let label = crate::home_path::shorten_home(&holder.worktree.path);
         if std::fs::symlink_metadata(&holder.worktree.path).is_err() {
             crate::status_text![
                 " is still reserved by a working copy whose folder is gone (",
                 q(label),
-                "); ",
-                n("git worktree prune"),
-                " frees it."
+                "); running ",
+                n(format!(
+                    "git worktree remove {}",
+                    crate::shell_quote::single_quote(&holder.worktree.path.to_string_lossy())
+                )),
+                " in the project folder frees it."
             ]
         } else if holder.is_project_folder {
             crate::status_text![" is checked out in the project folder ", q(label), "."]
@@ -10345,6 +10349,35 @@ mod undo_new_worktree_tests {
         );
         super::undo_new_worktree(&repo, &new).expect("removed once nothing is inside");
         assert!(!new.exists());
+    }
+}
+
+#[cfg(test)]
+mod busy_branch_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// A branch a worktree whose folder is gone still reserves is freed by the command that
+    /// clears that worktree alone, its path quoted for a shell, never by a prune of every
+    /// worktree whose folder is not there at that moment.
+    #[test]
+    fn a_branch_held_by_a_worktree_whose_folder_is_gone_names_the_one_worktree_step() {
+        let holder = git::BranchHolder {
+            worktree: git::GitWorktree {
+                path: PathBuf::from("/nowhere/my trees/feat"),
+                ..git::GitWorktree::default()
+            },
+            is_project_folder: false,
+        };
+
+        let said = FreshCopy::busy_clause(&holder).message().to_string();
+
+        assert!(
+            said.contains("git worktree remove '/nowhere/my trees/feat'"),
+            "{said}"
+        );
+        assert!(!said.contains("prune"), "{said}");
     }
 }
 

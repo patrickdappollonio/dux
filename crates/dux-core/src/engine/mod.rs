@@ -3990,6 +3990,23 @@ impl WorktreeUnconfirmed {
         }
     }
 
+    /// Why dux does not look in the folder at `folder` for a dialog, as a clause that names
+    /// no remedy: the dialog is not a refusal.
+    pub(crate) fn unlooked_reason(self, folder: &Path) -> crate::prose::Prose {
+        let lead = crate::prose::Prose::new()
+            .text("it does not look in the folder at ")
+            .name(crate::home_path::shorten_home(folder));
+        match self {
+            Self::Replaced => lead.text(
+                ", which it cannot confirm is the one it made, and deleting the agent leaves that \
+                 folder as it is",
+            ),
+            Self::RecordsUnread => {
+                lead.text(" while it cannot read its records of the worktrees it made")
+            }
+        }
+    }
+
     /// The refusal of `doing` in agent `agent`'s working copy at `folder`.
     pub(crate) fn write_refusal(
         self,

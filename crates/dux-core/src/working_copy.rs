@@ -75,7 +75,10 @@ fn registered_elsewhere_refusal(
         lead,
         " and put no working copy there. If that worktree is gone for good, clear git's \
          registration of it alone with ",
-        n(format!("git worktree remove {}", folder.display())),
+        n(format!(
+            "git worktree remove {}",
+            crate::shell_quote::single_quote(&folder.to_string_lossy())
+        )),
         ", then recreate the working copy; delete this agent if you no longer need it."
     ]
 }
@@ -500,10 +503,12 @@ pub const MISSING_WORKING_COPY_INFO_LINE: &str =
 
 /// The line the info panel shows on both surfaces, in place of
 /// [`MISSING_WORKING_COPY_INFO_LINE`], when a look found a folder dux cannot confirm it made
-/// where a MANAGED agent's working copy was: dux offers no recreate for it.
-pub const REPLACED_WORKING_COPY_INFO_LINE: &str = "The working copy no longer exists on disk, \
-     and dux found a folder at its path since that it cannot confirm is the one it made, so \
-     dux will not put a working copy back there. Delete this agent if you no longer need it.";
+/// where a MANAGED agent's working copy was, whether or not a folder is there now: dux offers
+/// no recreate for it.
+pub const REPLACED_WORKING_COPY_INFO_LINE: &str = "dux found a folder at this working copy's \
+     path that it cannot confirm is the one it made, so it will not put a working copy back \
+     there. Put the folder dux made back at that path to work in it again, or delete this agent \
+     if you no longer need it.";
 
 /// The refusal of a recreate of agent `label`'s working copy at `folder`, where a look found a
 /// folder dux cannot confirm it made after the worktree dux made was there.
@@ -517,8 +522,8 @@ pub(crate) fn replaced_working_copy_refusal(
         " was at ",
         n(shorten_home(folder)),
         ", dux found a folder there that it cannot confirm is the one it made, so it will not \
-         put a working copy back there: that folder may be someone else's. Delete this agent if \
-         you no longer need it."
+         put a working copy back there: that folder may be someone else's. Put the folder dux \
+         made back there to work in it again, or delete this agent if you no longer need it."
     ]
 }
 
@@ -1105,6 +1110,20 @@ pub(crate) fn recreate_success_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command a recreate's refusal names to clear git's registration of one worktree is
+    /// safe to paste for a path with a space in it.
+    #[test]
+    fn the_command_to_clear_a_registration_is_quoted_for_a_shell() {
+        let said = registered_elsewhere_refusal(Path::new("/work/my trees/feat"), Some("feat"))
+            .message()
+            .to_string();
+
+        assert!(
+            said.contains("git worktree remove '/work/my trees/feat'"),
+            "{said}"
+        );
+    }
 
     /// Running tabs as the engine sorts them: each `(provider, resumes)` pair is
     /// one tab, `resumes` being whether its provider has resume arguments.
@@ -1921,7 +1940,10 @@ mod tests {
         let refused = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
             .expect_err("the recreate refuses");
         let said = format!("{refused:#}");
-        let command = format!("git worktree remove {}", worktree.display());
+        let command = format!(
+            "git worktree remove {}",
+            crate::shell_quote::single_quote(&worktree.to_string_lossy())
+        );
         assert!(said.contains(&command), "{said}");
         assert!(said.contains("then recreate"), "{said}");
         assert!(still_registered(repo.path(), &worktree));
