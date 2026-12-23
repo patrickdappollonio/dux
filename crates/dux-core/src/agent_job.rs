@@ -1103,6 +1103,11 @@ fn generated_name_is_taken(
         )) == git::DirectoryPresence::Present
 }
 
+/// Why a create made nothing when the record of its worktree could not be written.
+const UNRECORDED_WORKTREE_REFUSAL: &str = "dux could not write down the new worktree in its \
+     database, so it made nothing. Check that the disk has room and dux.log for why, then try \
+     again.";
+
 /// The refusal for a create that asked dux for a name when every name dux made
 /// up was taken.
 const NO_FREE_GENERATED_NAME: &str = "dux could not find a free name for the new agent: every \
@@ -1175,23 +1180,26 @@ impl CreatePlanContext<'_> {
         let claimed = std::cell::Cell::new(None);
         let claim = |path: &Path| -> anyhow::Result<()> {
             self.claim_worktree_path(path)?;
-            let store = crate::storage::SessionStore::open_live(&self.paths.sessions_db_path)?;
             let path_text = path.to_string_lossy();
             let in_root = path
                 .strip_prefix(&self.paths.worktrees_root)
                 .ok()
                 .map(|rest| rest.to_string_lossy().into_owned());
-            let id = store.claim_worktree_record(&crate::storage::NewWorktreeRecord {
-                project: crate::storage::RecordProject {
-                    id: &project.id,
-                    name: Some(&project.name),
-                    path: Some(&project.path),
-                },
-                path: &path_text,
-                path_in_root: in_root.as_deref(),
-                branch: Some(branch),
-                branch_origin: Some(branch_origin),
-            })?;
+            let id = crate::storage::SessionStore::open_live(&self.paths.sessions_db_path)
+                .and_then(|store| {
+                    store.claim_worktree_record(&crate::storage::NewWorktreeRecord {
+                        project: crate::storage::RecordProject {
+                            id: &project.id,
+                            name: Some(&project.name),
+                            path: Some(&project.path),
+                        },
+                        path: &path_text,
+                        path_in_root: in_root.as_deref(),
+                        branch: Some(branch),
+                        branch_origin: Some(branch_origin),
+                    })
+                })
+                .map_err(|err| err.context(UNRECORDED_WORKTREE_REFUSAL))?;
             claimed.set(Some((id, path.to_path_buf())));
             Ok(())
         };
@@ -1589,7 +1597,7 @@ impl CreatePlanContext<'_> {
                 } else {
                     "worktree creation"
                 };
-                logger::error(&format!("{operation} failed for {}: {err}", project.path));
+                logger::error(&format!("{operation} failed for {}: {err:#}", project.path));
                 let action = if attach_existing {
                     "attach to existing branch"
                 } else {
@@ -2385,7 +2393,7 @@ impl CreatePlanContext<'_> {
             Ok(result) => Some(result),
             Err(err) => {
                 logger::error(&format!(
-                    "PR worktree creation failed for {owner_repo} #{number}: {err}"
+                    "PR worktree creation failed for {owner_repo} #{number}: {err:#}"
                 ));
                 // No worktree exists, so the provenance-driven rollback will not run;
                 // only a branch dux minted is deleted here, never one that was there first.
@@ -2691,7 +2699,7 @@ impl CreatePlanContext<'_> {
                     Ok(result) => result,
                     Err(err) => {
                         logger::error(&format!(
-                            "fork worktree creation failed for {}: {err}",
+                            "fork worktree creation failed for {}: {err:#}",
                             project.path
                         ));
                         self.send_unnamed_failure(crate::status_text![

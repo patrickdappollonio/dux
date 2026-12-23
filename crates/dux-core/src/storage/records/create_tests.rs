@@ -51,6 +51,14 @@ impl Fixture {
     /// Runs `request` as the create job does, answering the agent it made, or
     /// `None` when the create failed.
     fn create(&self, request: CreateAgentRequest) -> Option<AgentSession> {
+        self.run(request).into_iter().find_map(|event| match event {
+            WorkerEvent::AgentLaunchReady(ready) => Some(ready.request.session.clone()),
+            _ => None,
+        })
+    }
+
+    /// Runs `request` as the create job does, answering every event it sent.
+    fn run(&self, request: CreateAgentRequest) -> Vec<WorkerEvent> {
         let (tx, rx) = mpsc::channel();
         crate::agent_job::run_create_agent_job(
             request,
@@ -63,21 +71,22 @@ impl Fixture {
             crate::agent_job::CreateJobRegistries::default(),
             crate::model::ConversationStart::Fresh,
         );
-        rx.try_iter().find_map(|event| match event {
-            WorkerEvent::AgentLaunchReady(ready) => Some(ready.request.session.clone()),
-            _ => None,
-        })
+        rx.try_iter().collect()
     }
 
-    fn new_agent(&self, name: &str) -> Option<AgentSession> {
-        self.create(CreateAgentRequest::NewProject {
+    fn new_agent_request(&self, name: &str) -> CreateAgentRequest {
+        CreateAgentRequest::NewProject {
             project: self.project.clone(),
             custom_name: Some(name.to_string()),
             use_existing_branch: false,
             pull_before_create: false,
             copy_uncommitted_changes: false,
             cloned: None,
-        })
+        }
+    }
+
+    fn new_agent(&self, name: &str) -> Option<AgentSession> {
+        self.create(self.new_agent_request(name))
     }
 }
 
@@ -176,7 +185,8 @@ fn a_created_worktree_is_recorded_and_its_agent_links_to_it() {
     assert_eq!(agents(&store), [(session.id.clone(), Some(made.id), false)]);
 }
 
-/// A create whose worktree record cannot be written makes no worktree.
+/// A create whose worktree record cannot be written makes no worktree, tells the
+/// person why and what to do, and writes every cause to dux.log.
 #[test]
 fn a_create_whose_worktree_record_cannot_be_written_makes_no_worktree() {
     let fx = Fixture::new();
@@ -185,7 +195,26 @@ fn a_create_whose_worktree_record_cannot_be_written_makes_no_worktree() {
          begin select raise(abort, 'records refused'); end;",
     );
 
-    assert!(fx.new_agent("otter").is_none());
+    let (events, logged) =
+        crate::logger::capture_for_test(|| fx.run(fx.new_agent_request("otter")));
+
+    let told: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            WorkerEvent::CreateAgentFailed { message, .. } => Some(message.to_string()),
+            _ => None,
+        })
+        .collect();
+    let [told] = told.try_into().expect("one failure");
+    assert!(
+        told.contains("could not write down the new worktree in its database")
+            && told.contains("try again."),
+        "{told}"
+    );
+    assert!(
+        logged.iter().any(|line| line.contains("records refused")),
+        "{logged:?}"
+    );
 
     assert!(!fx.paths.worktrees_root.join("p1-name/otter").exists());
     assert!(
