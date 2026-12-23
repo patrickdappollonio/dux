@@ -21,7 +21,8 @@ use crate::worktree_ops::WorktreeOps;
 /// new folder at the same path is not the one that was left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FolderIdentity {
-    /// The device number.
+    /// The device number, kept for the record: it is handed out when a filesystem is mounted
+    /// and can change at a remount or a reboot, so it decides nothing.
     pub dev: u64,
     /// The inode number.
     pub ino: u64,
@@ -31,12 +32,11 @@ pub struct FolderIdentity {
 }
 
 impl FolderIdentity {
-    /// Whether `now` is the folder this identity was recorded for: device and inode must
-    /// match, and birth times too when both sides have one; a filesystem that reports none,
-    /// now or when it was recorded, leaves device and inode to decide.
+    /// Whether `now` is the folder this identity was recorded for: inodes must match, and
+    /// birth times too when both sides have one; a filesystem that reports none, now or when
+    /// it was recorded, leaves the inode to decide. The device number is not compared.
     pub(crate) fn is(&self, now: &FolderIdentity) -> bool {
-        self.dev == now.dev
-            && self.ino == now.ino
+        self.ino == now.ino
             && match (self.birth_ns, now.birth_ns) {
                 (Some(recorded), Some(now)) => recorded == now,
                 (None, _) | (_, None) => true,
@@ -1693,10 +1693,41 @@ mod tests {
         assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
     }
 
-    /// A birth time one side lacks is no sign of another folder: the device and inode both
-    /// sides have decide, and two birth times decide only when both are there.
+    /// A device number is handed out when a filesystem is mounted and can change at a remount,
+    /// so it does not tell one folder from another: the same inode and birth time on another
+    /// device is the same folder.
     #[test]
-    fn a_birth_time_one_side_lacks_leaves_device_and_inode_to_decide() {
+    fn another_device_number_is_the_same_folder() {
+        let recorded = FolderIdentity {
+            dev: 7,
+            ino: 42,
+            birth_ns: Some(5),
+        };
+        let remounted = FolderIdentity {
+            dev: 8,
+            ..recorded
+        };
+        assert!(recorded.is(&remounted), "the same folder after a remount");
+        assert!(
+            !recorded.is(&FolderIdentity {
+                ino: 43,
+                ..remounted
+            }),
+            "another inode"
+        );
+        assert!(
+            !recorded.is(&FolderIdentity {
+                birth_ns: Some(6),
+                ..remounted
+            }),
+            "another birth time"
+        );
+    }
+
+    /// A birth time one side lacks is no sign of another folder: the inode both sides have
+    /// decides, and two birth times decide only when both are there.
+    #[test]
+    fn a_birth_time_one_side_lacks_leaves_the_inode_to_decide() {
         let at = |birth_ns| FolderIdentity {
             dev: 7,
             ino: 42,
