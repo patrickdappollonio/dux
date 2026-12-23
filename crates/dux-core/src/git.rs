@@ -2302,6 +2302,14 @@ pub fn unpushed_commits_at(
     count_unpushed(repo_path, &revisions)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test has [`count_unpushed`] do on this thread between its read
+    /// of the commits and its read of whether there is a remote.
+    static BETWEEN_COUNT_READS: std::cell::Cell<Option<fn()>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedCommits> {
     // No branches means nothing would be deleted, so nothing is at risk; git
     // refuses an empty revision list and an error would answer an unasked question.
@@ -2336,6 +2344,10 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
         .trim()
         .parse::<u32>()
         .map_err(|_| anyhow!("git rev-list printed an unexpected count: {}", text.trim()))?;
+    #[cfg(test)]
+    if let Some(between) = BETWEEN_COUNT_READS.get() {
+        between();
+    }
     Ok(UnpushedCommits {
         count,
         has_remote_refs: has_remote_tracking_refs(repo_path)?,
@@ -9851,21 +9863,34 @@ mod tests {
         assert!(!ran.exists(), "a read started after the deadline");
     }
 
-    /// A repository with a remote-tracking ref, whose read of whether it has
-    /// one was never started as the time to look had run out: the count says
-    /// it could not count, never that the repository has no remote.
+    thread_local! {
+        static COMMITS_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A count of commits that are on branches, whose read of the commits
+    /// answered and whose time to look then ran out before its read of
+    /// whether the repository has a remote: the count says it could not
+    /// count, never that the repository has no remote.
     #[test]
-    fn a_remote_read_that_never_ran_is_no_answer_that_there_is_no_remote() {
+    fn a_remote_read_skipped_after_the_commits_were_read_leaves_the_count_open() {
         let repo = init_test_repo();
-        run_git(
-            repo.path(),
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        let head = rev_parse(repo.path(), "HEAD");
+        let limit = std::time::Duration::from_secs(2);
+        let _limit = reads_limited_to(limit);
+        BETWEEN_COUNT_READS.set(Some(|| {
+            COMMITS_READ.set(true);
+            std::thread::sleep(read_time_left().expect("a deadline"));
+        }));
+
+        let counted = unpushed_commits_at(repo.path(), &[head.as_str()], &[]);
+
+        BETWEEN_COUNT_READS.set(None);
+        assert!(COMMITS_READ.get(), "the commits were never read");
+        let err = counted.expect_err("the count says there is no remote");
+        assert_eq!(
+            unpushed_count_failure_text(&err),
+            did_not_finish_looking(limit)
         );
-        let _limit = reads_limited_to(std::time::Duration::ZERO);
-
-        let counted = unpushed_commit_count(repo.path(), &[]);
-
-        assert!(counted.is_err(), "{counted:?}");
     }
 
     #[test]

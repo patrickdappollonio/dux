@@ -3585,7 +3585,7 @@ impl Engine {
 
     /// What a look at git about a delete of `project_id` is asked about: each
     /// of its agents with its folder, and [`Self::project_delete_branches`]
-    /// but for the deletions in a repository dux has learned is not the
+    /// but for the deletions in a repository dux learned lately is not the
     /// project's, which [`crate::known_repositories`] learns off this thread.
     /// Both surfaces ask git again when it changes. Read from memory only.
     pub fn project_delete_question(

@@ -394,27 +394,34 @@ mod tests {
         }
     }
 
-    /// A command that is done at once returns before a pause between two
-    /// looks at the child would have ended: a wait after the spawn holds every
-    /// run back by that pause, so one run quicker than it is enough, and a
-    /// loaded machine gets several tries at one.
+    /// A command returns as it exits. The child sleeps a tenth of
+    /// [`POLL_INTERVAL`], so it is still running when the call first looks at
+    /// it: a call that sleeps the whole interval after a look that finds the
+    /// child running takes at least the interval on every run, and one that
+    /// returns as the child exits takes about a tenth of it. A loaded machine
+    /// gets several runs to come in under the interval.
     #[test]
     fn a_quick_command_returns_the_moment_it_exits() {
+        let runs = POLL_INTERVAL / 10;
         let mut quickest = Duration::MAX;
-        for _ in 0..50 {
+        for _ in 0..10 {
+            let mut sleeps = Command::new("sleep");
+            sleeps.arg(format!("{}", runs.as_secs_f64()));
             let start = Instant::now();
             let outcome = run_command_with_timeout(
-                Command::new("true"),
+                sleeps,
                 ChildGroup::New,
                 Duration::from_secs(5),
                 DEFAULT_READER_DRAIN,
-                "true",
+                "sleep",
             );
-            quickest = quickest.min(start.elapsed());
+            let took = start.elapsed();
             assert!(
-                matches!(outcome, CommandOutcome::Completed(_)),
+                matches!(&outcome, CommandOutcome::Completed(output) if output.status.success()),
                 "{outcome:?}"
             );
+            assert!(took >= runs, "the child ran {took:?}, less than it sleeps");
+            quickest = quickest.min(took);
             if quickest < POLL_INTERVAL {
                 break;
             }

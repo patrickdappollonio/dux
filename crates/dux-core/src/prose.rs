@@ -944,6 +944,37 @@ mod tests {
         }
     }
 
+    /// The fixture's case of a project delete's count that ran out of time
+    /// says what dux says then: the sentence built with the reason
+    /// [`crate::git::did_not_finish_looking`] gives at the count's limit has
+    /// the fixture's segments.
+    #[test]
+    fn the_fixtures_out_of_time_count_says_what_dux_says() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/prose_cross_language.json");
+        let raw = std::fs::read_to_string(&path).expect("fixture must be readable");
+        let fixture: Value = serde_json::from_str(&raw).expect("fixture must parse");
+        let case = fixture["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| {
+                case["what"]
+                    == "the commits a project delete loses when dux did not finish looking in time"
+            })
+            .expect("the fixture's out-of-time case");
+
+        let said = crate::project_prose::project_lost_commits_prose(
+            case["args"]["agent"].as_str().expect("agent"),
+            &Err(crate::git::did_not_finish_looking(
+                crate::branch_history::PROJECT_DELETE_LIMIT,
+            )),
+        )
+        .expect("a sentence");
+
+        assert_eq!(merged(&said.to_json()), merged(&case["segments"]));
+    }
+
     /// Whether the branch check warns is read off the answer, never off its
     /// words, and the browser's `prose.test.tsx` pins its twin to the same
     /// `loses_commits` in the fixture.

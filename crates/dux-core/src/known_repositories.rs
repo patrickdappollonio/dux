@@ -1,5 +1,6 @@
-//! Which repository each checkout dux deletes in is of, as git last said:
-//! asked on threads of their own and kept for the threads that may not ask.
+//! Which repository each checkout dux deletes in is of, as git said within
+//! the last [`crate::folder_wait::SILENT_AFTER`]: asked on threads of their
+//! own and kept for the threads that may not ask.
 //! What is kept only decides when a surface asks a project delete's question
 //! again; the count itself asks git.
 
@@ -27,34 +28,50 @@ impl Repository {
     }
 }
 
-/// What git last said of the repository at each checkout, as written.
-static LEARNED: Mutex<Option<HashMap<PathBuf, Repository>>> = Mutex::new(None);
+/// What dux knows of the repository at each checkout, as written.
+#[derive(Default)]
+struct Known {
+    /// What git last said of each checkout, and when.
+    learned: HashMap<PathBuf, (Repository, Instant)>,
+    /// When [`learn`] last could not learn the repository at each checkout.
+    failed: HashMap<PathBuf, Instant>,
+    /// How many times each checkout was forgotten: an answer to a question
+    /// asked before the last forget is not kept.
+    forgotten: HashMap<PathBuf, u64>,
+}
 
-/// When [`learn`] last could not learn the repository at each checkout, as
-/// written.
-static FAILED: Mutex<Option<HashMap<PathBuf, Instant>>> = Mutex::new(None);
+impl Known {
+    fn forgotten(&self, path: &Path) -> u64 {
+        self.forgotten.get(path).copied().unwrap_or_default()
+    }
+}
 
-/// The questions [`learn`] has under way, one for each checkout.
-static LOOKS: crate::folder_wait::Looks<PathBuf, Option<PathBuf>> =
-    crate::folder_wait::Looks::new();
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+fn known<R>(with: impl FnOnce(&mut Known) -> R) -> R {
+    with(
+        KNOWN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(Known::default),
+    )
+}
+
+/// The questions [`learn`] has under way, one for each checkout and forget.
+static LOOKS: crate::folder_wait::Looks<(PathBuf, u64), ()> = crate::folder_wait::Looks::new();
 
 fn written(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
-/// What dux last learned of the repository checked out at `checkout`, or
-/// `None` when it has not. Reads nothing from disk.
+/// What dux learned of the repository at `checkout` within the last
+/// [`crate::folder_wait::SILENT_AFTER`]. Reads nothing from disk.
 pub(crate) fn learned(checkout: &Path) -> Option<Repository> {
-    LEARNED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()?
-        .get(&written(checkout))
-        .cloned()
+    known(|known| learned_lately(known, &written(checkout)))
 }
 
-/// Whether dux has learned that `a` and `b` are checkouts of two different
-/// repositories. Reads nothing from disk.
+/// Whether dux has lately learned that `a` and `b` are checkouts of two
+/// different repositories. Reads nothing from disk.
 pub(crate) fn known_apart(a: &Path, b: &Path) -> bool {
     matches!(
         (learned(a), learned(b)),
@@ -62,51 +79,54 @@ pub(crate) fn known_apart(a: &Path, b: &Path) -> bool {
     )
 }
 
-/// Have git asked, on a thread of its own, which repository is checked out at
-/// `checkout`, unless dux has learned it, is asking already, or could not
-/// learn it within the last [`crate::folder_wait::SILENT_AFTER`]. Never blocks.
+/// Have git asked, off this thread, which repository is at `checkout`, unless
+/// dux learned it or failed to within [`crate::folder_wait::SILENT_AFTER`], or is asking.
 pub(crate) fn learn(checkout: &Path) {
     let path = written(checkout);
-    let failed_lately = FAILED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .and_then(|failed| failed.get(&path))
-        .is_some_and(|at| at.elapsed() < crate::folder_wait::SILENT_AFTER);
-    if failed_lately || learned(checkout).is_some() {
+    let Some(forgotten) = known(|known| {
+        let failed_lately = known
+            .failed
+            .get(&path)
+            .is_some_and(|at| at.elapsed() < crate::folder_wait::SILENT_AFTER);
+        (!failed_lately && learned_lately(known, &path).is_none()).then(|| known.forgotten(&path))
+    }) else {
         return;
-    }
-    let _ = LOOKS.ask(&path.clone(), move || {
-        let answer = ask(&path, crate::folder_wait::SILENT_AFTER);
-        if learned(&path).is_none() {
-            FAILED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_with(HashMap::new)
-                .insert(path, Instant::now());
-        }
-        answer
+    };
+    let _ = LOOKS.ask(&(path.clone(), forgotten), move || {
+        let answer = look_up(&path, crate::folder_wait::SILENT_AFTER);
+        known(|known| {
+            if known.forgotten(&path) != forgotten {
+                return;
+            }
+            match answer {
+                Some(repository) => {
+                    known.learned.insert(path, (repository, Instant::now()));
+                }
+                None => {
+                    known.failed.insert(path, Instant::now());
+                }
+            }
+        });
     });
 }
 
-/// Forget what dux learned of the repository at `checkout`, and that it
-/// could not, so the next [`learn`] asks git again.
+fn learned_lately(known: &Known, path: &Path) -> Option<Repository> {
+    known
+        .learned
+        .get(path)
+        .filter(|(_, at)| at.elapsed() < crate::folder_wait::SILENT_AFTER)
+        .map(|(repository, _)| repository.clone())
+}
+
+/// Forget what dux learned of the repository at `checkout`, or that it could
+/// not, and drop the answer of a question about it under way.
 pub(crate) fn forget(checkout: &Path) {
     let path = written(checkout);
-    if let Some(learned) = LEARNED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-    {
-        learned.remove(&path);
-    }
-    if let Some(failed) = FAILED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-    {
-        failed.remove(&path);
-    }
+    known(|known| {
+        known.learned.remove(&path);
+        known.failed.remove(&path);
+        *known.forgotten.entry(path).or_default() += 1;
+    });
 }
 
 /// The git common directory of the repository checked out at `checkout`,
@@ -114,18 +134,38 @@ pub(crate) fn forget(checkout: &Path) {
 /// `None` when git names none, or it or the folder does not answer in time.
 /// Blocking: runs git.
 pub(crate) fn ask(checkout: &Path, limit: Duration) -> Option<PathBuf> {
+    let path = written(checkout);
+    let forgotten = known(|known| known.forgotten(&path));
+    let answer = look_up(checkout, limit)?;
+    known(|known| {
+        if known.forgotten(&path) == forgotten {
+            known.learned.insert(path, (answer.clone(), Instant::now()));
+        }
+    });
+    answer.common_dir()
+}
+
+/// What git says of the repository at `checkout`, waiting at most `limit`;
+/// `None` when it or the folder does not answer in time. Blocking: runs git.
+fn look_up(checkout: &Path, limit: Duration) -> Option<Repository> {
     if limit.is_zero() || crate::folder_wait::silent_folder_holding(checkout).is_some() {
         return None;
     }
-    let answer = crate::git::work_tree_identity_within(checkout, limit)
-        .ok()?
-        .map_or(Repository::Nameless, |(_, common)| Repository::At(common));
-    LEARNED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashMap::new)
-        .insert(written(checkout), answer.clone());
-    answer.common_dir()
+    Some(
+        crate::git::work_tree_identity_within(checkout, limit)
+            .ok()?
+            .map_or(Repository::Nameless, |(_, common)| Repository::At(common)),
+    )
+}
+
+/// Make what dux learned of `checkout` `by` older.
+#[cfg(test)]
+pub(crate) fn age(checkout: &Path, by: Duration) {
+    known(|known| {
+        if let Some((_, at)) = known.learned.get_mut(&written(checkout)) {
+            *at = at.checked_sub(by).expect("an earlier instant");
+        }
+    });
 }
 
 #[cfg(test)]
@@ -162,7 +202,9 @@ mod tests {
         let asked = super::written(&checkout);
         super::learn(&checkout);
         wait_until("the question about the silent folder never ended", || {
-            super::LOOKS.under_way(|path| *path == asked).is_empty()
+            super::LOOKS
+                .under_way(|(path, _)| *path == asked)
+                .is_empty()
         });
         drop(silenced);
         wait_until("the folder never answered again", || {
@@ -174,5 +216,62 @@ mod tests {
         // git answers well within this when it is asked.
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(super::learned(&checkout), None, "git was asked again");
+    }
+
+    /// A repository whose git hangs until the guard drops.
+    fn a_repository_where_git_hangs(
+        dir: &crate::test_scratch::ScratchDir,
+    ) -> (std::path::PathBuf, crate::folder_wait::GitHangs) {
+        let checkout = dir.path().join("repo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let init = crate::git::test_support::git_command()
+            .args(["init", "-q"])
+            .current_dir(&checkout)
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        let hangs = crate::folder_wait::GitHangs::at(&checkout);
+        (checkout, hangs)
+    }
+
+    /// A question about a checkout that was forgotten while git was still
+    /// answering it does not put git's answer back.
+    #[test]
+    fn a_look_under_way_when_its_checkout_is_forgotten_keeps_no_answer() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        let (checkout, mut hangs) = a_repository_where_git_hangs(&dir);
+        let asked = super::written(&checkout);
+        super::learn(&checkout);
+        hangs.wait_for_git();
+
+        super::forget(&checkout);
+        drop(hangs);
+        wait_until("the question never ended", || {
+            super::LOOKS
+                .under_way(|(path, _)| *path == asked)
+                .is_empty()
+        });
+
+        assert_eq!(super::learned(&checkout), None, "the answer was kept");
+    }
+
+    /// A checkout forgotten while a question about it is under way is asked
+    /// about afresh by the next learn, rather than joining that question.
+    #[test]
+    fn a_learn_after_a_forget_asks_git_again() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        let (checkout, mut hangs) = a_repository_where_git_hangs(&dir);
+        let asked = super::written(&checkout);
+        super::learn(&checkout);
+        hangs.wait_for_git();
+
+        super::forget(&checkout);
+        super::learn(&checkout);
+
+        assert_eq!(
+            super::LOOKS.under_way(|(path, _)| *path == asked).len(),
+            2,
+            "the learn joined the question asked before the forget"
+        );
     }
 }

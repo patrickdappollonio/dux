@@ -442,6 +442,160 @@ fn the_delete_project_dialog_asks_git_again_when_an_agents_own_delete_starts() {
     assert!(app.project_delete_look(&project_id).is_none());
 }
 
+/// The fixture app's agent on branch `a`, forked from `r`, which only `a`
+/// and `r` hold, beside agent `session-2` of project `project-2`, which is
+/// another repository at `other`, in a worktree of it; answers `other`.
+fn an_agent_beside_another_projects_agent(
+    app: &mut App,
+    root: &std::path::Path,
+) -> std::path::PathBuf {
+    use super::test_support::run_git;
+    let commit = |dir: &std::path::Path, message: &str| {
+        run_git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+    };
+    let project = app.engine.projects[0].clone();
+    let repo = std::path::PathBuf::from(&project.path);
+    let (r, a) = (root.join("w-r"), root.join("w-a"));
+    commit(&repo, "init");
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "r", r.to_str().unwrap()],
+    );
+    commit(&r, "only on r and a");
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "a", a.to_str().unwrap(), "r"],
+    );
+    if let Some(managed) = app.engine.sessions[0].workspace.as_managed_mut() {
+        managed.worktree_path = a.to_string_lossy().to_string();
+        managed.branch_name = "a".to_string();
+        managed.initial_branch = "a".to_string();
+    }
+    let (other, theirs) = (root.join("other"), root.join("w-theirs"));
+    std::fs::create_dir_all(&other).unwrap();
+    run_git(&other, &["init", "-q", "-b", "main"]);
+    commit(&other, "init");
+    run_git(
+        &other,
+        &["worktree", "add", "-q", "-b", "t", theirs.to_str().unwrap()],
+    );
+    let mut second = project.clone();
+    second.id = "project-2".to_string();
+    second.path = other.to_string_lossy().to_string();
+    app.engine.projects.push(second);
+    let mut theirs_agent = app.engine.sessions[0].clone();
+    theirs_agent.id = "session-2".to_string();
+    theirs_agent.slot_tab_id = "session-2-slot".to_string();
+    if let Some(managed) = theirs_agent.workspace.as_managed_mut() {
+        managed.project_id = "project-2".to_string();
+        managed.project_path = Some(other.to_string_lossy().to_string());
+        managed.worktree_path = theirs.to_string_lossy().to_string();
+        managed.branch_name = "t".to_string();
+        managed.initial_branch = "t".to_string();
+    }
+    app.engine.sessions.push(theirs_agent);
+    other
+}
+
+/// An agent's delete in a checkout dux learned is another project's
+/// repository stays out of the question the dialog compares, but the count
+/// itself is asked about every deletion: once that checkout has become a
+/// worktree of the project's repository, the deletion, which has not settled
+/// its branches, leaves the count of the project's agent open.
+#[test]
+fn the_delete_project_dialog_counts_a_deletion_its_question_leaves_out() {
+    use super::test_support::{run_git, run_git_output};
+    let mut app = test_app(default_bindings());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = app.engine.projects[0].clone();
+    let repo = std::path::PathBuf::from(&project.path);
+    let agent = app.engine.sessions[0].id.clone();
+    let other = an_agent_beside_another_projects_agent(&mut app, tmp.path());
+    let before = app.project_delete_question(&project.id);
+    let outcome = app.engine.begin_delete_session_full(
+        "session-2",
+        dux_core::engine::WorktreeOnDelete::Remove,
+        &dux_core::branch_history::BranchDeleteRequest::unasked(),
+        dux_core::engine::FolderOnDelete::Unasked,
+    );
+    assert!(
+        matches!(
+            outcome,
+            dux_core::engine::BeginDeleteSessionOutcome::Checking { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_ne!(
+        app.project_delete_question(&project.id),
+        before,
+        "the deletion is asked about until dux learns where it is"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app.project_delete_question(&project.id) != before {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dux never learned the deletion is in another repository"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::remove_dir_all(&other).unwrap();
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    assert_eq!(
+        run_git_output(
+            &other,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
+        ),
+        run_git_output(
+            &repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
+        ),
+    );
+
+    app.confirm_delete_project(&project, None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app.project_delete_worktrees.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "git never answered: {:?}",
+            app.project_delete_failed
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.drain_project_delete_worktrees();
+    }
+
+    let look = app.project_delete_worktrees.as_ref().unwrap();
+    let lost: Vec<_> = look
+        .lost_commits
+        .iter()
+        .map(|lost| {
+            (
+                lost.session_id.as_str(),
+                lost.lost.as_ref().map(|lost| lost.count),
+            )
+        })
+        .collect();
+    assert!(
+        matches!(lost.as_slice(), [(id, Err(_))] if *id == agent),
+        "{lost:?}"
+    );
+}
+
 /// Open the Delete Project dialog of `project_id` with git's look at it
 /// replaced by one that answers through the sender returned.
 fn open_asking(

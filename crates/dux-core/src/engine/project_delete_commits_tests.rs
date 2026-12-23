@@ -687,6 +687,127 @@ fn a_deletion_in_a_checkout_that_became_the_projects_worktree_counts_its_branch_
     assert_eq!(said, [("a".to_string(), Ok(1))]);
 }
 
+/// Waits until dux has learned the repository at each of `checkouts`.
+fn wait_until_learned(checkouts: &[&Path]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while checkouts
+        .iter()
+        .any(|checkout| crate::known_repositories::learned(checkout).is_none())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dux never learned the repositories"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A repository of its own at `root`/`name`, with one commit.
+fn a_repository(root: &Path, name: &str) -> std::path::PathBuf {
+    let repo = root.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    commit(&repo, "init");
+    repo
+}
+
+/// Project `p2`'s checkout was a repository of its own when dux learned it,
+/// and has since become a worktree of `p1`'s repository with no project added
+/// or removed: once what dux learned is older than
+/// [`crate::folder_wait::SILENT_AFTER`], a deletion that starts there changes
+/// the question `p1`'s delete asks, so an open dialog asks git again.
+#[test]
+fn a_deletion_in_a_checkout_learned_long_ago_changes_the_question() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
+    let other = a_repository(tmp.path(), "other");
+    engine
+        .projects
+        .push(sample_project("p2", other.to_str().unwrap()));
+    let _ = engine.project_delete_question("p1");
+    wait_until_learned(&[&repo, &other]);
+    let asked = engine.project_delete_question("p1");
+    std::fs::remove_dir_all(&other).unwrap();
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    let _deleting = engine.removal_coordination.ops.admit_branch_delete(
+        &other,
+        crate::worktree_ops::BranchesGoing::Named(vec!["r".to_string()]),
+    );
+    assert_eq!(
+        engine.project_delete_question("p1"),
+        asked,
+        "what dux learned lately keeps the deletion out"
+    );
+
+    for checkout in [&repo, &other] {
+        crate::known_repositories::age(checkout, crate::folder_wait::SILENT_AFTER);
+    }
+
+    assert_ne!(engine.project_delete_question("p1"), asked);
+}
+
+/// Adding a project forgets which repository dux learned is at its folder.
+#[test]
+fn adding_a_project_forgets_the_repository_learned_at_its_folder() {
+    let (mut engine, tmp) = test_engine();
+    let repo = a_repository(tmp.path(), "repo");
+    crate::known_repositories::learn(&repo);
+    wait_until_learned(&[&repo]);
+
+    let _ = engine.process_project_persistence_completed(
+        crate::worker::ProjectPersistenceAction::Add {
+            project: Box::new(sample_project("p1", repo.to_str().unwrap())),
+            status_message: "Added project p1 to workspace.".to_string().into(),
+        },
+        Ok(()),
+        None,
+    );
+
+    assert_eq!(crate::known_repositories::learned(&repo), None);
+}
+
+/// A config reload that drops one project and adds another forgets which
+/// repository dux learned is at each of their folders.
+#[test]
+fn a_config_reload_forgets_the_repository_learned_at_a_project_it_adds_or_drops() {
+    let _guard = crate::logger::level_test_guard();
+    let (mut engine, tmp) = test_engine();
+    let (dropped, added) = (
+        a_repository(tmp.path(), "dropped"),
+        a_repository(tmp.path(), "added"),
+    );
+    engine
+        .projects
+        .push(sample_project("p1", dropped.to_str().unwrap()));
+    for checkout in [&dropped, &added] {
+        crate::known_repositories::learn(checkout);
+    }
+    wait_until_learned(&[&dropped, &added]);
+    engine.reloaded_projects = Some(crate::engine::ReloadProjects {
+        at_start: engine.projects.clone(),
+        built: Some(vec![sample_project("p2", added.to_str().unwrap())]),
+        silent: Vec::new(),
+    });
+
+    engine
+        .apply_reloaded_config(engine.config.clone())
+        .expect("the reload applies");
+
+    assert_eq!(
+        engine
+            .projects
+            .iter()
+            .map(|project| project.id.as_str())
+            .collect::<Vec<_>>(),
+        ["p2"]
+    );
+    assert_eq!(crate::known_repositories::learned(&dropped), None);
+    assert_eq!(crate::known_repositories::learned(&added), None);
+}
+
 /// Removing a project forgets which repository dux learned is at its folder,
 /// so a project added there later is learned afresh.
 #[test]
