@@ -14,9 +14,9 @@ use crate::text::count_of;
 mod records;
 
 pub use records::{
-    CreatedFolderFate, DuxMadeWorktree, NewWorktreeRecord, RecordProject, UnsettledWorktree,
-    WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow,
-    WorktreeState, WorktreeStateReason,
+    ClaimLook, CreatedFolderFate, DuxMadeWorktree, NewWorktreeRecord, RecordProject,
+    UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeMadeAt, WorktreeOrigin,
+    WorktreeRecordId, WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.

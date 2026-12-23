@@ -340,60 +340,80 @@ fn a_create_whose_agent_cannot_be_saved_leaves_its_worktree_recorded_present() {
     assert_eq!(agents(&store), []);
 }
 
-/// A create that stopped between its claim and git's answer leaves a record
-/// still creating: the next start looks at its folder, and a worktree there is
-/// present, one git lists with its folder gone went, and nothing there that git
-/// does not list was never made.
+/// The record of a worktree of the repository at `repo` at `path`, on `branch`.
+fn on<'a>(
+    repo: &'a Path,
+    path: &'a Path,
+    branch: &'a str,
+) -> crate::storage::NewWorktreeRecord<'a> {
+    crate::storage::NewWorktreeRecord {
+        project: crate::storage::RecordProject {
+            id: "p1",
+            name: None,
+            path: repo.to_str(),
+        },
+        path: path.to_str().unwrap(),
+        path_in_root: None,
+        branch: Some(branch),
+        branch_origin: None,
+    }
+}
+
+/// A create that stopped between its claim and git's answer leaves a record still
+/// creating, which the next start settles by what git lists, never by a folder being
+/// there: a worktree git lists at its path on the branch it asked for was made, with
+/// no time it was made, and gone when git says its folder is; anything else, a kept
+/// worktree another record names included, was never made, and that record is untouched.
 #[test]
 fn a_start_settles_a_create_that_never_said_how_it_ended() {
     let (mut engine, tmp) = crate::engine::test_support::test_engine();
-    let made = tmp.path().join("worktrees/made");
-    std::fs::create_dir_all(&made).unwrap();
-    let missing = tmp.path().join("worktrees/missing");
     let repo = repo(tmp.path());
-    let went = tmp.path().join("worktrees/went");
-    git(
-        &repo,
-        &["worktree", "add", "-b", "went", went.to_str().unwrap()],
-    );
-    std::fs::remove_dir_all(&went).unwrap();
-    let claim = |path: &Path| {
-        engine
-            .session_store
-            .claim_worktree_record(&crate::storage::NewWorktreeRecord {
-                project: crate::storage::RecordProject {
-                    id: "p1",
-                    name: None,
-                    path: repo.to_str(),
-                },
-                path: path.to_str().unwrap(),
-                path_in_root: None,
-                branch: None,
-                branch_origin: None,
-            })
-            .unwrap()
+    let worktree = |name: &str, branch: &str| {
+        let path = tmp.path().join("worktrees").join(name);
+        git(
+            &repo,
+            &["worktree", "add", "-b", branch, path.to_str().unwrap()],
+        );
+        path
     };
-    let made_id = claim(&made);
-    let missing_id = claim(&missing);
-    let went_id = claim(&went);
+    let made = worktree("made", "made");
+    let bare = tmp.path().join("worktrees/bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let missing = tmp.path().join("worktrees/missing");
+    let went = worktree("went", "went");
+    std::fs::remove_dir_all(&went).unwrap();
+    let other = worktree("other", "theirs");
+    let kept = worktree("kept", "kept");
+    let kept_id = engine
+        .session_store
+        .record_worktree(
+            &on(&repo, &kept, "kept"),
+            crate::storage::WorktreeOrigin::Created,
+            crate::storage::WorktreeRecordedHow::AtCreate,
+        )
+        .unwrap();
+    let kept_before = whole_record(&engine.session_store, kept_id.0);
+    let claims: Vec<_> = [
+        (&made, "made", "present"),
+        (&bare, "bare", "not_made"),
+        (&missing, "missing", "not_made"),
+        (&went, "went", "gone"),
+        (&other, "mine", "not_made"),
+        (&kept, "kept", "not_made"),
+    ]
+    .into_iter()
+    .map(|(path, branch, settled)| {
+        let id = engine
+            .session_store
+            .claim_worktree_record(&on(&repo, path, branch))
+            .unwrap();
+        (id, settled)
+    })
+    .collect();
 
     engine.normalize_restored_sessions();
-    let state = |engine: &crate::engine::Engine, id: crate::storage::WorktreeRecordId| -> String {
-        engine
-            .session_store
-            .conn
-            .query_row(
-                "select state from worktree_records where id = ?1",
-                params![id.0],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while [made_id, missing_id, went_id]
-        .into_iter()
-        .any(|id| state(&engine, id) == "creating")
-    {
+    while engine.start_folders_wait_for_tests() {
         assert!(
             std::time::Instant::now() < deadline,
             "the start never settled them"
@@ -402,9 +422,64 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
-    assert_eq!(state(&engine, made_id), "present");
-    assert_eq!(state(&engine, missing_id), "not_made");
-    assert_eq!(state(&engine, went_id), "gone");
+    for (id, settled) in claims {
+        let (state, made_at): (String, Option<String>) = engine
+            .session_store
+            .conn
+            .query_row(
+                "select state, made_at from worktree_records where id = ?1",
+                params![id.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((state.as_str(), made_at), (settled, None), "{id:?}");
+    }
+    assert_eq!(whole_record(&engine.session_store, kept_id.0), kept_before);
+}
+
+/// Every column of record `id`, to hold that nothing changed it.
+fn whole_record(store: &SessionStore, id: i64) -> Vec<rusqlite::types::Value> {
+    store
+        .conn
+        .query_row(
+            "select * from worktree_records where id = ?1",
+            params![id],
+            |row| {
+                (0..row.as_ref().column_count())
+                    .map(|at| row.get(at))
+                    .collect()
+            },
+        )
+        .unwrap()
+}
+
+/// A create git refuses because the kept worktree of a deleted agent is at its path made
+/// nothing: its claim says so, and the kept worktree's record is left as it was.
+#[test]
+fn a_create_git_refuses_over_a_kept_worktree_leaves_the_kept_record_alone() {
+    let fx = Fixture::new();
+    let first = fx.new_agent("otter").unwrap();
+    let store = fx.store();
+    store.create_session(&first).unwrap();
+    store.delete_session(&first.id).unwrap();
+    let [kept] = worktrees(&store).try_into().expect("one worktree record");
+    let kept_before = whole_record(&store, kept.id);
+
+    let again =
+        crate::agent_job::make_existing_branch_worktree_for_tests(&fx.paths, &fx.project, "otter");
+
+    assert!(
+        again.is_err(),
+        "git made a second worktree at the kept one's path"
+    );
+    let [still, refused] = worktrees(&store).try_into().expect("two worktree records");
+    assert_eq!(still.id, kept.id);
+    assert_eq!(whole_record(&store, kept.id), kept_before);
+    assert_eq!(
+        (refused.state.as_str(), refused.made),
+        ("not_made", false),
+        "{refused:?}"
+    );
 }
 
 /// With dux's worktrees folder a link to another disk, a create whose write that git made

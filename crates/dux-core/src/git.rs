@@ -4592,6 +4592,21 @@ pub(crate) fn worktree_registration_checked(
         .any(|entry| same_worktree_path(&entry.path, worktree_path)))
 }
 
+/// The worktree git lists at `worktree_path` among the repository's, `None` when it
+/// lists none there.
+///
+/// # Errors
+///
+/// Fails when git cannot list the repository's worktrees.
+pub(crate) fn listed_worktree_at(
+    repo_path: &Path,
+    worktree_path: &Path,
+) -> Result<Option<GitWorktree>> {
+    Ok(list_worktrees(repo_path)?
+        .into_iter()
+        .find(|entry| same_worktree_path(&entry.path, worktree_path)))
+}
+
 /// Whether git still lists `worktree_path` among the repository's worktrees; a git
 /// that cannot answer reads as "not registered", which only skips the retry.
 pub(crate) fn worktree_is_registered(repo_path: &Path, worktree_path: &Path) -> bool {

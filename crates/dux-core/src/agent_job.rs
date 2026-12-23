@@ -142,13 +142,15 @@ fn rollback_created_worktree(
     }
 }
 
-/// Settles the record claimed at `claimed` once git answered: by where git made it, else by a
-/// look at the folder, since git can fail after making it. A failure is logged.
+/// Settles the record claimed at `claimed` once git answered: by where git made it, else by
+/// what git lists there on `branch` in the repository at `repo`, since git can fail after
+/// making it. A failure is logged.
 fn settle_claimed_worktree(
     db_path: &Path,
     id: crate::storage::WorktreeRecordId,
     claimed: &Path,
     made: Option<&Path>,
+    (repo, branch): (&Path, &str),
 ) {
     let settled = crate::storage::SessionStore::open_live(db_path).and_then(|store| match made {
         Some(path) => store.worktree_record_made(
@@ -158,9 +160,11 @@ fn settle_claimed_worktree(
                 .ok()
                 .flatten(),
         ),
-        None => match look_at_folder(claimed) {
-            Some(look) => store.settle_worktree_record(id, look),
-            // Left creating: the next start looks again.
+        None => match look_at_claim(repo, claimed, Some(branch)) {
+            Some(look) => {
+                store.settle_claimed_worktree(id, &look, crate::storage::WorktreeMadeAt::Now)
+            }
+            // Left creating: the next start asks git again.
             None => Ok(()),
         },
     });
@@ -195,6 +199,28 @@ pub(crate) fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook
         git::DirectoryPresence::Missing => Some(crate::storage::WorktreeLook::Missing),
         git::DirectoryPresence::Indeterminate => None,
     }
+}
+
+/// What git lists in the repository at `repo` at the path a create claimed, for the
+/// `branch` it asked for, or `None` when git could not answer. Blocking.
+pub(crate) fn look_at_claim(
+    repo: &Path,
+    claimed: &Path,
+    branch: Option<&str>,
+) -> Option<crate::storage::ClaimLook> {
+    let listed = git::listed_worktree_at(repo, claimed).ok()?;
+    Some(match listed {
+        Some(worktree) if branch.is_some() && worktree.branch_name.as_deref() == branch => {
+            if worktree.prunable {
+                crate::storage::ClaimLook::ListedButGone
+            } else {
+                crate::storage::ClaimLook::Listed {
+                    path: worktree.path.to_string_lossy().into_owned(),
+                }
+            }
+        }
+        Some(_) | None => crate::storage::ClaimLook::NotListed,
+    })
 }
 
 /// Settles, on a thread of its own, the record of the worktree a removal that ran left at
@@ -1180,6 +1206,46 @@ enum FreshBranch {
     MayExist,
 }
 
+/// Test builds only: the worktree step of a create of `name` on its existing branch,
+/// as one runs when a folder appears at its path after the create checked it was free.
+#[cfg(test)]
+pub(crate) fn make_existing_branch_worktree_for_tests(
+    paths: &DuxPaths,
+    project: &crate::model::Project,
+    name: &str,
+) -> anyhow::Result<(String, PathBuf)> {
+    let (worker_tx, _rx) = std::sync::mpsc::channel();
+    let config = crate::test_provider::harmless_config();
+    let registries = CreateJobRegistries::default();
+    let mut notes = Vec::new();
+    let context = CreatePlanContext {
+        paths,
+        config: &config,
+        worker_tx: &worker_tx,
+        create_key: "create-1",
+        creation_notes: &mut notes,
+        worktrees: &registries.worktrees,
+        moves: &registries.moves,
+        network_timeout: None,
+        attempted_name: None,
+        resume_start: crate::model::ConversationStart::Fresh,
+    };
+    context.make_worktree(
+        project,
+        name,
+        crate::storage::WorktreeBranchOrigin::Attached,
+        |claim| {
+            git::create_worktree_existing_branch_claimed(
+                Path::new(&project.path),
+                &paths.worktrees_root,
+                &project.name,
+                name,
+                claim,
+            )
+        },
+    )
+}
+
 impl CreatePlanContext<'_> {
     /// Hold `path` for this create, from before `git worktree add` until the create
     /// ends; refused once a removal has claimed the path.
@@ -1237,6 +1303,7 @@ impl CreatePlanContext<'_> {
                 id,
                 &path,
                 answer.as_ref().ok().map(|(_, made_at)| made_at.as_path()),
+                (Path::new(&project.path), branch),
             );
         }
         answer
