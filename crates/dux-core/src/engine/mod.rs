@@ -2734,6 +2734,8 @@ impl Engine {
 
     /// Clear an in-flight key after a worker's completion event arrives.
     pub fn clear_in_flight(&mut self, key: &InFlightKey) {
+        #[cfg(test)]
+        in_flight_hooks::released(key);
         self.in_flight.remove(key);
         if *key == InFlightKey::CreateAgent {
             self.operations.clear_create_guard();
@@ -3863,6 +3865,33 @@ impl Engine {
                 LoopControl::Continue
             },
         );
+    }
+}
+
+/// Test builds only: what a test runs when an operation in flight is let go, before its key
+/// and the paths it held are released.
+#[cfg(test)]
+pub(crate) mod in_flight_hooks {
+    /// What runs once when the key given is let go.
+    type OnRelease = (super::InFlightKey, Box<dyn FnOnce() + Send>);
+
+    /// The hooks set, each for one key.
+    pub(crate) static ON_RELEASE: std::sync::Mutex<Vec<OnRelease>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Runs, once, what a test set to run when `key` is let go.
+    pub(super) fn released(key: &super::InFlightKey) {
+        let run = {
+            let mut set = ON_RELEASE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set.iter()
+                .position(|(held, _)| held == key)
+                .map(|at| set.remove(at).1)
+        };
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 

@@ -2457,6 +2457,18 @@ impl SessionStore {
         follow_worktree_branch_in(&self.conn, id, branch)
     }
 
+    /// Test builds only: how many times dux recreated the working copy of record `id`.
+    #[cfg(test)]
+    pub(crate) fn worktree_record_recreations_for_tests(&self, id: WorktreeRecordId) -> i64 {
+        self.conn
+            .query_row(
+                "select recreated_count from worktree_records where id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     /// Test builds only: the state of record `id` and why it last changed.
     #[cfg(test)]
     pub(crate) fn worktree_record_state_for_tests(

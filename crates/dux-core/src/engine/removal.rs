@@ -1912,7 +1912,8 @@ mod tests {
 
     /// A delete during "Recreate the working copy" waits for the recreate, then
     /// removes the copy it put back, instead of removing the missing folder and
-    /// leaving the recreated one behind.
+    /// leaving the recreated one behind: the recreate has recorded the folder it made by the
+    /// time it lets go of the path the delete waits on.
     #[test]
     fn a_delete_waits_for_a_recreate_and_removes_the_recreated_copy() {
         let (mut engine, tmp) = test_engine();
@@ -1944,11 +1945,30 @@ mod tests {
             &repo,
             &["worktree", "add", worktree.to_str().unwrap(), "agent"],
         );
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let db = engine.paths.sessions_db_path.clone();
+        crate::engine::in_flight_hooks::ON_RELEASE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                recreate.clone(),
+                Box::new(move || {
+                    let store = crate::storage::SessionStore::open_live(&db).unwrap();
+                    let record = store.agent_worktree_record("s-agent").unwrap().unwrap();
+                    let _ = seen_tx.send(store.worktree_record_recreations_for_tests(record));
+                }),
+            ));
         engine.process_worker_event(WorkerEvent::WorkingCopyRecreated {
             session_id: "s-agent".into(),
             identity: crate::leftover_folders::folder_identity(&worktree).unwrap(),
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
+
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(1),
+            "the recreate let go of the path before it recorded the folder it made"
+        );
 
         pump_until(&mut engine, is_completion);
         assert!(!worktree.exists(), "the recreated copy is removed too");

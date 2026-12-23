@@ -297,41 +297,55 @@ fn the_adopt_pickers_listing_holds_each_record_against_what_git_lists() {
     );
 }
 
-/// The manager's listing answers while another connection holds the database for writing:
-/// the look that would write waits on its own, after the answer, and lands once the
-/// database is let go.
+/// A listing needs the session database to tell which worktrees dux made: while the database
+/// cannot be read, the listing still answers, with every worktree one dux cannot tell who made,
+/// because its records went unread.
 #[test]
-fn a_listing_answers_at_once_while_the_database_is_held() {
-    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["byhand"]);
-    remove(&repo, &worktrees[0]);
-    let writer = SessionStore::open_live(&engine.paths.sessions_db_path).unwrap();
-    writer.run_sql_for_tests("begin immediate");
+fn a_listing_while_the_database_cannot_be_read_cannot_tell_who_made_a_worktree() {
+    use crate::worker::{MakerDoubt, WorktreeMaker};
+    let (mut engine, tmp, _repo, worktrees) = engine_with_records(&["kept"]);
+    let db = engine.paths.sessions_db_path.clone();
+    let files: Vec<_> = ["", "-wal", "-shm"]
+        .iter()
+        .map(|end| {
+            let mut file = db.clone().into_os_string();
+            file.push(end);
+            let file = std::path::PathBuf::from(file);
+            let aside = tmp.path().join(format!("aside{end}"));
+            if file.exists() {
+                std::fs::rename(&file, &aside).unwrap();
+            }
+            (file, aside)
+        })
+        .collect();
+    std::fs::write(&db, "not a database").unwrap();
 
-    let asked = std::time::Instant::now();
     let project = engine.projects[0].clone();
-    engine.spawn_manageable_worktrees_worker(project, None);
+    engine.spawn_project_worktrees_worker(project, None);
     let listed = engine
         .worker_rx
         .recv_timeout(std::time::Duration::from_secs(20))
-        .expect("the manager's rows");
-    let waited = asked.elapsed();
-    writer.run_sql_for_tests("rollback");
+        .expect("the picker's rows");
+    for (file, aside) in &files {
+        if aside.exists() {
+            std::fs::rename(aside, file).unwrap();
+        }
+    }
 
-    assert!(
-        matches!(
-            listed,
-            crate::worker::WorkerEvent::ManageableWorktreesReady { result: Ok(_), .. }
-        ),
-        "{listed:?}"
-    );
-    assert!(
-        waited < std::time::Duration::from_secs(2),
-        "the listing waited {waited:?} for the database"
-    );
-    until_state(
-        &engine.session_store,
-        &worktrees[0],
-        &state("gone", Some("seen_missing")),
+    let crate::worker::WorkerEvent::ProjectWorktreesReady {
+        result: Ok(entries),
+        ..
+    } = listed
+    else {
+        panic!("{listed:?}");
+    };
+    let kept = entries
+        .iter()
+        .find(|entry| entry.path == worktrees[0])
+        .expect("the worktree is listed");
+    assert_eq!(
+        kept.made_by,
+        WorktreeMaker::Unknown(MakerDoubt::RecordsUnread)
     );
 }
 
