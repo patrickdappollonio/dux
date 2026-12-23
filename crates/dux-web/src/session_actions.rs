@@ -629,6 +629,8 @@ struct BranchOfferResponse {
     /// worktree deletes, or why git could not look.
     uncommitted_files: Option<u32>,
     uncommitted_files_error: Option<String>,
+    /// The folder dux does not look in, and why, when it did not count for that.
+    uncommitted_files_unlooked: Option<dux_core::delete_agent_prose::NotLooked>,
 }
 
 /// The wire shape of [`dux_core::git::UnpushedCommits`].
@@ -684,10 +686,8 @@ async fn session_branch_unpushed(
     let (current_unpushed, current_unpushed_error) = unpushed_payload(offer.current_unpushed);
     let (others_unpushed, others_unpushed_error) = unpushed_payload(offer.others_unpushed);
     let (both_unpushed, both_unpushed_error) = unpushed_payload(offer.both_unpushed);
-    let (uncommitted_files, uncommitted_files_error) = match offer.uncommitted_files {
-        Ok(count) => (Some(count), None),
-        Err(reason) => (None, Some(reason)),
-    };
+    let (uncommitted_files, uncommitted_files_error, uncommitted_files_unlooked) =
+        uncommitted_payload(offer.uncommitted_files);
     axum::Json(BranchOfferResponse {
         current_name: offer.current_name,
         current: offer.current,
@@ -701,8 +701,27 @@ async fn session_branch_unpushed(
         protected: offer.protected,
         uncommitted_files,
         uncommitted_files_error,
+        uncommitted_files_unlooked,
     })
     .into_response()
+}
+
+/// The wire fields of an uncommitted-files answer: the count, why git could not count, or
+/// the folder dux does not look in and why; exactly one is set.
+fn uncommitted_payload(
+    answer: dux_core::delete_agent_prose::UncommittedAnswer,
+) -> (
+    Option<u32>,
+    Option<String>,
+    Option<dux_core::delete_agent_prose::NotLooked>,
+) {
+    match answer {
+        Ok(count) => (Some(count), None, None),
+        Err(dux_core::delete_agent_prose::NotCounted::Failed(reason)) => (None, Some(reason), None),
+        Err(dux_core::delete_agent_prose::NotCounted::NotLooked(unlooked)) => {
+            (None, None, Some(unlooked))
+        }
+    }
 }
 
 /// How many files in an agent's worktree are not committed, on its own.
@@ -712,6 +731,8 @@ struct UncommittedFilesResponse {
     uncommitted_files: Option<u32>,
     /// Why git could not look, `null` when it counted.
     uncommitted_files_error: Option<String>,
+    /// The folder dux does not look in, and why, when it did not count for that.
+    uncommitted_files_unlooked: Option<dux_core::delete_agent_prose::NotLooked>,
 }
 
 /// How many files a worktree removal would delete with the folder, read off the
@@ -736,13 +757,12 @@ async fn session_uncommitted_files(
             return answer::task_failed("check uncommitted files", &error).into_response();
         }
     };
-    let (uncommitted_files, uncommitted_files_error) = match answer {
-        Ok(count) => (Some(count), None),
-        Err(reason) => (None, Some(reason)),
-    };
+    let (uncommitted_files, uncommitted_files_error, uncommitted_files_unlooked) =
+        uncommitted_payload(answer);
     axum::Json(UncommittedFilesResponse {
         uncommitted_files,
         uncommitted_files_error,
+        uncommitted_files_unlooked,
     })
     .into_response()
 }

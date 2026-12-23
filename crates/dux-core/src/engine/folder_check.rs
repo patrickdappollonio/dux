@@ -79,9 +79,12 @@ impl FolderCheck {
 
     /// Why the delete dialog does not look in the folder, while dux cannot confirm the agent's
     /// worktree is the one it made.
-    pub(crate) fn unlooked(&self) -> Option<FolderRefused> {
+    pub(crate) fn unlooked(&self) -> Option<crate::delete_agent_prose::NotLooked> {
         self.unconfirmed
-            .map(|why| FolderRefused(why.unlooked_reason(&self.folder)))
+            .map(|why| crate::delete_agent_prose::NotLooked {
+                folder: crate::home_path::shorten_home(&self.folder),
+                why: why.unlooked(),
+            })
     }
 
     /// Whether git finds the folder a work tree's top level in the repository of the

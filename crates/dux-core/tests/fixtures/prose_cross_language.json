@@ -1620,6 +1620,48 @@
       ]
     },
     {
+      "what": "the worktree's files when dux cannot confirm the folder there is the one it made",
+      "sentence": "delete_worktree_files",
+      "args": {
+        "agent": "check-fable",
+        "files": {
+          "unlooked": {
+            "folder": "~/worktrees/app/check-fable",
+            "why": "replaced"
+          }
+        }
+      },
+      "segments": [
+        "dux does not look in the folder at ",
+        {
+          "name": "~/worktrees/app/check-fable",
+          "quoted": false
+        },
+        " because it cannot confirm it is the one it made, and deleting the agent leaves that folder as it is."
+      ]
+    },
+    {
+      "what": "the worktree's files when dux cannot read its record of the agent's worktree",
+      "sentence": "delete_worktree_files",
+      "args": {
+        "agent": "check-fable",
+        "files": {
+          "unlooked": {
+            "folder": "~/worktrees/app/check-fable",
+            "why": "record_unread"
+          }
+        }
+      },
+      "segments": [
+        "dux does not look in the folder at ",
+        {
+          "name": "~/worktrees/app/check-fable",
+          "quoted": false
+        },
+        " while it cannot read its record of this agent's worktree."
+      ]
+    },
+    {
       "what": "the branch check's answer for one branch with nothing unpushed",
       "sentence": "delete_branches_checked",
       "args": {

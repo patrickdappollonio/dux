@@ -2918,6 +2918,8 @@ struct BranchOfferReply {
     uncommitted_files: Option<u32>,
     #[serde(default)]
     uncommitted_files_error: Option<String>,
+    #[serde(default)]
+    uncommitted_files_unlooked: Option<crate::delete_agent_prose::NotLooked>,
 }
 
 /// A count as the server answered it, or why it could not count.
@@ -2977,6 +2979,7 @@ impl BranchOfferReply {
         uncommitted_answer(
             self.uncommitted_files,
             self.uncommitted_files_error.as_ref(),
+            self.uncommitted_files_unlooked.as_ref(),
         )
     }
 }
@@ -2989,17 +2992,22 @@ struct UncommittedReply {
     uncommitted_files: Option<u32>,
     #[serde(default)]
     uncommitted_files_error: Option<String>,
+    #[serde(default)]
+    uncommitted_files_unlooked: Option<crate::delete_agent_prose::NotLooked>,
 }
 
-/// A file count as the server answered it, or why it could not count.
+/// A file count as the server answered it, or why it did not count.
 fn uncommitted_answer(
     count: Option<u32>,
     error: Option<&String>,
+    unlooked: Option<&crate::delete_agent_prose::NotLooked>,
 ) -> crate::delete_agent_prose::UncommittedAnswer {
-    count.ok_or_else(|| {
-        error
+    count.ok_or_else(|| match unlooked {
+        Some(unlooked) => crate::delete_agent_prose::NotCounted::NotLooked(unlooked.clone()),
+        None => error
             .cloned()
             .unwrap_or_else(|| "no count came back".to_string())
+            .into(),
     })
 }
 
@@ -3015,11 +3023,12 @@ fn read_uncommitted_files(
             segment(&agent.id)
         ))
         .map_or_else(
-            |error| Err(error.message),
+            |error| Err(error.message.into()),
             |reply| {
                 uncommitted_answer(
                     reply.uncommitted_files,
                     reply.uncommitted_files_error.as_ref(),
+                    reply.uncommitted_files_unlooked.as_ref(),
                 )
             },
         )

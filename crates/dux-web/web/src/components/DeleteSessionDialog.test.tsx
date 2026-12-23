@@ -705,6 +705,26 @@ describe("DeleteSessionDialog", () => {
     expect(screen.queryByText(/uncommitted files/)).toBeNull()
   })
 
+  // A worktree dux cannot confirm it made is not looked in, and the box says so in one
+  // sentence with the folder as a chip, not as a failed look.
+  it("says it does not look in a folder it cannot confirm it made", async () => {
+    branchUnpushed.mockResolvedValue(
+      offer({ name: "dux/s1", origin: "dux" }, [], {
+        uncommitted_files: null,
+        uncommitted_files_error: null,
+        uncommitted_files_unlooked: { folder: "~/worktrees/app/s1", why: "replaced" },
+      }),
+    )
+    seed("s1", [session1])
+    render(<DeleteSessionDialog />)
+    tickWorktree()
+    const line = await waitFor(() => paragraph(/^dux does not look in the folder at /))
+    expect(line.textContent).toBe(
+      "dux does not look in the folder at ~/worktrees/app/s1 because it cannot confirm it is the one it made, and deleting the agent leaves that folder as it is.",
+    )
+    expect(chipsIn(line)).toEqual(["~/worktrees/app/s1"])
+  })
+
   // While git is asked the box says so quietly; a look that failed says so as
   // an error rather than reading as a clean worktree, whether the files alone
   // or the whole check failed.

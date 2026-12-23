@@ -9,7 +9,7 @@ import {
   createJsonRequest,
   refusedReplyError,
 } from "./jsonRequest"
-import type { BranchOrigin } from "./deleteAgent"
+import type { BranchOrigin, NotLooked } from "./deleteAgent"
 import type { Prose } from "./prose"
 import { type Accepted, type Outcome, acceptedOr, send } from "./reply"
 import type { PrBranchesView, PrKeyView, StartupLogContent, StartupLogsList } from "./types"
@@ -243,14 +243,16 @@ export interface BranchOffer {
   // and never deleted.
   protected: string[]
   // How many files in the worktree are not committed, which removing the
-  // worktree deletes, or why git could not look.
+  // worktree deletes, or why git could not look, or the folder dux does not
+  // look in and why.
   uncommitted_files: number | null
   uncommitted_files_error: string | null
+  uncommitted_files_unlooked?: NotLooked | null
 }
 
 export type UncommittedFiles = Pick<
   BranchOffer,
-  "uncommitted_files" | "uncommitted_files_error"
+  "uncommitted_files" | "uncommitted_files_error" | "uncommitted_files_unlooked"
 >
 
 // One delete-dialog branch box answer: pinned `{name, oid}` entries when

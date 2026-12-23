@@ -311,7 +311,27 @@ export function protectedBranchesProse(branches: string[]): Prose {
   ]
 }
 
-export type UncommittedAnswer = { count: number } | { failed: CheckFailureReason }
+/** Mirrors dux-core's `NotLooked`: the folder dux does not look in, and why. */
+export interface NotLooked {
+  folder: string
+  why: "replaced" | "record_unread"
+}
+
+export type UncommittedAnswer =
+  | { count: number }
+  | { failed: CheckFailureReason }
+  | { unlooked: NotLooked }
+
+/** Mirrors dux-core's `worktree_unlooked_prose`. */
+export function worktreeUnlookedProse(unlooked: NotLooked): Prose {
+  return [
+    "dux does not look in the folder at ",
+    chip(unlooked.folder),
+    unlooked.why === "replaced"
+      ? " because it cannot confirm it is the one it made, and deleting the agent leaves that folder as it is."
+      : " while it cannot read its record of this agent's worktree.",
+  ]
+}
 
 /** Mirrors dux-core's `worktree_files_checking_prose`. */
 export function worktreeFilesCheckingProse(agent: string): Prose {
@@ -323,6 +343,7 @@ export function worktreeFilesProse(
   agent: string,
   answer: UncommittedAnswer,
 ): Prose | null {
+  if ("unlooked" in answer) return worktreeUnlookedProse(answer.unlooked)
   if ("failed" in answer) {
     if (typeof answer.failed === "string") {
       return [
@@ -353,10 +374,11 @@ export function worktreeFilesProse(
 export function uncommittedAnswer(
   count: number | null,
   error: string | null,
+  unlooked?: NotLooked | null,
 ): UncommittedAnswer {
-  return typeof count === "number"
-    ? { count }
-    : { failed: error ?? "no count came back" }
+  if (typeof count === "number") return { count }
+  if (unlooked) return { unlooked }
+  return { failed: error ?? "no count came back" }
 }
 
 export function worktreeFilesNote(
@@ -367,6 +389,7 @@ export function worktreeFilesNote(
     return { prose: worktreeFilesCheckingProse(agent), tone: "quiet" }
   const prose = worktreeFilesProse(agent, answer)
   if (prose === null) return null
+  if ("unlooked" in answer) return { prose, tone: "quiet" }
   return { prose, tone: "failed" in answer ? "failed" : "warning" }
 }
 

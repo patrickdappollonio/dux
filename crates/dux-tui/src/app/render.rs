@@ -13823,7 +13823,7 @@ impl App {
         let answer = match offer {
             crate::app::DeleteBranchOffer::Pending => None,
             crate::app::DeleteBranchOffer::Failed(reason) => {
-                failed = Err(reason.clone());
+                failed = Err(reason.clone().into());
                 Some(&failed)
             }
             crate::app::DeleteBranchOffer::Ready(offer) => Some(&offer.uncommitted_files),
@@ -13832,8 +13832,8 @@ impl App {
     }
 
     /// One worktree's uncommitted-files line, shared by the agent and project delete
-    /// dialogs: muted while git is asked, in the loss colour once it counts files
-    /// or fails, as the browser's are, else nothing.
+    /// dialogs: muted while git is asked or when dux does not look in the folder, in the
+    /// loss colour once it counts files or fails, as the browser's are, else nothing.
     fn worktree_files_lines(
         &self,
         agent: &str,
@@ -13844,6 +13844,10 @@ impl App {
         let (prose, style) = match answer {
             None => (
                 Some(copy::worktree_files_checking_prose(agent)),
+                Style::default().fg(self.theme.hint_desc_fg),
+            ),
+            Some(answer @ Err(copy::NotCounted::NotLooked(_))) => (
+                copy::worktree_files_prose(agent, answer),
                 Style::default().fg(self.theme.hint_desc_fg),
             ),
             Some(answer) => (

@@ -147,6 +147,7 @@ function worktreeFiles(offer: OfferState, agent: string) {
       : uncommittedAnswer(
           offer.offer.uncommitted_files,
           offer.offer.uncommitted_files_error,
+          offer.offer.uncommitted_files_unlooked,
         ),
   )
 }

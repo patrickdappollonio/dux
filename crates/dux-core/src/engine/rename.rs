@@ -150,9 +150,12 @@ impl PushedProbe {
     ///
     /// # Errors
     ///
-    /// The worktree's own sentence when git finds it is not, or why git could
-    /// not count.
+    /// The worktree's own sentence when git finds it is not, why git could not
+    /// count, or that dux does not look in a folder it cannot confirm it made.
     pub fn uncommitted_files(&self) -> crate::delete_agent_prose::UncommittedAnswer {
+        if let Some(unlooked) = self.check.unlooked() {
+            return Err(crate::delete_agent_prose::NotCounted::NotLooked(unlooked));
+        }
         self.check
             .confirm("count the uncommitted files")
             .map_err(|refused| refused.into_prose().plain())?;

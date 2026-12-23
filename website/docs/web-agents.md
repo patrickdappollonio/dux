@@ -512,8 +512,10 @@ Ticking the worktree box also shows how many files in the worktree are not commi
 as "3 files in … aren't committed and will be deleted". Modified, staged, deleted, renamed
 and untracked files all count; files your `.gitignore` ignores do not. While git is still
 being asked the line says "Looking for uncommitted files in …", and when git could not look
-it says so and asks you to check the worktree yourself. With every file committed, or the
-worktree folder already gone, there is no line at all.
+it says so and asks you to check the worktree yourself. When dux has found a folder at the
+worktree's path that it cannot confirm is the one it made, it does not look in that folder,
+and the line says so and that deleting the agent leaves the folder as it is. With every file
+committed, or the worktree folder already gone, there is no line at all.
 
 > [!WARNING]
 > No unpushed commits does not mean nothing is lost. Removing the worktree deletes every

@@ -1795,7 +1795,7 @@ fn reads_in_worktree(
     inputs: &crate::engine::BranchDeleteInputs,
     worktree: &Path,
 ) -> (
-    Option<crate::engine::FolderRefused>,
+    Option<crate::delete_agent_prose::NotCounted>,
     Vec<String>,
     Option<String>,
 ) {
@@ -1804,14 +1804,22 @@ fn reads_in_worktree(
         .as_ref()
         .and_then(crate::engine::FolderCheck::unlooked)
     {
-        return (Some(unlooked), Vec::new(), None);
+        return (
+            Some(crate::delete_agent_prose::NotCounted::NotLooked(unlooked)),
+            Vec::new(),
+            None,
+        );
     }
     if let Some(refused) = inputs
         .check
         .as_ref()
         .and_then(|check| check.confirm("count the uncommitted files").err())
     {
-        return (Some(refused), Vec::new(), None);
+        return (
+            Some(refused.into_prose().plain().into()),
+            Vec::new(),
+            None,
+        );
     }
     // Another folder holds the person's branches, which no box may offer.
     if inputs.worktree_gone {
@@ -1911,7 +1919,7 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
     }
     let both_unpushed = count(&all_oids, &all_names);
     let uncommitted_files = match refused {
-        Some(refused) => Err(refused.into_prose().plain()),
+        Some(not_counted) => Err(not_counted),
         None => worktree_uncommitted_files(worktree),
     };
     BranchOffer {
@@ -2380,7 +2388,7 @@ pub fn worktree_uncommitted_files(worktree: &Path) -> crate::delete_agent_prose:
         crate::logger::warn(&format!(
             "could not count the uncommitted files for the delete dialog: {err:#}"
         ));
-        crate::git::unpushed_count_failure_reason(&err)
+        crate::git::unpushed_count_failure_reason(&err).into()
     })
 }
 

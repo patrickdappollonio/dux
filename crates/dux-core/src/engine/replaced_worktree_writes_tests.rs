@@ -555,23 +555,33 @@ fn the_chokepoint_refuses_a_replaced_worktree() {
     assert!(said.contains(CANNOT_CONFIRM), "{said}");
 }
 
-/// The delete dialog of an agent whose worktree was replaced says dux does not look in that
-/// folder, as a sentence about the dialog, rather than refusing and sending the person to put
-/// a folder back.
+/// The delete dialog of an agent whose worktree was replaced says, in one sentence with the
+/// folder as a name chip, that dux does not look in that folder and that deleting the agent
+/// leaves it as it is.
 #[test]
 fn the_delete_dialog_says_it_does_not_look_in_a_replaced_worktree() {
-    let (engine, _tmp, _repo, _worktree) = replaced();
+    let (engine, _tmp, _repo, worktree) = replaced();
     let inputs = engine
         .branch_delete_inputs("s-agent")
         .expect("the dialog's inputs");
 
     let offer = crate::branch_history::delete_branch_offer(&inputs);
 
-    let reason = offer.uncommitted_files.expect_err("nothing is counted");
-    assert!(
-        reason.contains("does not look in the folder at"),
-        "{reason}"
+    let line = crate::delete_agent_prose::worktree_files_prose("agent", &offer.uncommitted_files)
+        .expect("the dialog says why nothing is counted");
+    let folder = crate::home_path::shorten_home(&worktree);
+    assert_eq!(
+        line.plain(),
+        format!(
+            "dux does not look in the folder at {folder} because it cannot confirm it is the \
+             one it made, and deleting the agent leaves that folder as it is."
+        )
     );
-    assert!(!reason.contains("put the folder"), "{reason}");
-    assert!(!reason.contains("did not"), "{reason}");
+    assert!(
+        line.segments().iter().any(|segment| matches!(
+            segment,
+            crate::prose::ProseSegment::Name { name, .. } if *name == folder
+        )),
+        "{line:?}"
+    );
 }

@@ -249,7 +249,7 @@ fn the_delete_project_dialog_counts_the_uncommitted_files_per_worktree() {
             worktree_files: vec![
                 entry("s1", "dirty-duck", Some(Ok(3))),
                 entry("s2", "clean-duck", Some(Ok(0))),
-                entry("s3", "stuck-duck", Some(Err("git timed out".to_string()))),
+                entry("s3", "stuck-duck", Some(Err("git timed out".to_string().into()))),
                 entry("s4", "slow-duck", None),
             ],
         },
@@ -1273,7 +1273,7 @@ fn the_delete_agent_dialog_chips_the_agent_and_every_branch_it_names() {
 }
 
 /// A landed offer with nothing unpushed and `files` as the worktree's answer.
-fn offer_with_files(files: Result<u32, String>) -> crate::app::DeleteBranchOffer {
+fn offer_with_files(files: dux_core::delete_agent_prose::UncommittedAnswer) -> crate::app::DeleteBranchOffer {
     use dux_core::branch_history::{BranchOffer, BranchOrigin, OfferedBranch};
     let counted = Ok(dux_core::git::UnpushedCommits {
         count: 0,
@@ -1376,7 +1376,7 @@ fn the_delete_agent_dialog_says_when_it_is_still_looking_or_could_not_look() {
     use dux_core::engine::WorktreeOnDelete::{Keep, Remove};
     let mut app = test_app(default_bindings());
 
-    let failed = offer_with_files(Err("fatal: not a git repository".to_string()));
+    let failed = offer_with_files(Err("fatal: not a git repository".to_string().into()));
     let buf = delete_dialog_with(&mut app, Remove, failed);
     let text = dialog_text(&buf, "Delete Agent");
     assert!(

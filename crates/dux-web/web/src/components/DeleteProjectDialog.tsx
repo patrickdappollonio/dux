@@ -122,7 +122,11 @@ function useProjectWorktreeNotes(
         .then(
           (wire): WorktreeFilesState => ({
             kind: "answer",
-            answer: uncommittedAnswer(wire.uncommitted_files, wire.uncommitted_files_error),
+            answer: uncommittedAnswer(
+              wire.uncommitted_files,
+              wire.uncommitted_files_error,
+              wire.uncommitted_files_unlooked,
+            ),
           }),
           (e: unknown): WorktreeFilesState => {
             const notice = errorNotice(e, "dux could not look for uncommitted files.")

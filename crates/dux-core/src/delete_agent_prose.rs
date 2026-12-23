@@ -28,8 +28,58 @@ pub fn unpushed_count_failure_prose(branches: &[&str], reason: &str) -> Prose {
 pub type UnpushedAnswer = Result<crate::git::UnpushedCommits, String>;
 
 /// What git answered about the agent's worktree: how many files in it are not
-/// committed, or why it could not look.
-pub type UncommittedAnswer = Result<u32, String>;
+/// committed, or why they were not counted.
+pub type UncommittedAnswer = Result<u32, NotCounted>;
+
+/// Why the files in an agent's worktree were not counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotCounted {
+    /// git could not count them, for this reason.
+    Failed(String),
+    /// dux does not look in the folder there.
+    NotLooked(NotLooked),
+}
+
+impl From<String> for NotCounted {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+/// The folder at an agent's worktree that dux does not look in, and why.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NotLooked {
+    /// The folder's path, the home folder shortened.
+    pub folder: String,
+    /// Why dux does not look there.
+    pub why: Unlooked,
+}
+
+/// Why dux does not look in the folder at an agent's worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unlooked {
+    /// It cannot confirm the folder there is the one it made.
+    Replaced,
+    /// It could not read its record of the agent's worktree.
+    RecordUnread,
+}
+
+/// The line under a ticked worktree box when dux does not look in the folder there.
+pub fn worktree_unlooked_prose(unlooked: &NotLooked) -> Prose {
+    let lead = Prose::new()
+        .text("dux does not look in the folder at ")
+        .name(unlooked.folder.as_str());
+    match unlooked.why {
+        Unlooked::Replaced => lead.text(
+            " because it cannot confirm it is the one it made, and deleting the agent leaves \
+             that folder as it is.",
+        ),
+        Unlooked::RecordUnread => {
+            lead.text(" while it cannot read its record of this agent's worktree.")
+        }
+    }
+}
 
 /// What the worktree box says while the dialog is still asking git about the
 /// files in `agent`'s worktree.
@@ -47,7 +97,7 @@ pub fn worktree_files_prose(agent: &str, answer: &UncommittedAnswer) -> Option<P
     let count = match answer {
         Ok(0) => return None,
         Ok(count) => *count,
-        Err(reason) => {
+        Err(NotCounted::Failed(reason)) => {
             return Some(
                 Prose::new()
                     .text("dux could not look for uncommitted files in ")
@@ -55,6 +105,7 @@ pub fn worktree_files_prose(agent: &str, answer: &UncommittedAnswer) -> Option<P
                     .text(format!(" ({reason}); check it before deleting it.")),
             );
         }
+        Err(NotCounted::NotLooked(unlooked)) => return Some(worktree_unlooked_prose(unlooked)),
     };
     let (lead, verb) = if count == 1 {
         ("1 file in ".to_string(), " isn't")
