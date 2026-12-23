@@ -2089,6 +2089,30 @@ mod tests {
         assert!(!said.contains("Move it"), "{said}");
     }
 
+    /// A worktree the person added by hand in dux's folder for the project, alone
+    /// there as dux's own lie, has no record of dux making it: dux cannot tell
+    /// who made it, and starts no agent in it.
+    #[test]
+    fn a_worktree_added_by_hand_in_the_projects_folder_is_of_unknown_maker() {
+        use crate::worker::{MakerDoubt, WorktreeMaker as Maker, WorktreeUnavailable as Why};
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let (project, paths) = demo_repository(scratch.path());
+        let by_hand = add_worktree(
+            &project,
+            "by-hand",
+            &paths.worktrees_root.join("demo").join("by-hand"),
+        );
+
+        let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+        let entries = classify_project_worktrees(&project, &paths, &[], &[], worktrees);
+        let entry = entry_at(&entries, &by_hand);
+        assert_eq!(entry.made_by, Maker::Unknown(MakerDoubt::InDuxFolder));
+        assert_eq!(
+            entry.unavailable(),
+            Some(Why::MakerUnknown(MakerDoubt::InDuxFolder))
+        );
+    }
+
     /// A worktree whose agent was deleted keeping it stays dux's once the project
     /// is renamed and the worktree lies outside the project's folder: dux reads
     /// who made it from its record, not from where it lies.
@@ -2161,11 +2185,6 @@ mod tests {
             &paths.sessions_db_path,
             "p1",
         );
-        let by_hand = add_worktree(
-            &project,
-            "by-hand",
-            &paths.worktrees_root.join("demo").join("by-hand"),
-        );
         let mine = add_worktree(&project, "mine", &root.join("mine"));
         crate::engine::test_support::git(&repo, &["worktree", "lock", mine.to_str().unwrap()]);
         let stray = add_worktree(
@@ -2207,14 +2226,6 @@ mod tests {
             (entry.made_by, entry.unavailable())
         };
         assert_eq!(said(&dux), (Maker::Dux, None));
-        assert_eq!(
-            said(&by_hand),
-            (
-                Maker::Unknown(crate::worker::MakerDoubt::InDuxFolder),
-                Some(Why::MakerUnknown(crate::worker::MakerDoubt::InDuxFolder))
-            ),
-            "a worktree in dux's folder that dux has no record of making"
-        );
         assert_eq!(said(&mine), (Maker::Person, None));
         assert!(entry_at(&entries, &mine).locked);
         assert_eq!(said(&repo), (Maker::Person, Some(Why::ProjectCheckout)));
