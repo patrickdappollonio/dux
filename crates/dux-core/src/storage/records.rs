@@ -1157,11 +1157,14 @@ fn record_unrecorded_agents(
     Ok(())
 }
 
-/// The live worktree record at `path`.
+/// The live worktree record at `path`: the one present or being removed, else the newest claim.
 fn live_worktree_at(conn: &Connection, path: &str) -> Result<Option<WorktreeRecordId>> {
     Ok(conn
         .query_row(
-            &format!("select id from worktree_records where path = ?1 and state in {LIVE_STATES}"),
+            &format!(
+                "select id from worktree_records where path = ?1 and state in {LIVE_STATES} \
+                 order by state = 'creating', id desc limit 1"
+            ),
             params![path],
             |row| row.get(0),
         )
@@ -1502,9 +1505,9 @@ pub(super) fn worktree_record_recreated_in(
     Ok(())
 }
 
-/// Marks the worktree being removed at `path` removed when that removal begins, for
-/// `reason`; one dux has no live record of gets a record of unknown origin. Callers
-/// run it in the transaction that writes the removal down, before git runs.
+/// Marks the live record of the worktree at `path` as being removed, for `reason`; one
+/// dux has no live record of gets a record of unknown origin. Callers run it in the
+/// transaction that writes the removal down, before git runs.
 pub(super) fn worktree_removing_in(
     conn: &Connection,
     root: &WorktreesRoot,
@@ -1536,7 +1539,9 @@ pub(super) fn worktree_removing_in(
     set_worktree_state_in(conn, id, WorktreeState::Removing, Some(reason))
 }
 
-/// [`SessionStore::worktree_folder_left_behind`] on `conn`, for a caller inside a transaction.
+/// [`SessionStore::worktree_folder_left_behind`] on `conn`, for a caller inside a
+/// transaction. A present record becomes one being removed, which the removal's settle,
+/// or else a start, ends as removed.
 pub(super) fn worktree_folder_left_behind_in(
     conn: &Connection,
     root: &WorktreesRoot,
@@ -1545,8 +1550,10 @@ pub(super) fn worktree_folder_left_behind_in(
     conn.execute(
         &format!(
             "update worktree_records set folder_left_behind = 1, \
-             state = case state when 'removing' then 'removed' else state end, \
-             state_changed_at = case state when 'removing' then ?3 else state_changed_at end, \
+             state = case state when 'removing' then 'removed' \
+                                when 'present' then 'removing' else state end, \
+             state_changed_at = case when state in ('removing', 'present') then ?3 \
+                                     else state_changed_at end, \
              checked_at = ?3 where {AT_PATH} and state in {LIVE_STATES}"
         ),
         params![
@@ -2485,6 +2492,28 @@ mod tests {
             assert_eq!(state_of(&store, id).0, state, "{look:?}");
         }
         assert_eq!(state_of(&store, gone).0, "gone");
+    }
+
+    /// A folder left behind by a removal its record was never told of marks the record
+    /// being removed, never still present, and the removal's settle ends it removed.
+    #[test]
+    fn a_folder_left_behind_never_leaves_its_record_present() {
+        let (_dir, store) = store();
+        let id = store
+            .record_worktree(
+                &worktree("/w/left", "p1"),
+                WorktreeOrigin::Created,
+                WorktreeRecordedHow::AtCreate,
+            )
+            .unwrap();
+
+        store.worktree_folder_left_behind("/w/left").unwrap();
+        assert_eq!(state_of(&store, id).0, "removing");
+
+        store
+            .settle_removed_worktree("/w/left", WorktreeLook::There)
+            .unwrap();
+        assert_eq!(state_of(&store, id).0, "removed");
     }
 
     /// A failed create's worktree is removed when its folder is gone after the
