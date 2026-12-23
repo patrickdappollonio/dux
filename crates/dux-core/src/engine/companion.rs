@@ -204,8 +204,9 @@ impl Engine {
     /// # Errors
     ///
     /// Returns an error for an unknown session, a working copy whose directory
-    /// is gone, a folder a removal has claimed, an environment that cannot be
-    /// resolved, or a shell that fails to spawn.
+    /// is gone or where a look found a folder dux cannot confirm it made, a folder a
+    /// removal has claimed, an environment that cannot be resolved, or a shell that
+    /// fails to spawn.
     pub fn create_companion_terminal(
         &mut self,
         session_id: &str,
@@ -228,6 +229,9 @@ impl Engine {
         // Nothing new may start in a folder a removal has claimed.
         if let Some(refused) = self.worktree_ops().removal_refusal(session.directory()) {
             anyhow::bail!("{}", refused.sentence("open a terminal there"));
+        }
+        if let Some(refusal) = self.replaced_worktree_refusal(&session, "open a terminal") {
+            anyhow::bail!(crate::answer::Refused::prose(refusal));
         }
 
         // The look at the folder and git's confirmation share one short wait.

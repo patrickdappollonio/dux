@@ -91,6 +91,8 @@ mod pull_guard_tests;
 #[cfg(test)]
 mod recursing_switch_tests;
 #[cfg(test)]
+mod replaced_worktree_writes_tests;
+#[cfg(test)]
 mod removal_coordination_tests;
 #[cfg(test)]
 mod removal_project_and_registry_tests;
@@ -2296,6 +2298,16 @@ pub enum SessionGitAccess {
         /// What git must find there before a git command runs in it.
         check: FolderCheck,
     },
+    /// A managed working copy where a look found a folder other than the one dux made: the
+    /// panel reads what is there, and every write refuses with `refusal`.
+    Replaced {
+        /// The working copy's path.
+        worktree: PathBuf,
+        /// What git must find there before a read runs git in it.
+        check: FolderCheck,
+        /// Why nothing is written there.
+        refusal: crate::prose::Prose,
+    },
     /// A managed working copy whose directory is gone: the panel is quiet and says
     /// so, and the way out is to recreate it at the same path.
     WorkingCopyMissing {
@@ -2335,7 +2347,9 @@ impl SessionGitAccess {
     /// The directory this agent occupies, whichever answer applies.
     pub fn directory(&self) -> &Path {
         match self {
-            Self::Full { worktree, .. } | Self::WorkingCopyMissing { worktree } => worktree,
+            Self::Full { worktree, .. }
+            | Self::Replaced { worktree, .. }
+            | Self::WorkingCopyMissing { worktree } => worktree,
             Self::ChangesOnly { directory, .. }
             | Self::PlainFolder { directory, .. }
             | Self::NoRepository { directory, .. } => directory,
@@ -2345,7 +2359,7 @@ impl SessionGitAccess {
     /// Whether the changes panel shows a real repository view.
     pub fn changes_panel_works(&self) -> bool {
         match self {
-            Self::Full { .. } | Self::ChangesOnly { .. } => true,
+            Self::Full { .. } | Self::Replaced { .. } | Self::ChangesOnly { .. } => true,
             Self::WorkingCopyMissing { .. }
             | Self::PlainFolder { .. }
             | Self::NoRepository { .. } => false,
@@ -2358,6 +2372,7 @@ impl SessionGitAccess {
         match self {
             Self::PlainFolder { .. } => true,
             Self::Full { .. }
+            | Self::Replaced { .. }
             | Self::WorkingCopyMissing { .. }
             | Self::ChangesOnly { .. }
             | Self::NoRepository { .. } => false,
@@ -2369,7 +2384,8 @@ impl SessionGitAccess {
     pub fn mutations_allowed(&self) -> bool {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => true,
-            Self::WorkingCopyMissing { .. }
+            Self::Replaced { .. }
+            | Self::WorkingCopyMissing { .. }
             | Self::PlainFolder { .. }
             | Self::NoRepository { .. } => false,
         }
@@ -2379,7 +2395,9 @@ impl SessionGitAccess {
     /// where no git command may run.
     pub fn folder_check(&self) -> Option<&FolderCheck> {
         match self {
-            Self::Full { check, .. } | Self::ChangesOnly { check, .. } => Some(check),
+            Self::Full { check, .. }
+            | Self::Replaced { check, .. }
+            | Self::ChangesOnly { check, .. } => Some(check),
             Self::WorkingCopyMissing { .. }
             | Self::PlainFolder { .. }
             | Self::NoRepository { .. } => None,
@@ -2390,6 +2408,7 @@ impl SessionGitAccess {
     pub fn supports_branch_git(&self) -> bool {
         match self {
             Self::Full { .. }
+            | Self::Replaced { .. }
             // A managed agent keeps its branch identity when the directory goes:
             // the branch is still in the repository. A missing directory is the feature's own refusal.
             | Self::WorkingCopyMissing { .. } => true,
@@ -2399,10 +2418,12 @@ impl SessionGitAccess {
         }
     }
 
-    /// Why the changes region is quiet, or `None` when it is not.
+    /// Why the changes region is quiet, or refuses every write while it reads, or `None` when
+    /// it does neither.
     pub fn quiet_reason(&self) -> Option<String> {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => None,
+            Self::Replaced { refusal, .. } => Some(refusal.plain()),
             Self::WorkingCopyMissing { worktree } => {
                 Some(crate::working_copy::missing_working_copy_reason(worktree))
             }
@@ -2416,6 +2437,7 @@ impl SessionGitAccess {
     pub fn quiet_reason_prose(&self) -> Option<crate::prose::Prose> {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => None,
+            Self::Replaced { refusal, .. } => Some(refusal.clone()),
             Self::WorkingCopyMissing { worktree } => {
                 Some(crate::working_copy::missing_working_copy_prose(worktree))
             }
@@ -4652,6 +4674,37 @@ impl Engine {
     /// found a folder dux did not make at its path, so no recreate is offered for it.
     pub fn worktree_replaced(&self, session_id: &str) -> bool {
         self.replaced_worktrees.contains(session_id)
+    }
+
+    /// The refusal of `doing` in managed agent `session`'s working copy once its worktree record
+    /// says a look found a folder there other than the one dux made, `None` otherwise. Reads the
+    /// session database; a failed read is logged and refuses nothing, as git's own check before
+    /// the write still runs.
+    pub(crate) fn replaced_worktree_refusal(
+        &self,
+        session: &AgentSession,
+        doing: impl Into<crate::prose::Prose>,
+    ) -> Option<crate::prose::Prose> {
+        let worktree = session.workspace.managed_worktree()?;
+        let replaced = match self.session_store.agent_worktree_now(&session.id) {
+            Ok(record) => record.is_some_and(|record| {
+                record.recreate() == crate::storage::RecordRecreate::Replaced
+            }),
+            Err(err) => {
+                crate::logger::warn(&format!(
+                    "could not read the worktree record of agent {}: {err:#}",
+                    session.id
+                ));
+                false
+            }
+        };
+        replaced.then(|| {
+            crate::working_copy::replaced_working_copy_write_refusal(
+                &session.display_label(),
+                doing.into(),
+                Path::new(worktree),
+            )
+        })
     }
 
     /// Reads, once a managed agent's working copy is found missing with `status`, whether its
@@ -7144,9 +7197,17 @@ impl Engine {
                             directory: worktree,
                         }
                     }
-                    _ => SessionGitAccess::Full {
-                        worktree,
-                        check: self.folder_check(session),
+                    _ => match self.replaced_worktree_refusal(session, "write in its working copy")
+                    {
+                        Some(refusal) => SessionGitAccess::Replaced {
+                            worktree,
+                            check: self.folder_check(session),
+                            refusal,
+                        },
+                        None => SessionGitAccess::Full {
+                            worktree,
+                            check: self.folder_check(session),
+                        },
                     },
                 }
             }
@@ -7299,14 +7360,9 @@ impl Engine {
             .reporting_to(self.worker_tx.clone())
     }
 
-    /// [`Self::folder_check`] for the agent whose directory is written as `directory`.
-    pub(crate) fn folder_check_at(&self, directory: &Path) -> Option<FolderCheck> {
-        self.session_at(directory)
-            .map(|session| self.folder_check(session))
-    }
-
     /// What git confirms before dux runs git in `directory` to `doing`: the
-    /// check of the agent whose folder it is; none for a project's own
+    /// check of the agent whose folder it is, or a refusal once a look found a folder
+    /// there other than the one dux made for it; none for a project's own
     /// checkout, which the project's own rule guards (its path is gone or not,
     /// and a branch switch there waits for its turn); and a refusal for any
     /// other folder, since dux cannot say what should be there.
@@ -7315,8 +7371,11 @@ impl Engine {
         directory: &Path,
         doing: &str,
     ) -> Result<Option<FolderCheck>, FolderRefused> {
-        if let Some(check) = self.folder_check_at(directory) {
-            return Ok(Some(check));
+        if let Some(session) = self.session_at(directory) {
+            if let Some(refusal) = self.replaced_worktree_refusal(session, doing) {
+                return Err(FolderRefused::because(refusal));
+            }
+            return Ok(Some(self.folder_check(session)));
         }
         if self
             .projects

@@ -218,6 +218,11 @@ impl FolderRefused {
         )
     }
 
+    /// The refusal `sentence` gives.
+    pub(crate) fn because(sentence: Prose) -> Self {
+        Self(sentence)
+    }
+
     /// The sentence, with the folder as a name chip.
     pub fn prose(&self) -> &Prose {
         &self.0

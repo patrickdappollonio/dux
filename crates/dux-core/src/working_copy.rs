@@ -369,6 +369,24 @@ pub(crate) fn folder_check_refusal(agent_name: &str, doing: Prose, state: Prose)
         .then(state)
 }
 
+/// The refusal of `doing` ("stage the file", "push") in agent `agent_name`'s working copy at
+/// `folder` once a look found a folder there other than the one dux made: dux cannot confirm
+/// the folder is its own, so it writes nothing there.
+pub(crate) fn replaced_working_copy_write_refusal(
+    agent_name: &str,
+    doing: Prose,
+    folder: &Path,
+) -> Prose {
+    Prose::new()
+        .text("dux did not ")
+        .then(doing)
+        .text(" for agent ")
+        .quoted(agent_name)
+        .text(" because it cannot confirm the folder at ")
+        .name(shorten_home(folder))
+        .text(" is the one it made; delete the agent if you no longer need it.")
+}
+
 /// The short label the agent row and the info panel show, where there is room
 /// for a marker rather than a sentence.
 pub const MISSING_WORKING_COPY_LABEL: &str = "working copy missing";
