@@ -1781,36 +1781,52 @@ pub(super) fn worktree_record_recreated_in(
     Ok(())
 }
 
-/// Marks the live record of the worktree at `path` as being removed, for `reason`, answering
-/// the mark its settle names; one dux has no live record of gets a record of unknown origin.
-/// Callers run it in the transaction that writes the removal down, before git runs.
+/// Marks the record present or being removed of the worktree at `path` as being removed, for
+/// `reason`, answering the mark its settle names. With none, a claim still creating there made
+/// nothing dux can show, so it is settled never made, and the worktree gets a record of
+/// unknown origin. Callers run it in the transaction that writes the removal down, before git runs.
 pub(super) fn worktree_removing_in(
     conn: &Connection,
     root: &WorktreesRoot,
     new: &NewWorktreeRecord<'_>,
     reason: WorktreeStateReason,
 ) -> Result<RemovalMark> {
+    let place = root.place_of(new.path);
     let found = conn
         .query_row(
             &format!(
-                "select id from worktree_records where {AT_PATH} and state in {LIVE_STATES} \
-                 order by state = 'creating', id desc limit 1"
+                "select id from worktree_records where {AT_PATH} \
+                 and state in ('present', 'removing') order by id desc limit 1"
             ),
-            params![new.path, root.place_of(new.path)],
+            params![new.path, place],
             |row| row.get(0),
         )
         .optional()?
         .map(WorktreeRecordId);
     let id = match found {
         Some(id) => id,
-        None => insert_worktree(
-            conn,
-            root,
-            new,
-            WorktreeOrigin::Unknown,
-            WorktreeRecordedHow::AtRemoval,
-            WorktreeState::Removing,
-        )?,
+        None => {
+            conn.execute(
+                &format!(
+                    "update worktree_records set state = ?3, state_reason = null, \
+                     state_changed_at = ?4, checked_at = ?4 where {AT_PATH} and state = 'creating'"
+                ),
+                params![
+                    new.path,
+                    place,
+                    WorktreeState::NotMade.as_str(),
+                    Utc::now().to_rfc3339()
+                ],
+            )?;
+            insert_worktree(
+                conn,
+                root,
+                new,
+                WorktreeOrigin::Unknown,
+                WorktreeRecordedHow::AtRemoval,
+                WorktreeState::Removing,
+            )?
+        }
     };
     mark_removing_in(conn, id, reason)
 }
@@ -2068,8 +2084,8 @@ impl SessionStore {
     }
 
     /// Records that the worktree `new` names is being removed, for `reason`, writing a
-    /// record of unknown origin when dux has no live one; answers the mark the removal's
-    /// settle names.
+    /// record of unknown origin when dux has none present or being removed, a claim still
+    /// creating there settled never made; answers the mark the removal's settle names.
     ///
     /// # Errors
     ///
@@ -3183,6 +3199,43 @@ mod tests {
             .filter(|read| **read == spelled)
             .count();
         assert_eq!(reads, 1);
+    }
+
+    /// A removal of a worktree whose only record is a claim still creating never says dux
+    /// created what it removes: the claim is settled never made, and the removal marks a
+    /// record of unknown origin of its own.
+    #[test]
+    fn a_removal_settles_a_claim_still_creating_and_marks_a_record_of_unknown_origin() {
+        let (_dir, store) = store();
+        let claim = store
+            .claim_worktree_record(&worktree("/w/a", "p1"))
+            .unwrap();
+
+        let mark = store
+            .worktree_removing(&worktree("/w/a", "p1"), WorktreeStateReason::AgentDelete)
+            .unwrap();
+        store
+            .settle_removed_worktree(mark, WorktreeLook::Missing)
+            .unwrap();
+
+        assert_ne!(mark.id, claim);
+        assert_eq!(state_of(&store, claim), ("not_made".to_string(), None));
+        let removed: (String, String, Option<String>) = store
+            .conn
+            .query_row(
+                "select origin, state, state_reason from worktree_records where id = ?1",
+                params![mark.id.0],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            removed,
+            (
+                "unknown".to_string(),
+                "removed".to_string(),
+                Some("agent_delete".to_string())
+            )
+        );
     }
 
     /// The forms that take a connection write inside the caller's transaction
