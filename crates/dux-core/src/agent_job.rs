@@ -142,15 +142,15 @@ fn rollback_created_worktree(
     }
 }
 
-/// Settles the record claimed at `claimed` once git answered: by where git made it, else by
-/// what git lists there on `branch` in the repository at `repo`, since git can fail after
-/// making it. A failure is logged.
+/// Settles the record claimed at `claimed` once git answered: made where git made it, else
+/// never made, with a record of its own for a worktree git lists there in the repository at
+/// `repo`, since git can fail after making it. A failure is logged.
 fn settle_claimed_worktree(
     db_path: &Path,
     id: crate::storage::WorktreeRecordId,
     claimed: &Path,
     made: Option<&Path>,
-    (repo, branch): (&Path, &str),
+    repo: &Path,
 ) {
     let settled = crate::storage::SessionStore::open_live(db_path).and_then(|store| match made {
         Some(path) => store.worktree_record_made(
@@ -160,10 +160,8 @@ fn settle_claimed_worktree(
                 .ok()
                 .flatten(),
         ),
-        None => match look_at_claim(repo, claimed, Some(branch)) {
-            Some(look) => {
-                store.settle_claimed_worktree(id, &look, crate::storage::WorktreeMadeAt::Now)
-            }
+        None => match look_at_claim(repo, claimed) {
+            Some(look) => store.settle_claimed_worktree(id, &look),
             // Left creating: the next start asks git again.
             None => Ok(()),
         },
@@ -199,6 +197,28 @@ fn settle_rolled_back_worktree(
     }
 }
 
+/// Whether a folder is at `path`, by dux's own look begun at or after `since`, or `None` when
+/// the folder does not answer within [`crate::folder_wait::SILENT_AFTER`] or answers with an
+/// error. Blocking.
+fn look_after(path: &Path, since: std::time::Instant) -> Option<crate::storage::WorktreeLook> {
+    // A look already under way when this asks began before it; the second is begun after.
+    for _ in 0..2 {
+        let (place, started) = crate::folder_wait::place_now_and_when(path)?;
+        if started < since {
+            continue;
+        }
+        if place.is_unheard() {
+            return None;
+        }
+        return Some(if place.is_gone() {
+            crate::storage::WorktreeLook::Missing
+        } else {
+            crate::storage::WorktreeLook::There
+        });
+    }
+    None
+}
+
 /// Whether a folder is at `path`, or `None` when the look failed. Blocking.
 pub(crate) fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook> {
     match git::directory_presence(path) {
@@ -208,51 +228,58 @@ pub(crate) fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook
     }
 }
 
-/// What git lists in the repository at `repo` at the path a create claimed, for the
-/// `branch` it asked for, or `None` when git could not answer. Blocking.
-pub(crate) fn look_at_claim(
-    repo: &Path,
-    claimed: &Path,
-    branch: Option<&str>,
-) -> Option<crate::storage::ClaimLook> {
+/// What git lists in the repository at `repo` at the path a create claimed, or `None` when
+/// git could not answer. Blocking.
+pub(crate) fn look_at_claim(repo: &Path, claimed: &Path) -> Option<crate::storage::ClaimLook> {
     let listed = git::listed_worktree_at(repo, claimed).ok()?;
     Some(match listed {
-        Some(worktree) if branch.is_some() && worktree.branch_name.as_deref() == branch => {
-            if worktree.prunable {
-                crate::storage::ClaimLook::ListedButGone
-            } else {
-                crate::storage::ClaimLook::Listed {
-                    path: worktree.path.to_string_lossy().into_owned(),
-                }
-            }
-        }
+        Some(worktree) if !worktree.prunable => crate::storage::ClaimLook::Listed {
+            path: worktree.path.to_string_lossy().into_owned(),
+            branch: worktree.branch_name,
+        },
         Some(_) | None => crate::storage::ClaimLook::NotListed,
     })
 }
 
-/// Settles, on a thread of its own, the record of the worktree a removal that ran left at
-/// `worktree`, by a look at its folder, so nothing the person waits for waits on it; a
-/// folder that never answers leaves the record being removed, for the next start.
-pub(crate) fn settle_removal_record_later(db_path: PathBuf, worktree: PathBuf) {
-    let settle = move || {
-        let Some(look) = look_at_folder(&worktree) else {
-            return;
-        };
-        let settled = crate::storage::SessionStore::open_live(&db_path)
-            .and_then(|store| store.settle_removed_worktree(&worktree.to_string_lossy(), look));
-        if let Err(err) = settled {
-            logger::warn(&format!(
-                "could not record what became of the worktree at {}: {err:#}",
-                worktree.display()
-            ));
-        }
+/// Settles, on a thread of its own, the record `mark` names of the worktree a removal that
+/// ran left at `worktree`, so nothing the person waits for waits on it; see
+/// [`settle_removal_record`].
+pub(crate) fn settle_removal_record_later(
+    db_path: PathBuf,
+    worktree: PathBuf,
+    mark: Option<crate::storage::RemovalMark>,
+) {
+    let Some(mark) = mark else {
+        return;
     };
+    let ran = std::time::Instant::now();
     if let Err(err) = std::thread::Builder::new()
         .name("dux-removal-record".to_string())
-        .spawn(settle)
+        .spawn(move || settle_removal_record(&db_path, &worktree, mark, ran))
     {
         logger::warn(&format!(
             "could not start recording what a worktree removal left: {err}"
+        ));
+    }
+}
+
+/// Settles the record `mark` names by a look at `worktree` begun after `ran`, when the removal
+/// ended; a folder that does not answer leaves it being removed, for the next start. Blocking.
+pub(crate) fn settle_removal_record(
+    db_path: &Path,
+    worktree: &Path,
+    mark: crate::storage::RemovalMark,
+    ran: std::time::Instant,
+) {
+    let Some(look) = look_after(worktree, ran) else {
+        return;
+    };
+    let settled = crate::storage::SessionStore::open_live(db_path)
+        .and_then(|store| store.settle_removed_worktree(mark, look));
+    if let Err(err) = settled {
+        logger::warn(&format!(
+            "could not record what became of the worktree at {}: {err:#}",
+            worktree.display()
         ));
     }
 }
@@ -1316,7 +1343,7 @@ impl CreatePlanContext<'_> {
                 id,
                 &path,
                 answer.as_ref().ok().map(|(_, made_at)| made_at.as_path()),
-                (Path::new(&project.path), branch),
+                Path::new(&project.path),
             );
         }
         answer

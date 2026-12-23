@@ -14,9 +14,9 @@ use crate::text::count_of;
 mod records;
 
 pub use records::{
-    ClaimLook, CreatedFolderFate, DuxMadeWorktree, NewWorktreeRecord, RecordProject,
-    UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeMadeAt, WorktreeOrigin,
-    WorktreeRecordId, WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
+    ClaimLook, CreatedFolderFate, DuxMadeWorktree, NewWorktreeRecord, RecordProject, RemovalMark,
+    UnsettledWorktree, WorktreeBranchOrigin, WorktreeLook, WorktreeOrigin, WorktreeRecordId,
+    WorktreeRecordedHow, WorktreeState, WorktreeStateReason,
 };
 
 /// A stored PR association loaded from the database.
@@ -767,6 +767,20 @@ impl SessionStore {
             "pending_worktree_removals",
             "branch_plan",
             "text not null default ''",
+        )?;
+        // The worktree record this removal marked being removed, and the mark's count,
+        // which its settle names; empty when no record was marked.
+        ensure_column(
+            &self.conn,
+            "pending_worktree_removals",
+            "worktree_record",
+            "integer",
+        )?;
+        ensure_column(
+            &self.conn,
+            "pending_worktree_removals",
+            "worktree_record_removal",
+            "integer",
         )?;
         // A worktree folder a delete could not finish, with the branches kept because of
         // it and its identity, so the worktree manager can offer a confirmed delete.
@@ -2006,7 +2020,7 @@ impl SessionStore {
             .optional()?
             .flatten();
         records::keep_going(&tx, "record that a worktree is being removed", |tx| {
-            records::worktree_removing_in(
+            let mark = records::worktree_removing_in(
                 tx,
                 &self.worktrees_root,
                 &NewWorktreeRecord {
@@ -2021,7 +2035,14 @@ impl SessionStore {
                     branch_origin: WorktreeBranchOrigin::of(managed.branch_provenance),
                 },
                 reason,
-            )
+            )?;
+            let (record, removal) = mark.stored();
+            tx.execute(
+                "update pending_worktree_removals set worktree_record = ?2, \
+                 worktree_record_removal = ?3 where session_id = ?1",
+                params![row.session_id, record, removal],
+            )?;
+            Ok(())
         })?;
         tx.commit()?;
         Ok(())
@@ -2428,9 +2449,10 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Forget a pending worktree removal once it has ended, settling its worktree's record in
-    /// the same transaction: still present when `look` found it there, else removed; with no
-    /// look, the record is left for the next start to settle.
+    /// Forget a pending worktree removal once it has ended, answering the mark it took on its
+    /// worktree's record, and settling that record in the same transaction by `look`: still
+    /// present when it found the worktree there, else removed; with no look, the record is
+    /// left for whoever settles it by the mark.
     ///
     /// # Errors
     ///
@@ -2441,27 +2463,29 @@ impl SessionStore {
         &self,
         session_id: &str,
         look: Option<WorktreeLook>,
-    ) -> Result<()> {
+    ) -> Result<Option<RemovalMark>> {
         let tx = immediate_tx(&self.conn)?;
-        let path: Option<String> = tx
+        let mark = tx
             .query_row(
-                "select worktree_path from pending_worktree_removals where session_id = ?1",
+                "select worktree_record, worktree_record_removal from pending_worktree_removals \
+                 where session_id = ?1",
                 params![session_id],
-                |row| row.get(0),
+                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
             )
-            .optional()?;
+            .optional()?
+            .and_then(|(record, removal)| Some(RemovalMark::from_stored(record?, removal?)));
         tx.execute(
             "delete from pending_worktree_removals where session_id = ?1",
             params![session_id],
         )
         .context("failed to clear a pending worktree removal")?;
-        if let (Some(path), Some(look)) = (path, look) {
+        if let (Some(mark), Some(look)) = (mark, look) {
             records::keep_going(&tx, "settle a removed worktree's record", |tx| {
-                records::settle_removal_in(tx, &self.worktrees_root, &path, look)
+                records::settle_removal_in(tx, mark, look)
             })?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(mark)
     }
 
     /// Forget a pending folder removal once it has ended, whichever way, recording

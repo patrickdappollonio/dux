@@ -144,7 +144,7 @@ pub(crate) use events::{
     remove_after_last_look_with, strip_trailing_period, wait_then_last_look_in,
 };
 #[cfg(test)]
-pub(crate) use events::{remove_after_last_look, wait_then_last_look};
+pub(crate) use events::{forget_ran_removal_in, remove_after_last_look, wait_then_last_look};
 pub(crate) use folder_check::adding_project_variables;
 pub use folder_check::{FolderCheck, FolderRefused};
 pub use folder_looks::{FolderLooks, ProbeToken};

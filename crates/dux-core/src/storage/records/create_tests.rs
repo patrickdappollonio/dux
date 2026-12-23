@@ -360,10 +360,10 @@ fn on<'a>(
 }
 
 /// A create that stopped between its claim and git's answer leaves a record still
-/// creating, which the next start settles by what git lists, never by a folder being
-/// there: a worktree git lists at its path on the branch it asked for was made, with
-/// no time it was made, and gone when git says its folder is; anything else, a kept
-/// worktree another record names included, was never made, and that record is untouched.
+/// creating, which the next start settles as never made, since dux cannot show it made
+/// anything: a worktree git lists at its path that no other record names, on whatever
+/// branch, gets a record of unknown origin; one whose folder is gone, a bare folder and
+/// nothing get none, and a kept worktree another record names keeps that record untouched.
 #[test]
 fn a_start_settles_a_create_that_never_said_how_it_ended() {
     let (mut engine, tmp) = crate::engine::test_support::test_engine();
@@ -394,20 +394,19 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
         .unwrap();
     let kept_before = whole_record(&engine.session_store, kept_id.0);
     let claims: Vec<_> = [
-        (&made, "made", "present"),
-        (&bare, "bare", "not_made"),
-        (&missing, "missing", "not_made"),
-        (&went, "went", "gone"),
-        (&other, "mine", "not_made"),
-        (&kept, "kept", "not_made"),
+        (&made, "made"),
+        (&bare, "bare"),
+        (&missing, "missing"),
+        (&went, "went"),
+        (&other, "mine"),
+        (&kept, "kept"),
     ]
     .into_iter()
-    .map(|(path, branch, settled)| {
-        let id = engine
+    .map(|(path, branch)| {
+        engine
             .session_store
             .claim_worktree_record(&on(&repo, path, branch))
-            .unwrap();
-        (id, settled)
+            .unwrap()
     })
     .collect();
 
@@ -422,7 +421,7 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
-    for (id, settled) in claims {
+    for id in claims {
         let (state, made_at): (String, Option<String>) = engine
             .session_store
             .conn
@@ -432,9 +431,39 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((state.as_str(), made_at), (settled, None), "{id:?}");
+        assert_eq!((state.as_str(), made_at), ("not_made", None), "{id:?}");
     }
     assert_eq!(whole_record(&engine.session_store, kept_id.0), kept_before);
+    let mut unknown = worktrees(&engine.session_store)
+        .into_iter()
+        .filter(|record| record.origin == "unknown")
+        .map(|record| {
+            (
+                record.recorded_how,
+                record.state,
+                record.branch_first,
+                PathBuf::from(record.path),
+            )
+        })
+        .collect::<Vec<_>>();
+    unknown.sort();
+    assert_eq!(
+        unknown,
+        [
+            (
+                "found_at_claim".to_string(),
+                "present".to_string(),
+                Some("made".to_string()),
+                made.canonicalize().unwrap()
+            ),
+            (
+                "found_at_claim".to_string(),
+                "present".to_string(),
+                Some("theirs".to_string()),
+                other.canonicalize().unwrap()
+            ),
+        ]
+    );
 }
 
 /// Every column of record `id`, to hold that nothing changed it.
@@ -610,5 +639,139 @@ fn a_rollback_settles_its_own_claim_and_no_older_record_at_its_path() {
     assert_eq!(
         store.worktree_record_state_for_tests(claim),
         ("removed".to_string(), Some("create_rollback".to_string()))
+    );
+}
+
+/// A start's question about a claim an earlier run left creating, which git answers after a
+/// new create at the same path made its worktree but before that create wrote so, never
+/// ends the new create's claim: the new one is the live record, and the old one says
+/// nothing was made.
+#[test]
+fn a_start_never_settles_a_worktree_a_later_create_made() {
+    let fx = Fixture::new();
+    let path = fx.paths.worktrees_root.join("p1-name/otter");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let store = fx.store();
+    let old = store
+        .claim_worktree_record(&on(&fx.repo, &path, "otter"))
+        .unwrap();
+    let new = store
+        .claim_worktree_record(&on(&fx.repo, &path, "otter"))
+        .unwrap();
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "otter", path.to_str().unwrap()],
+    );
+
+    let look = crate::agent_job::look_at_claim(&fx.repo, &path).expect("git answered");
+    store.settle_claimed_worktree(old, &look).unwrap();
+    store
+        .worktree_record_made(new, path.canonicalize().unwrap().to_str().unwrap(), None)
+        .unwrap();
+
+    let states: Vec<_> = worktrees(&store)
+        .into_iter()
+        .map(|record| (record.id, record.origin, record.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (old.0, "created".to_string(), "not_made".to_string()),
+            (new.0, "created".to_string(), "present".to_string()),
+        ]
+    );
+}
+
+/// The worktree git made for a create whose next step failed, left on no branch, is not
+/// recorded as one dux made: the claim says nothing was made, and the worktree that is
+/// there gets a record of unknown origin.
+#[test]
+fn a_worktree_git_made_before_the_create_failed_gets_a_record_of_unknown_origin() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["update-ref", "refs/heads/--busy", "HEAD"]);
+    let elsewhere = fx.repo.parent().unwrap().join("elsewhere");
+    git(
+        &fx.repo,
+        &["worktree", "add", "--detach", elsewhere.to_str().unwrap()],
+    );
+    git(&elsewhere, &["switch", "--", "--busy"]);
+
+    let failed =
+        crate::agent_job::make_existing_branch_worktree_for_tests(&fx.paths, &fx.project, "--busy");
+
+    assert!(
+        failed.is_err(),
+        "git switched to a branch checked out elsewhere"
+    );
+    let made = fx.paths.worktrees_root.join("p1-name/--busy");
+    let listed = crate::git::listed_worktree_at(&fx.repo, &made).unwrap();
+    assert!(
+        listed.is_some(),
+        "git kept no worktree for this test to hold"
+    );
+    let records: Vec<_> = worktrees(&fx.store())
+        .into_iter()
+        .map(|record| {
+            (
+                record.origin,
+                record.recorded_how,
+                record.state,
+                record.made,
+            )
+        })
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (
+                "created".to_string(),
+                "at_create".to_string(),
+                "not_made".to_string(),
+                false
+            ),
+            (
+                "unknown".to_string(),
+                "found_at_claim".to_string(),
+                "present".to_string(),
+                false
+            ),
+        ]
+    );
+}
+
+/// A create git refuses because a worktree kept from before dux kept records is at its
+/// path, on the very branch the create asked for, made nothing dux can show: the claim
+/// says so, and the kept worktree gets a record of unknown origin.
+#[test]
+fn a_create_over_a_worktree_no_record_names_records_it_of_unknown_origin() {
+    let fx = Fixture::new();
+    let kept = fx.paths.worktrees_root.join("p1-name/otter");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    git(
+        &fx.repo,
+        &["worktree", "add", "-b", "otter", kept.to_str().unwrap()],
+    );
+
+    let again =
+        crate::agent_job::make_existing_branch_worktree_for_tests(&fx.paths, &fx.project, "otter");
+
+    assert!(
+        again.is_err(),
+        "git made a second worktree at the kept one's path"
+    );
+    let records: Vec<_> = worktrees(&fx.store())
+        .into_iter()
+        .map(|record| (record.origin, record.state, PathBuf::from(record.path)))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            ("created".to_string(), "not_made".to_string(), kept.clone()),
+            (
+                "unknown".to_string(),
+                "present".to_string(),
+                kept.canonicalize().unwrap()
+            ),
+        ]
     );
 }

@@ -1034,7 +1034,7 @@ fn recorded_removal(
     worktree: &Path,
     asked: RemovalAsked,
 ) -> anyhow::Result<RemovalOutcome> {
-    record_removal_begun(paths, project, worktree);
+    let mark = record_removal_begun(paths, project, worktree);
     let removed =
         remove_managed_worktree_once(project, paths, &[], worktree, asked).map_err(|err| {
             crate::leftover_folders::record_if_leftover(
@@ -1045,13 +1045,18 @@ fn recorded_removal(
                 err,
             )
         });
-    record_removal_ended(paths, worktree);
+    record_removal_ended(paths, worktree, mark);
     removed
 }
 
 /// Records that the manager is removing the worktree at `worktree`, with a record of
-/// unknown origin when dux has none; a failure is logged and the removal goes on.
-fn record_removal_begun(paths: &DuxPaths, project: &Project, worktree: &Path) {
+/// unknown origin when dux has none, answering the mark its settle names; a failure is
+/// logged and the removal goes on.
+fn record_removal_begun(
+    paths: &DuxPaths,
+    project: &Project,
+    worktree: &Path,
+) -> Option<crate::storage::RemovalMark> {
     let path = worktree.to_string_lossy();
     let recorded =
         crate::storage::SessionStore::open_live(&paths.sessions_db_path).and_then(|store| {
@@ -1070,19 +1075,26 @@ fn record_removal_begun(paths: &DuxPaths, project: &Project, worktree: &Path) {
                 crate::storage::WorktreeStateReason::WorktreeManager,
             )
         });
-    if let Err(err) = recorded {
-        crate::logger::warn(&format!(
-            "could not record that the worktree at {path} is being removed: {err:#}"
-        ));
-    }
+    recorded
+        .inspect_err(|err| {
+            crate::logger::warn(&format!(
+                "could not record that the worktree at {path} is being removed: {err:#}"
+            ));
+        })
+        .ok()
 }
 
-/// Settles the record of the worktree the manager removed at `worktree` by a look at
-/// its folder, on a thread of its own.
-fn record_removal_ended(paths: &DuxPaths, worktree: &Path) {
+/// Settles the record `mark` names of the worktree the manager removed at `worktree` by a
+/// look at its folder, on a thread of its own.
+fn record_removal_ended(
+    paths: &DuxPaths,
+    worktree: &Path,
+    mark: Option<crate::storage::RemovalMark>,
+) {
     crate::agent_job::settle_removal_record_later(
         paths.sessions_db_path.clone(),
         worktree.to_path_buf(),
+        mark,
     );
 }
 

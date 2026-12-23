@@ -209,19 +209,23 @@ impl Engine {
     /// leaving its worktree's record to be settled by a look on a thread of its own.
     fn forget_interrupted_removal(&self, row: &PendingWorktreeRemoval) {
         self.process_registry.unwatch_pending(&row.session_id);
-        if let Err(err) = self
+        let mark = match self
             .session_store
             .delete_pending_worktree_removal_settled(&row.session_id, None)
         {
-            crate::logger::warn(&format!(
-                "could not clear the worktree removal of agent {}: {err:#}",
-                row.session_id
-            ));
-            return;
-        }
+            Ok(mark) => mark,
+            Err(err) => {
+                crate::logger::warn(&format!(
+                    "could not clear the worktree removal of agent {}: {err:#}",
+                    row.session_id
+                ));
+                return;
+            }
+        };
         crate::agent_job::settle_removal_record_later(
             self.paths.sessions_db_path.clone(),
             row.managed.worktree_path.clone().into(),
+            mark,
         );
     }
 
@@ -349,7 +353,7 @@ impl Engine {
                 let _ = self
                     .worker_tx
                     .send(WorkerEvent::PollerStatus(StatusUpdate::warning(message)));
-                self.forget_pending_removal(&row.session_id);
+                self.forget_interrupted_removal(&row);
                 continue;
             }
             self.spawn_resumed_removal(row);

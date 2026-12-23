@@ -1764,27 +1764,30 @@ pub(crate) fn occupied_after_wait_message(
 }
 
 /// Clear a pending removal's row from a worker thread, on a connection of its
-/// own, settling its worktree's record by `look`. A failure is logged: the next
-/// start re-runs an already-done removal, which git answers as a no-op.
+/// own, settling its worktree's record by `look`; answers the mark the removal took on
+/// that record. A failure is logged: the next start re-runs an already-done removal,
+/// which git answers as a no-op.
 pub(crate) fn forget_pending_removal_in(
     db_path: &std::path::Path,
     session_id: &str,
     look: Option<crate::storage::WorktreeLook>,
-) {
-    let cleared = crate::storage::SessionStore::open_live(db_path)
-        .and_then(|store| store.delete_pending_worktree_removal_settled(session_id, look));
-    if let Err(err) = cleared {
-        logger::warn(&format!(
-            "could not clear the finished worktree removal of agent {session_id}: {err:#}"
-        ));
-    }
+) -> Option<crate::storage::RemovalMark> {
+    crate::storage::SessionStore::open_live(db_path)
+        .and_then(|store| store.delete_pending_worktree_removal_settled(session_id, look))
+        .inspect_err(|err| {
+            logger::warn(&format!(
+                "could not clear the finished worktree removal of agent {session_id}: {err:#}"
+            ));
+        })
+        .ok()
+        .flatten()
 }
 
 /// [`forget_pending_removal_in`] once the removal ran, leaving the record of its worktree
 /// at `worktree` to be settled by a look on a thread of its own. Blocking.
 pub(crate) fn forget_ran_removal_in(db_path: &std::path::Path, session_id: &str, worktree: &str) {
-    forget_pending_removal_in(db_path, session_id, None);
-    crate::agent_job::settle_removal_record_later(db_path.to_path_buf(), worktree.into());
+    let mark = forget_pending_removal_in(db_path, session_id, None);
+    crate::agent_job::settle_removal_record_later(db_path.to_path_buf(), worktree.into(), mark);
 }
 
 /// How long a removal waits for the delete's own process snapshot. Only bounds a

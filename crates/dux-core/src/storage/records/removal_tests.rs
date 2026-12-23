@@ -291,7 +291,7 @@ fn a_folder_a_removal_leaves_behind_is_marked_until_it_is_deleted() {
     assert!(left.is_err(), "git emptied a folder it could not write in");
     assert!(worktrees[0].exists());
     assert_eq!(
-        record_at(&engine.session_store, &worktrees[0]),
+        settled_record_at(&engine.session_store, &worktrees[0]),
         Record {
             left_behind: true,
             ..record("created", "at_create", "removed", Some("agent_delete"))
@@ -356,9 +356,10 @@ fn a_resumed_removal_of_a_listed_agent_is_settled_by_a_look() {
     );
 }
 
-/// The worktree manager's outcome waits for no write of its removal's record after git
-/// ran: with the database held by another writer, it comes once the write before git
-/// gives up, not after a second wait for the settle.
+/// With the database held by another writer for the whole removal, the worktree manager's
+/// outcome comes after one wait for it, by the write that records the removal before git
+/// runs, which gives up: nothing after git, the settle of the record included, waits on the
+/// database before the outcome.
 #[test]
 fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
     use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalAsked};
@@ -386,4 +387,154 @@ fn the_worktree_managers_outcome_waits_for_no_settle_of_its_record() {
         "the manager's outcome waited on its record"
     );
     assert!(!worktrees[0].exists());
+}
+
+/// What an agent delete does once git ran, before its outcome is sent, clears the removal's
+/// row and comes back at once while the worktree's folder does not answer: the settle of the
+/// worktree's record, which looks at that folder, adds no wait, and leaves the record being
+/// removed when the folder stays silent.
+#[test]
+fn an_agent_deletes_outcome_waits_for_no_settle_of_its_record() {
+    let (engine, _tmp, repo, worktrees) = engine_with_agents(&["held"]);
+    let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+    engine
+        .session_store
+        .insert_pending_worktree_removal(&crate::storage::PendingWorktreeRemoval {
+            session_id: "s-held".to_string(),
+            label: "held".to_string(),
+            project_path: repo.to_string_lossy().into_owned(),
+            managed: managed.clone(),
+            branches: crate::branch_history::BranchPlan::legacy(&managed, None, Some(false)),
+            process_sessions: Vec::new(),
+            process_snapshot: Vec::new(),
+            process_registry: crate::process_sessions::RegistrySnapshot::default(),
+        })
+        .unwrap();
+    let silenced = crate::folder_wait::silence(&worktrees[0]);
+    let db = engine.paths.sessions_db_path.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::engine::forget_ran_removal_in(&db, "s-held", &managed.worktree_path);
+        let _ = tx.send(());
+    });
+
+    let returned = rx.recv_timeout(Duration::from_secs(3));
+    silenced.pass_the_wait();
+
+    assert_eq!(
+        returned,
+        Ok(()),
+        "the delete's outcome waited on its record"
+    );
+    assert_eq!(
+        engine
+            .session_store
+            .load_pending_worktree_removals()
+            .unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        record_at(&engine.session_store, &worktrees[0]).state,
+        "removing"
+    );
+}
+
+/// A removal a start finds for an agent no longer listed, whose folder another agent
+/// occupies, is not run; git ran for it before dux stopped, so its worktree's record is
+/// settled by a look at its folder and says removed, never still there.
+#[test]
+fn a_resumed_removal_refused_for_an_occupant_is_settled_by_a_look() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["half"]);
+    let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+    let mut occupant = sample_session("s-occupant", "p1", "half");
+    if let Some(occupying) = occupant.workspace.as_managed_mut() {
+        occupying.worktree_path = managed.worktree_path.clone();
+    }
+    engine.sessions = vec![occupant];
+    engine
+        .session_store
+        .insert_pending_worktree_removal(&crate::storage::PendingWorktreeRemoval {
+            session_id: "s-half".to_string(),
+            label: "half".to_string(),
+            project_path: repo.to_string_lossy().into_owned(),
+            managed: managed.clone(),
+            branches: crate::branch_history::BranchPlan::legacy(&managed, None, Some(false)),
+            process_sessions: Vec::new(),
+            process_snapshot: Vec::new(),
+            process_registry: crate::process_sessions::RegistrySnapshot::default(),
+        })
+        .unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            worktrees[0].to_str().unwrap(),
+        ],
+    );
+
+    engine.resume_pending_worktree_removals();
+
+    assert_eq!(
+        settled_record_at(&engine.session_store, &worktrees[0]),
+        record("created", "at_create", "removed", Some("agent_delete"))
+    );
+    assert_eq!(
+        engine
+            .session_store
+            .load_pending_worktree_removals()
+            .unwrap(),
+        Vec::new()
+    );
+}
+
+/// The settle of a removal whose worktree's folder does not answer gives up once the
+/// folder has gone silent and leaves the record being removed, for the next start.
+#[test]
+fn a_settle_whose_folder_does_not_answer_leaves_the_record_removing() {
+    let (engine, _tmp, repo, worktrees) = engine_with_agents(&["far"]);
+    let path = worktrees[0].to_string_lossy().into_owned();
+    let mark = engine
+        .session_store
+        .worktree_removing(
+            &crate::storage::NewWorktreeRecord {
+                project: crate::storage::RecordProject {
+                    id: "p1",
+                    name: None,
+                    path: repo.to_str(),
+                },
+                path: &path,
+                path_in_root: None,
+                branch: None,
+                branch_origin: None,
+            },
+            crate::storage::WorktreeStateReason::WorktreeManager,
+        )
+        .unwrap();
+    let silenced = crate::folder_wait::silence(&worktrees[0]);
+    let (db, folder) = (engine.paths.sessions_db_path.clone(), worktrees[0].clone());
+    let ran = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::agent_job::settle_removal_record(&db, &folder, mark, ran);
+        let _ = tx.send(());
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::folder_wait::looks_waiting_at(&worktrees[0]) == 0 {
+        assert!(Instant::now() < deadline, "the settle never looked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    silenced.pass_the_wait();
+
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(()),
+        "the settle went on waiting for a silent folder"
+    );
+    assert_eq!(
+        record_at(&engine.session_store, &worktrees[0]),
+        record("created", "at_create", "removing", Some("worktree_manager"))
+    );
 }

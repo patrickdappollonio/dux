@@ -8,9 +8,7 @@ use crate::folder_wait::{FolderLead, Late, Look, Looks, Place, SILENT_AFTER, STA
 use crate::model::SessionStatus;
 use crate::project_browser::{LateProject, ProjectLook};
 use crate::prose::Prose;
-use crate::storage::{
-    ClaimLook, UnsettledWorktree, UntippedBranch, WorktreeLook, WorktreeMadeAt, WorktreeState,
-};
+use crate::storage::{ClaimLook, UnsettledWorktree, UntippedBranch, WorktreeLook, WorktreeState};
 use crate::worker::WorkerEvent;
 
 use super::auto_reopen::AutoReopenTab;
@@ -50,9 +48,9 @@ type BranchTips = Vec<(UntippedBranch, Option<String>)>;
 /// The reads of branch tips under way, by worktree.
 static TIP_LOOKS: Looks<PathBuf, BranchTips> = Looks::new();
 
-/// The questions to git what it lists at the path a create claimed, by repository, path
-/// and the branch the create asked for; `None` when git did not answer.
-static CLAIM_LOOKS: Looks<(PathBuf, PathBuf, Option<String>), Option<ClaimLook>> = Looks::new();
+/// The questions to git what it lists at the path a create claimed, by repository and
+/// path; `None` when git did not answer.
+static CLAIM_LOOKS: Looks<(PathBuf, PathBuf), Option<ClaimLook>> = Looks::new();
 
 /// The folders dux is still waiting to hear from.
 #[derive(Debug, Default)]
@@ -237,21 +235,18 @@ impl Engine {
             ));
             return;
         };
-        let key = (
-            PathBuf::from(repo),
-            PathBuf::from(&record.path),
-            record.branch.clone(),
-        );
+        let key = (PathBuf::from(repo), PathBuf::from(&record.path));
         let look = CLAIM_LOOKS.ask(&key.clone(), move || {
-            let (repo, path, branch) = key;
-            crate::agent_job::look_at_claim(&repo, &path, branch.as_deref())
+            let (repo, path) = key;
+            crate::agent_job::look_at_claim(&repo, &path)
         });
         self.start_folders.claims.push((record, look, Said::NotYet));
     }
 
     /// Settle each unsettled worktree record whose look answered: a removal's by
     /// whether its folder is there, a create's by what git lists; a git that does not
-    /// answer leaves the record creating, which dux.log says once.
+    /// answer leaves the record creating, which dux.log says once, and says once more
+    /// when git answers with an error after that.
     fn take_unsettled_worktrees(&mut self) {
         let mut answered = Vec::new();
         self.start_folders
@@ -265,13 +260,13 @@ impl Engine {
                     } else {
                         WorktreeLook::There
                     };
-                    answered.push((record.id, found));
+                    answered.push((record.removal, found));
                     false
                 }
                 Late::Never => false,
             });
-        for (id, found) in answered {
-            if let Err(err) = self.session_store.settle_worktree_record(id, found) {
+        for (mark, found) in answered {
+            if let Err(err) = self.session_store.settle_removed_worktree(mark, found) {
                 crate::logger::warn(&format!(
                     "could not settle a worktree record left unsettled: {err:#}"
                 ));
@@ -297,21 +292,20 @@ impl Engine {
                     false
                 }
                 Late::Answered(None) | Late::Never => {
-                    if *said == Said::NotYet {
-                        crate::logger::warn(&format!(
-                            "git could not say whether it made the worktree at {}, so its \
-                             record stays creating",
-                            record.path
-                        ));
-                    }
+                    crate::logger::warn(&format!(
+                        "git {} whether it made the worktree at {}, so its record stays \
+                         creating",
+                        match said {
+                            Said::NotYet => "could not say",
+                            Said::Yes => "answered at last, with an error,",
+                        },
+                        record.path
+                    ));
                     false
                 }
             });
         for (id, found) in settled {
-            if let Err(err) =
-                self.session_store
-                    .settle_claimed_worktree(id, &found, WorktreeMadeAt::Unknown)
-            {
+            if let Err(err) = self.session_store.settle_claimed_worktree(id, &found) {
                 crate::logger::warn(&format!(
                     "could not settle a worktree record left unsettled: {err:#}"
                 ));
@@ -1351,5 +1345,51 @@ mod tests {
             tip(engine, "dead").is_some()
         });
         assert_eq!(engine.session_store.branches_without_a_tip().unwrap(), []);
+    }
+
+    /// git that answers a start's question about a claim with an error, after dux.log
+    /// said it had not answered, is said in dux.log once more, and only once.
+    #[test]
+    fn a_git_error_after_its_silence_was_logged_is_logged_once() {
+        let (mut engine, tmp) = test_engine();
+        let path = tmp.path().join("worktrees/otter");
+        engine
+            .session_store
+            .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+                project: crate::storage::RecordProject {
+                    id: "p1",
+                    name: None,
+                    path: Some("/code/p1"),
+                },
+                path: path.to_str().unwrap(),
+                path_in_root: None,
+                branch: Some("otter"),
+                branch_origin: None,
+            })
+            .unwrap();
+        let [record] = engine
+            .session_store
+            .unsettled_worktree_records()
+            .unwrap()
+            .try_into()
+            .expect("one claim");
+        let look = super::CLAIM_LOOKS.ask(&(tmp.path().to_path_buf(), path.clone()), || None);
+        assert_eq!(look.wait(), crate::folder_wait::Late::Answered(None));
+        engine
+            .start_folders
+            .claims
+            .push((record, look, super::Said::Yes));
+
+        let ((), logged) = crate::logger::capture_for_test(|| {
+            engine.take_unsettled_worktrees();
+            engine.take_unsettled_worktrees();
+        });
+
+        let said: Vec<_> = logged
+            .iter()
+            .filter(|line| line.contains(path.to_str().unwrap()))
+            .collect();
+        assert_eq!(said.len(), 1, "{logged:?}");
+        assert!(said[0].contains("with an error"), "{said:?}");
     }
 }
