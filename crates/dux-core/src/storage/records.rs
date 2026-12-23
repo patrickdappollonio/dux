@@ -253,7 +253,7 @@ pub struct DuxMadeWorktree {
 }
 
 /// dux's worktrees folder, which dux keeps beside its database: as the database's
-/// folder spells it and as that folder resolves.
+/// folder spells it, and as it resolves with a link at any level, itself included.
 #[derive(Clone, Debug, Default)]
 pub(super) struct WorktreesRoot(Vec<std::path::PathBuf>);
 
@@ -263,11 +263,19 @@ impl WorktreesRoot {
         let Some(folder) = db_path.parent() else {
             return Self::default();
         };
-        let mut roots = vec![folder.join("worktrees")];
-        if let Ok(real) = folder.canonicalize()
-            && real != folder
-        {
-            roots.push(real.join("worktrees"));
+        let spelled = folder.join("worktrees");
+        let resolved = [
+            folder
+                .canonicalize()
+                .ok()
+                .map(|real| real.join("worktrees")),
+            spelled.canonicalize().ok(),
+        ];
+        let mut roots = vec![spelled];
+        for real in resolved.into_iter().flatten() {
+            if !roots.contains(&real) {
+                roots.push(real);
+            }
         }
         Self(roots)
     }

@@ -22,9 +22,25 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_worktrees_folder(|_| {})
+    }
+
+    /// A fixture whose worktrees folder is a link to a folder elsewhere.
+    fn with_linked_worktrees_folder() -> Self {
+        Self::with_worktrees_folder(|worktrees| {
+            let elsewhere = worktrees.parent().unwrap().parent().unwrap().join("disk");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, worktrees).unwrap();
+        })
+    }
+
+    /// A fixture whose worktrees folder `make` creates before the database opens.
+    fn with_worktrees_folder(make: impl FnOnce(&Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let repo = repo(tmp.path());
         let root = tmp.path().join("dux");
+        std::fs::create_dir_all(&root).unwrap();
+        make(&root.join("worktrees"));
         let paths = crate::config::DuxPaths {
             root: root.clone(),
             config_path: root.join("config.toml"),
@@ -389,4 +405,28 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
     assert_eq!(state(&engine, made_id), "present");
     assert_eq!(state(&engine, missing_id), "not_made");
     assert_eq!(state(&engine, went_id), "gone");
+}
+
+/// With dux's worktrees folder a link to another disk, a create whose write that git made
+/// the worktree failed is found again by the agent it saves: one worktree, one live record,
+/// which holds its place under the worktrees folder.
+#[test]
+fn a_claim_under_a_linked_worktrees_folder_is_found_again_by_its_agent() {
+    let fx = Fixture::with_linked_worktrees_folder();
+    fx.store().run_sql_for_tests(
+        "create trigger refuse_made before update of state on worktree_records \
+         when new.state = 'present' begin select raise(abort, 'made refused'); end;",
+    );
+    let session = fx.new_agent("otter").expect("the create made the agent");
+    let store = fx.store();
+    store.run_sql_for_tests("drop trigger refuse_made");
+
+    store.create_session(&session).unwrap();
+
+    let [made] = worktrees(&store).try_into().expect("one worktree record");
+    assert_eq!(
+        (made.state.as_str(), made.path_in_root.as_deref()),
+        ("present", Some("p1-name/otter"))
+    );
+    assert_eq!(agents(&store), [(session.id.clone(), Some(made.id), false)]);
 }
