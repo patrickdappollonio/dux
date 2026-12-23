@@ -1072,8 +1072,8 @@ mod tests {
         assert!(
             vanished.question.contains(
                 "is not there; it may be on a disk that is not mounted. Removing the worktree \
-                 only unregisters it from git and touches nothing on disk. Its branch vanished \
-                 stays."
+                 only unregisters it from git, deleting git's own entry for it; nothing in your \
+                 folders is touched. Its branch vanished stays."
             ),
             "{}",
             vanished.question

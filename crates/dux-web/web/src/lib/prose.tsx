@@ -352,7 +352,7 @@ export function unknownMakerRemovalProse(
 // The confirmation before removing a worktree whose folder is not there, whoever made it;
 // mirrors `dux_core::worktree_manager::gone_folder_removal_prose`.
 export function goneFolderRemovalProse(path: string, branch: string | null): Prose {
-  const lead = prose`The folder of the worktree at ${chip(path)} is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git and touches nothing on disk. `
+  const lead = prose`The folder of the worktree at ${chip(path)} is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git, deleting git's own entry for it; nothing in your folders is touched. `
   const fate =
     branch === null ? prose`It has no branch checked out.` : prose`Its branch ${chip(branch)} stays.`
   return prose`${lead}${fate}`

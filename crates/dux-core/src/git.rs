@@ -4654,37 +4654,38 @@ pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Re
 }
 
 /// Unregister from the repository at `repo_path` the worktree at `worktree_path`, whose
-/// folder is gone: only git's record of that one worktree is deleted, so a folder that comes
-/// back at the path meanwhile is left as it is. Refused while anything is at the path again.
+/// folder is gone: only git's entry for that one worktree is deleted, and only while nothing
+/// is at the path, which is looked at once more right before the entry goes.
 ///
 /// # Errors
 ///
-/// Fails when something is at the path, git has no worktree there, holds it locked, or its
-/// record cannot be deleted.
+/// Fails when something is at the path, git has no worktree there whose folder is gone and
+/// that it does not hold locked, has more than one, or its entry cannot be deleted.
 pub fn unregister_gone_worktree(repo_path: &Path, worktree_path: &Path) -> Result<()> {
-    match std::fs::symlink_metadata(worktree_path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => {
-            return Err(anyhow!(
-                "something is at {} again, so dux did not unregister the worktree",
-                worktree_path.display()
-            ));
-        }
-        Err(err) => {
-            return Err(anyhow!(
-                "dux could not look at {}, so it did not unregister the worktree: {err}",
-                worktree_path.display()
-            ));
-        }
-    }
+    nothing_at(worktree_path)?;
     drop_worktree_registration(repo_path, worktree_path)
 }
 
-/// Deletes git's own record of the one worktree of the repository at `repo_path` whose folder
-/// git names `worktree_path`, its entry under the git common directory's `worktrees` folder,
-/// which is all `git worktree prune` deletes for it: the folder at `worktree_path` is never
-/// touched, whatever is there, and no other worktree is unregistered. Refused while git holds
-/// the worktree locked.
+/// `Ok` while nothing is at `worktree_path`, else the refusal to unregister the worktree there.
+fn nothing_at(worktree_path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(worktree_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(anyhow!(
+            "something is at {} again, so dux did not unregister the worktree",
+            worktree_path.display()
+        )),
+        Err(err) => Err(anyhow!(
+            "dux could not look at {}, so it did not unregister the worktree: {err}",
+            worktree_path.display()
+        )),
+    }
+}
+
+/// Deletes git's own entry, under the git common directory's `worktrees` folder, for the one
+/// worktree of the repository at `repo_path` whose folder git names `worktree_path` and is
+/// gone, which is all `git worktree prune` deletes for it: of two entries naming that folder,
+/// the one git does not hold locked; never one whose folder is there, and no other worktree.
+/// Refused when something is at `worktree_path` right before the entry goes.
 fn drop_worktree_registration(repo_path: &Path, worktree_path: &Path) -> Result<()> {
     let common = git_printed_path(
         repo_path,
@@ -4698,7 +4699,7 @@ fn drop_worktree_registration(repo_path: &Path, worktree_path: &Path) -> Result<
             worktree_path.display()
         )
     })?;
-    let admin = std::fs::read_dir(common.join("worktrees"))
+    let naming: Vec<(PathBuf, PathBuf)> = std::fs::read_dir(common.join("worktrees"))
         .with_context(|| {
             format!(
                 "dux could not read git's list of worktrees, so it did not unregister the \
@@ -4708,28 +4709,74 @@ fn drop_worktree_registration(repo_path: &Path, worktree_path: &Path) -> Result<
         })?
         .filter_map(std::result::Result::ok)
         .map(|entry| entry.path())
-        .find(|entry| {
-            registered_folder(entry).is_some_and(|folder| same_place(&folder, worktree_path))
+        .filter_map(|entry| {
+            let folder = registered_folder(&entry)?;
+            same_place(&folder, worktree_path).then_some((entry, folder))
         })
-        .ok_or_else(|| {
-            anyhow!(
-                "git has no worktree registered at {}, so there is nothing to unregister",
-                worktree_path.display()
-            )
-        })?;
-    if admin.join("locked").exists() {
+        .collect();
+    if naming.is_empty() {
         return Err(anyhow!(
-            "git holds the worktree at {} locked, so dux did not unregister it; unlock it with \
-             git worktree unlock first",
+            "git has no worktree registered at {}, so there is nothing to unregister",
             worktree_path.display()
         ));
     }
-    std::fs::remove_dir_all(&admin).with_context(|| {
+    let free: Vec<&PathBuf> = naming
+        .iter()
+        .filter(|(entry, folder)| {
+            !entry.join("locked").exists()
+                && matches!(
+                    std::fs::symlink_metadata(folder),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                )
+        })
+        .map(|(entry, _)| entry)
+        .collect();
+    let admin = match free.as_slice() {
+        [admin] => *admin,
+        [] => {
+            return Err(anyhow!(
+                "git holds the worktree at {} locked, or its folder is there, so dux did not \
+                 unregister it; unlock it with git worktree unlock if its folder is gone",
+                worktree_path.display()
+            ));
+        }
+        [_, _, ..] => {
+            return Err(anyhow!(
+                "git has more than one worktree registered at {} that it does not hold locked, \
+                 so dux did not unregister any",
+                worktree_path.display()
+            ));
+        }
+    };
+    #[cfg(test)]
+    unregister_hooks::before_removal();
+    nothing_at(worktree_path)?;
+    std::fs::remove_dir_all(admin).with_context(|| {
         format!(
             "dux could not delete git's record of the worktree at {}",
             worktree_path.display()
         )
     })
+}
+
+/// Test builds only: what a test runs once an unregister has chosen git's entry to delete,
+/// before it looks at the path a last time.
+#[cfg(test)]
+pub(crate) mod unregister_hooks {
+    /// What runs once, before the next removal of an entry.
+    pub(crate) static BEFORE_REMOVAL: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+        std::sync::Mutex::new(None);
+
+    /// Runs what a test set to run before the removal, once.
+    pub(super) fn before_removal() {
+        let run = BEFORE_REMOVAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(run) = run {
+            run();
+        }
+    }
 }
 
 /// The folder git's worktree entry `admin` names, read from its `gitdir` file, which holds
@@ -19119,11 +19166,11 @@ mod tests {
         assert!(live.exists(), "and the directory is untouched");
     }
 
-    /// Unregistering a worktree whose folder came back after dux looked, holding only files
-    /// git ignores, leaves that folder and its files where they are, and every other worktree
-    /// registered.
+    /// Unregistering a worktree whose folder comes back, holding only files git ignores, after
+    /// dux first found nothing there and before git's entry goes is refused: the folder, its
+    /// files and git's entry for it stay, and every other worktree stays registered.
     #[test]
-    fn unregistering_a_gone_worktree_never_touches_a_folder_that_came_back() {
+    fn unregistering_a_gone_worktree_refuses_a_folder_that_came_back() {
         let repo = init_test_repo();
         let common = repo.path().join(".git");
         std::fs::create_dir_all(common.join("info")).unwrap();
@@ -19132,11 +19179,21 @@ mod tests {
         let other = repo.path().join("wt-other");
         add_worktree_new_branch_at(repo.path(), &gone, "gone", Some("HEAD")).unwrap();
         add_worktree_new_branch_at(repo.path(), &other, "other", Some("HEAD")).unwrap();
-        std::fs::write(gone.join("build.log"), "kept").unwrap();
         let gone = gone.canonicalize().unwrap();
+        let moved = repo.path().join("moved-away");
+        std::fs::rename(&gone, &moved).unwrap();
+        let (back, to) = (moved.clone(), gone.clone());
+        *unregister_hooks::BEFORE_REMOVAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+            std::fs::rename(&back, &to).unwrap();
+            std::fs::write(to.join("build.log"), "kept").unwrap();
+        }));
 
-        drop_worktree_registration(repo.path(), &gone).unwrap();
+        let refused = unregister_gone_worktree(repo.path(), &gone)
+            .expect_err("a folder back at the path is refused");
 
+        assert!(format!("{refused:#}").contains("again"), "{refused:#}");
         assert_eq!(
             std::fs::read_to_string(gone.join("build.log")).unwrap(),
             "kept"
@@ -19146,11 +19203,39 @@ mod tests {
             .into_iter()
             .map(|worktree| worktree.path)
             .collect();
-        assert!(!listed.contains(&gone), "{listed:?}");
+        assert!(listed.contains(&gone), "git's entry stays: {listed:?}");
         assert!(
             listed.contains(&other.canonicalize().unwrap()),
             "{listed:?}"
         );
+    }
+
+    /// Two of git's entries naming the folder of a gone worktree: the one git holds locked
+    /// stays, and the other is the one unregistered.
+    #[test]
+    fn unregistering_a_gone_worktree_takes_the_entry_that_is_not_locked() {
+        let repo = init_test_repo();
+        let gone = repo.path().join("wt-gone");
+        add_worktree_new_branch_at(repo.path(), &gone, "gone", Some("HEAD")).unwrap();
+        let gone = gone.canonicalize().unwrap();
+        let admin = repo.path().join(".git/worktrees");
+        let unlocked = admin.join("wt-gone");
+        for copy in ["wt-gone-a", "wt-gone-b", "wt-gone-c"] {
+            let locked = admin.join(copy);
+            std::fs::create_dir(&locked).unwrap();
+            for file in ["gitdir", "HEAD", "commondir"] {
+                std::fs::copy(unlocked.join(file), locked.join(file)).unwrap();
+            }
+            std::fs::write(locked.join("locked"), "the person's").unwrap();
+        }
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        unregister_gone_worktree(repo.path(), &gone).unwrap();
+
+        assert!(!unlocked.exists(), "the entry that is not locked goes");
+        for copy in ["wt-gone-a", "wt-gone-b", "wt-gone-c"] {
+            assert!(admin.join(copy).join("locked").exists(), "{copy} stays");
+        }
     }
 
     /// Nothing registered at the path is not an error: the add that follows is

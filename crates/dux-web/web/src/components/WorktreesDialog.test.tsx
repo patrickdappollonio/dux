@@ -385,7 +385,7 @@ describe("WorktreesDialog", () => {
       } as unknown as Partial<DuxState>)
       render(<WorktreesDialog />)
       expect(screen.getByTestId("delete-worktree-confirm").textContent, maker).toBe(
-        "Caution: The folder of the worktree at /wt/acme/gone is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git and touches nothing on disk. Its branch gone stays.",
+        "Caution: The folder of the worktree at /wt/acme/gone is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git, deleting git's own entry for it; nothing in your folders is touched. Its branch gone stays.",
       )
       expect(screen.queryByRole("checkbox", { hidden: true }), maker).toBeNull()
       fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))

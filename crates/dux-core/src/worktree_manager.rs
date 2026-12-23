@@ -153,8 +153,9 @@ impl ManagedWorktree {
         }
         (self.dirty == DirtyState::NoFolder).then(|| {
             Prose::new().text(
-                "Its folder is not there, so removing it only unregisters it from git: nothing \
-                 on disk is touched, and its branch stays.",
+                "Its folder is not there, so removing it only unregisters it from git, deleting \
+                 git's own entry for it: nothing in your folders is touched, and its branch \
+                 stays.",
             )
         })
     }
@@ -1147,14 +1148,16 @@ pub fn unknown_maker_removal_prose(
 
 /// What the confirmation before removing the worktree at `path` whose folder is not there
 /// says, whoever made it: the folder may only be on a disk that is not mounted, the removal
-/// unregisters it from git and touches nothing on disk, and its `branch` stays.
+/// unregisters it from git, deleting git's own entry for it and nothing in the person's folders,
+/// and its `branch` stays.
 pub fn gone_folder_removal_prose(path: &str, branch: Option<&str>) -> crate::prose::Prose {
     let prose = crate::prose::Prose::new()
         .text("The folder of the worktree at ")
         .name(path)
         .text(
             " is not there; it may be on a disk that is not mounted. Removing the worktree only \
-             unregisters it from git and touches nothing on disk. ",
+             unregisters it from git, deleting git's own entry for it; nothing in your folders \
+             is touched. ",
         );
     match branch {
         Some(branch) => prose.text("Its branch ").name(branch).text(" stays."),
@@ -2645,14 +2648,15 @@ mod tests {
         assert_eq!(
             gone_row.note().map(|note| note.plain()).as_deref(),
             Some(
-                "Its folder is not there, so removing it only unregisters it from git: nothing on \
-                 disk is touched, and its branch stays."
+                "Its folder is not there, so removing it only unregisters it from git, deleting \
+                 git's own entry for it: nothing in your folders is touched, and its branch stays."
             )
         );
         let said =
             unknown_maker_removal_prose(&gone.to_string_lossy(), Some("gone"), &gone_row.dirty)
                 .plain();
-        assert!(said.contains("touches nothing on disk"), "{said}");
+        assert!(said.contains("nothing in your folders is touched"), "{said}");
+        assert!(!said.contains("nothing on disk"), "{said}");
         assert!(!said.contains("move it"), "{said}");
 
         for asked in [
