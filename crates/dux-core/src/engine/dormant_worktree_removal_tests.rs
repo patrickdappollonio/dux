@@ -14,13 +14,7 @@ fn agent_worktree(
     id: &str,
     branch: &str,
 ) -> PathBuf {
-    crate::test_git::add_dux_worktree(
-        repo,
-        branch,
-        worktree,
-        &engine.paths.sessions_db_path,
-        "p1",
-    );
+    crate::test_git::add_dux_worktree(repo, branch, worktree, &engine.paths.sessions_db_path, "p1");
     let mut session = sample_session(id, "p1", branch);
     if let Some(managed) = session.workspace.as_managed_mut() {
         managed.worktree_path = worktree.to_string_lossy().into_owned();

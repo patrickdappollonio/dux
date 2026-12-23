@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::engine::test_support::{
-    agent_worktree, git, kill, repo, sample_project, sample_session, sample_standalone_session,
+    agent_worktree, kill, repo, sample_project, sample_session, sample_standalone_session,
     test_engine,
 };
 use crate::engine::{BeginDeleteSessionOutcome, Engine};
@@ -519,13 +519,7 @@ fn removals_of_a_folder_and_one_inside_it_both_finish() {
         .push(sample_project("p1", repo.to_str().unwrap()));
     let base = tmp.path().join("worktrees").join("p1-name");
     for (branch, at) in [("a", base.join("a")), ("a-c", base.join("a").join("c"))] {
-        crate::test_git::add_dux_worktree(
-            &repo,
-            branch,
-            &at,
-            &engine.paths.sessions_db_path,
-            "p1",
-        );
+        crate::test_git::add_dux_worktree(&repo, branch, &at, &engine.paths.sessions_db_path, "p1");
     }
     for (id, branch, path) in [
         ("s-inner", "a-c", base.join("a").join("c")),
