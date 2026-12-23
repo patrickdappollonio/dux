@@ -124,7 +124,8 @@ enum Cached {
         kind: ListingKind,
         prev: (Vec<ChangedFileView>, Vec<ChangedFileView>),
     },
-    /// A failed compute, served as `409 + Retry-After` until [`ERROR_TTL`] elapses.
+    /// A failed compute, served as `503 + Retry-After`, or a refusal as `422`, until
+    /// [`ERROR_TTL`] elapses.
     Err {
         rev: u64,
         /// The invalidation generation observed when this compute started (mirrors
@@ -132,7 +133,7 @@ enum Cached {
         generation: u64,
         at: Instant,
         /// The listing from before a change, kept when the read the change asked for
-        /// failed: served as stale in place of the 409, with its own `rev`, until a read succeeds.
+        /// failed: served as stale in place of the 503, with its own `rev`, until a read succeeds.
         previous: Option<(u64, Lists)>,
         /// Why dux read nothing, when git found the folder no longer what the
         /// agent's verdict says: served in place of any listing.
@@ -180,7 +181,7 @@ pub(crate) enum GitError {
     /// The session id is unknown (no worktree). The handler maps this to 404.
     SessionNotFound,
     /// A git lock/rebase or other git failure. The handler maps this to
-    /// `409 + Retry-After`. The failure's text is logged where it happens.
+    /// `503 + Retry-After`. The failure's text is logged where it happens.
     Git,
     /// git found the folder no longer what the agent's verdict says, so
     /// nothing was read there: the folder's sentence.
@@ -891,19 +892,21 @@ impl ChangesService {
             }
             Ok(Some(Err(e))) => {
                 let rev = self.engine.next_changes_rev(session_id.to_string()).await;
-                let message = dux_core::format_whole!("{e:#}");
-                if lock(&self.read_failures).failed(session_id.to_string(), &message) {
-                    dux_core::logger::error(&format!(
-                        "changed-files compute failed for session {session_id}: {message}"
-                    ));
-                }
+                // A folder git refused to read is no failure: its sentence is the answer.
+                let failure =
+                    if let Some(refused) = e.downcast_ref::<dux_core::engine::FolderRefused>() {
+                        Failure::Refused(refused.prose().clone())
+                    } else {
+                        let message = dux_core::format_whole!("{e:#}");
+                        if lock(&self.read_failures).failed(session_id.to_string(), &message) {
+                            dux_core::logger::error(&format!(
+                                "changed-files compute failed for session {session_id}: {message}"
+                            ));
+                        }
+                        Failure::Real
+                    };
                 // The warning both surfaces show carries no git text; the whole chain is in
                 // dux.log. A genuine failure must replace a now-stale success.
-                let failure = e
-                    .downcast_ref::<dux_core::engine::FolderRefused>()
-                    .map_or(Failure::Real, |refused| {
-                        Failure::Refused(refused.prose().clone())
-                    });
                 let _ = self.store_err(session_id, rev, generation, failure);
             }
             Err(join_err) => {
@@ -1085,7 +1088,7 @@ impl ChangesService {
     /// Store a cached error and escalate to a keyed `Warning` after a streak.
     ///
     /// `Failure::Timeout` never overwrites a concurrent success, so a giving-up timeout
-    /// cannot surface a spurious 409; the answer says whether the failure was reported.
+    /// cannot surface a spurious 503; the answer says whether the failure was reported.
     fn store_err(
         self: &Arc<Self>,
         session_id: &str,
@@ -1106,7 +1109,7 @@ impl ChangesService {
             };
             if should_store {
                 // A listing a change made stale, whose fresh read failed, is still what
-                // the pane is owed in place of a 409; a success replaces both.
+                // the pane is owed in place of a 503; a success replaces both.
                 let previous = match cache.remove(session_id) {
                     Some(Cached::Ok {
                         rev: kept,
@@ -1946,10 +1949,23 @@ mod tests {
         let (engine, bus, _tmp, _root) = boot();
         let svc = ChangesService::new(engine, bus);
         // An unknown session caches NOTHING (no phantom rev row, no warning); the
-        // service reports it as gone so the route maps it to 404 (not 409).
+        // service reports it as gone so the route maps it to 404 (not 503).
         match svc.get("nope").await {
             Err(GitError::SessionNotFound) => {}
             _ => panic!("expected SessionNotFound for an unknown session"),
+        }
+    }
+
+    #[tokio::test]
+    async fn real_session_git_error_is_git_error() {
+        let (engine, bus, _tmp, root) = boot();
+        let svc = ChangesService::new(engine, bus);
+        // A worktree git confirms whose index git cannot read: the listing fails
+        // (503), unlike the refusal below.
+        std::fs::write(root.join(".git").join("index"), "not an index").unwrap();
+        match svc.get("s1").await {
+            Err(GitError::Git) => {}
+            _ => panic!("expected a git error for a broken index"),
         }
     }
 
@@ -2061,7 +2077,7 @@ mod tests {
 
         // A poll-tick timeout error mints a HIGHER rev (it ran later) but must NOT
         // overwrite the concurrent success: `clobber_ok = false`. Otherwise a GET
-        // would see a spurious 409 over a perfectly good result.
+        // would see a spurious 503 over a perfectly good result.
         let escalated = svc.store_err("s1", 6, 0, Failure::Timeout);
         match lock(&svc.cache).get("s1") {
             Some(Cached::Ok { rev, .. }) => assert_eq!(*rev, 5, "the fresh Ok must survive"),
@@ -2072,7 +2088,7 @@ mod tests {
         assert!(!escalated, "a declined timeout must not report a failure");
 
         // A GENUINE git error (`clobber_ok = true`) with a higher rev DOES replace
-        // the stale success, so a real failure still surfaces as 409.
+        // the stale success, so a real failure still surfaces as 503.
         let _ = svc.store_err("s1", 7, 0, Failure::Real);
         match lock(&svc.cache).get("s1") {
             Some(Cached::Err { rev, .. }) => assert_eq!(*rev, 7, "a real error must win"),
@@ -2290,7 +2306,8 @@ mod tests {
     }
 
     /// A worktree whose read fails every round of the poll is written to dux.log
-    /// once, whole, in one line, and written again after a read that worked.
+    /// once, whole, in one line, and written again after a read that worked; a
+    /// folder git refuses to read is no failure and is not written at all.
     #[test]
     fn a_read_failing_every_round_is_logged_once_until_a_read_works() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2319,17 +2336,20 @@ mod tests {
                 .count()
         };
 
-        std::fs::rename(root.join(".git"), root.join("git-away")).unwrap();
+        let index = root.join(".git").join("index");
+        let kept = std::fs::read(&index).unwrap();
+        std::fs::write(&index, "not an index").unwrap();
         let lines = rounds(&["s1", "s_err"], 3);
         assert_eq!(
             failed_lines(&lines),
-            2,
-            "one line for each failing worktree, not one per round: {lines:#?}"
+            1,
+            "one line for the failing worktree, not one per round, and none for the \
+             refused folder: {lines:#?}"
         );
 
-        std::fs::rename(root.join("git-away"), root.join(".git")).unwrap();
+        std::fs::write(&index, &kept).unwrap();
         assert_eq!(failed_lines(&rounds(&["s1"], 1)), 0);
-        std::fs::rename(root.join(".git"), root.join("git-away")).unwrap();
+        std::fs::write(&index, "not an index").unwrap();
         let lines = rounds(&["s1"], 2);
         assert_eq!(
             failed_lines(&lines),

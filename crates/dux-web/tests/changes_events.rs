@@ -541,6 +541,43 @@ async fn rest_changes_422_with_the_folders_sentence_for_a_folder_that_is_no_work
 }
 
 #[tokio::test]
+async fn rest_changes_503_with_retry_after_on_a_real_git_failure() {
+    let (addr, tmp) = boot().await;
+    let client = reqwest::Client::new();
+
+    // `s1` is a worktree git confirms, but its index is not one git can read,
+    // so the listing itself fails -> 503 unavailable + Retry-After.
+    std::fs::write(
+        tmp.path().join("wt1").join(".git").join("index"),
+        "not an index",
+    )
+    .expect("break the index");
+    let resp = client
+        .get(format!("http://{addr}/api/v1/sessions/s1/changes"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 503);
+    assert_eq!(
+        resp.headers()
+            .get("x-dux-reason")
+            .and_then(|v| v.to_str().ok()),
+        Some("unavailable")
+    );
+    assert!(
+        resp.headers().get(reqwest::header::RETRY_AFTER).is_some(),
+        "a 503 unavailable must carry Retry-After"
+    );
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "unavailable");
+    let msg = body["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("dux.log") && !msg.contains("busy"),
+        "the answer points to dux.log and does not guess the repository is busy: {body}"
+    );
+}
+
+#[tokio::test]
 async fn events_two_connection_isolation() {
     let (addr, _tmp) = boot().await;
     let client = reqwest::Client::new();
