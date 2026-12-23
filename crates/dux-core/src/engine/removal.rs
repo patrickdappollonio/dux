@@ -56,17 +56,19 @@ pub(crate) struct RunningRemoval {
     /// Its project, so a removal that ends after its project went says what
     /// is true then.
     pub(crate) project_id: String,
-    /// What it does with the agent's branches, which a delete of the project
-    /// counts as going.
-    pub(crate) branches: crate::branch_history::BranchPlan,
+    /// The branches it may delete, which a delete of any project of the same
+    /// repository counts as going.
+    pub(crate) leaving: crate::branch_history::Leaving,
 }
 
 impl RemovalCoordination {
-    /// Note that the removal of agent `session_id`'s worktree is running, with
-    /// what it does with the agent's branches.
+    /// Note that the removal of agent `session_id`'s worktree is running in
+    /// the checkout at `project_path`, with what it does with the agent's
+    /// branches.
     pub(crate) fn note_running(
         &mut self,
         session_id: &str,
+        project_path: &str,
         managed: &crate::model::ManagedWorkspace,
         branches: &crate::branch_history::BranchPlan,
     ) {
@@ -74,7 +76,7 @@ impl RemovalCoordination {
             session_id.to_string(),
             RunningRemoval {
                 project_id: managed.project_id.clone(),
-                branches: branches.clone(),
+                leaving: crate::branch_history::Leaving::of_plan(project_path, branches),
             },
         );
     }

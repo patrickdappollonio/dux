@@ -433,3 +433,149 @@ fn branches_git_cannot_list_leave_the_commits_uncounted() {
     assert_eq!(lost[0].branches, vec!["feat".to_string()]);
     assert!(lost[0].lost.is_err(), "{lost:?}");
 }
+
+/// Two dux projects over one repository: `p2`'s checkout is a worktree of
+/// `p1`'s. Agent `r` of `p2` has a removal running that deletes its branch,
+/// and agent `a` of `p1` was forked from it: `r` is no branch that stays for
+/// `p1`'s delete either, since branches belong to the whole repository.
+#[test]
+fn a_branch_another_project_of_the_repository_is_removing_does_not_stay() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, r, a) = a_forked_agent(&mut engine, tmp.path());
+    let second = tmp.path().join("second-checkout");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "second",
+            second.to_str().unwrap(),
+        ],
+    );
+    engine
+        .projects
+        .push(sample_project("p2", second.to_str().unwrap()));
+    let session = engine
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == "r")
+        .unwrap();
+    session.workspace.as_managed_mut().unwrap().project_id = "p2".to_string();
+    let held = engine
+        .removal_coordination
+        .ops
+        .hold(&r, crate::worktree_ops::WorktreeOpKind::Push)
+        .unwrap();
+    let outcome = engine.begin_delete_session("r", crate::engine::WorktreeOnDelete::Remove, None);
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ),
+        "{outcome:?}"
+    );
+    engine.finish_delete_session("r").unwrap();
+    assert!(engine.pending_deletions.contains("r"), "the removal runs");
+
+    assert_eq!(said_for_a(&engine, &repo, &a), [("a".to_string(), Some(1))]);
+    drop(held);
+    crate::engine::test_support::pump_until_removed(&mut engine).unwrap();
+}
+
+/// The worktree manager removes the worktree of branch `r`, which dux made
+/// and no agent holds, with its branch, held up by an operation in it; agent
+/// `a` was forked from `r`: `r` is no branch that stays for the project delete.
+#[test]
+fn a_branch_the_worktree_manager_is_removing_does_not_stay() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.removal_wait_seconds = 60;
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    commit(&repo, "init");
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let r = crate::engine::test_support::agent_worktree(&mut engine, tmp.path(), &repo, "r");
+    engine.sessions.retain(|session| session.id != "s-r");
+    commit(&r, "only on r and a");
+    let a = tmp.path().join("w-a");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "a", a.to_str().unwrap(), "r"],
+    );
+    let mut session = sample_session("a", "p1", "a");
+    session.workspace.as_managed_mut().unwrap().worktree_path = a.to_str().unwrap().to_string();
+    engine.sessions.push(session);
+    let held = engine
+        .removal_coordination
+        .ops
+        .hold(&r, crate::worktree_ops::WorktreeOpKind::Push)
+        .unwrap();
+    let admission = engine
+        .admit_manager_removal(
+            "p1",
+            &r,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Delete,
+            ),
+        )
+        .expect("known project");
+    let crate::worktree_manager::RemovalAdmission::Admitted(removal) = admission else {
+        panic!("the free worktree was not admitted");
+    };
+    let running = std::thread::spawn(move || removal.run());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while engine.project_delete_branches("p1").leaving.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the manager's removal of {} never counted its branch as going",
+            r.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    assert_eq!(said_for_a(&engine, &repo, &a), [("a".to_string(), Some(1))]);
+    drop(held);
+    let outcome = running.join().unwrap();
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert!(engine.project_delete_branches("p1").leaving.is_empty());
+}
+
+/// A removal in another repository deletes a branch that happens to be
+/// called `r` as well: `p1`'s own `r` stays, and `a` loses nothing.
+#[test]
+fn a_branch_of_the_same_name_removed_in_another_repository_stays() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, a) = a_forked_agent(&mut engine, tmp.path());
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    commit(&other, "init");
+    let theirs = tmp.path().join("w-other-r");
+    git(
+        &other,
+        &["worktree", "add", "-q", "-b", "r", theirs.to_str().unwrap()],
+    );
+    engine
+        .projects
+        .push(sample_project("p2", other.to_str().unwrap()));
+    let mut session = sample_session("r2", "p2", "r");
+    session.workspace.as_managed_mut().unwrap().worktree_path =
+        theirs.to_str().unwrap().to_string();
+    engine.sessions.push(session);
+    let held = engine
+        .removal_coordination
+        .ops
+        .hold(&theirs, crate::worktree_ops::WorktreeOpKind::Push)
+        .unwrap();
+    engine.begin_delete_session("r2", crate::engine::WorktreeOnDelete::Remove, None);
+    engine.finish_delete_session("r2").unwrap();
+    assert!(engine.pending_deletions.contains("r2"), "the removal runs");
+
+    assert_eq!(said_for_a(&engine, &repo, &a), [("a".to_string(), Some(0))]);
+    drop(held);
+    crate::engine::test_support::pump_until_removed(&mut engine).unwrap();
+}

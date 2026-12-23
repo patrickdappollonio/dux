@@ -933,6 +933,12 @@ impl AdmittedRemoval {
         // Re-validated under the claim: one occupancy rule (containment, never path
         // equality) over the agents and projects the session database has now.
         let reclassified = classify_requested_removal(&project, &paths, &requested);
+        let deleting = match &reclassified {
+            Ok(RemovalResolution::Removable { branch, .. }) => {
+                branch_to_delete(asked.branch(), branch.as_deref()).map(str::to_string)
+            }
+            _ => None,
+        };
         let refused = removal_refusal(reclassified, asked).or_else(|| {
             match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None) {
                 Ok(None) => None,
@@ -944,6 +950,9 @@ impl AdmittedRemoval {
             // Dropping the lease unfinished withdraws the claim.
             drop(lease);
             return refused;
+        }
+        if let Some(branch) = &deleting {
+            lease.note_deleting_branch(Path::new(&project.path), branch);
         }
         if let Some(prose) = holders_still_there(&lease, &worktree, wait) {
             lease.finish(Err(crate::status_text::StatusText::from(prose.clone())));

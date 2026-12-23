@@ -354,6 +354,8 @@ struct Removal {
     slot: Arc<OutcomeSlot>,
     /// Renames recorded while this removal was pending: old name to new name.
     renames: Vec<(String, String)>,
+    /// The branch it deletes, for a removal that says so.
+    deleting: Option<crate::branch_history::Leaving>,
 }
 
 /// A path as the registry compares it: every spelling (see [`spellings`]), or
@@ -816,6 +818,15 @@ impl WorktreeOps {
         }
     }
 
+    /// The branches the removals under way said they delete.
+    pub(crate) fn branches_being_deleted(&self) -> Vec<crate::branch_history::Leaving> {
+        self.lock()
+            .paths
+            .values()
+            .filter_map(|entry| entry.removal.as_ref()?.deleting.clone())
+            .collect()
+    }
+
     /// The operations holding `path`, or any folder inside it, right now: a
     /// removal of `path` deletes those folders too.
     pub fn holders(&self, path: impl AsRef<Path>) -> Vec<WorktreeOpKind> {
@@ -885,6 +896,7 @@ impl WorktreeOps {
             id,
             slot: Arc::clone(&slot),
             renames: Vec::new(),
+            deleting: None,
         });
         RemovalClaim::Lead(RemovalLease {
             ops: self.clone(),
@@ -1172,6 +1184,24 @@ impl RemovalLease {
     pub(crate) fn wait_for_overlapping_removals(&self, timeout: Duration) -> bool {
         self.ops
             .wait_for_older_overlapping(&self.spelled, self.id, timeout)
+    }
+
+    /// Say that this removal deletes `branch` of the repository checked out
+    /// at `repo`, so a delete of a project of that repository counts it as
+    /// going until the removal ends.
+    pub(crate) fn note_deleting_branch(&self, repo: &Path, branch: &str) {
+        let mut state = self.ops.lock();
+        if let Some(removal) = state
+            .paths
+            .get_mut(&self.key)
+            .and_then(|entry| entry.removal.as_mut())
+            .filter(|removal| removal.id == self.id)
+        {
+            removal.deleting = Some(crate::branch_history::Leaving {
+                repo: repo.to_path_buf(),
+                branches: vec![branch.to_string()],
+            });
+        }
     }
 
     /// `branch` as it is called now, following every rename recorded while

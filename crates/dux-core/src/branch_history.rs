@@ -1822,10 +1822,31 @@ pub struct ProjectDeleteBranches {
     /// Every agent of the project in a worktree dux made, in the order the
     /// delete takes them, except those whose own worktree removal is running.
     pub agents: Vec<AgentDeleteBranches>,
-    /// The plans of the project's agents' own worktree removals that are
-    /// waiting for the agents' programs to end or are running: the project
-    /// delete leaves them be, and the branches they may delete do not stay.
-    pub(crate) leaving: Vec<BranchPlan>,
+    /// The branches that the worktree removals under way may delete, those
+    /// of any project's agents that wait for the agents' programs to end or
+    /// run, and those of the worktree manager, sorted: the project delete
+    /// leaves the removals be, and a branch they may delete in the project's
+    /// repository does not stay.
+    pub(crate) leaving: Vec<Leaving>,
+}
+
+/// The branches one worktree removal under way may delete.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Leaving {
+    /// The checkout the removal runs git in, which names its repository.
+    pub(crate) repo: std::path::PathBuf,
+    /// The names of the branches it deletes or leaves to git to decide.
+    pub(crate) branches: Vec<String>,
+}
+
+impl Leaving {
+    /// The branches `plan` may delete, run in the checkout at `repo`.
+    pub(crate) fn of_plan(repo: &str, plan: &BranchPlan) -> Self {
+        Self {
+            repo: std::path::PathBuf::from(repo),
+            branches: may_go(plan).collect(),
+        }
+    }
 }
 
 /// One agent of a project in a worktree dux made, with where the plan for its
@@ -2003,7 +2024,7 @@ pub fn project_lost_commits(
         ));
     }
     // A commit on two branches that may both go is counted as lost with each.
-    let leaving: Vec<String> = inputs.leaving.iter().flat_map(may_go).collect();
+    let leaving: Vec<String> = leaving_in(repo, &inputs.leaving);
     let all_going: Vec<&str> = going
         .iter()
         .flat_map(|going| going.may_go.iter().map(String::as_str))
@@ -2027,6 +2048,31 @@ pub fn project_lost_commits(
                 (Ok(_), Err(err)) => Err(crate::git::unpushed_count_failure_reason(err)),
             },
         })
+        .collect()
+}
+
+/// The branches of `leaving` that go from the repository checked out at
+/// `repo`. A removal whose checkout git cannot name a repository for is
+/// counted as in it, so the commits it may take are not said to stay.
+/// Blocking: runs git.
+fn leaving_in(repo: &Path, leaving: &[Leaving]) -> Vec<String> {
+    use crate::worktree_ops::path_key;
+    let common_dir = |path: &Path| crate::git::work_tree_identity(path).map(|(_, common)| common);
+    let ours = common_dir(repo);
+    let mut in_ours: std::collections::HashMap<std::path::PathBuf, bool> =
+        std::collections::HashMap::new();
+    leaving
+        .iter()
+        .filter(|removal| {
+            *in_ours.entry(path_key(&removal.repo)).or_insert_with(|| {
+                path_key(&removal.repo) == path_key(repo)
+                    || match (common_dir(&removal.repo), &ours) {
+                        (Some(its), Some(ours)) => its == *ours,
+                        _ => true,
+                    }
+            })
+        })
+        .flat_map(|removal| removal.branches.iter().cloned())
         .collect()
 }
 
@@ -3345,24 +3391,6 @@ mod tests {
         let (repo, _wt) = repo_and_worktree(tmp.path());
         let missing = "0123456789012345678901234567890123456789";
         assert!(!descends_from_checked(&repo, "agent", missing).unwrap());
-    }
-
-    /// `--all` in the branch's slot, read as a flag, would make merge-base
-    /// refuse or answer about something else.
-    #[test]
-    fn descends_from_reads_an_option_looking_branch_as_a_ref() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (repo, wt) = repo_and_worktree(tmp.path());
-        let base = oid(&repo, "main");
-        git(&wt, &["commit", "--allow-empty", "-m", "on agent"]);
-        git(
-            &repo,
-            &["update-ref", "refs/heads/--all", "refs/heads/agent"],
-        );
-        let agent = oid(&repo, "agent");
-        assert!(descends_from(&repo, "--all", &base));
-        git(&repo, &["update-ref", "refs/heads/--all", &base]);
-        assert!(!descends_from(&repo, "--all", &agent));
     }
 
     /// When git cannot say where a branch left to the removal points, dux

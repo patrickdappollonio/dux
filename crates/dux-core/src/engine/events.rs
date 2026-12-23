@@ -3430,9 +3430,11 @@ impl Engine {
     /// What a delete of project `project_id` needs to plan the branches of
     /// each of its agents in a worktree dux made as the delete itself plans
     /// them: an agent whose own delete is under way by its answers, any other
-    /// by provenance, as no dialog asks; and the plans of its agents' own
-    /// worktree removals that are waiting or running, which the project delete
-    /// leaves to them. Read from memory only; the plans are made off
+    /// by provenance, as no dialog asks; and the branches that every worktree
+    /// removal waiting or running may delete, of any project's agent or of
+    /// the worktree manager, which the project delete leaves to them and
+    /// which [`crate::branch_history::project_lost_commits`] keeps to the
+    /// project's repository. Read from memory only; the plans are made off
     /// this thread, from the agents' recorded branches, by
     /// [`crate::branch_history::project_lost_commits`].
     pub fn project_delete_branches(
@@ -3440,19 +3442,24 @@ impl Engine {
         project_id: &str,
     ) -> crate::branch_history::ProjectDeleteBranches {
         use crate::branch_history::PlanSource;
-        let parked = self
-            .pending_group_removals
-            .iter()
-            .map(|group| &group.removal)
-            .filter(|removal| removal.managed.project_id == project_id)
-            .map(|removal| removal.branches.clone());
+        let parked = self.pending_group_removals.iter().map(|group| {
+            crate::branch_history::Leaving::of_plan(
+                &group.removal.project_path,
+                &group.removal.branches,
+            )
+        });
         let running = self
             .removal_coordination
             .running_in_project
             .values()
-            .filter(|running| running.project_id == project_id)
-            .map(|running| running.branches.clone());
-        let leaving = parked.chain(running).collect();
+            .map(|running| running.leaving.clone());
+        let mut leaving: Vec<_> = parked
+            .chain(running)
+            .chain(self.removal_coordination.ops.branches_being_deleted())
+            .collect();
+        // In one order whatever order the removals are kept in, so the same
+        // removals make the same question.
+        leaving.sort();
         let agents = self
             .sessions
             .iter()
@@ -4197,7 +4204,7 @@ impl Engine {
         } = req;
         let late_key = self.removal_coordination.final_keys.remove(&session_id);
         self.removal_coordination
-            .note_running(&session_id, &managed, &branches);
+            .note_running(&session_id, &project_path, &managed, &branches);
         let worktree_path = managed.worktree_path.clone();
         let place = if self
             .removal_coordination
