@@ -826,6 +826,12 @@ under its own heading; the browser leaves it out.
 
 ### A worktree dux made
 
+dux keeps a record of every worktree it makes, and a worktree is dux's only when that record
+says so. The record stays when you delete the agent and keep its worktree, so the worktree
+is still dux's afterwards, even once you rename its project. After a rename it no longer
+sits in the project's folder, so dux starts no agent of the project in it, and it is never
+taken for one you made.
+
 Pick one with no agent and dux starts a new session in it, on its branch, with its files as
 they are. The branch came with the worktree, so the agent's delete dialog later offers that
 branch unticked, with a line saying it came with the worktree.
@@ -894,8 +900,10 @@ deletes its branch, whatever you do in dux:
 ### A worktree dux cannot tell who made
 
 Sometimes dux cannot tell whether it made a worktree: one inside its `worktrees/`
-directory that it has no record of, or one reached through a link into or out of that
-directory. dux says so and starts no agent there. If the worktree is yours, move it out of
+directory that it has no record of making, such as one you added there yourself with
+`git worktree add`, or one reached through a link into or out of that directory. A worktree
+kept from a dux that did not yet keep these records, such as one whose agent you deleted
+and whose worktree you kept, has no record either, so dux cannot tell who made it. dux says so and starts no agent there. If the worktree is yours, move it out of
 dux's directory with `git worktree move`, then try again. The worktree manager lists one in
 its project's folder as a worktree dux cannot tell who made, never as one of its own.
 Removing it there asks first: the question says dux cannot tell who made it, how many
@@ -906,9 +914,10 @@ The same goes for a worktree inside an agent's worktree under a plain name, as a
 one never deletes its branch: its confirmation has no branch box, and
 `dux projects worktrees rm` refuses `--delete-branch` for it.
 
-A worktree reached through a link, one elsewhere in dux's `worktrees/` directory, or one
-that looks like yours while dux cannot read its own records of the worktrees it made, is one
-dux cannot tell who made too. dux starts no agent in it and never removes it.
+A worktree reached through a link, one elsewhere in dux's `worktrees/` directory, or, while
+dux cannot read its own records of the worktrees it made, one that looks like yours or lies
+in its project's folder there, is one dux cannot tell who made too. dux starts no agent in it
+and never removes it.
 
 Every surface lists each worktree dux cannot tell who made apart from dux's and yours, and
 says why dux cannot tell: the browser's manager and the terminal UI's picker under a heading
