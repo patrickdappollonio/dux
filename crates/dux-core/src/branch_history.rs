@@ -1672,6 +1672,10 @@ fn reads_in_worktree(
     {
         return (Some(refused), Vec::new(), None);
     }
+    // Another folder holds the person's branches, which no box may offer.
+    if inputs.worktree_gone {
+        return (None, Vec::new(), None);
+    }
     let seen = scan_head_reflog(worktree, inputs.created_at, None).map_or_default(|(seen, _)| seen);
     let checked_out_here = crate::git::current_branch_opt(worktree).ok().flatten();
     (None, seen, checked_out_here)
@@ -2974,6 +2978,7 @@ mod tests {
             protected: protected.iter().map(|p| (*p).to_string()).collect(),
             session_id: "s1".to_string(),
             check: None,
+            worktree_gone: false,
         }
     }
 

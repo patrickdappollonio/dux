@@ -745,6 +745,9 @@ pub struct BranchDeleteInputs {
     /// What git must find at the worktree before the offer reads it; `None`
     /// asks nothing, for a test.
     pub(crate) check: Option<crate::engine::FolderCheck>,
+    /// Whether the records say the worktree dux made at `worktree_path` is gone, so whatever
+    /// is there now is read for nothing the offer names.
+    pub(crate) worktree_gone: bool,
 }
 
 #[cfg(test)]
@@ -3537,6 +3540,10 @@ impl Engine {
             protected: self.protected_branches(managed),
             session_id: session.id.clone(),
             check: Some(self.folder_check(session)),
+            worktree_gone: matches!(
+                self.made_worktree_now(session),
+                super::MadeWorktreeNow::Gone
+            ),
         })
     }
 
@@ -5021,7 +5028,13 @@ impl Engine {
         let mut moved: Vec<String> = Vec::new();
         let mut unsaved: Vec<StatusUpdate> = Vec::new();
         let mut identified = false;
+        let mut replaced = false;
         for update in updates {
+            if let Some(record) = update.replaced {
+                self.note_worktree_replaced(&update.session_id, record);
+                replaced = true;
+                continue;
+            }
             // Read before the verdict on its folder changed to one git may not run
             // under: whatever it saw is not this agent's worktree any more.
             if self.worktree_out_of_reach(&update.session_id) {
@@ -5102,7 +5115,7 @@ impl Engine {
         }
         let mut reactions: Vec<EventReaction> =
             unsaved.into_iter().map(EventReaction::Status).collect();
-        if identified && moved.is_empty() {
+        if (identified || replaced) && moved.is_empty() {
             self.update_branch_sync_sessions();
         }
         if !moved.is_empty() {
@@ -5119,6 +5132,24 @@ impl Engine {
             0 => EventReaction::Nothing,
             1 => reactions.pop().unwrap_or(EventReaction::Nothing),
             _ => EventReaction::Multi(reactions),
+        }
+    }
+
+    /// Record that a branch-sync pass read a folder other than the one record `record` names
+    /// at the worktree dux made for agent `session_id`: the record is gone, replaced, and the
+    /// agent keeps the branch dux gave it. A failure is logged.
+    fn note_worktree_replaced(&self, session_id: &str, record: crate::storage::WorktreeRecordId) {
+        logger::warn(&format!(
+            "[{session_id}] the folder at the agent's worktree is not the one dux made, so its \
+             branch is no longer followed there"
+        ));
+        if let Err(err) = self
+            .session_store
+            .note_worktree_gone(record, crate::storage::WorktreeStateReason::Replaced)
+        {
+            logger::warn(&format!(
+                "could not record that the worktree of agent {session_id} was replaced: {err:#}"
+            ));
         }
     }
 

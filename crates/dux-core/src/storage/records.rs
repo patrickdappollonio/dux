@@ -319,6 +319,17 @@ pub struct HeldRecord {
     repository: Option<crate::leftover_folders::FolderIdentity>,
 }
 
+/// The worktree record an agent's record names, as it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentWorktree {
+    /// The record.
+    pub id: WorktreeRecordId,
+    /// Its state.
+    pub state: WorktreeState,
+    /// Its folder's identity when dux recorded it, `None` when dux did not read it.
+    pub identity: Option<crate::leftover_folders::FolderIdentity>,
+}
+
 /// What git's listing of a repository says of the worktree a [`HeldRecord`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitListing {
@@ -2374,6 +2385,38 @@ impl SessionStore {
             .optional()?
             .flatten()
             .map(WorktreeRecordId))
+    }
+
+    /// The worktree record the newest record of agent `agent_id` names, with its state and
+    /// the folder identity it holds; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn agent_worktree_now(&self, agent_id: &str) -> Result<Option<AgentWorktree>> {
+        let found = self
+            .conn
+            .query_row(
+                "select w.id, w.state, w.dev, w.ino, w.birth_ns from agent_records a \
+                 join worktree_records w on w.id = a.worktree_id \
+                 where a.agent_id = ?1 order by a.seq desc limit 1",
+                params![agent_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        identity_in(row, 2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(found.and_then(|(id, state, identity)| {
+            Some(AgentWorktree {
+                id: WorktreeRecordId(id),
+                state: WorktreeState::from_stored(&state)?,
+                identity,
+            })
+        }))
     }
 
     /// Records that the worktree of record `id`, while live, is on `branch` now.

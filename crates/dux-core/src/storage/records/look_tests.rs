@@ -1217,3 +1217,68 @@ fn a_start_settles_a_record_left_removing_whose_path_holds_a_file_gone() {
 
     start_until(&mut engine, left, &state("gone", Some("replaced")));
 }
+
+/// One pass of the branch sync over an agent whose worktree the person removed by hand and
+/// replaced with their own at the same path, on a branch of their own, marks the worktree's
+/// record gone, replaced, and leaves the agent on dux's branch; its delete dialog then offers
+/// no box for the person's branch.
+#[test]
+fn the_branch_sync_sees_the_persons_worktree_put_where_an_agents_was() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = &worktrees[0];
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    remove(&repo, worktree);
+    crate::engine::test_support::git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "mine", worktree.to_str().unwrap()],
+    );
+    crate::engine::test_support::git(worktree, &["checkout", "-q", "-b", "mine-too"]);
+    crate::engine::test_support::git(worktree, &["checkout", "-q", "mine"]);
+    let (worker_tx, worker_rx) = std::sync::mpsc::channel();
+    engine.worker_tx = worker_tx;
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+
+    engine.spawn_branch_sync_worker();
+    let pass = loop {
+        let event = worker_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("a branch-sync pass");
+        if matches!(event, crate::worker::WorkerEvent::BranchSyncReady(_)) {
+            break event;
+        }
+    };
+    engine.process_worker_event(pass);
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(
+        state_at(&engine.session_store, worktree),
+        state("gone", Some("replaced"))
+    );
+    let on = |session: &crate::model::AgentSession| session.branch_name().map(str::to_string);
+    assert_eq!(on(&engine.sessions[0]).as_deref(), Some("agent"));
+    assert_eq!(
+        on(&engine.session_store.load_sessions().unwrap()[0]).as_deref(),
+        Some("agent")
+    );
+    let inputs = engine
+        .branch_delete_inputs("s-agent")
+        .expect("the delete dialog's inputs");
+    let offer = crate::branch_history::delete_branch_offer(&inputs);
+    let offered: Vec<&str> = offer
+        .current
+        .iter()
+        .chain(&offer.others)
+        .map(|branch| branch.name.as_str())
+        .collect();
+    assert!(
+        !offered.contains(&"mine") && !offered.contains(&"mine-too"),
+        "{offered:?}"
+    );
+}

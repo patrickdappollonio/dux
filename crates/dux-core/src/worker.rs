@@ -1680,6 +1680,13 @@ pub struct BranchSyncEntry {
     /// The recorded tip of each row with no identity, which a sighting must
     /// descend from to move it: nothing else says it is the same branch.
     pub(crate) recorded_tips: Vec<(String, String)>,
+    /// The present record of the worktree dux made for the agent and the folder identity it
+    /// holds, which the pass compares with the folder there before it reads the branch;
+    /// `None` when there is nothing to compare.
+    pub(crate) recorded_folder: Option<(
+        crate::storage::WorktreeRecordId,
+        crate::leftover_folders::FolderIdentity,
+    )>,
 }
 
 /// What one branch-sync pass learned about one agent.
@@ -1693,6 +1700,9 @@ pub struct BranchSyncUpdate {
     pub(crate) seen: Vec<crate::branch_history::SeenBranch>,
     /// The identity of an unidentified birth branch the worktree is on.
     pub(crate) birth_identity: Option<(String, crate::branch_history::BranchIdentity)>,
+    /// The record of the worktree dux made for the agent, when the pass read another folder
+    /// at its path: nothing else was read there.
+    pub(crate) replaced: Option<crate::storage::WorktreeRecordId>,
 }
 
 /// What one cycle of the pull-request sync learned about one of an agent's
@@ -1922,6 +1932,7 @@ impl WorkerEvent {
                     moved_to: Some(branch),
                     seen: Vec::new(),
                     birth_identity: None,
+                    replaced: None,
                 })
                 .collect(),
         )

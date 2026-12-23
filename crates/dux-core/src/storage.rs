@@ -14,7 +14,7 @@ use crate::text::count_of;
 mod records;
 
 pub use records::{
-    ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord, NewWorktreeRecord,
+    AgentWorktree, ClaimLook, CreatedFolderFate, DuxMadeWorktree, GitListing, HeldRecord, NewWorktreeRecord,
     RecordProject, RecordToRemove, RemovalMark, UnsettledWorktree, WorktreeBranchOrigin,
     WorktreeLook, WorktreeOrigin, WorktreeRecordId, WorktreeRecordedHow, WorktreeState,
     WorktreeStateReason,

@@ -3833,6 +3833,12 @@ impl Engine {
                     .clone();
                 let mut updates = Vec::new();
                 for entry in &snapshot {
+                    // Another folder where dux made the agent's worktree holds a branch that
+                    // is not the agent's, so nothing is read there.
+                    if let Some(replaced) = folder_replaced(entry) {
+                        updates.push(replaced);
+                        continue;
+                    }
                     // With no branch checked out the agent keeps the branch it
                     // was last seen on: nothing has replaced it.
                     let Some(actual) =
@@ -3860,8 +3866,44 @@ impl Engine {
     }
 }
 
+/// What the records say of the worktree dux made for a managed agent, as the branch sync
+/// enrolls it.
+pub(crate) enum MadeWorktreeNow {
+    /// It is gone: the folder there is not the one dux made, so the agent is not enrolled.
+    Gone,
+    /// Its record and the folder identity it holds, to compare before each branch read;
+    /// `None` when there is nothing to compare.
+    Present(
+        Option<(
+            crate::storage::WorktreeRecordId,
+            crate::leftover_folders::FolderIdentity,
+        )>,
+    ),
+}
+
 /// The failures branch sync has logged: a worktree's path and which read of it failed.
 type BranchSyncFailures = crate::command_output::RepeatedFailures<(String, &'static str)>;
+
+/// The update that says the folder at `entry`'s worktree path is not the one its record
+/// names, when a look read something else there: another folder, or something that is not a
+/// folder. `None` when it is the one, or nothing is there, or the look failed. Blocking.
+fn folder_replaced(entry: &BranchSyncEntry) -> Option<crate::worker::BranchSyncUpdate> {
+    let (record, recorded) = entry.recorded_folder?;
+    let worktree = Path::new(&entry.worktree_path);
+    crate::folder_wait::reach_disk(worktree);
+    let real = worktree.canonicalize().ok()?;
+    let another = match crate::leftover_folders::folder_identity(&real).ok()? {
+        Some(now) => !recorded.is(&now),
+        None => true,
+    };
+    another.then(|| crate::worker::BranchSyncUpdate {
+        session_id: entry.session_id.clone(),
+        moved_to: None,
+        seen: Vec::new(),
+        birth_identity: None,
+        replaced: Some(record),
+    })
+}
 
 /// Read the branch one agent's worktree is on for one branch-sync pass; `None` when
 /// no branch is checked out or git could not answer, leaving nothing to sync.
@@ -4019,6 +4061,7 @@ fn branch_sync_update(
             moved_to,
             seen,
             birth_identity,
+            replaced: None,
         }
     })
 }
@@ -6065,6 +6108,10 @@ impl Engine {
         previous: &[BranchSyncEntry],
     ) -> Option<BranchSyncEntry> {
         let worktree = session.workspace.project_worktree()?;
+        let recorded_folder = match self.made_worktree_now(session) {
+            MadeWorktreeNow::Gone => return None,
+            MadeWorktreeNow::Present(recorded) => recorded,
+        };
         let history = match self.session_store.load_branch_history(&session.id) {
             Ok(history) => history,
             Err(error) => {
@@ -6082,6 +6129,7 @@ impl Engine {
                     created_at: session.created_at,
                     unidentified_birth: known.and_then(|entry| entry.unidentified_birth.clone()),
                     recorded_tips: known.map_or_default(|entry| entry.recorded_tips.clone()),
+                    recorded_folder,
                 });
             }
         };
@@ -6107,7 +6155,41 @@ impl Engine {
             created_at: session.created_at,
             unidentified_birth,
             recorded_tips,
+            recorded_folder,
         })
+    }
+
+    /// What the records say of the worktree dux made for `session`, a managed agent: gone, or
+    /// present with the record and folder identity a branch-sync pass compares, `None` when
+    /// there is nothing to compare. Reads the session database.
+    pub(crate) fn made_worktree_now(
+        &self,
+        session: &crate::model::AgentSession,
+    ) -> MadeWorktreeNow {
+        if session.workspace.as_managed().is_none() {
+            return MadeWorktreeNow::Present(None);
+        }
+        match self.session_store.agent_worktree_now(&session.id) {
+            Ok(Some(record)) => match record.state {
+                crate::storage::WorktreeState::Gone => MadeWorktreeNow::Gone,
+                crate::storage::WorktreeState::Present => {
+                    MadeWorktreeNow::Present(record.identity.map(|identity| (record.id, identity)))
+                }
+                crate::storage::WorktreeState::Creating
+                | crate::storage::WorktreeState::NotMade
+                | crate::storage::WorktreeState::Removing
+                | crate::storage::WorktreeState::Removed => MadeWorktreeNow::Present(None),
+            },
+            Ok(None) => MadeWorktreeNow::Present(None),
+            Err(error) => {
+                crate::logger::warn(&format!(
+                    "could not read the worktree record of agent {} for the branch-sync plan: \
+                     {error:#}",
+                    session.id
+                ));
+                MadeWorktreeNow::Present(None)
+            }
+        }
     }
 
     /// The decision half of [`Engine::rename_agent`]: validate the name, take the single-rename
@@ -8977,6 +9059,7 @@ mod tests {
             branch_name: "main".to_string(),
             created_at: chrono::Utc::now(),
             recorded_tips: Vec::new(),
+            recorded_folder: None,
             unidentified_birth: None,
         };
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -13873,6 +13956,7 @@ mod tests {
             created_at: session.created_at,
             unidentified_birth: None,
             recorded_tips: Vec::new(),
+            recorded_folder: None,
         };
         let mut cursors = HashMap::new();
         let mut unprovable = HashSet::new();
@@ -13972,6 +14056,7 @@ mod tests {
             created_at: chrono::Utc::now() - chrono::Duration::hours(1),
             unidentified_birth: None,
             recorded_tips: vec![("spike".to_string(), recorded)],
+            recorded_folder: None,
         };
         let update = branch_sync_update(
             &entry,
@@ -14016,6 +14101,7 @@ mod tests {
                 created_at: chrono::Utc::now(),
                 unidentified_birth: None,
                 recorded_tips: Vec::new(),
+                recorded_folder: None,
                 session_id: "session-1".to_string(),
                 worktree_path: worktree.to_string_lossy().to_string(),
                 check: FolderCheck::top_level_for_test("session-1", &worktree),
@@ -14074,6 +14160,7 @@ mod tests {
                 created_at: chrono::Utc::now(),
                 unidentified_birth: None,
                 recorded_tips: Vec::new(),
+                recorded_folder: None,
                 session_id: "session-1".to_string(),
                 worktree_path: worktree_path.clone(),
                 check: FolderCheck::top_level_for_test("session-1", Path::new(&worktree_path)),
@@ -14169,6 +14256,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             unidentified_birth: None,
             recorded_tips: Vec::new(),
+            recorded_folder: None,
             session_id: session_id.to_string(),
             worktree_path: worktree.to_string_lossy().to_string(),
             check: FolderCheck::top_level_for_test(session_id, worktree),
