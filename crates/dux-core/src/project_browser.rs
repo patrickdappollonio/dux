@@ -2136,9 +2136,16 @@ mod tests {
         let answered = rx
             .recv_timeout(crate::folder_wait::START_WAIT + std::time::Duration::from_millis(1500));
         let waited = asked.elapsed();
+        let looked_at = |name: &str| crate::leftover_folders::identity_looked_at(&far.join(name));
+        let (looked_at_a_record, looked_at_the_gone_one) = (looked_at("a"), looked_at("gone"));
         drop(silenced);
 
         assert_eq!(answered, Ok(1), "the listing waited {waited:?}");
+        assert!(looked_at_a_record, "a record that is not gone is looked at");
+        assert!(
+            !looked_at_the_gone_one,
+            "a record that is gone is not read from disk"
+        );
     }
 
     #[test]

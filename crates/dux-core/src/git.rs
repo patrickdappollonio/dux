@@ -4749,7 +4749,7 @@ fn drop_worktree_registration(repo_path: &Path, worktree_path: &Path) -> Result<
         }
     };
     #[cfg(test)]
-    unregister_hooks::before_removal();
+    unregister_hooks::before_removal(worktree_path);
     nothing_at(worktree_path)?;
     std::fs::remove_dir_all(admin).with_context(|| {
         format!(
@@ -4763,16 +4763,34 @@ fn drop_worktree_registration(repo_path: &Path, worktree_path: &Path) -> Result<
 /// before it looks at the path a last time.
 #[cfg(test)]
 pub(crate) mod unregister_hooks {
-    /// What runs once, before the next removal of an entry.
-    pub(crate) static BEFORE_REMOVAL: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-        std::sync::Mutex::new(None);
+    use std::path::{Path, PathBuf};
 
-    /// Runs what a test set to run before the removal, once.
-    pub(super) fn before_removal() {
-        let run = BEFORE_REMOVAL
+    /// What runs once before an unregister removes the entry of a worktree, by its path.
+    type BeforeRemoval = (PathBuf, Box<dyn FnOnce() + Send>);
+
+    /// The hooks set, each for one worktree.
+    static BEFORE_REMOVAL: std::sync::Mutex<Vec<BeforeRemoval>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Sets `run` to run, once, before an unregister removes the entry of the worktree at
+    /// `worktree`.
+    pub(crate) fn before_removal_at(worktree: &Path, run: Box<dyn FnOnce() + Send>) {
+        BEFORE_REMOVAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .push((worktree.to_path_buf(), run));
+    }
+
+    /// Runs, once, what a test set to run before the entry of the worktree at `worktree` goes.
+    pub(super) fn before_removal(worktree: &Path) {
+        let run = {
+            let mut set = BEFORE_REMOVAL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set.iter()
+                .position(|(path, _)| path == worktree)
+                .map(|at| set.remove(at).1)
+        };
         if let Some(run) = run {
             run();
         }
@@ -19183,12 +19201,13 @@ mod tests {
         let moved = repo.path().join("moved-away");
         std::fs::rename(&gone, &moved).unwrap();
         let (back, to) = (moved.clone(), gone.clone());
-        *unregister_hooks::BEFORE_REMOVAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
-            std::fs::rename(&back, &to).unwrap();
-            std::fs::write(to.join("build.log"), "kept").unwrap();
-        }));
+        unregister_hooks::before_removal_at(
+            &gone,
+            Box::new(move || {
+                std::fs::rename(&back, &to).unwrap();
+                std::fs::write(to.join("build.log"), "kept").unwrap();
+            }),
+        );
 
         let refused = unregister_gone_worktree(repo.path(), &gone)
             .expect_err("a folder back at the path is refused");
@@ -19210,8 +19229,9 @@ mod tests {
         );
     }
 
-    /// Two of git's entries naming the folder of a gone worktree: the one git holds locked
-    /// stays, and the other is the one unregistered.
+    /// Of git's entries naming the folder of a gone worktree, every one git holds locked
+    /// stays: the only entry, locked, is refused, and once another that is not locked names the
+    /// folder too, that one is the one unregistered, whatever order the entries are read in.
     #[test]
     fn unregistering_a_gone_worktree_takes_the_entry_that_is_not_locked() {
         let repo = init_test_repo();
@@ -19220,6 +19240,13 @@ mod tests {
         let gone = gone.canonicalize().unwrap();
         let admin = repo.path().join(".git/worktrees");
         let unlocked = admin.join("wt-gone");
+        std::fs::write(unlocked.join("locked"), "the person's").unwrap();
+        let held = repo.path().join("wt-held");
+        std::fs::rename(&gone, &held).unwrap();
+        unregister_gone_worktree(repo.path(), &gone).expect_err("the only entry is locked");
+        assert!(unlocked.join("locked").exists(), "the locked entry stays");
+        std::fs::rename(&held, &gone).unwrap();
+        std::fs::remove_file(unlocked.join("locked")).unwrap();
         for copy in ["wt-gone-a", "wt-gone-b", "wt-gone-c"] {
             let locked = admin.join(copy);
             std::fs::create_dir(&locked).unwrap();

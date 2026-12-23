@@ -118,6 +118,12 @@ fn real_through_parent(path: &Path) -> Option<PathBuf> {
     Some(parent.join(path.file_name()?))
 }
 
+/// Test builds only: whether a look at the identity of the folder at `path` is under way.
+#[cfg(test)]
+pub(crate) fn identity_looked_at(path: &Path) -> bool {
+    !IDENTITY_LOOKS.under_way(|key| key == path).is_empty()
+}
+
 /// Looks at the identity of the folder `path` leads to on a thread of its own, or joins the
 /// look under way.
 fn identity_look(path: &Path) -> crate::folder_wait::Look<IdentityAt> {
