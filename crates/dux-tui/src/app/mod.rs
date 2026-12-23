@@ -3171,8 +3171,9 @@ pub(crate) struct ProjectWorktreeFilesAnswer {
 pub(crate) struct ProjectWorktreeFilesJob {
     /// The project whose dialog asked.
     pub(crate) project_id: String,
-    /// Worktrees still to count: the agent's session id and the path.
-    pub(crate) queue: mpsc::Sender<(String, String)>,
+    /// Worktrees still to count: the agent's session id and where to count, with what git must
+    /// find there first.
+    pub(crate) queue: mpsc::Sender<(String, dux_core::engine::PushedProbe)>,
     pub(crate) answers: mpsc::Receiver<ProjectWorktreeFilesAnswer>,
     pub(crate) cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }

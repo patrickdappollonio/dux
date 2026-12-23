@@ -5135,22 +5135,22 @@ impl App {
         })
     }
 
-    /// Every agent worktree a delete of `project_id` removes, with its agent,
-    /// as git said; one kept for a worktree inside it is not among them.
+    /// The agent and its label of every agent worktree a delete of `project_id`
+    /// removes, as git said; one kept for a worktree inside it is not among them.
     fn project_worktrees(
         &self,
         look: &crate::app::ProjectDeleteLook,
         project_id: &str,
-    ) -> Vec<(String, String, String)> {
+    ) -> Vec<(String, String)> {
         self.engine
             .sessions
             .iter()
             .filter(|s| s.project_id() == Some(project_id))
-            .filter_map(|s| {
+            .filter(|s| {
                 s.managed_worktree()
-                    .filter(|path| look.worktrees.removes(path))
-                    .map(|path| (s.id.clone(), s.display_label(), path.to_string()))
+                    .is_some_and(|path| look.worktrees.removes(path))
             })
+            .map(|s| (s.id.clone(), s.display_label()))
             .collect()
     }
 
@@ -5199,13 +5199,13 @@ impl App {
         };
         let mut previous = std::mem::take(worktree_files);
         let mut to_count = Vec::new();
-        for (session_id, agent_label, path) in worktrees {
+        for (session_id, agent_label) in worktrees {
             let answer = previous
                 .iter_mut()
                 .find(|entry| entry.session_id == session_id)
                 .map(|entry| entry.answer.take());
             let answer = answer.unwrap_or_else(|| {
-                to_count.push((session_id.clone(), path));
+                to_count.push(session_id.clone());
                 None
             });
             worktree_files.push(crate::app::ProjectWorktreeFiles {
@@ -5215,19 +5215,26 @@ impl App {
             });
         }
         self.mark_frame_dirty();
-        for job in to_count {
-            self.queue_project_worktree_count(&project_id, job);
+        for session_id in to_count {
+            // The Delete agent dialog's question: what git must find at the worktree first.
+            if let Some(probe) = self.engine.rename_pushed_probe(&session_id) {
+                self.queue_project_worktree_count(&project_id, (session_id, probe));
+            }
         }
     }
 
     /// Hand one worktree to the dialog's counter, starting it if this dialog has
     /// none; a dead worker is seen by the drain.
-    fn queue_project_worktree_count(&mut self, project_id: &str, job: (String, String)) {
+    fn queue_project_worktree_count(
+        &mut self,
+        project_id: &str,
+        job: (String, dux_core::engine::PushedProbe),
+    ) {
         let counter = match self.project_worktree_files.take() {
             Some(counter) if counter.project_id == project_id => counter,
             _ => spawn_project_worktree_counter(
                 project_id,
-                dux_core::branch_history::worktree_uncommitted_files,
+                dux_core::engine::PushedProbe::uncommitted_files,
             ),
         };
         let _ = counter.queue.send(job);
@@ -7122,19 +7129,21 @@ impl App {
 /// worktrees' uncommitted files, in turn, and sends each answer as it lands.
 fn spawn_project_worktree_counter(
     project_id: &str,
-    count: impl Fn(&std::path::Path) -> dux_core::delete_agent_prose::UncommittedAnswer + Send + 'static,
+    count: impl Fn(&dux_core::engine::PushedProbe) -> dux_core::delete_agent_prose::UncommittedAnswer
+    + Send
+    + 'static,
 ) -> crate::app::ProjectWorktreeFilesJob {
-    let (queue, jobs) = std::sync::mpsc::channel::<(String, String)>();
+    let (queue, jobs) = std::sync::mpsc::channel::<(String, dux_core::engine::PushedProbe)>();
     let (answer_tx, answers) = std::sync::mpsc::channel();
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop = std::sync::Arc::clone(&cancelled);
     let tagged = project_id.to_string();
     std::thread::spawn(move || {
-        while let Ok((session_id, path)) = jobs.recv() {
+        while let Ok((session_id, probe)) = jobs.recv() {
             if stop.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let answer = count(std::path::Path::new(&path));
+            let answer = count(&probe);
             let sent = answer_tx.send(crate::app::ProjectWorktreeFilesAnswer {
                 project_id: tagged.clone(),
                 session_id,
@@ -12931,6 +12940,44 @@ mod tests {
         assert_eq!(answers(&app), vec![Some(Ok(1))]);
     }
 
+    /// The delete-project dialog asks what the Delete agent dialog asks before it counts an
+    /// agent's uncommitted files: in a worktree dux cannot confirm it made, no git runs, so the
+    /// file there is not counted, and the answer is the one the Delete agent dialog shows.
+    #[test]
+    fn the_delete_project_dialog_counts_nothing_in_a_worktree_dux_cannot_confirm() {
+        let (_root, mut app, worktree) = project_with_a_real_agent();
+        std::fs::write(worktree.join("NOTES.md"), "draft").unwrap();
+        let agent = app.engine.sessions[0].clone();
+        app.engine.replaced_worktrees.insert(agent.id.clone());
+
+        app.execute_command("delete-project")
+            .expect("open the confirmation");
+        wait_for_the_delete_plan(&mut app);
+        let answers = |app: &App| match &app.prompt {
+            PromptState::ConfirmDeleteProject { worktree_files, .. } => worktree_files
+                .iter()
+                .map(|entry| entry.answer.clone())
+                .collect::<Vec<_>>(),
+            other => panic!("expected the delete-project confirmation, got {other:?}"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while answers(&app) == vec![None] && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.drain_project_worktree_files();
+        }
+
+        let unlooked = dux_core::delete_agent_prose::NotLooked {
+            folder: dux_core::home_path::shorten_home(&PathBuf::from(agent.directory())),
+            why: dux_core::delete_agent_prose::Unlooked::Replaced,
+        };
+        assert_eq!(
+            answers(&app),
+            vec![Some(Err(dux_core::delete_agent_prose::NotCounted::NotLooked(
+                unlooked
+            )))]
+        );
+    }
+
     /// An agent worktree that holds another worktree no agent runs in, which
     /// only git knows, is kept by the delete: once git has been asked, the
     /// dialog says so and no longer counts its files as going.
@@ -13072,15 +13119,22 @@ mod tests {
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = std::sync::Mutex::new(gate);
         let seen = Arc::clone(&counted);
-        let job = spawn_project_worktree_counter("p", move |path| {
-            seen.lock().unwrap().push(path.to_path_buf());
+        let job = spawn_project_worktree_counter("p", move |probe| {
+            seen.lock().unwrap().push(PathBuf::from(&probe.worktree));
             let _ = gate.lock().unwrap().recv();
             Ok(0)
         });
+        let app = test_app(default_bindings());
+        let probe = app
+            .engine
+            .rename_pushed_probe("session-1")
+            .expect("the test agent's worktree");
         for name in ["a", "b", "c"] {
-            job.queue
-                .send((name.to_string(), format!("/wt/{name}")))
-                .unwrap();
+            let probe = dux_core::engine::PushedProbe {
+                worktree: format!("/wt/{name}"),
+                ..probe.clone()
+            };
+            job.queue.send((name.to_string(), probe)).unwrap();
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while counted.lock().unwrap().is_empty() {
