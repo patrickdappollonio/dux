@@ -441,6 +441,36 @@ fn a_confirmation_outranks_a_look_that_began_before_it() {
     );
 }
 
+/// The probe's finding is ordered by when its own look at the folder began,
+/// not by when it was asked for: a confirmation that began and ended while
+/// the probe waited for the folder cannot hide that the folder is gone since.
+#[test]
+fn a_probe_that_waited_for_the_folder_is_not_outranked_by_an_earlier_confirmation() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::CheckoutRepositoryRead { session_id, .. } if session_id == "x1"),
+    );
+    let session = engine.session_by_id("x1").unwrap().clone();
+
+    let silenced = crate::folder_wait::silence(&persons.worktree);
+    engine.spawn_folder_repo_probe("x1");
+    engine
+        .folder_check(&session)
+        .confirm("push")
+        .expect("the worktree is the project's");
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    drop(silenced);
+    pump_until(
+        &mut engine,
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == "x1"),
+    );
+
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::Missing);
+}
+
 /// A verdict that arrives after its agent was deleted is dropped and leaves
 /// nothing behind about the folder.
 #[test]

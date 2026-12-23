@@ -4674,7 +4674,6 @@ impl Engine {
             return;
         }
         self.mark_in_flight(key);
-        let looked = Instant::now();
         let token = self.folder_looks.begin_probe(&session_id);
         let label = format!("folder-repo-probe:{session_id}");
         let probed_session = session_id.clone();
@@ -4704,18 +4703,23 @@ impl Engine {
                     written: written.clone(),
                     lead,
                 });
+                if let (crate::model::WorkspaceProbe::ProjectRepository, Some(project)) =
+                    (probe, &project)
+                {
+                    // Looked at first, so the engine can say when it is the
+                    // project's own folder that is gone.
+                    let _ = crate::folder_wait::look(project).wait();
+                }
+                // The finding is git's, so it is as new as git's look, however
+                // long the waits above took.
+                let looked = Instant::now();
                 let status = match probe {
                     crate::model::WorkspaceProbe::Presence => {
                         crate::git::managed_worktree_status(&folder)
                     }
                     crate::model::WorkspaceProbe::Folder => crate::git::folder_repo_status(&folder),
                     crate::model::WorkspaceProbe::ProjectRepository => match &project {
-                        Some(project) => {
-                            // Looked at first, so the engine can say when it is
-                            // the project's own folder that is gone.
-                            let _ = crate::folder_wait::look(project).wait();
-                            crate::git::external_worktree_status(&folder, project)
-                        }
+                        Some(project) => crate::git::external_worktree_status(&folder, project),
                         None => crate::git::FolderRepoStatus::Indeterminate,
                     },
                 };
