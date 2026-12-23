@@ -41,9 +41,9 @@ pub struct RecreateOwner {
     pub birth: Option<crate::branch_history::BranchHistoryEntry>,
     /// When the agent was created.
     pub created_at: chrono::DateTime<chrono::Utc>,
-    /// The branch dux last followed the agent's worktree onto, while its record is live at the
-    /// working copy's path; `None` when no live record of the agent's is there.
-    pub recorded_branch: Option<String>,
+    /// The agent's history of the branch dux last followed its worktree onto, while its record
+    /// is live at the working copy's path; `None` when no live record of the agent's is there.
+    pub recorded: Option<crate::branch_history::BranchHistoryEntry>,
 }
 
 /// The refusal when git still registers a worktree at `folder`, on `branch` or detached, that
@@ -138,7 +138,12 @@ pub fn recreate_working_copy(
             return Err(anyhow!("{}", locked_registration_refusal(worktree_path)));
         }
         let on = listed.branch_name.as_deref();
-        let recorded = owner.recorded_branch.as_deref() == Some(branch_name);
+        let recorded = owner.recorded.as_ref().is_some_and(|entry| {
+            entry.name == branch_name
+                && entry.identity.is_some()
+                && crate::branch_history::sameness(repo_path, entry)
+                    == crate::branch_history::SameBranch::Yes
+        });
         if on != Some(branch_name)
             || !(recorded
                 || crate::branch_history::created_for_the_agent(
@@ -199,7 +204,7 @@ pub(crate) fn owner_for_tests(branch: &str) -> RecreateOwner {
             None,
         )),
         created_at: chrono::Utc::now(),
-        recorded_branch: None,
+        recorded: None,
     }
 }
 
@@ -1737,6 +1742,45 @@ mod tests {
             .is_some()
     }
 
+    /// The history entry dux keeps of `branch` in `repo`, with the identity git gives it now.
+    fn recorded_entry(repo: &Path, branch: &str) -> crate::branch_history::BranchHistoryEntry {
+        let mut entry = crate::branch_history::BranchHistoryEntry::born(
+            branch.to_string(),
+            crate::branch_history::branch_creation_entry(repo, branch).expect("its reflog"),
+            None,
+        );
+        entry.born_here = false;
+        entry
+    }
+
+    /// A branch of the agent's name that is not the one its history records, as when the
+    /// person deleted it and made their own under its name, gets no recreate over git's
+    /// registration of it.
+    #[test]
+    fn a_recorded_branch_whose_name_was_reused_is_refused() {
+        let (repo, worktree) = repo_with_a_deleted_worktree();
+        let recorded = recorded_entry(repo.path(), "feat");
+        crate::git::forget_missing_worktree_registration(repo.path(), &worktree)
+            .expect("forget the registration");
+        run_git(repo.path(), &["branch", "-D", "--", "feat"]);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        crate::git::add_worktree_new_branch_at(repo.path(), &worktree, "feat", Some("main"))
+            .expect("the person's own worktree, under the agent's branch name");
+        std::fs::remove_dir_all(&worktree).expect("its folder goes");
+        let owner = RecreateOwner {
+            provenance: crate::model::BranchProvenance::AttachedExisting,
+            birth: None,
+            created_at: chrono::Utc::now(),
+            recorded: Some(recorded),
+        };
+
+        let refused = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
+            .expect_err("the recreate refuses");
+
+        assert!(format!("{refused:#}").contains("cannot show"), "{refused:#}");
+        assert!(still_registered(repo.path(), &worktree));
+    }
+
     /// A registration the person locked is never removed by a recreate, whose refusal says so.
     #[test]
     fn a_locked_registration_is_refused_and_kept() {
@@ -1770,7 +1814,7 @@ mod tests {
             provenance: crate::model::BranchProvenance::AttachedExisting,
             birth: None,
             created_at: chrono::Utc::now(),
-            recorded_branch: Some("feat".to_string()),
+            recorded: Some(recorded_entry(repo.path(), "feat")),
         };
 
         let outcome = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
@@ -1790,7 +1834,7 @@ mod tests {
             provenance: crate::model::BranchProvenance::AttachedExisting,
             birth: None,
             created_at: chrono::Utc::now(),
-            recorded_branch: None,
+            recorded: None,
         };
 
         let refused = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)

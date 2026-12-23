@@ -2073,14 +2073,16 @@ impl Engine {
     ) -> Option<crate::working_copy::RecreateOwner> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let managed = session.workspace.as_managed()?;
+        let history = self.branch_history_for(&session.id, managed);
+        let recorded = self
+            .recorded_worktree_branch(session_id, &managed.worktree_path)
+            .filter(|branch| *branch == managed.branch_name)
+            .and_then(|branch| history.iter().find(|entry| entry.name == branch).cloned());
         Some(crate::working_copy::RecreateOwner {
             provenance: managed.branch_provenance,
-            birth: self
-                .branch_history_for(&session.id, managed)
-                .into_iter()
-                .find(|entry| entry.born_here),
+            birth: history.into_iter().find(|entry| entry.born_here),
             created_at: session.created_at,
-            recorded_branch: self.recorded_worktree_branch(session_id, &managed.worktree_path),
+            recorded,
         })
     }
 

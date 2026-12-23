@@ -1532,7 +1532,7 @@ fn a_resumed_removal_of_a_worktree_git_still_registers_leaves_its_record_present
 /// its own worktree on that branch.
 #[test]
 fn a_working_copy_on_a_branch_dux_cannot_prove_is_recreated_over_its_recorded_registration() {
-    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["otter"]);
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
     let worktree = &worktrees[0];
     engine.sessions = engine.session_store.load_sessions().unwrap();
     engine.sessions[0]
@@ -1540,6 +1540,24 @@ fn a_working_copy_on_a_branch_dux_cannot_prove_is_recreated_over_its_recorded_re
         .as_managed_mut()
         .unwrap()
         .branch_provenance = crate::model::BranchProvenance::AttachedExisting;
+    let identity = crate::branch_history::branch_creation_entry(&repo, "otter")
+        .unwrap()
+        .expect("the branch's creation entry");
+    engine
+        .session_store
+        .record_branches_seen(
+            "s-otter",
+            &[crate::branch_history::SeenBranch {
+                name: "otter".to_string(),
+                identity: Some(identity.clone()),
+                tip: None,
+            }],
+        )
+        .unwrap();
+    engine
+        .session_store
+        .fill_birth_identity("s-otter", "otter", &identity)
+        .unwrap();
     let before = record_id_at(&engine.session_store, worktree);
     std::fs::remove_dir_all(worktree).unwrap();
 
