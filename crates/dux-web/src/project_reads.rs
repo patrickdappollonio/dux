@@ -324,6 +324,9 @@ struct ProjectWorktreeEntryView {
     /// How many files are not committed, counted for an `unknown` row, whose
     /// confirmation says it; `null` when not counted.
     uncommitted_files: Option<u32>,
+    /// git's reason when dux could not look for uncommitted files, which the
+    /// confirmation of an `unknown` row names; `null` when it could.
+    uncommitted_files_error: Option<String>,
     adoptable: bool,
     reason: Option<String>,
     /// Whether the worktree may hold uncommitted work: git said it does, or dux
@@ -392,6 +395,81 @@ struct UndeletableBranchView {
 struct WorktreesReply {
     entries: Vec<ProjectWorktreeEntryView>,
     leftovers: Vec<LeftoverFolderView>,
+    /// The project's worktrees the person made, its checkout included, which
+    /// an agent may be started in and dux never removes.
+    persons: Vec<PersonsWorktreeView>,
+}
+
+/// One of the project's worktrees the person made.
+#[derive(Serialize)]
+struct PersonsWorktreeView {
+    worktree_path: String,
+    /// The path with the home folder written `~`.
+    worktree_label: String,
+    /// The row's label: the branch, or a `detached <sha>` stand-in.
+    branch_name: String,
+    /// The real branch, `null` with no branch checked out.
+    branch: Option<String>,
+    /// The agent already working in it.
+    agent_id: Option<String>,
+    /// Why no agent may be started in it, `null` when one may.
+    unavailable: Option<UnavailableView>,
+}
+
+/// Why no agent may be started in a worktree, as
+/// [`dux_core::worker::WorktreeUnavailable`] says: `kind` names the variant
+/// in snake case, and `name` is the other project or the agent it names.
+#[derive(Serialize)]
+struct UnavailableView {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+impl UnavailableView {
+    fn of(reason: dux_core::worker::WorktreeUnavailable) -> Self {
+        use dux_core::worker::WorktreeUnavailable;
+        let (kind, name) = match reason {
+            WorktreeUnavailable::ProjectCheckout => ("project_checkout", None),
+            WorktreeUnavailable::OtherProjectCheckout { name } => {
+                ("other_project_checkout", Some(name))
+            }
+            WorktreeUnavailable::MainWorkingTree => ("main_working_tree", None),
+            WorktreeUnavailable::HeldByAgent(holder) => ("held_by_agent", Some(holder.name)),
+            WorktreeUnavailable::OutsideProjectFolder => ("outside_project_folder", None),
+            WorktreeUnavailable::MakerUnknown(_) => ("maker_unknown", None),
+            WorktreeUnavailable::FolderGone => ("folder_gone", None),
+            WorktreeUnavailable::NoBranch => ("no_branch", None),
+        };
+        Self { kind, name }
+    }
+}
+
+/// The project's worktrees the person made, from the classification the
+/// create route checks a worktree against. Blocking: it runs git.
+fn persons_worktree_views(
+    inputs: &crate::engine_actor::ProjectWorktreeInputs,
+) -> Result<Vec<PersonsWorktreeView>, String> {
+    let worktrees = dux_core::git::list_worktrees(Path::new(&inputs.project.path))
+        .map_err(|error| dux_core::format_whole!("{error:#}"))?;
+    Ok(dux_core::project_browser::classify_project_worktrees(
+        &inputs.project,
+        &inputs.paths,
+        &inputs.sessions,
+        &inputs.projects,
+        worktrees,
+    )
+    .into_iter()
+    .filter(dux_core::worker::ProjectWorktreeEntry::is_external)
+    .map(|entry| PersonsWorktreeView {
+        agent_id: entry.existing_session_id().map(str::to_string),
+        unavailable: entry.unavailable().map(UnavailableView::of),
+        worktree_label: dux_core::home_path::shorten_home(&entry.path),
+        worktree_path: entry.path.to_string_lossy().into_owned(),
+        branch_name: entry.branch_name,
+        branch: entry.branch,
+    })
+    .collect())
 }
 
 #[derive(Serialize)]
@@ -413,14 +491,18 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
             let project_name = inputs.project.name.clone();
             let ops = state.engine.worktree_ops().clone();
             match tokio::task::spawn_blocking(move || {
-                classify_managed_worktrees(&inputs, &ops)
-                    .map(|entries| (entries, leftover_folder_views(&inputs, &ops)))
+                let entries = classify_managed_worktrees(&inputs, &ops)?;
+                let persons = persons_worktree_views(&inputs)?;
+                Ok::<_, String>((entries, leftover_folder_views(&inputs, &ops), persons))
             })
             .await
             {
-                Ok(Ok((entries, leftovers))) => {
-                    Json(WorktreesReply { entries, leftovers }).into_response()
-                }
+                Ok(Ok((entries, leftovers, persons))) => Json(WorktreesReply {
+                    entries,
+                    leftovers,
+                    persons,
+                })
+                .into_response(),
                 Ok(Err(error)) => {
                     dux_core::logger::warn(&format!(
                         "could not list worktrees for {project_name}: {error}"
@@ -470,6 +552,11 @@ fn classify_managed_worktrees(
                 dux_core::worktree_manager::ManagerMaker::Dux => None,
             },
             dux_core::worktree_manager::DirtyState::Unchecked(_) => None,
+        },
+        uncommitted_files_error: match &entry.dirty {
+            dux_core::worktree_manager::DirtyState::Unchecked(reason) => Some(reason.clone()),
+            dux_core::worktree_manager::DirtyState::Clean
+            | dux_core::worktree_manager::DirtyState::Dirty { .. } => None,
         },
         in_use: entry.busy.as_ref().map(|busy| format!("In use: {busy}.")),
         reason: if entry.being_removed {

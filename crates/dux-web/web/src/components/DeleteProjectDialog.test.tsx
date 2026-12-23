@@ -28,8 +28,19 @@ vi.mock("@/lib/sessionsApi", async (importOriginal) => {
   }
 })
 
+// What git says the delete does with each worktree, asked on open.
+vi.mock("@/lib/projectsApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/projectsApi")>()
+  return {
+    ...actual,
+    projectsApi: { ...actual.projectsApi, deleteWorktreesPlan: vi.fn() },
+  }
+})
+
 installBootStubs()
 const { DeleteProjectDialog } = await import("./DeleteProjectDialog")
+const projects = await import("@/lib/projectsApi")
+const deleteWorktreesPlan = vi.mocked(projects.projectsApi.deleteWorktreesPlan)
 const store = await import("@/lib/store")
 const deleteProject = vi.mocked(store.deleteProject)
 const closeDeleteProject = vi.mocked(store.closeDeleteProject)
@@ -46,7 +57,7 @@ const sessionA = {
     initial_branch: "",
     branch_provenance: "created",
     source_branch: "",
-    worktree_path: "",
+    worktree_path: "/w/duck-pond/a",
   },
 }
 const sessionB = {
@@ -58,7 +69,7 @@ const sessionB = {
     initial_branch: "",
     branch_provenance: "created",
     source_branch: "",
-    worktree_path: "",
+    worktree_path: "/w/duck-pond/b",
   },
 }
 
@@ -78,6 +89,8 @@ beforeEach(() => {
     uncommitted_files: 0,
     uncommitted_files_error: null,
   })
+  deleteWorktreesPlan.mockReset()
+  deleteWorktreesPlan.mockReturnValue(new Promise(() => {}))
 })
 
 afterEach(() => {
@@ -111,9 +124,11 @@ describe("DeleteProjectDialog", () => {
       },
     ])
     render(<DeleteProjectDialog />)
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete project and 1 worktree" }))
     expect(deleteProject).toHaveBeenCalledWith("p1", null)
-    const override = await screen.findByRole("button", { name: "Delete anyway" })
+    const override = await screen.findByRole("button", {
+      name: "Delete project and 1 worktree anyway",
+    })
     expect(screen.getByText("the dux TUI").tagName).toBe("CODE")
     expect(closeDeleteProject).not.toHaveBeenCalled()
 
@@ -144,8 +159,8 @@ describe("DeleteProjectDialog", () => {
   })
 
   // Every worktree the cascade removes is asked about on its own: one line per
-  // agent with uncommitted files or a failed look, the agent as a chip, quiet
-  // while git is asked, and nothing for a clean worktree.
+  // agent with uncommitted files or a failed look, the agent as a chip, in the
+  // red callout; quiet while git is asked, and nothing for a clean worktree.
   it("says per agent worktree how many uncommitted files go with the project", async () => {
     const titled = (session: typeof sessionA, title: string) => ({
       ...session,
@@ -156,14 +171,15 @@ describe("DeleteProjectDialog", () => {
       (id) =>
         new Promise((resolve) => (answers[id] = resolve as (wire: unknown) => void)),
     )
+    const stuck = {
+      ...sessionB,
+      id: "s3",
+      workspace: { ...sessionB.workspace, worktree_path: "/w/duck-pond/c" },
+    }
     seed(
       "p1",
       [project1],
-      [
-        titled(sessionA, "dirty-duck"),
-        titled(sessionB, "clean-duck"),
-        titled({ ...sessionB, id: "s3" }, "stuck-duck"),
-      ],
+      [titled(sessionA, "dirty-duck"), titled(sessionB, "clean-duck"), titled(stuck, "stuck-duck")],
     )
     render(<DeleteProjectDialog />)
     const looking = screen.getByText(
@@ -175,7 +191,9 @@ describe("DeleteProjectDialog", () => {
     expect(uncommittedFiles.mock.calls.map(([id]) => id)).toEqual(["s1", "s2", "s3"])
     // Counting holds nothing: Delete is live while git is asked.
     expect(
-      screen.getByRole("button", { name: "Delete" }).hasAttribute("disabled"),
+      screen
+        .getByRole("button", { name: "Delete project and 3 worktrees" })
+        .hasAttribute("disabled"),
     ).toBe(false)
 
     await act(async () => {
@@ -183,32 +201,75 @@ describe("DeleteProjectDialog", () => {
       answers.s2({ uncommitted_files: 0, uncommitted_files_error: null })
       answers.s3({ uncommitted_files: null, uncommitted_files_error: "git timed out" })
     })
-    const lines = [...document.querySelectorAll("p")]
-      .map((p) => p.textContent)
-      .filter((text) => text?.includes("committed"))
-    expect(lines).toEqual([
+    const losses = screen.getByTestId("delete-project-losses")
+    expect(losses.getAttribute("role")).toBe("note")
+    expect([...losses.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
       "3 files in dirty-duck aren't committed and will be deleted.",
+      "dux could not look for uncommitted files in stuck-duck (git timed out); check it before deleting it.",
     ])
-    const warning = screen.getByText(
-      (_, el) => el?.tagName === "P" && (el.textContent ?? "").startsWith("3 files"),
-    )
-    expect(warning.className).toContain("text-destructive")
-    expect(warning.querySelector("svg")).toBeNull()
-    // A failed look is dux's failure, drawn as the error block with its icon,
-    // and not announced: the dialog opened with it.
-    const failedText =
-      "dux could not look for uncommitted files in stuck-duck (git timed out); check it before deleting it."
-    const failed = screen
-      .getAllByText((_, el) => el?.textContent === failedText && el.querySelector("svg") !== null)
-      .at(-1)!
-    const icon = failed.querySelector("svg")!
-    expect(icon.getAttribute("class")).toContain("lucide-circle-alert")
-    expect(icon.getAttribute("aria-hidden")).toBe("true")
-    expect([...failed.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["stuck-duck"])
-    expect(screen.queryByRole("alert")).toBeNull()
-    expect([...warning.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
+    expect(losses.textContent?.startsWith("Danger:")).toBe(true)
+    expect([...losses.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
       "dirty-duck",
+      "stuck-duck",
     ])
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  // The delete never touches the worktree the person made, nor one of dux's
+  // that git says another worktree is inside: neither is counted among those
+  // that go, neither is asked about uncommitted files, and the yellow callout
+  // names each with why it stays.
+  it("counts only the worktrees that go, and names those that stay with why", async () => {
+    const persons = {
+      id: "x1",
+      title: "api-hotfix",
+      workspace: {
+        kind: "external",
+        project_id: "p1",
+        branch_name: "hotfix",
+        initial_branch: "hotfix",
+        source_branch: "main",
+        worktree_path: "/home/someone/src/api-hotfix",
+        worktree_label: "~/src/api-hotfix",
+        repo_status: "working_repo",
+        quiet_reason: "",
+        no_branch_checked_out: false,
+      },
+    }
+    deleteWorktreesPlan.mockResolvedValue({
+      removed: ["/w/duck-pond/a"],
+      holding: [],
+      holding_others: ["/w/duck-pond/b"],
+      persons: ["/home/someone/src/api-hotfix"],
+    })
+    seed("p1", [project1], [sessionA, sessionB, persons])
+    render(<DeleteProjectDialog />)
+    const kept = await screen.findByTestId("delete-project-kept")
+    await vi.waitFor(() => expect(kept.textContent).toContain("/w/duck-pond/b"))
+    expect(kept.textContent?.startsWith("Caution:")).toBe(true)
+    expect([...kept.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "The worktree you made at ~/src/api-hotfix stays as it is.",
+      "The worktree at /w/duck-pond/b, which holds another worktree, is kept too.",
+    ])
+    expect(
+      screen.getByText(
+        (_, el) =>
+          el?.tagName === "P" &&
+          el.textContent ===
+            "This deletes duck-pond, its 3 agents, and 1 worktree on disk from dux. This is irreversible. The source checkout is kept.",
+      ),
+    ).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
+    await act(async () => {})
+    expect(uncommittedFiles.mock.calls.map(([id]) => id)).not.toContain("x1")
+    expect(screen.queryByText(/could not look/)).toBeNull()
+    expect(screen.queryByText(/api-hotfix…|in api-hotfix/)).toBeNull()
+  })
+
+  it("names a project with no worktree to delete plainly on its confirm", () => {
+    seed("p1", [project1], [])
+    render(<DeleteProjectDialog />)
+    expect(screen.getByRole("button", { name: "Delete project" })).toBeTruthy()
   })
 
   it("shows a failed uncommitted-files read with dux's sentence and chips once across agents", async () => {
@@ -230,9 +291,7 @@ describe("DeleteProjectDialog", () => {
     render(<DeleteProjectDialog />)
     const text = "dux's engine is not running for duck-pond."
     const blocks = await vi.waitFor(() => {
-      const found = [...document.querySelectorAll("div.wrap-break-word")].filter(
-        (el) => el.textContent === text,
-      )
+      const found = [...document.querySelectorAll("p")].filter((el) => el.textContent === text)
       expect(found.length).toBeGreaterThan(0)
       return found
     })

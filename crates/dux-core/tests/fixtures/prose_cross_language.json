@@ -2667,6 +2667,332 @@
         },
         " are your own: dux did not create them and will not remove them. The agent works in the folder as it is, so anything else working there, such as another tool, an editor or an agent outside dux, would conflict with it."
       ]
+    },
+    {
+      "what": "deleting a project whose worktree of dux's holds another worktree",
+      "sentence": "delete_project_confirm",
+      "args": {
+        "project_name": "demo-api",
+        "agent_count": 2,
+        "removed": [
+          "/w/demo-api/one"
+        ],
+        "holding_others": [
+          "/w/demo-api/two"
+        ]
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "demo-api",
+          "quoted": true
+        },
+        ", its 2 agents, and 1 worktree on disk from dux. This is irreversible. The source checkout is kept. The worktree at ",
+        {
+          "name": "/w/demo-api/two",
+          "quoted": false
+        },
+        ", which holds another worktree, is kept too."
+      ]
+    },
+    {
+      "what": "deleting a project whose worktrees of dux's hold the person's and other worktrees",
+      "sentence": "delete_project_confirm",
+      "args": {
+        "project_name": "demo-api",
+        "agent_count": 4,
+        "holding": [
+          "/w/demo-api/one"
+        ],
+        "persons": [
+          "/w/demo-api/one/mine"
+        ],
+        "holding_others": [
+          "/w/demo-api/two",
+          "/w/demo-api/three"
+        ]
+      },
+      "segments": [
+        "This deletes ",
+        {
+          "name": "demo-api",
+          "quoted": true
+        },
+        " and its 4 agents from dux. This is irreversible. The source checkout is kept. The worktree you made at ",
+        {
+          "name": "/w/demo-api/one/mine",
+          "quoted": false
+        },
+        " stays as it is. The worktree at ",
+        {
+          "name": "/w/demo-api/one",
+          "quoted": false
+        },
+        ", which holds one you made, is kept too. The worktrees at ",
+        {
+          "name": "/w/demo-api/two",
+          "quoted": false
+        },
+        " and ",
+        {
+          "name": "/w/demo-api/three",
+          "quoted": false
+        },
+        ", which hold other worktrees, are kept too."
+      ]
+    },
+    {
+      "what": "removing a worktree whose maker dux cannot tell, with uncommitted files and a branch",
+      "sentence": "unknown_maker_removal",
+      "args": {
+        "path": "/w/dux/retry-budget/inner",
+        "branch": "retry-budget-inner",
+        "dirty": {
+          "state": "dirty",
+          "files": 3
+        }
+      },
+      "segments": [
+        "dux cannot tell whether you or dux made the worktree at ",
+        {
+          "name": "/w/dux/retry-budget/inner",
+          "quoted": false
+        },
+        ", so it may hold your work. ",
+        "It has 3 uncommitted files, and removing the worktree deletes them. Its branch ",
+        {
+          "name": "retry-budget-inner",
+          "quoted": false
+        },
+        " is kept: dux deletes only branches it knows it created."
+      ]
+    },
+    {
+      "what": "removing a worktree whose maker dux cannot tell, with one uncommitted file",
+      "sentence": "unknown_maker_removal",
+      "args": {
+        "path": "/w/dux/inner",
+        "branch": "inner",
+        "dirty": {
+          "state": "dirty",
+          "files": 1
+        }
+      },
+      "segments": [
+        "dux cannot tell whether you or dux made the worktree at ",
+        {
+          "name": "/w/dux/inner",
+          "quoted": false
+        },
+        ", so it may hold your work. ",
+        "It has 1 uncommitted file, and removing the worktree deletes it. Its branch ",
+        {
+          "name": "inner",
+          "quoted": false
+        },
+        " is kept: dux deletes only branches it knows it created."
+      ]
+    },
+    {
+      "what": "removing a clean worktree whose maker dux cannot tell, on no branch",
+      "sentence": "unknown_maker_removal",
+      "args": {
+        "path": "/w/dux/inner",
+        "branch": null,
+        "dirty": {
+          "state": "clean"
+        }
+      },
+      "segments": [
+        "dux cannot tell whether you or dux made the worktree at ",
+        {
+          "name": "/w/dux/inner",
+          "quoted": false
+        },
+        ", so it may hold your work. ",
+        "It has no uncommitted files. It has no branch checked out, so no branch goes with it."
+      ]
+    },
+    {
+      "what": "removing a worktree whose maker dux cannot tell, whose files git could not count",
+      "sentence": "unknown_maker_removal",
+      "args": {
+        "path": "/w/dux/inner",
+        "branch": "inner",
+        "dirty": {
+          "state": "unchecked",
+          "reason": "fatal: not a git repository."
+        }
+      },
+      "segments": [
+        "dux cannot tell whether you or dux made the worktree at ",
+        {
+          "name": "/w/dux/inner",
+          "quoted": false
+        },
+        ", so it may hold your work. ",
+        "dux could not count its uncommitted files (fatal: not a git repository), so removing the worktree may delete work. Its branch ",
+        {
+          "name": "inner",
+          "quoted": false
+        },
+        " is kept: dux deletes only branches it knows it created."
+      ]
+    },
+    {
+      "what": "removing a worktree whose maker dux cannot tell, with uncommitted files it did not count",
+      "sentence": "unknown_maker_removal",
+      "args": {
+        "path": "/w/dux/inner",
+        "branch": "inner",
+        "dirty": {
+          "state": "dirty",
+          "files": null
+        }
+      },
+      "segments": [
+        "dux cannot tell whether you or dux made the worktree at ",
+        {
+          "name": "/w/dux/inner",
+          "quoted": false
+        },
+        ", so it may hold your work. ",
+        "It has uncommitted files, and removing the worktree deletes them. Its branch ",
+        {
+          "name": "inner",
+          "quoted": false
+        },
+        " is kept: dux deletes only branches it knows it created."
+      ]
+    },
+    {
+      "what": "deleting an agent in the person's own worktree",
+      "sentence": "persons_worktree_stays",
+      "args": {
+        "worktree": "/srv/code/api-hotfix",
+        "branch": "hotfix/login"
+      },
+      "segments": [
+        "Its worktree ",
+        {
+          "name": "/srv/code/api-hotfix",
+          "quoted": false
+        },
+        " and its branch ",
+        {
+          "name": "hotfix/login",
+          "quoted": false
+        },
+        " stay as they are: you made them, and dux never removes either."
+      ]
+    },
+    {
+      "what": "deleting an agent in the person's own worktree with no branch",
+      "sentence": "persons_worktree_stays",
+      "args": {
+        "worktree": "/srv/code/api-hotfix",
+        "branch": ""
+      },
+      "segments": [
+        "Its worktree ",
+        {
+          "name": "/srv/code/api-hotfix",
+          "quoted": false
+        },
+        " stays as it is: you made it, and dux never removes it."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: project checkout",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "project_checkout"
+      },
+      "segments": [
+        "This is the project's own checkout."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: other project checkout",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "other_project_checkout",
+        "name": "billing"
+      },
+      "segments": [
+        "This is the checkout of project ",
+        {
+          "name": "billing",
+          "quoted": true
+        },
+        "."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: main working tree",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "main_working_tree"
+      },
+      "segments": [
+        "This is the repository's main working tree."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: held by agent",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "held_by_agent",
+        "name": "fix-login"
+      },
+      "segments": [
+        "Agent ",
+        {
+          "name": "fix-login",
+          "quoted": true
+        },
+        " already works in it."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: outside project folder",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "outside_project_folder"
+      },
+      "segments": [
+        "dux made it, but outside its worktree folder for this project."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: maker unknown",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "maker_unknown"
+      },
+      "segments": [
+        "dux cannot tell who made it."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: folder gone",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "folder_gone"
+      },
+      "segments": [
+        "Its folder is gone."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: no branch",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "no_branch"
+      },
+      "segments": [
+        "It has no branch checked out."
+      ]
     }
   ]
 }

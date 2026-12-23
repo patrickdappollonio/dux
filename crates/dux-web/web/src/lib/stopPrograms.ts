@@ -30,6 +30,8 @@ export interface StopProgramsTarget {
   project_id: string
   folder: string
   delete_branch: boolean
+  /** The delete was of a worktree dux cannot tell it made. */
+  maker_unknown: boolean
   programs: NamedProgram[]
 }
 
@@ -74,7 +76,7 @@ export function readStopProgramsAsk(ask: unknown): StopProgramsAsk | null {
   const { kind, target, question } = ask as Record<string, unknown>
   if (kind !== "stop_programs") return null
   if (typeof target !== "object" || target === null) return null
-  const { asked, project_id, folder, delete_branch, programs } = target as Record<
+  const { asked, project_id, folder, delete_branch, maker_unknown, programs } = target as Record<
     string,
     unknown
   >
@@ -83,6 +85,7 @@ export function readStopProgramsAsk(ask: unknown): StopProgramsAsk | null {
     typeof project_id !== "string" ||
     typeof folder !== "string" ||
     typeof delete_branch !== "boolean" ||
+    typeof maker_unknown !== "boolean" ||
     !Array.isArray(programs) ||
     programs.length === 0 ||
     !programs.every(isProgram) ||
@@ -92,7 +95,7 @@ export function readStopProgramsAsk(ask: unknown): StopProgramsAsk | null {
     return null
   }
   return {
-    target: { asked, project_id, folder, delete_branch, programs },
+    target: { asked, project_id, folder, delete_branch, maker_unknown, programs },
     question,
   }
 }

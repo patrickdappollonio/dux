@@ -22,6 +22,7 @@ import {
 
 import { joinWords } from "@/lib/changedFiles"
 import { unsavedChangesLabel } from "@/lib/unsavedChanges"
+import { DialogCallout } from "@/components/DialogCallout"
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Modal, useModalLifetime, type ModalCloseReason } from "@/components/modal"
 import {
@@ -1553,7 +1554,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     descriptors.filter((d) => keys.includes(d.key)).map((d) => d.label)
   const partialNotice =
     partialSave === null ? null : (
-      <p role="status" className="text-xs text-dux-warning">
+      <DialogCallout kind="caution" announce="alert">
+        <p>
         {[
           "Part of the save went through.",
           partialSave.saved.length > 0 ? `Saved: ${joinWords(labelsOf(partialSave.saved))}.` : null,
@@ -1564,7 +1566,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         ]
           .filter((part) => part !== null)
           .join(" ")}
-      </p>
+        </p>
+      </DialogCallout>
     )
 
   const inTopic = phone && step === "topic"

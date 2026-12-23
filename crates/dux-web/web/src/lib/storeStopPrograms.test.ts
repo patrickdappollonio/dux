@@ -146,6 +146,7 @@ const ask = {
     project_id: "p1",
     folder: "/w/agent",
     delete_branch: true,
+    maker_unknown: false,
     programs: [
       {
         pid: 12,
@@ -181,6 +182,7 @@ describe("the question about programs in a kept worktree", () => {
         asked: { run: "r1", turn: 5 },
         folder: "/w/agent",
         delete_branch: true,
+        maker_unknown: false,
         // The start times go back exactly as dux sent them.
         programs: [
           {
@@ -264,6 +266,21 @@ describe("the question about programs in a kept worktree", () => {
       "/api/v1/projects/p1/worktrees/stop-programs?force_connected=lost-1",
     )
     expect(mod.getSnapshot().stopProgramsBusy).toBe(true)
+  })
+
+  // The removal dux asked about was of a worktree it cannot tell it made; the
+  // answer says so again, or dux refuses it as one of its own.
+  it("a stop of a worktree whose maker dux cannot tell sends that back", async () => {
+    const mod = await loadStore()
+    mod.eventsSocket.onEvent({
+      event: "status",
+      key: "op-delete",
+      tone: "warning",
+      message: "The worktree at /w/agent is still in use.",
+      ask: { ...ask, target: { ...ask.target, delete_branch: false, maker_unknown: true } },
+    })
+    await mod.stopProgramsAndDeleteWorktree(null)
+    expect(sent[0]?.body).toMatchObject({ delete_branch: false, maker_unknown: true })
   })
 
   it("Keep names the question it answers", async () => {

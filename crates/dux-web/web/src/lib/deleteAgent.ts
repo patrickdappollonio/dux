@@ -375,6 +375,21 @@ export function folderBoxLabelProse(folderLabel: string): Prose {
   return ["Also delete its folder ", chip(folderLabel)]
 }
 
+/** Mirrors dux-core's `persons_worktree_stays_prose`: the worktree the person
+ * made and its branch stay; with no branch, only the worktree is named. */
+export function personsWorktreeStaysProse(worktreeLabel: string, branch: string): Prose {
+  if (branch === "") {
+    return ["Its worktree ", chip(worktreeLabel), " stays as it is: you made it, and dux never removes it."]
+  }
+  return [
+    "Its worktree ",
+    chip(worktreeLabel),
+    " and its branch ",
+    chip(branch),
+    " stay as they are: you made them, and dux never removes either.",
+  ]
+}
+
 /** Mirrors dux-core's `folder_kept_for_agent_prose`. */
 export function folderKeptForAgentProse(folderLabel: string, agent: string): Prose {
   return ["Its folder ", chip(folderLabel), " stays, because agent ", chip(agent), " also uses it."]

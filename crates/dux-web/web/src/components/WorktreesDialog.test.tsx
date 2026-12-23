@@ -5,7 +5,11 @@ import type { ReactNode } from "react"
 
 import { chip } from "@/lib/prose"
 import type { ConfirmAnswer, DuxState } from "@/lib/store"
-import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
+import type {
+  LeftoverFolderView,
+  PersonsWorktreeView,
+  ProjectWorktreeEntryView,
+} from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
 import { deferred, walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
 import { pointerRuleSelector } from "@/test/pointerRule"
@@ -78,6 +82,21 @@ function entry(
     agent_id: null,
     being_removed: false,
     in_use: null,
+    maker: "dux",
+    uncommitted_files: null,
+    uncommitted_files_error: null,
+    ...overrides,
+  }
+}
+
+function persons(overrides: Partial<PersonsWorktreeView> = {}): PersonsWorktreeView {
+  return {
+    worktree_path: "/srv/code/api-hotfix",
+    worktree_label: "~/code/api-hotfix",
+    branch_name: "hotfix/login",
+    branch: "hotfix/login",
+    agent_id: null,
+    unavailable: null,
     ...overrides,
   }
 }
@@ -90,6 +109,7 @@ function seed(
     attachWorktreeTarget: "p1",
     attachWorktreeEntries: entries,
     attachWorktreeLeftovers: [],
+    attachWorktreePersons: [],
     attachWorktreeLoading: false,
     attachWorktreeFromPicker: false,
     deleteWorktreeTarget: null,
@@ -123,6 +143,129 @@ afterEach(() => {
 })
 
 describe("WorktreesDialog", () => {
+  // The person's own worktrees are a group of their own: one that can take an
+  // agent has one action, picking it, and no menu; one that cannot says why
+  // and offers nothing.
+  it("lists the person's own worktrees apart, each picked to start an agent or saying why not", () => {
+    seed([entry({ worktree_path: "/wt/free", branch_name: "free" })], {
+      attachWorktreePersons: [
+        persons(),
+        persons({
+          worktree_path: "/srv/code/api-spike",
+          worktree_label: "~/code/api-spike",
+          branch_name: "spike",
+          branch: "spike",
+          agent_id: "s1",
+          unavailable: { kind: "held_by_agent", name: "tidy-otter" },
+        }),
+        persons({
+          worktree_path: "/srv/code/loose",
+          worktree_label: "~/code/loose",
+          branch_name: "detached 1a2b3c4",
+          branch: null,
+          unavailable: { kind: "no_branch" },
+        }),
+        persons({
+          worktree_path: "/srv/code/acme",
+          worktree_label: "~/code/acme",
+          branch_name: "main",
+          branch: "main",
+          unavailable: { kind: "project_checkout" },
+        }),
+      ],
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    expect(screen.getByText("Your own worktrees")).toBeTruthy()
+    // dux's free row keeps its menu; none of the person's rows has one.
+    expect(screen.getAllByRole("button", { name: "Worktree actions" })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: /api-hotfix/ })).toBeTruthy()
+    for (const unavailable of [/api-spike/, /loose/, /code\/acme/]) {
+      expect(screen.queryByRole("button", { name: unavailable })).toBeNull()
+    }
+    const caption = (text: string) =>
+      screen.getAllByText((_, el) => el?.tagName === "SPAN" && el.textContent === text)
+    expect(caption("Agent tidy-otter already works in it.")[0].querySelector("code")?.textContent).toBe(
+      "tidy-otter",
+    )
+    expect(caption("It has no branch checked out.").length).toBeGreaterThan(0)
+    expect(caption("This is the project's own checkout.").length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Delete worktree/)).toBeNull()
+  })
+
+  it("cautions above Create agent that the worktree picked is the person's own, in the engine's words", () => {
+    attachWorktree.mockReset().mockResolvedValue({ kind: "went" })
+    seed([], {
+      attachWorktreePersons: [persons()],
+      spine: {
+        projects: [{ id: "p1", name: "acme", startup_command: "make setup" }],
+        sessions: [],
+      },
+    } as unknown as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    expect(screen.queryByRole("note")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /api-hotfix/ }))
+    const caution = screen.getByTestId("persons-worktree-caution")
+    expect(caution.getAttribute("role")).toBe("note")
+    expect(caution.textContent).toBe(
+      "Caution: Worktree /srv/code/api-hotfix and its branch hotfix/login are your own: dux did not create them and will not remove them. The agent works in the folder as it is, so anything else working there, such as another tool, an editor or an agent outside dux, would conflict with it. dux does not run the project's startup command in it; run the command yourself if the worktree needs it.",
+    )
+    expect([...caution.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
+      "/srv/code/api-hotfix",
+      "hotfix/login",
+    ])
+    expect((screen.getByPlaceholderText("Display name") as HTMLInputElement).value).toBe(
+      "api-hotfix",
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
+    expect(attachWorktree).toHaveBeenCalledWith("p1", "/srv/code/api-hotfix", "api-hotfix")
+  })
+
+  // dux cannot tell who made it: it is neither one of dux's to start an agent
+  // in nor something in use, and the row says so.
+  it("lists a worktree whose maker dux cannot tell as such, never under In use", () => {
+    seed([
+      entry({
+        worktree_path: "/wt/free/inner",
+        branch_name: "inner",
+        branch: "inner",
+        adoptable: false,
+        maker: "unknown",
+        uncommitted_files: 2,
+        dirty: true,
+      }),
+    ])
+    render(<WorktreesDialog />)
+    expect(screen.queryByText("In use")).toBeNull()
+    expect(screen.getByText("dux cannot tell who made these")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /inner/ })).toBeNull()
+    expect(screen.getAllByRole("button", { name: "Worktree actions" })).toHaveLength(1)
+  })
+
+  it("confirms removing a worktree whose maker dux cannot tell in the engine's words, keeping its branch", async () => {
+    const target = entry({
+      worktree_path: "/wt/free/inner",
+      branch_name: "inner",
+      branch: "inner",
+      adoptable: false,
+      maker: "unknown",
+      uncommitted_files: 2,
+      dirty: true,
+    })
+    seed([target], {
+      deleteWorktreeTarget: { projectId: "p1", entry: target },
+    } as unknown as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    const said = screen.getByTestId("delete-worktree-confirm")
+    expect(said.textContent).toBe(
+      "Danger: dux cannot tell whether you or dux made the worktree at /wt/free/inner, so it may hold your work. It has 2 uncommitted files, and removing the worktree deletes them. Its branch inner is kept: dux deletes only branches it knows it created.",
+    )
+    expect(screen.queryByRole("checkbox", { hidden: true })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
+    await vi.waitFor(() =>
+      expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/free/inner", false, true),
+    )
+  })
+
   it("is titled Worktrees and still offers adoption as a row action", () => {
     // One surface does both jobs: the dialog is the manager, and adopting is an
     // action on a row rather than the purpose of a separate dialog.
@@ -379,7 +522,7 @@ describe("WorktreesDialog", () => {
     expect(confirm.textContent).not.toContain("is kept")
 
     fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
-    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/messy", true)
+    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/messy", true, false)
   })
 
   it("keeps the branch, and says so, once the checkbox is unticked", () => {
@@ -399,7 +542,7 @@ describe("WorktreesDialog", () => {
     const confirm = screen.getByTestId("delete-worktree-confirm")
     expect(confirm.textContent).toContain("is kept")
     fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
-    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/messy", false)
+    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/messy", false, false)
   })
 
   // The answer belongs to the worktree it was given for: a confirmation that
@@ -419,7 +562,7 @@ describe("WorktreesDialog", () => {
     const box = screen.getByRole("checkbox", { name: /also delete the branch tidy/i, hidden: true })
     expect(box.getAttribute("aria-checked")).toBe("true")
     fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
-    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/tidy", true)
+    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/tidy", true, false)
   })
 
   // The store names the project the dialog is about; a dialog that kept the
@@ -683,7 +826,7 @@ describe("WorktreesDialog", () => {
 
     expect(screen.queryByRole("checkbox", { hidden: true })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
-    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/loose", false)
+    expect(deleteProjectWorktree).toHaveBeenCalledWith("p1", "/wt/loose", false, false)
   })
 
   it("offers Back only when the user drilled in from the project picker", () => {
@@ -877,7 +1020,7 @@ describe("WorktreesDialog", () => {
     it("says what is lost, and offers no branch box when no branch was kept", () => {
       confirmFor(leftover({ branches: [] }))
       expect(screen.getByTestId("delete-leftover-confirm").textContent).toBe(
-        "/wt/acme/stuck and everything in it will be deleted from disk. Something was still writing into it when its agent was deleted; stop it first, or the delete fails again. This cannot be undone: dux has no trash.",
+        "Danger: /wt/acme/stuck and everything in it will be deleted from disk. Something was still writing into it when its agent was deleted; stop it first, or the delete fails again. This cannot be undone: dux has no trash.",
       )
       expect(screen.queryByRole("checkbox", { hidden: true })).toBeNull()
       fireEvent.click(confirmButton())

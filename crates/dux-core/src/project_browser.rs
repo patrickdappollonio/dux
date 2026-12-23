@@ -1017,6 +1017,38 @@ pub fn worktree_unavailable_prose(
     }
 }
 
+/// Why no agent may be started in a worktree, as the caption of its row in a
+/// list of the project's worktrees.
+pub fn worktree_unavailable_caption(
+    reason: &crate::worker::WorktreeUnavailable,
+) -> crate::prose::Prose {
+    use crate::prose::Prose;
+    use crate::worker::WorktreeUnavailable;
+
+    match reason {
+        WorktreeUnavailable::ProjectCheckout => {
+            Prose::new().text("This is the project's own checkout.")
+        }
+        WorktreeUnavailable::OtherProjectCheckout { name } => Prose::new()
+            .text("This is the checkout of project ")
+            .quoted(name.as_str())
+            .text("."),
+        WorktreeUnavailable::MainWorkingTree => {
+            Prose::new().text("This is the repository's main working tree.")
+        }
+        WorktreeUnavailable::HeldByAgent(holder) => Prose::new()
+            .text("Agent ")
+            .quoted(holder.name.as_str())
+            .text(" already works in it."),
+        WorktreeUnavailable::OutsideProjectFolder => {
+            Prose::new().text("dux made it, but outside its worktree folder for this project.")
+        }
+        WorktreeUnavailable::MakerUnknown(_) => Prose::new().text("dux cannot tell who made it."),
+        WorktreeUnavailable::FolderGone => Prose::new().text("Its folder is gone."),
+        WorktreeUnavailable::NoBranch => Prose::new().text("It has no branch checked out."),
+    }
+}
+
 /// The note on an agent started in the person's own worktree at `path`, on
 /// `branch`: dux leaves the worktree as it is, so anything else working in it
 /// conflicts with the agent, and the project's `startup_command`, when it has

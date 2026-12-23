@@ -130,6 +130,7 @@ const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = 
   { file: "components/ViewportDebug.tsx", contains: "setPosition", what: "the viewport debug panel, a developer's readout drawn with inline styles" },
   { file: "components/ViewportDebug.tsx", contains: "onClick={copy}", what: "the viewport debug panel, a developer's readout drawn with inline styles" },
   { file: "components/WorktreesDialog.tsx", contains: "handleSelect(entry)", what: "a list row: a worktree" },
+  { file: "components/WorktreesDialog.tsx", contains: "onClick={onSelect}", what: "a list row: a worktree of the person's" },
 ]
 
 // The older base's module, or the primitive under it, with or without a file ending.

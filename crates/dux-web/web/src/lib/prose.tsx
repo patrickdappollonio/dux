@@ -1,7 +1,9 @@
 import { Fragment, type ReactNode } from "react"
 
 import { InlineCode } from "@/components/ui/inline-code"
+import { assertNever } from "@/lib/assertNever"
 import { stripBidiControls } from "@/lib/bidi"
+import type { WorktreeUnavailableView } from "@/lib/types"
 
 // Structured prose segments so the web renders names as `InlineCode` chips without parsing strings.
 // `quotedChip` wraps names in quotes in `proseText` (matching the TUI) while `renderProse` drops them.
@@ -263,4 +265,66 @@ export function heldBackFromTabProse(tab: string, held: readonly string[]): Pros
 
 export function heldBackPassOneOnProse(): Prose {
   return prose`To pass one on, list its name in ${chip("passthrough")} under ${chip("[agent_environment]")} in ${chip("config.toml")}, then reopen the tab.`
+}
+
+// The caption of a worktree row that cannot take an agent; mirrors
+// `dux_core::project_browser::worktree_unavailable_caption` (pinned by `prose_cross_language.json`).
+export function worktreeUnavailableCaptionProse(reason: WorktreeUnavailableView): Prose {
+  switch (reason.kind) {
+    case "project_checkout":
+      return prose`This is the project's own checkout.`
+    case "other_project_checkout":
+      return prose`This is the checkout of project ${quotedChip(reason.name)}.`
+    case "main_working_tree":
+      return prose`This is the repository's main working tree.`
+    case "held_by_agent":
+      return prose`Agent ${quotedChip(reason.name)} already works in it.`
+    case "outside_project_folder":
+      return prose`dux made it, but outside its worktree folder for this project.`
+    case "maker_unknown":
+      return prose`dux cannot tell who made it.`
+    case "folder_gone":
+      return prose`Its folder is gone.`
+    case "no_branch":
+      return prose`It has no branch checked out.`
+    default:
+      return assertNever(reason)
+  }
+}
+
+/** What dux knows of a worktree's uncommitted files; mirrors `dux_core::worktree_manager::DirtyState`. */
+export type WorktreeDirt =
+  | { state: "clean" }
+  | { state: "dirty"; files: number | null }
+  | { state: "unchecked"; reason: string }
+
+// The confirmation of removing a worktree whose maker dux cannot tell; mirrors
+// `dux_core::worktree_manager::unknown_maker_removal_prose` (pinned by `prose_cross_language.json`).
+export function unknownMakerRemovalProse(
+  path: string,
+  branch: string | null,
+  dirt: WorktreeDirt,
+): Prose {
+  const lead = prose`dux cannot tell whether you or dux made the worktree at ${chip(path)}, so it may hold your work. `
+  const files = ((): string => {
+    switch (dirt.state) {
+      case "clean":
+        return "It has no uncommitted files. "
+      case "dirty":
+        return dirt.files === 1
+          ? "It has 1 uncommitted file, and removing the worktree deletes it. "
+          : dirt.files === null
+            ? "It has uncommitted files, and removing the worktree deletes them. "
+            : `It has ${dirt.files} uncommitted files, and removing the worktree deletes them. `
+      case "unchecked":
+        return `dux could not count its uncommitted files (${dirt.reason.replace(/\.+$/, "")}), so removing the worktree may delete work. `
+      default:
+        return assertNever(dirt)
+    }
+  })()
+  const fate =
+    branch === null
+      ? prose`It has no branch checked out, so no branch goes with it.`
+      : prose`Its branch ${chip(branch)} is kept: dux deletes only branches it knows it created.`
+  return prose`${lead}${files}${fate}`
 }

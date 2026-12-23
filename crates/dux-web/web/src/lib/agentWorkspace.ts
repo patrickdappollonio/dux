@@ -151,14 +151,45 @@ export function projectWorktree(
   })
 }
 
-/** Whether branch-identity features (fork, PR branch detection, push/pull, worktree manager,
- *  startup command) exist; false for standalone agents and for a worktree the person made
+/** Whether branch-identity features (fork, PR branch detection, push/pull, startup command)
+ *  exist; mirrors `AgentWorkspace::supports_branch_git`, false only for standalone agents
  *  (use `changesQuietReason` for the changes panel). */
 export function supportsBranchGit(workspace: AgentWorkspaceWire): boolean {
   return matchWorkspace(workspace, {
     managed: () => true,
     folder: () => false,
-    external: () => false,
+    external: () => true,
+  })
+}
+
+/** The worktree the person made that the agent runs in, which a delete never removes,
+ *  or `null` for any other kind; mirrors `AgentWorkspace::persons_worktree`. */
+export function personsWorktree(
+  workspace: AgentWorkspaceWire,
+): { label: string; branch: string } | null {
+  return matchWorkspace<{ label: string; branch: string } | null>(workspace, {
+    managed: () => null,
+    folder: () => null,
+    external: (w) => ({ label: w.worktree_label, branch: w.branch_name }),
+  })
+}
+
+/** Where an agent works, as a project delete sorts it: a worktree dux made, one the person
+ *  made (each by its full path and the label a sentence names it by), or neither. */
+export type AgentWorktree =
+  | { kind: "duxs"; path: string; label: string }
+  | { kind: "persons"; path: string; label: string }
+  | { kind: "none" }
+
+export function agentWorktree(workspace: AgentWorkspaceWire): AgentWorktree {
+  return matchWorkspace<AgentWorktree>(workspace, {
+    managed: (w) => ({
+      kind: "duxs",
+      path: w.worktree_path,
+      label: w.worktree_label ?? w.worktree_path,
+    }),
+    folder: () => ({ kind: "none" }),
+    external: (w) => ({ kind: "persons", path: w.worktree_path, label: w.worktree_label }),
   })
 }
 

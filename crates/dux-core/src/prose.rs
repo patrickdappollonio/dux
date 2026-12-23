@@ -486,9 +486,51 @@ mod tests {
                 removed: strings(&args["removed"]),
                 holding: strings(&args["holding"]),
                 persons: strings(&args["persons"]),
-                holding_others: Vec::new(),
+                holding_others: strings(&args["holding_others"]),
             },
         )
+    }
+
+    /// The confirmation of a worktree whose maker dux cannot tell.
+    fn unknown_maker_removal(args: &Value) -> Prose {
+        use crate::worktree_manager::DirtyState;
+        let dirty = &args["dirty"];
+        let dirty = match dirty["state"].as_str().expect("state") {
+            "clean" => DirtyState::Clean,
+            "dirty" => DirtyState::Dirty {
+                files: dirty["files"]
+                    .as_u64()
+                    .map(|files| u32::try_from(files).expect("a count")),
+            },
+            "unchecked" => DirtyState::Unchecked(dirty["reason"].as_str().expect("reason").into()),
+            other => panic!("no such dirty state: {other}"),
+        };
+        crate::worktree_manager::unknown_maker_removal_prose(
+            args["path"].as_str().expect("path"),
+            args["branch"].as_str(),
+            &dirty,
+        )
+    }
+
+    /// The caption of a worktree row that cannot take an agent.
+    fn worktree_unavailable_caption(args: &Value) -> Prose {
+        use crate::worker::{MakerDoubt, WorktreeHolder, WorktreeUnavailable};
+        let name = || args["name"].as_str().expect("name").to_string();
+        let reason = match args["kind"].as_str().expect("kind") {
+            "project_checkout" => WorktreeUnavailable::ProjectCheckout,
+            "other_project_checkout" => WorktreeUnavailable::OtherProjectCheckout { name: name() },
+            "main_working_tree" => WorktreeUnavailable::MainWorkingTree,
+            "held_by_agent" => WorktreeUnavailable::HeldByAgent(WorktreeHolder {
+                session_id: "s1".to_string(),
+                name: name(),
+            }),
+            "outside_project_folder" => WorktreeUnavailable::OutsideProjectFolder,
+            "maker_unknown" => WorktreeUnavailable::MakerUnknown(MakerDoubt::InDuxFolder),
+            "folder_gone" => WorktreeUnavailable::FolderGone,
+            "no_branch" => WorktreeUnavailable::NoBranch,
+            other => panic!("no such reason a worktree cannot take an agent: {other}"),
+        };
+        crate::project_browser::worktree_unavailable_caption(&reason)
     }
 
     fn rename_branch_note(args: &Value) -> Prose {
@@ -807,6 +849,12 @@ mod tests {
                 args["startup_command"].as_str(),
             ),
             "attached_entry" => build_attached_entry(args),
+            "unknown_maker_removal" => unknown_maker_removal(args),
+            "worktree_unavailable_caption" => worktree_unavailable_caption(args),
+            "persons_worktree_stays" => crate::delete_agent_prose::persons_worktree_stays_prose(
+                &s("worktree"),
+                &s("branch"),
+            ),
             other => build_tab_sentence(other, args),
         }
     }

@@ -104,14 +104,12 @@ interface Allowed extends Hit {
   reason: string
 }
 
-const REBUILT =
-  "this dialog is being rebuilt by another agent, which decides how its own lines are drawn; they stay bare red until then"
 const ROW_TAG = "a tag on a list row, a fact about that row and not a statement about the dialog's action"
 const FIELD_HELP = "a note under a field about that field, not the dialog's action"
+const PROVIDER_ICON = "the warning icon beside a provider's name, a fact about that provider that its tooltip explains"
 const ALLOWED: Allowed[] = [
-  { owner: "components/DeleteProjectDialog.tsx", file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: `the uncommitted-files lines beside the callout the driven-elsewhere section draws; ${REBUILT}` },
-  { owner: "components/DeleteSessionDialog.tsx", file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: "the branch warning of Delete agent, which is outside this change and keeps its own lines as they were" },
-  { owner: "components/DeleteSessionDialog.tsx", file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "the uncommitted-files lines of Delete agent, which is outside this change and keeps its own lines as they were" },
+  { owner: "components/DeleteSessionDialog.tsx", file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: "what a branch box of Delete agent loses while it is ticked, the box's own field text" },
+  { owner: "components/DeleteSessionDialog.tsx", file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "what the worktree box of Delete agent loses while it is ticked, the box's own field text" },
   { owner: "components/DeleteSessionDialog.tsx", file: "components/StatusPill.tsx", line: "text-dux-warning", reason: "the icon of a status pill, a fact about an agent's state that Delete agent shows in its list" },
   { owner: "components/AgentInfoDialog.tsx", file: "components/AgentInfoDialog.tsx", line: '<p className="flex items-center gap-1.5 text-xs text-dux-warning">', reason: "a status fact the info dialog reports (the folder is missing), not a statement about an action" },
   { owner: "components/AgentInfoDialog.tsx", file: "components/AgentInfoDialog.tsx", line: '<p className="flex items-center gap-1.5 text-xs text-dux-warning">', reason: "a status fact the info dialog reports (the branch changed since creation), not a statement about an action" },
@@ -119,7 +117,9 @@ const ALLOWED: Allowed[] = [
   { owner: "components/ProjectsDialog.tsx", file: "components/ProjectsDialog.tsx", line: '<span className="flex shrink-0 items-center gap-1 text-dux-warning">', reason: ROW_TAG },
   { owner: "components/WorktreesDialog.tsx", file: "components/WorktreesDialog.tsx", line: "text-xs text-dux-warning max-md:basis-full", reason: ROW_TAG },
   { owner: "components/AddProjectDialog.tsx", file: "components/AddProjectDialog.tsx", line: '? "text-dux-warning"', reason: FIELD_HELP },
-  { owner: "components/CustomizeWebappDialog.tsx", file: "components/CustomizeWebappDialog.tsx", line: '<p role="status" className="text-xs text-dux-warning">', reason: "what part of a save went through, announced as a status; this dialog is not one the callout change covers" },
+  { owner: "components/CustomizeWebappDialog.tsx", file: "components/CustomizeWebappDialog.tsx", line: 'below && "text-destructive"', reason: "one word of the password field's strength meter, a fact about that field" },
+  { owner: "components/CustomizeWebappDialog.tsx", file: "components/ProviderWarningIcon.tsx", line: "text-dux-warning outline-none", reason: PROVIDER_ICON },
+  { owner: "components/WorktreesDialog.tsx", file: "components/ProviderWarningIcon.tsx", line: "text-dux-warning outline-none", reason: PROVIDER_ICON },
 ]
 
 // Match each hit to one entry; what is left over on either side is wrong.

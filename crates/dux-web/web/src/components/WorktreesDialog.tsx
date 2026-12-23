@@ -12,6 +12,7 @@ import {
   useModalLifetime,
 } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
+import { DialogCallout } from "@/components/DialogCallout"
 import { InlineCode } from "@/components/ui/inline-code"
 import { EmptyState } from "@/components/ui/empty"
 import {
@@ -35,7 +36,15 @@ import {
   leftoverDeleteTitle,
   leftoverKeptBranchProse,
 } from "@/lib/leftoverFolder"
-import { chip, type Prose, renderProse } from "@/lib/prose"
+import {
+  chip,
+  externalWorktreeNoteProse,
+  type Prose,
+  renderProse,
+  unknownMakerRemovalProse,
+  type WorktreeDirt,
+  worktreeUnavailableCaptionProse,
+} from "@/lib/prose"
 import {
   attachWorktree,
   closeAttachWorktree,
@@ -48,7 +57,11 @@ import {
   openNewAgentPicker,
   useDux,
 } from "@/lib/store"
-import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
+import type {
+  LeftoverFolderView,
+  PersonsWorktreeView,
+  ProjectWorktreeEntryView,
+} from "@/lib/types"
 import { sessionLabel } from "@/lib/agentWorkspace"
 
 function pathTail(path: string): string {
@@ -107,8 +120,25 @@ function WorktreeRowBody({
   )
 }
 
+// What dux knows of an `unknown` row's uncommitted files, as its confirmation says it.
+function dirtOf(entry: ProjectWorktreeEntryView): WorktreeDirt {
+  if (entry.uncommitted_files_error !== null) {
+    return { state: "unchecked", reason: entry.uncommitted_files_error }
+  }
+  if (entry.uncommitted_files === 0) return { state: "clean" }
+  return { state: "dirty", files: entry.uncommitted_files }
+}
+
+// Whether the manager offers to remove the row: a free worktree of dux's, or
+// one dux cannot tell it made that nothing holds.
+function removable(entry: ProjectWorktreeEntryView): boolean {
+  if (entry.maker === "dux") return entry.adoptable
+  return !entry.being_removed && !entry.in_use && entry.agent_id === null
+}
+
 // Defaults branch deletion on (unlike the server's `false` default) so a
 // leftover branch does not block recreating an agent with the same name.
+// A worktree dux cannot tell it made has no branch box: its branch is kept.
 function ConfirmDeleteWorktree() {
   const { deleteWorktreeTarget, attachWorktreeEntries } = useDux()
   const open = deleteWorktreeTarget !== null
@@ -125,19 +155,21 @@ function ConfirmDeleteWorktree() {
     attachWorktreeEntries.some(
       (e) =>
         e.worktree_path === deleteWorktreeTarget.entry.worktree_path &&
-        e.adoptable,
+        removable(e),
     )
   const entry = target?.entry
   const branch = entry?.branch ?? null
+  const makerUnknown = entry?.maker === "unknown"
   const wait = useConfirmWait(open, targetPath)
 
   async function handleConfirm() {
     if (!deleteWorktreeTarget || wait.pending) return
     const { projectId, entry: targetEntry } = deleteWorktreeTarget
-    const withBranch = branch !== null && deleteBranch
+    const unknown = targetEntry.maker === "unknown"
+    const withBranch = !unknown && branch !== null && deleteBranch
     if (
       await wait.confirm(() =>
-        deleteProjectWorktree(projectId, targetEntry.worktree_path, withBranch),
+        deleteProjectWorktree(projectId, targetEntry.worktree_path, withBranch, unknown),
       )
     ) {
       closeDeleteWorktree()
@@ -164,40 +196,48 @@ function ConfirmDeleteWorktree() {
         onSelect: () => void handleConfirm(),
       }}
     >
-      <div
-        data-testid="delete-worktree-confirm"
-        className="grid gap-2 text-sm text-destructive"
-      >
-        <p>
-          <InlineCode>{entry?.worktree_path}</InlineCode> will be
-          removed from disk. This action cannot be undone: dux has no trash and
-          removes the directory forcibly.
-        </p>
-        {entry?.dirty ? (
-          <p>
-            This worktree has uncommitted changes, and they go with it. Nothing
-            in there that is not committed exists anywhere else.
-          </p>
-        ) : null}
-        {branch === null ? (
-          <p className="text-muted-foreground">
-            This worktree is not on a branch, so there is no branch to keep or
-            delete. Only the working directory is removed.
-          </p>
-        ) : deleteBranch ? (
-          <p>
-            The branch <InlineCode>{branch}</InlineCode> will be
-            deleted with it, forcibly. Any commits on it that are not merged
-            anywhere else go too.
-          </p>
+      <div data-testid="delete-worktree-confirm" className="grid gap-2">
+        {entry && makerUnknown ? (
+          <DialogCallout kind="destroys">
+            <p>{renderProse(unknownMakerRemovalProse(entry.worktree_path, branch, dirtOf(entry)))}</p>
+          </DialogCallout>
         ) : (
-          <p className="text-muted-foreground">
-            The branch <InlineCode>{branch}</InlineCode> is kept.
-            Only the working directory is removed.
-          </p>
+          <>
+            <DialogCallout kind="destroys">
+              <p>
+                <InlineCode>{entry?.worktree_path}</InlineCode> will be
+                removed from disk. This action cannot be undone: dux has no trash and
+                removes the directory forcibly.
+              </p>
+              {entry?.dirty ? (
+                <p>
+                  This worktree has uncommitted changes, and they go with it. Nothing
+                  in there that is not committed exists anywhere else.
+                </p>
+              ) : null}
+              {branch !== null && deleteBranch ? (
+                <p>
+                  The branch <InlineCode>{branch}</InlineCode> will be
+                  deleted with it, forcibly. Any commits on it that are not merged
+                  anywhere else go too.
+                </p>
+              ) : null}
+            </DialogCallout>
+            {branch === null ? (
+              <p className="text-sm text-muted-foreground">
+                This worktree is not on a branch, so there is no branch to keep or
+                delete. Only the working directory is removed.
+              </p>
+            ) : deleteBranch ? null : (
+              <p className="text-sm text-muted-foreground">
+                The branch <InlineCode>{branch}</InlineCode> is kept.
+                Only the working directory is removed.
+              </p>
+            )}
+          </>
         )}
       </div>
-      {branch !== null ? (
+      {branch !== null && !makerUnknown ? (
         <CheckboxRow
           id="delete-worktree-branch"
           checked={deleteBranch}
@@ -210,6 +250,59 @@ function ConfirmDeleteWorktree() {
       ) : null}
       <ConfirmRefusal refusal={wait.refusal} />
     </Modal>
+  )
+}
+
+function PersonsWorktreeRowBody({ worktree }: { worktree: PersonsWorktreeView }) {
+  return (
+    <>
+      <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate font-mono text-sm">{worktree.branch_name}</span>
+        <span className="text-xs break-all text-muted-foreground">
+          {worktree.worktree_label}
+        </span>
+        {worktree.unavailable !== null ? (
+          <span className="text-xs text-muted-foreground">
+            {renderProse(worktreeUnavailableCaptionProse(worktree.unavailable))}
+          </span>
+        ) : null}
+      </div>
+    </>
+  )
+}
+
+// A worktree the person made that an agent can start in: picking it is its one
+// action, so it has no menu.
+function PersonsWorktreeRow({
+  worktree,
+  selected,
+  pending,
+  onSelect,
+}: {
+  worktree: PersonsWorktreeView
+  selected: boolean
+  pending: boolean
+  onSelect: () => void
+}) {
+  return (
+    <div
+      className={`flex min-h-11 w-full items-center pr-1 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${
+        pending
+          ? "cursor-not-allowed opacity-70"
+          : selected
+            ? "bg-accent"
+            : "hover:bg-accent/60"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 text-left max-md:flex-wrap disabled:cursor-not-allowed md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0"
+      >
+        <PersonsWorktreeRowBody worktree={worktree} />
+      </button>
+    </div>
   )
 }
 
@@ -375,24 +468,30 @@ function ConfirmDeleteLeftoverFolder() {
         onSelect: () => void handleConfirm(),
       }}
     >
-      <div
-        data-testid="delete-leftover-confirm"
-        className="grid gap-2 text-sm text-destructive"
-      >
-        <p>
-          {renderProse(
-            leftoverDeleteBodyProse(
-              folder?.path ?? "",
-              folderPresent,
-              folder?.left_by !== "manager",
-            ),
-          )}
-        </p>
-        {branches.length > 0 ? (
-          <p
-            data-testid="delete-leftover-branch-fate"
-            className={deleteBranches ? undefined : "text-muted-foreground"}
-          >
+      <div data-testid="delete-leftover-confirm" className="grid gap-2">
+        <DialogCallout kind="destroys">
+          <p>
+            {renderProse(
+              leftoverDeleteBodyProse(
+                folder?.path ?? "",
+                folderPresent,
+                folder?.left_by !== "manager",
+              ),
+            )}
+          </p>
+          {branches.length > 0 && deleteBranches ? (
+            <p data-testid="delete-leftover-branch-fate">
+              {renderProse(
+                leftoverBranchFateProse(branches, deleteBranches, folderPresent),
+              )}
+            </p>
+          ) : null}
+          {warning !== null ? (
+            <p data-testid="delete-leftover-branch-warning">{renderProse(warning)}</p>
+          ) : null}
+        </DialogCallout>
+        {branches.length > 0 && !deleteBranches ? (
+          <p data-testid="delete-leftover-branch-fate" className="text-sm text-muted-foreground">
             {renderProse(
               leftoverBranchFateProse(branches, deleteBranches, folderPresent),
             )}
@@ -402,35 +501,23 @@ function ConfirmDeleteLeftoverFolder() {
           <p
             key={branch.name}
             data-testid="delete-leftover-kept-branch"
-            className="text-muted-foreground"
+            className="text-sm text-muted-foreground"
           >
             {renderProse(leftoverKeptBranchProse(branch))}
           </p>
         ))}
       </div>
-      {branches.length > 0 ? (
-        <div className="grid gap-2">
-          {folderPresent ? (
-            <CheckboxRow
-              id="delete-leftover-branches"
-              checked={deleteBranches}
-              disabled={wait.pending}
-              onCheckedChange={(ticked) => {
-                if (folder) setAnswer({ path: folder.path, ticked })
-              }}
-            >
-              {renderProse(branchCheckboxLabel(branches))}
-            </CheckboxRow>
-          ) : null}
-          {warning !== null ? (
-            <p
-              data-testid="delete-leftover-branch-warning"
-              className="text-sm text-destructive"
-            >
-              {renderProse(warning)}
-            </p>
-          ) : null}
-        </div>
+      {branches.length > 0 && folderPresent ? (
+        <CheckboxRow
+          id="delete-leftover-branches"
+          checked={deleteBranches}
+          disabled={wait.pending}
+          onCheckedChange={(ticked) => {
+            if (folder) setAnswer({ path: folder.path, ticked })
+          }}
+        >
+          {renderProse(branchCheckboxLabel(branches))}
+        </CheckboxRow>
       ) : null}
       <ConfirmRefusal refusal={wait.refusal} />
     </Modal>
@@ -444,6 +531,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const projectId = useHeldWhileClosed(open, state.attachWorktreeTarget) ?? ""
   const attachWorktreeEntries = useHeldWhileClosed(open, state.attachWorktreeEntries)
   const attachWorktreeLeftovers = useHeldWhileClosed(open, state.attachWorktreeLeftovers)
+  const attachWorktreePersons = useHeldWhileClosed(open, state.attachWorktreePersons)
   const attachWorktreeLoading = useHeldWhileClosed(open, state.attachWorktreeLoading)
   const attachWorktreeError = useHeldWhileClosed(open, state.attachWorktreeError) ?? null
   const attachWorktreeFromPicker = useHeldWhileClosed(open, state.attachWorktreeFromPicker)
@@ -460,15 +548,22 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   // The name it had, kept once the project is gone and the dialog is closing.
   const [projectName, setProjectName] = useState(project?.name ?? "project")
   if (project && project.name !== projectName) setProjectName(project.name)
-  const adoptable = attachWorktreeEntries.filter((e) => e.adoptable)
-  const attached = attachWorktreeEntries.filter(
+  const duxs = attachWorktreeEntries.filter((e) => e.maker === "dux")
+  const adoptable = duxs.filter((e) => e.adoptable)
+  const attached = duxs.filter(
     (e) => !e.adoptable && !e.being_removed && e.agent_id !== null,
   )
   // Occupied by a non-owning process (e.g. standalone agent or stopping CLI).
-  const inUse = attachWorktreeEntries.filter(
+  const inUse = duxs.filter(
     (e) => !e.adoptable && !e.being_removed && e.agent_id === null,
   )
+  const unknownMaker = attachWorktreeEntries.filter(
+    (e) => e.maker === "unknown" && !e.being_removed,
+  )
   const beingRemoved = attachWorktreeEntries.filter((e) => e.being_removed)
+  const pickedPersons =
+    attachWorktreePersons.find((w) => w.worktree_path === selected && w.unavailable === null) ??
+    null
 
   function agentName(entry: ProjectWorktreeEntryView): string | undefined {
     const session = spine?.sessions.find((s) => s.id === entry.agent_id)
@@ -481,14 +576,14 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const invalidNonEmpty = !empty && !isValidAgentName(name)
   const disabled = !selected || empty || invalidNonEmpty
   const refusal = !selected
-    ? "Pick an unused worktree first."
+    ? "Pick a worktree no agent works in first."
     : empty
       ? "Type a display name for the agent first."
       : invalidNonEmpty
         ? INVALID_AGENT_NAME
         : null
 
-  function handleSelect(entry: ProjectWorktreeEntryView) {
+  function handleSelect(entry: { worktree_path: string }) {
     setSelected(entry.worktree_path)
     if (name.trim() === "") setName(sanitizeAgentName(pathTail(entry.worktree_path)))
   }
@@ -519,7 +614,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
           Worktrees in <InlineCode>{projectName}</InlineCode>
         </>
       }
-      description="Every worktree dux manages for this project. Pick an unused one to start an agent on its existing branch, or remove one you are done with."
+      description="This project's worktrees, dux's and your own. Pick one no agent works in to start an agent on its branch, or remove one of dux's you are done with."
       back={attachWorktreeFromPicker ? { label: "Projects", onSelect: handleBack } : undefined}
       submit={{
         label: "Create agent",
@@ -538,10 +633,8 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
             <div className="flex h-64 items-center justify-center max-md:h-40">
               <Spinner size="lg" tone="muted" />
             </div>
-          ) : adoptable.length === 0 &&
-            attached.length === 0 &&
-            inUse.length === 0 &&
-            beingRemoved.length === 0 &&
+          ) : attachWorktreeEntries.length === 0 &&
+            attachWorktreePersons.length === 0 &&
             attachWorktreeLeftovers.length === 0 ? (
             // The spinner's box, so the dialog keeps its height when the list
             // turns out empty or failed to load.
@@ -612,6 +705,69 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                   </div>
                 )
               })}
+              {attachWorktreePersons.length > 0 ? (
+                <>
+                  <div className="pt-2">
+                    <ModalGroupHeading inset caption="You made these, and dux never removes them. Pick one to start an agent in it.">
+                      Your own worktrees
+                    </ModalGroupHeading>
+                  </div>
+                  {attachWorktreePersons.map((worktree) =>
+                    worktree.unavailable === null ? (
+                      <PersonsWorktreeRow
+                        key={worktree.worktree_path}
+                        worktree={worktree}
+                        selected={selected === worktree.worktree_path}
+                        pending={wait.pending}
+                        onSelect={() => handleSelect(worktree)}
+                      />
+                    ) : (
+                      <div
+                        key={worktree.worktree_path}
+                        className="flex min-h-11 cursor-not-allowed items-center gap-x-2.5 px-3 py-2 text-left opacity-70 max-md:flex-wrap md:min-h-0"
+                      >
+                        <PersonsWorktreeRowBody worktree={worktree} />
+                      </div>
+                    ),
+                  )}
+                </>
+              ) : null}
+              {unknownMaker.length > 0 ? (
+                <>
+                  <div className="pt-2">
+                    <ModalGroupHeading inset caption="Either of you may have made them, so dux starts no agent in them. Removing one keeps its branch.">
+                      dux cannot tell who made these
+                    </ModalGroupHeading>
+                  </div>
+                  {unknownMaker.map((entry) => (
+                    <div
+                      key={entry.worktree_path}
+                      className="flex min-h-11 w-full items-center gap-1 pr-1 md:min-h-0"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 max-md:flex-wrap">
+                        <WorktreeRowBody entry={entry} inUse={entry.in_use} />
+                      </div>
+                      <DropdownMenu>
+                        <EllipsisMenuTrigger placement="row" aria-label="Worktree actions" />
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onClick={() => clipboardWorktree(entry.worktree_path)}>
+                            <Copy />
+                            Copy path
+                          </DropdownMenuItem>
+                          {removable(entry) ? (
+                            <DropdownMenuItem
+                              onClick={() => openDeleteWorktree(projectId, entry)}
+                            >
+                              <Trash2 />
+                              Delete worktree…
+                            </DropdownMenuItem>
+                          ) : null}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  ))}
+                </>
+              ) : null}
               {attached.length > 0 ? (
                 <>
                   <div className="pt-2">
@@ -716,6 +872,19 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
             )}
           </FormGroup>
           {project ? <StartsProviderNote provider={project.default_provider} /> : null}
+          {pickedPersons !== null ? (
+            <DialogCallout kind="caution" data-testid="persons-worktree-caution">
+              <p>
+                {renderProse(
+                  externalWorktreeNoteProse(
+                    pickedPersons.worktree_path,
+                    pickedPersons.branch_name,
+                    project?.startup_command ?? null,
+                  ),
+                )}
+              </p>
+            </DialogCallout>
+          ) : null}
         </div>
       ) : null}
       </fieldset>

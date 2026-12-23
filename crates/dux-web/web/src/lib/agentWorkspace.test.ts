@@ -14,6 +14,7 @@ import {
   managedWorkspace,
   matchWorkspace,
   newTerminalLabel,
+  personsWorktree,
   workspacePlace,
   sessionLabel,
   standaloneAgentDefaultName,
@@ -91,6 +92,31 @@ describe("agent workspace", () => {
     expect(workspaceDirectory(managed)).toBe("/managed/wt")
     expect(managedWorkspace(managed)).not.toBeNull()
     expect(folderWorkspace(managed)).toBeNull()
+  })
+
+  // The engine offers an agent in the person's own worktree push, pull, fork,
+  // pull-request branches and the startup command, so the browser does too;
+  // dux never removes that worktree, which only it answers.
+  it("gives an agent in the person's own worktree the branch features and keeps its worktree", () => {
+    const persons: AgentWorkspaceWire = {
+      kind: "external",
+      project_id: "p1",
+      branch_name: "hotfix/login",
+      initial_branch: "hotfix/login",
+      source_branch: "main",
+      worktree_path: "/srv/code/api-hotfix",
+      worktree_label: "~/code/api-hotfix",
+      repo_status: "working_repo",
+      quiet_reason: "",
+      no_branch_checked_out: false,
+    }
+    expect(supportsBranchGit(persons)).toBe(true)
+    expect(personsWorktree(persons)).toEqual({
+      label: "~/code/api-hotfix",
+      branch: "hotfix/login",
+    })
+    expect(personsWorktree(managed)).toBeNull()
+    expect(personsWorktree(folder("working_repo"))).toBeNull()
   })
 
   // The whole point of the either/or: a standalone agent has no branch, and

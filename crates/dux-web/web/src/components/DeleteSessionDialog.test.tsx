@@ -1244,6 +1244,11 @@ describe("DeleteSessionDialog", () => {
     ])
     render(<DeleteSessionDialog />)
     expect(screen.queryByRole("checkbox")).toBeNull()
+    const stays = paragraph(/^Its worktree/)
+    expect(stays.textContent).toBe(
+      "Its worktree ~/src/app-spike and its branch spike stay as they are: you made them, and dux never removes either.",
+    )
+    expect(chipsIn(stays)).toEqual(["~/src/app-spike", "spike"])
     expect(branchUnpushed).not.toHaveBeenCalled()
     expect(folderFiles).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Delete" }))

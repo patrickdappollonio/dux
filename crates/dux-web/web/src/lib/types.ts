@@ -342,6 +342,37 @@ export interface ProjectWorktreeEntryView {
   being_removed: boolean
   /** External blocker sentence (excluding the owning agent), or null. */
   in_use?: string | null
+  /** `unknown` when dux cannot tell whether it or the person made the worktree:
+   * never adoptable, and removed only after a confirmation that says so. */
+  maker: "dux" | "unknown"
+  /** Uncommitted files of an `unknown` row, or null when not counted. */
+  uncommitted_files: number | null
+  /** git's reason when dux could not look for uncommitted files, else null. */
+  uncommitted_files_error: string | null
+}
+
+/** Why no agent may be started in a worktree; mirrors `dux_core::worker::WorktreeUnavailable`. */
+export type WorktreeUnavailableView =
+  | { kind: "project_checkout" }
+  | { kind: "other_project_checkout"; name: string }
+  | { kind: "main_working_tree" }
+  | { kind: "held_by_agent"; name: string }
+  | { kind: "outside_project_folder" }
+  | { kind: "maker_unknown" }
+  | { kind: "folder_gone" }
+  | { kind: "no_branch" }
+
+/** One of the project's worktrees the person made, the checkout included. */
+export interface PersonsWorktreeView {
+  worktree_path: string
+  /** The path with the server's home written `~`. */
+  worktree_label: string
+  /** Display label: the branch name, or a `"detached <sha>"` stand-in. */
+  branch_name: string
+  branch: string | null
+  agent_id: string | null
+  /** Why no agent may be started in it, or null when one may. */
+  unavailable: WorktreeUnavailableView | null
 }
 
 /** Worktree directory left behind after git finished removal (e.g. concurrent writes);

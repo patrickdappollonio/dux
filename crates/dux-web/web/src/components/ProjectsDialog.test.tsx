@@ -35,6 +35,9 @@ const WORKTREE = {
   dirty: false,
   agent_id: null,
   being_removed: false,
+  maker: "dux",
+  uncommitted_files: null,
+  uncommitted_files_error: null,
 }
 
 type FetchCall = { url: string; method: string }
@@ -58,7 +61,7 @@ function installBootStubs() {
       // The Worktrees dialog's listing: one unused worktree it can adopt.
       if (String(url).endsWith("/worktrees")) {
         return Promise.resolve(
-          new Response(JSON.stringify({ entries: [WORKTREE] }), { status: 200 }),
+          new Response(JSON.stringify({ entries: [WORKTREE], persons: [] }), { status: 200 }),
         )
       }
       if (String(url).endsWith("/branches")) {

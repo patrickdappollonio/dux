@@ -16,6 +16,7 @@ import type {
   InspectKind,
   LeftoverFolderWire,
   OperationView,
+  PersonsWorktreeView,
   ProjectWorktreeEntryView,
   StartupLogContent,
   StartupLogsList,
@@ -120,6 +121,19 @@ const changeError = refusalAs(
   (message, status, read) => new ProjectsApiError(message, status, read),
 )
 
+/** What deleting a project with its worktrees does with each of its agents'
+ * worktrees (mirrors `DeleteWorktreesPlan`): full paths, each worktree once. */
+export interface DeleteWorktreesPlan {
+  /** dux's worktrees the delete removes. */
+  removed: string[]
+  /** dux's worktrees it keeps, as one the person made is inside. */
+  holding: string[]
+  /** dux's worktrees it keeps, as another worktree is inside. */
+  holding_others: string[]
+  /** The person's worktrees the project's agents run in. */
+  persons: string[]
+}
+
 /** The body of `POST /api/v1/projects`. */
 export interface CreateProjectBody {
   path: string
@@ -204,6 +218,7 @@ export const projectsApi = {
     request<{
       entries: ProjectWorktreeEntryView[]
       leftovers?: LeftoverFolderWire[]
+      persons: PersonsWorktreeView[]
     }>(
       "GET",
       `${projectUrl(id)}/worktrees`,
@@ -211,10 +226,24 @@ export const projectsApi = {
       { read: true },
     ),
   // 200 when removed; non-2xx with x-dux-done when partly made (e.g. branch refused or folder left).
-  deleteWorktree: (id: string, worktreePath: string, deleteBranch: boolean) =>
+  // `makerUnknown` says the person confirmed removing a worktree dux cannot tell it made.
+  deleteWorktree: (
+    id: string,
+    worktreePath: string,
+    deleteBranch: boolean,
+    makerUnknown = false,
+  ) =>
     request<DeleteWorktreeReply>(
       "DELETE",
-      `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
+      `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}${makerUnknown ? "&maker_unknown=true" : ""}`,
+    ),
+  // Which of the project's agents' worktrees a delete with its worktrees removes and which it keeps.
+  deleteWorktreesPlan: (id: string) =>
+    request<DeleteWorktreesPlan>(
+      "GET",
+      `${projectUrl(id)}/delete-worktrees`,
+      undefined,
+      { read: true },
     ),
   // 200 with the busy's key once the named programs are being stopped; how it ends rides the status stream.
   // `accepted` goes ahead over exactly the attached devices a refusal named.
@@ -223,13 +252,14 @@ export const projectsApi = {
     asked: QuestionId,
     folder: string,
     deleteBranch: boolean,
+    makerUnknown: boolean,
     programs: NamedProgram[],
     accepted: readonly string[] | null = null,
   ) =>
     request<{ key: string | null }>(
       "POST",
       `${projectUrl(id)}/worktrees/stop-programs` + forceConnectedQuery(accepted, true),
-      { asked, folder, delete_branch: deleteBranch, programs },
+      { asked, folder, delete_branch: deleteBranch, maker_unknown: makerUnknown, programs },
     ),
   // Whether question `asked` about the worktree's programs still stands; `unknown` when dux cannot tell.
   stopProgramsStanding: (id: string, folder: string, asked: QuestionId) =>

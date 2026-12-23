@@ -137,6 +137,11 @@ const ALLOWED: { file: string; line: string; reason: string }[] = [
   },
   {
     file: "components/WorktreesDialog.tsx",
+    line: '<span className="truncate font-mono text-sm">{worktree.branch_name}</span>',
+    reason: "A worktree row of the person's that is only its branch: a list row, out of the chip rule's scope.",
+  },
+  {
+    file: "components/WorktreesDialog.tsx",
     line: '<span className="truncate font-mono text-sm">{pathTail(folder.path)}</span>',
     reason: "A left-over folder row that is only its folder's name: a list row, out of the chip rule's scope.",
   },

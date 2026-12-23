@@ -95,6 +95,16 @@ enum ProjectTerminal {
 
 /// [`boot_with_wait`], with what a project terminal runs.
 async fn boot_with(removal_wait_seconds: Option<u16>, terminal: ProjectTerminal) -> Fixture {
+    boot_with_agents(removal_wait_seconds, terminal, |_| Vec::new()).await
+}
+
+/// [`boot_with`], with the agents `agents` makes from the scratch root saved
+/// beside `s1` before dux starts.
+async fn boot_with_agents(
+    removal_wait_seconds: Option<u16>,
+    terminal: ProjectTerminal,
+    agents: impl FnOnce(&Path) -> Vec<dux_core::model::AgentSession>,
+) -> Fixture {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -151,6 +161,9 @@ async fn boot_with(removal_wait_seconds: Option<u16>, terminal: ProjectTerminal)
         store
             .create_session(&sample_session("s1", held.to_string_lossy().as_ref()))
             .expect("save the test agent");
+        for agent in agents(&root) {
+            store.create_session(&agent).expect("save the test agent");
+        }
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
@@ -286,6 +299,99 @@ async fn listing_reports_dirtiness_and_the_holding_agent() {
     assert_eq!(
         held["agent_id"], "s1",
         "an attached row must name the agent holding it so the UI can point there"
+    );
+}
+
+/// The project's worktrees dux did not make come in a list of their own, never
+/// among dux's, each with its home-shortened path, its branch and, when it
+/// cannot take an agent, why: the checkout itself, a worktree with no branch,
+/// one whose folder is gone, and one an agent already works in.
+#[tokio::test]
+async fn the_persons_own_worktrees_are_listed_apart_with_why_one_cannot_take_an_agent() {
+    let f = boot_with_agents(None, ProjectTerminal::Default, |root| {
+        let mine = root.join("outside").join("mine");
+        let mut agent = sample_session("x1", mine.to_string_lossy().as_ref());
+        agent.title = Some("api-hotfix".to_string());
+        agent.workspace =
+            dux_core::model::AgentWorkspace::External(dux_core::model::ExternalWorkspace {
+                project_id: "p1".to_string(),
+                project_path: None,
+                source_branch: "main".to_string(),
+                branch_name: "mine".to_string(),
+                initial_branch: "mine".to_string(),
+                worktree_path: mine.to_string_lossy().into_owned(),
+            });
+        vec![agent]
+    })
+    .await;
+    let repo = f.tmp.path().join("repo");
+    let outside = f.tmp.path().join("outside");
+    let (detached, gone, mine) = (
+        outside.join("detached"),
+        outside.join("gone"),
+        outside.join("mine"),
+    );
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            detached.to_string_lossy().as_ref(),
+        ],
+    );
+    for (path, branch) in [(&gone, "gone"), (&mine, "mine")] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_string_lossy().as_ref(),
+            ],
+        );
+    }
+    std::fs::remove_dir_all(&gone).expect("remove the test folder");
+
+    let (status, body) = list(f.addr, "p1").await;
+    assert_eq!(status, 200, "got {body}");
+    let persons = body["persons"].as_array().expect("persons array");
+    let row = |path: &Path| {
+        persons
+            .iter()
+            .find(|row| row["worktree_path"] == path.to_string_lossy().as_ref())
+            .unwrap_or_else(|| panic!("no row for {} in {body}", path.display()))
+    };
+    let ext = row(&f.external);
+    assert_eq!(ext["branch"], "ext");
+    assert_eq!(ext["branch_name"], "ext");
+    assert!(ext["unavailable"].is_null(), "{ext}");
+    assert!(ext["agent_id"].is_null(), "{ext}");
+    assert_eq!(
+        ext["worktree_label"],
+        f.external.to_string_lossy().as_ref(),
+        "outside any home, the label is the path"
+    );
+    assert_eq!(row(&repo)["unavailable"]["kind"], "project_checkout");
+    assert!(row(&detached)["branch"].is_null());
+    assert_eq!(row(&detached)["unavailable"]["kind"], "no_branch");
+    assert_eq!(row(&gone)["unavailable"]["kind"], "folder_gone");
+    let held = row(&mine);
+    assert_eq!(held["agent_id"], "x1");
+    assert_eq!(held["unavailable"]["kind"], "held_by_agent");
+    assert_eq!(held["unavailable"]["name"], "api-hotfix");
+    assert!(
+        body["entries"]
+            .as_array()
+            .expect("entries array")
+            .iter()
+            .all(|entry| persons
+                .iter()
+                .all(|row| row["worktree_path"] != entry["worktree_path"])),
+        "no worktree of the person's is among dux's: {body}"
     );
 }
 

@@ -2,6 +2,7 @@ import {
   AttachedSection,
   DrivenElsewhereSection,
 } from "@/components/AttachedSection"
+import { DialogCallout } from "@/components/DialogCallout"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import {
   drivenElsewhereHint,
@@ -10,22 +11,69 @@ import {
 import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { Modal } from "@/components/modal"
 import { useEffect, useRef, useState } from "react"
-import { WorktreeFilesNote } from "@/components/WorktreeFilesNote"
 import { closeDeleteProject, deleteProject, useDux } from "@/lib/store"
-import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
+import {
+  type AgentWorktree,
+  agentWorktree,
+  sessionLabel,
+  workspaceProjectId,
+} from "@/lib/agentWorkspace"
 import {
   type UncommittedAnswer,
   uncommittedAnswer,
   worktreeFilesNote,
 } from "@/lib/deleteAgent"
+import { formatRegularCount } from "@/lib/formatRegularCount"
 import { errorNotice } from "@/lib/jsonRequest"
+import { type DeleteWorktreesPlan, projectsApi } from "@/lib/projectsApi"
 import { sessionsApi } from "@/lib/sessionsApi"
-import { deleteProjectProse } from "@/lib/projectConfirm"
+import {
+  deleteProjectKeptProse,
+  deleteProjectLeadProse,
+} from "@/lib/projectConfirm"
 import { type Prose, proseText, renderProse } from "@/lib/prose"
 
 type WorktreeFilesState =
   | { kind: "answer"; answer: UncommittedAnswer }
   | { kind: "failed"; prose: Prose }
+
+/** What the delete does with each worktree before dux has asked git: the
+ * person's stay, one of dux's with one of theirs inside stays, the rest go. */
+function planFromRecords(worktrees: readonly AgentWorktree[]): DeleteWorktreesPlan {
+  const once = (kind: "duxs" | "persons") => [
+    ...new Set(worktrees.flatMap((w) => (w.kind === kind ? [w.path] : []))),
+  ]
+  const persons = once("persons")
+  const holds = (path: string) => persons.some((inner) => inner.startsWith(`${path}/`))
+  const duxs = once("duxs")
+  return {
+    removed: duxs.filter((path) => !holds(path)),
+    holding: duxs.filter(holds),
+    holding_others: [],
+    persons,
+  }
+}
+
+// The plan git answers for this open, or null until it has; a failed read
+// leaves the plan from dux's records.
+function useDeletePlan(open: boolean, projectId: string | null) {
+  const [answer, setAnswer] = useState<{ for: string; plan: DeleteWorktreesPlan } | null>(null)
+  const key = open ? projectId : null
+  useEffect(() => {
+    if (key === null) return
+    let live = true
+    projectsApi.deleteWorktreesPlan(key).then(
+      (plan) => {
+        if (live) setAnswer({ for: key, plan })
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [key])
+  return answer !== null && answer.for === key ? answer.plan : null
+}
 
 // Advisory per-worktree uncommitted-file notes, re-queried on each open without blocking confirm.
 function useProjectWorktreeNotes(
@@ -98,7 +146,7 @@ function useProjectWorktreeNotes(
   })
 }
 
-// Cascade counterpart to `RemoveProjectDialog` that also deletes every agent's worktree on disk.
+// Cascade counterpart to `RemoveProjectDialog` that also deletes the worktrees dux made for its agents.
 export function DeleteProjectDialog() {
   const { deleteProjectTarget, spine } = useDux()
 
@@ -116,12 +164,34 @@ export function DeleteProjectDialog() {
       (s) => workspaceProjectId(s.workspace) === deleteProjectTarget,
     ) ?? []
   const agentCount = projectSessions.length
-  // A project's agents are all managed, and every worktree goes with it.
-  const worktrees = projectSessions.map((s) => ({
-    id: s.id,
-    name: sessionLabel(s),
-  }))
-  const notes = useProjectWorktreeNotes(isOpen, worktrees)
+  const worktrees = projectSessions.map((s) => agentWorktree(s.workspace))
+  const plan = useDeletePlan(isOpen, deleteProjectTarget) ?? planFromRecords(worktrees)
+  const labelOf = (path: string) => {
+    for (const w of worktrees) {
+      if (w.kind !== "none" && w.path === path && w.label !== "") return w.label
+    }
+    return path
+  }
+  const labels = {
+    removed: plan.removed.map(labelOf),
+    holding: plan.holding.map(labelOf),
+    persons: plan.persons.map(labelOf),
+    holding_others: plan.holding_others.map(labelOf),
+  }
+  const kept = deleteProjectKeptProse(labels)
+  // One agent per worktree that goes: its uncommitted files go with it.
+  const asked = new Set<string>()
+  const going = projectSessions.flatMap((s, index) => {
+    const worktree = worktrees[index]
+    if (worktree.kind !== "duxs" || !plan.removed.includes(worktree.path)) return []
+    if (asked.has(worktree.path)) return []
+    asked.add(worktree.path)
+    return [{ id: s.id, name: sessionLabel(s) }]
+  })
+  const notes = useProjectWorktreeNotes(isOpen, going)
+  const losses = notes.filter(({ note }) => note.tone !== "quiet")
+  const looking = notes.filter(({ note }) => note.tone === "quiet")
+  const removedCount = plan.removed.length
 
   async function handleConfirm() {
     if (!deleteProjectTarget) return
@@ -130,6 +200,12 @@ export function DeleteProjectDialog() {
     if (done) closeDeleteProject()
   }
 
+  const body =
+    kept.length > 0 ||
+    notes.length > 0 ||
+    driven.length > 0 ||
+    (blockers !== null && blockers.length > 0)
+
   return (
     <Modal
       kind="confirm"
@@ -137,26 +213,41 @@ export function DeleteProjectDialog() {
       vanished={!present}
       onClose={closeDeleteProject}
       title="Delete project?"
-      description={renderProse(deleteProjectProse(name, agentCount))}
+      description={renderProse(deleteProjectLeadProse(name, agentCount, labels))}
       cancelLabel="Cancel"
       safeRef={cancelRef}
       confirm={guardedConfirmAction({
-        verb: "Delete",
+        verb:
+          removedCount > 0
+            ? `Delete project and ${formatRegularCount(removedCount, "worktree")}`
+            : "Delete project",
         drivenHint: drivenElsewhereHint(driven),
         blockers,
         pending,
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {notes.length > 0 || driven.length > 0 || blockers?.length ? (
+      {body ? (
         <>
-          {notes.length > 0 && (
-            <div className="flex flex-col gap-1">
-              {notes.map(({ id, note }) => (
-                <WorktreeFilesNote key={id} note={note} />
+          {kept.length > 0 && (
+            <DialogCallout kind="caution" data-testid="delete-project-kept">
+              {kept.map((sentence, index) => (
+                <p key={index}>{renderProse(sentence)}</p>
               ))}
-            </div>
+            </DialogCallout>
           )}
+          {losses.length > 0 && (
+            <DialogCallout kind="destroys" data-testid="delete-project-losses">
+              {losses.map(({ id, note }) => (
+                <p key={id}>{renderProse(note.prose)}</p>
+              ))}
+            </DialogCallout>
+          )}
+          {looking.map(({ id, note }) => (
+            <p key={id} className="text-sm text-muted-foreground">
+              {renderProse(note.prose)}
+            </p>
+          ))}
           <DrivenElsewhereSection driven={driven} />
           <AttachedSection blockers={blockers} />
         </>

@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { renderNotice } from "@/components/renderNotice"
-import { TriangleAlert } from "lucide-react"
 import { StatusPill } from "@/components/StatusPill"
 import { CheckboxRow } from "@/components/CheckboxRow"
+import { DialogCallout } from "@/components/DialogCallout"
 import { ErrorLine } from "@/components/ErrorLine"
-import { Notice } from "@/components/Notice"
 import { WorktreeFilesNote } from "@/components/WorktreeFilesNote"
 import { InlineCode } from "@/components/ui/inline-code"
 import { AttachedSection } from "@/components/AttachedSection"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
-import { folderWorkspace, managedWorkspace, sessionLabel } from "@/lib/agentWorkspace"
+import {
+  folderWorkspace,
+  managedWorkspace,
+  personsWorktree,
+  sessionLabel,
+} from "@/lib/agentWorkspace"
 import {
   boxCountFailures,
   branchesCheckFailedProse,
@@ -27,6 +31,7 @@ import {
   folderKeptForAgentProse,
   otherBranchesLabelProse,
   otherBranchesWarningProse,
+  personsWorktreeStaysProse,
   protectedBranchesProse,
   type UnpushedAnswer,
   uncommittedAnswer,
@@ -306,6 +311,7 @@ export function DeleteSessionDialog() {
   const name = session ? sessionLabel(session) : undefined
   const managed = session ? managedWorkspace(session.workspace) : null
   const folder = session ? folderWorkspace(session.workspace) : null
+  const persons = session ? personsWorktree(session.workspace) : null
   const ready = offer.state === "ready" ? offer.offer : null
   const current = ready?.current ?? null
   const others = ready?.others ?? []
@@ -465,9 +471,9 @@ export function DeleteSessionDialog() {
             {renderProse(folderBoxLabelProse(createdFolder.folder_label))}
           </CheckboxRow>
           {filesWarning !== null && (
-            <Notice shape="box" tone="warning" icon={TriangleAlert} announce="static">
-              {renderProse(filesWarning)}
-            </Notice>
+            <DialogCallout kind="destroys">
+              <p>{renderProse(filesWarning)}</p>
+            </DialogCallout>
           )}
           {filesError !== null && (
             <ErrorLine shape="block" announce="silent">
@@ -479,6 +485,11 @@ export function DeleteSessionDialog() {
       {madeFolder !== null && sharedWith !== null && (
         <p className="text-sm text-muted-foreground">
           {renderProse(folderKeptForAgentProse(madeFolder.folder_label, sharedWith))}
+        </p>
+      )}
+      {persons && (
+        <p className="text-sm text-muted-foreground">
+          {renderProse(personsWorktreeStaysProse(persons.label, persons.branch))}
         </p>
       )}
       {folder && madeFolder === null && (

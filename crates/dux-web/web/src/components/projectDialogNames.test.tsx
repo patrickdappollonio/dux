@@ -173,7 +173,7 @@ describe("project confirmations name the project as a chip", () => {
     render(<DeleteProjectDialog />)
     const note = screen.getByText(/driven from another device/)
     expect(chips(note)).toEqual(["Terminal 3"])
-    expect((screen.getByRole("button", { name: "Delete" }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole("button", { name: "Delete project" }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it("Delete project names the device driving its terminal from the workspace document", async () => {

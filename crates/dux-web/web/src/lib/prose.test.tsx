@@ -30,6 +30,7 @@ import {
   folderFilesProse,
   otherBranchesLabelProse,
   otherBranchesWarningProse,
+  personsWorktreeStaysProse,
   protectedBranchesProse,
   branchLossProse,
   unpushedCountFailureProse,
@@ -74,6 +75,9 @@ import {
   copyUncommittedLabelProse,
   externalWorktreeNoteProse,
   terminalRunningProse,
+  unknownMakerRemovalProse,
+  type WorktreeDirt,
+  worktreeUnavailableCaptionProse,
 } from "./prose"
 import {
   recreateConfirmProse,
@@ -81,7 +85,7 @@ import {
 } from "./recreateWorkingCopy"
 import { renameBranchNoteProse } from "./renameAgent"
 import { blockedProse, endingSentence } from "./tabVerdict"
-import type { UndeletableBranchView } from "./types"
+import type { UndeletableBranchView, WorktreeUnavailableView } from "./types"
 
 describe("a name's bidi controls", () => {
   it("are dropped by both chip builders", () => {
@@ -235,7 +239,23 @@ describe("the sentences both surfaces print", () => {
         return deleteProjectProse(
           (args.project_name as string | null) ?? undefined,
           args.agent_count as number,
+          {
+            removed: (args.removed as string[] | undefined) ?? [],
+            holding: (args.holding as string[] | undefined) ?? [],
+            persons: (args.persons as string[] | undefined) ?? [],
+            holding_others: (args.holding_others as string[] | undefined) ?? [],
+          },
         )
+      case "unknown_maker_removal":
+        return unknownMakerRemovalProse(
+          args.path as string,
+          args.branch as string | null,
+          args.dirty as WorktreeDirt,
+        )
+      case "worktree_unavailable_caption":
+        return worktreeUnavailableCaptionProse(args as unknown as WorktreeUnavailableView)
+      case "persons_worktree_stays":
+        return personsWorktreeStaysProse(args.worktree as string, args.branch as string)
       case "remove_project_confirm":
         return removeProjectProse(
           (args.project_name as string | null) ?? undefined,

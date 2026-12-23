@@ -326,6 +326,7 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
       if (calls === 1) {
         return new Response(
           JSON.stringify({
+            persons: [],
             entries: [
               {
                 branch_name: "feat",
@@ -461,6 +462,7 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
         if (listCalls === 1) {
           return new Response(
             JSON.stringify({
+              persons: [],
               entries: [
                 {
                   branch_name: "feat",
@@ -757,6 +759,7 @@ describe("missing subjects vs passing failures", () => {
         }
         return new Response(
           JSON.stringify({
+            persons: [],
             entries: [{ name: "gone.log", modified_at: null }],
             selected: { name: "gone.log", content: "ok" },
           }),

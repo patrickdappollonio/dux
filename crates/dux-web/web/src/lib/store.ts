@@ -299,6 +299,7 @@ import type {
   OperationView,
   ProjectShortcutListView,
   ProjectWorktreeEntryView,
+  PersonsWorktreeView,
   LeftoverFolderView,
   PrKeyView,
   SessionView,
@@ -570,6 +571,8 @@ export interface DuxState {
   attachWorktreeEntries: ProjectWorktreeEntryView[]
   // Leftover folders from incomplete worktree deletes, filled alongside entries.
   attachWorktreeLeftovers: LeftoverFolderView[]
+  // The project's worktrees the person made, filled alongside entries.
+  attachWorktreePersons: PersonsWorktreeView[]
   attachWorktreeLoading: boolean
   attachWorktreeError: Notice | null
   // True when opened from the project picker, enabling the Back control.
@@ -937,6 +940,7 @@ let state: DuxState = {
   attachWorktreeTarget: null,
   attachWorktreeEntries: [],
   attachWorktreeLeftovers: [],
+  attachWorktreePersons: [],
   attachWorktreeLoading: false,
   attachWorktreeError: null,
   attachWorktreeFromPicker: false,
@@ -7389,6 +7393,7 @@ export function openAttachWorktree(
     attachWorktreeTarget: projectId,
     attachWorktreeEntries: [],
     attachWorktreeLeftovers: [],
+    attachWorktreePersons: [],
     attachWorktreeLoading: true,
     attachWorktreeError: null,
     attachWorktreeFromPicker: fromPicker,
@@ -7407,6 +7412,7 @@ function loadProjectWorktrees(projectId: string): void {
       setState({
         attachWorktreeEntries: res.entries,
         attachWorktreeLeftovers: (res.leftovers ?? []).map(normalizeLeftover),
+        attachWorktreePersons: res.persons,
         attachWorktreeLoading: false,
         attachWorktreeError: null,
       })
@@ -7460,13 +7466,15 @@ function refreshWorktreeManager(projectId: string): void {
   loadProjectWorktreeCounts()
 }
 
-/** Removes an adoptable worktree, reports the server's outcome, and refreshes the listing. */
+/** Removes a worktree the manager lists, reports the server's outcome, and refreshes the
+ * listing; `makerUnknown` says the person confirmed one dux cannot tell it made. */
 export function deleteProjectWorktree(
   projectId: string,
   worktreePath: string,
   deleteBranch: boolean,
+  makerUnknown = false,
 ): Promise<ConfirmAnswer> {
-  return projectsApi.deleteWorktree(projectId, worktreePath, deleteBranch).then(
+  return projectsApi.deleteWorktree(projectId, worktreePath, deleteBranch, makerUnknown).then(
     (reply): ConfirmAnswer => {
       const report = worktreeDeleteReport(worktreePath, reply)
       notify(report.tone, report.message, { sticky: report.sticky })
@@ -7616,9 +7624,17 @@ export function stopProgramsAndDeleteWorktree(
   // A stop already under way is the answer to a second press too.
   if (state.stopProgramsBusy) return Promise.resolve({ kind: "went" })
   setState({ stopProgramsBusy: true })
-  const { asked, project_id, folder, delete_branch, programs } = ask.target
+  const { asked, project_id, folder, delete_branch, maker_unknown, programs } = ask.target
   return projectsApi
-    .stopProgramsAndDeleteWorktree(project_id, asked, folder, delete_branch, programs, accepted)
+    .stopProgramsAndDeleteWorktree(
+      project_id,
+      asked,
+      folder,
+      delete_branch,
+      maker_unknown,
+      programs,
+      accepted,
+    )
     .then(
       ({ key }): ConfirmAnswer => {
         if (state.stopProgramsAsk !== ask) return { kind: "went" }
@@ -7708,6 +7724,7 @@ export function closeAttachWorktree(): void {
     attachWorktreeTarget: null,
     attachWorktreeEntries: [],
     attachWorktreeLeftovers: [],
+    attachWorktreePersons: [],
     attachWorktreeLoading: false,
     attachWorktreeError: null,
     attachWorktreeFromPicker: false,
