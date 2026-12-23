@@ -898,6 +898,7 @@ pub(crate) fn perform_deferred_removal_in(
             processes,
             place,
             &claim,
+            &db_path,
         ) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
@@ -943,6 +944,13 @@ pub(crate) fn perform_deferred_removal_in(
                     )
                     .or_else(|| {
                         super::removal::managed_worktree_inside_keeps(project_path, managed, place)
+                    })
+                    .or_else(|| {
+                        crate::worktree_manager::not_the_worktree_dux_made(
+                            &db_path,
+                            std::path::Path::new(&managed.worktree_path),
+                        )
+                        .map(KeptReason::NotTheOneMade)
                     })
                 },
             )
@@ -1005,7 +1013,8 @@ fn with_late_sessions(
 }
 
 /// The reason a removal keeps the folder before it ends any process: the folder or
-/// its project does not answer, a worktree is inside it, or something dux never
+/// its project does not answer, a worktree is no longer the one dux made as the session
+/// database at `db_path` records it, a worktree is inside it, or something dux never
 /// ends runs in it. Blocking.
 fn kept_before_anything_ends(
     registry: &crate::process_sessions::AgentProcessRegistry,
@@ -1015,6 +1024,7 @@ fn kept_before_anything_ends(
     processes: &crate::engine::RemovalProcesses,
     place: RemovalPlace,
     claim: &crate::worktree_ops::RemovalClaim,
+    db_path: &std::path::Path,
 ) -> Option<KeptReason> {
     let folder = &managed.worktree_path;
     // A worktree inside whose own removal dux runs is waited for, not a reason.
@@ -1025,6 +1035,14 @@ fn kept_before_anything_ends(
         crate::worktree_ops::RemovalClaim::Join(_) => false,
     };
     removal_folders_silent(&[registry, live], folder, project_path, place)
+        // A folder that is not the one dux made is never dux's to take, nor its branch.
+        .or_else(|| {
+            crate::worktree_manager::not_the_worktree_dux_made(
+                db_path,
+                std::path::Path::new(folder),
+            )
+            .map(KeptReason::NotTheOneMade)
+        })
         // Asked again in the last look, for one made while the removal waited.
         .or_else(|| {
             super::removal::managed_worktree_inside_keeps_before_ending(
@@ -1173,7 +1191,7 @@ fn deferred_removal_result(
             None,
         ),
         // Kept for a worktree inside it, which every surface reports as kept.
-        Err(reason @ KeptReason::WorktreeInside(_)) => {
+        Err(reason @ (KeptReason::WorktreeInside(_) | KeptReason::NotTheOneMade(_))) => {
             (Err(StatusText::from(reason.prose().clone())), Some(reason))
         }
         Err(reason) => (
@@ -1349,6 +1367,9 @@ pub enum KeptReason {
     /// would delete that worktree too: the folder is kept, which is no
     /// failure. Its prose names that worktree and tells the user what to do.
     WorktreeInside(crate::prose::Prose),
+    /// The worktree is not the one dux made, or dux cannot tell it is, so its folder and branch
+    /// are left as they are, which is no failure. Its prose says why.
+    NotTheOneMade(crate::prose::Prose),
 }
 
 /// The programs that kept a folder, and the sentence for a surface that
@@ -1366,7 +1387,8 @@ impl KeptReason {
         match self {
             Self::NeedsInstruction(prose)
             | Self::AlreadyInstructs(prose)
-            | Self::WorktreeInside(prose) => prose,
+            | Self::WorktreeInside(prose)
+            | Self::NotTheOneMade(prose) => prose,
             Self::Programs(kept) => &kept.prose,
         }
     }
@@ -1376,7 +1398,8 @@ impl KeptReason {
         match self {
             Self::NeedsInstruction(prose)
             | Self::AlreadyInstructs(prose)
-            | Self::WorktreeInside(prose) => prose,
+            | Self::WorktreeInside(prose)
+            | Self::NotTheOneMade(prose) => prose,
             Self::Programs(kept) => kept.prose,
         }
     }
@@ -1412,6 +1435,7 @@ impl KeptReason {
             }
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
             Self::WorktreeInside(_) => Self::WorktreeInside(prose),
+            Self::NotTheOneMade(_) => Self::NotTheOneMade(prose),
         }
     }
 
@@ -1682,7 +1706,10 @@ pub(crate) fn wait_then_last_look_in(
 fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: KeptReason) -> KeptReason {
     match (place, occupant) {
         // The delete's final names the worktree it kept for one inside it.
-        (RemovalPlace::Worktree, kept @ KeptReason::WorktreeInside(_)) => kept,
+        (
+            RemovalPlace::Worktree,
+            kept @ (KeptReason::WorktreeInside(_) | KeptReason::NotTheOneMade(_)),
+        ) => kept,
         (RemovalPlace::Worktree, occupant) => {
             occupant.reworded(|occupant| occupied_after_wait_message(folder, occupant))
         }
@@ -1818,7 +1845,8 @@ pub(crate) fn occupied_after_wait_message(
     match occupant {
         KeptReason::AlreadyInstructs(_)
         | KeptReason::Programs(_)
-        | KeptReason::WorktreeInside(_) => prose.text("."),
+        | KeptReason::WorktreeInside(_)
+        | KeptReason::NotTheOneMade(_) => prose.text("."),
         KeptReason::NeedsInstruction(_) => prose.text(
             ". Remove it from the worktree manager once that has finished, if you still want it \
              gone.",
@@ -5137,7 +5165,10 @@ impl Engine {
                 branches,
                 our_busy_message,
             },
-            (Err(reason), Some(kept @ KeptReason::WorktreeInside(_))) => {
+            (
+                Err(reason),
+                Some(kept @ (KeptReason::WorktreeInside(_) | KeptReason::NotTheOneMade(_))),
+            ) => {
                 let reason = if project_gone {
                     StatusText::from(super::removal::kept_for_a_deleted_project(kept).into_prose())
                 } else {
@@ -6310,6 +6341,11 @@ impl Engine {
         identity: Option<crate::leftover_folders::FolderIdentity>,
         outcome: Result<crate::working_copy::RecreatedBranch, String>,
     ) -> EventReaction {
+        // Recorded before the recreate lets go of the folder, so a removal waiting for it
+        // finds the folder it made.
+        if outcome.is_ok() {
+            self.record_recreated_worktree(session_id, identity);
+        }
         self.clear_in_flight(&InFlightKey::RecreateWorkingCopy(session_id.to_string()));
         // The copy may be back, so re-ask the folder verdict that gated the
         // recreate, the pollers and the changes panel. Asked after a failure too:
@@ -6324,9 +6360,6 @@ impl Engine {
             Ok(crate::working_copy::RecreatedBranch::RecreatedFrom(_))
         ) {
             self.record_branch_minted_by_recreate(session_id);
-        }
-        if outcome.is_ok() {
-            self.record_recreated_worktree(session_id, identity);
         }
         let Some(pending) = self.pending_recreate_ops.remove(session_id) else {
             // No op means no spinner is waiting on this checkout, which only a
@@ -7354,6 +7387,7 @@ mod tests {
             .collect();
         let before = branches(&repo);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         crate::engine::test_support::delete_through_pipeline(
             &mut engine,
             "s1",
@@ -7444,6 +7478,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         let outcome = crate::engine::test_support::delete_through_pipeline(
             &mut engine,
             "s1",
@@ -7507,6 +7542,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         let outcome = crate::engine::test_support::delete_through_pipeline(
             &mut engine,
             "s1",
@@ -7553,6 +7589,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         let outcome = crate::engine::test_support::delete_through_pipeline(
             &mut engine,
             "s1",
@@ -7654,6 +7691,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         let outcome = crate::engine::test_support::delete_through_pipeline(
             &mut engine,
             "s1",
@@ -7719,6 +7757,7 @@ mod tests {
         engine.session_store.upsert_session(&b).unwrap();
         engine.sessions.push(b);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         engine
             .apply(crate::engine::Command::DeleteProject {
                 project_id: "p1".to_string(),
@@ -7802,6 +7841,7 @@ mod tests {
         engine.session_store.upsert_session(&second).unwrap();
         engine.sessions.push(second);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         let outcome = crate::engine::test_support::delete_through_pipeline(
             &mut engine,
             "s2",
@@ -14558,6 +14598,12 @@ mod tests {
         let (mut engine, tmp) = test_engine();
         let repo = repo_with_branches(tmp.path(), &["develop"]);
         let worktree = attach_worktree(&repo, "develop");
+        crate::test_git::record_dux_worktree(
+            &engine.paths.sessions_db_path,
+            "p1",
+            &worktree,
+            Some("develop"),
+        );
 
         engine.dispatch_deferred_worktree_removal(crate::engine::DeferredWorktreeRemoval {
             branches: crate::branch_history::BranchPlan {

@@ -1504,7 +1504,8 @@ fn busy_leftover_message(
     match reason {
         crate::engine::KeptReason::AlreadyInstructs(_)
         | crate::engine::KeptReason::Programs(_)
-        | crate::engine::KeptReason::WorktreeInside(_) => {
+        | crate::engine::KeptReason::WorktreeInside(_)
+        | crate::engine::KeptReason::NotTheOneMade(_) => {
             text.push(".");
         }
         crate::engine::KeptReason::NeedsInstruction(_) => {

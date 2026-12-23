@@ -2039,3 +2039,37 @@ async fn occupied_worktree_and_leftover_deletes_return_occupant_and_folder_chips
         "standalone agent occupant must not append stop instruction: {lo_msg}"
     );
 }
+
+/// The command line reads the listing the server really builds: a worktree of dux's whose
+/// folder is gone is asked about as only unregistered, its branch kept, a request to delete
+/// its branch is refused before anything is sent, and the removal leaves the branch.
+#[tokio::test]
+async fn cli_reads_a_worktree_whose_folder_is_gone_from_the_real_listing() {
+    use dux_core::client::Exit;
+    use dux_core::client::workspace::{BranchOnRemoval, perform_worktree_removal, worktrees_rm};
+
+    let f = boot().await;
+    let repo = f.tmp.path().join("repo");
+    std::fs::remove_dir_all(&f.free).expect("delete the folder by hand");
+    let (addr, tmp_dir) = (f.addr, f.tmp.path().to_path_buf());
+
+    let (with_branch, kept, removed) = tokio::task::spawn_blocking(move || {
+        let client = cli_client_for(addr, &tmp_dir);
+        let with_branch = worktrees_rm(&client, "p1", "free", BranchOnRemoval::Delete).unwrap_err();
+        let kept = worktrees_rm(&client, "p1", "free", BranchOnRemoval::IfDuxCreatedIt).unwrap();
+        let removed = perform_worktree_removal(&client, &kept);
+        (with_branch, kept, removed)
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(with_branch.exit, Exit::Usage, "{with_branch}");
+    assert!(
+        kept.question
+            .contains("Removing the worktree only unregisters it from git"),
+        "{}",
+        kept.question
+    );
+    assert!(removed.is_ok(), "{removed:?}");
+    assert!(branch_exists(&repo, "free"));
+}

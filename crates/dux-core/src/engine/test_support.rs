@@ -383,6 +383,21 @@ pub(crate) struct PipelineDelete {
     pub finish: crate::engine::FinishDeleteSessionOutcome,
 }
 
+/// Records in `engine`'s session database that dux made the worktree of each managed agent in
+/// memory, as its create would have, for a test that made the worktree with git alone.
+pub(crate) fn record_agents_worktrees(engine: &Engine) {
+    for session in &engine.sessions {
+        if let Some(managed) = session.workspace.as_managed() {
+            crate::test_git::record_dux_worktree(
+                &engine.paths.sessions_db_path,
+                &managed.project_id,
+                Path::new(&managed.worktree_path),
+                Some(&managed.branch_name),
+            );
+        }
+    }
+}
+
 /// Delete an agent as both surfaces do, through the pipeline, driving the reaper
 /// and removal worker until they report; `Ok(None)` means the agent is unknown.
 #[expect(

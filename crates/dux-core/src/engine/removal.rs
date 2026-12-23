@@ -189,7 +189,8 @@ pub(crate) fn worktree_inside_keeps_before_ending(
     going: &dyn Fn(&Path) -> bool,
 ) -> Option<crate::engine::KeptReason> {
     worktree_inside_keeps_but(repo, folder, branch, then, going).filter(|reason| match reason {
-        crate::engine::KeptReason::WorktreeInside(_) => true,
+        crate::engine::KeptReason::WorktreeInside(_)
+        | crate::engine::KeptReason::NotTheOneMade(_) => true,
         crate::engine::KeptReason::AlreadyInstructs(_)
         | crate::engine::KeptReason::NeedsInstruction(_)
         | crate::engine::KeptReason::Programs(_) => false,
@@ -1302,9 +1303,10 @@ impl Engine {
                             part: crate::operations::PartKind::Worktree,
                             subject: deletion.paths.get(session_id).cloned().unwrap_or_default(),
                             outcome: match failure {
-                                Some(crate::engine::KeptReason::WorktreeInside(_)) => {
-                                    crate::operations::PartOutcome::Kept
-                                }
+                                Some(
+                                    crate::engine::KeptReason::WorktreeInside(_)
+                                    | crate::engine::KeptReason::NotTheOneMade(_),
+                                ) => crate::operations::PartOutcome::Kept,
                                 Some(_) => crate::operations::PartOutcome::Failed,
                                 None => crate::operations::PartOutcome::Removed,
                             },
@@ -1319,10 +1321,11 @@ impl Engine {
                     || session_id.to_string(),
                     |path| crate::home_path::shorten_home(Path::new(path)),
                 );
-                // A worktree kept for one inside it is kept, not one that
-                // could not be removed.
+                // A worktree kept for one inside it, or because it is not the one dux made, is
+                // kept, not one that could not be removed.
                 match reason {
-                    crate::engine::KeptReason::WorktreeInside(_) => {
+                    crate::engine::KeptReason::WorktreeInside(_)
+                    | crate::engine::KeptReason::NotTheOneMade(_) => {
                         deletion
                             .kept_holding
                             .push((path, kept_for_a_deleted_project(reason)));
@@ -1917,6 +1920,10 @@ mod tests {
         let (mut engine, tmp) = test_engine();
         let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
         let worktree = worktrees[0].clone();
+        engine
+            .session_store
+            .create_session(&engine.sessions[0])
+            .unwrap();
         // The copy is gone, and a recreate is running for it.
         git(
             &repo,
@@ -1941,7 +1948,7 @@ mod tests {
         );
         engine.process_worker_event(WorkerEvent::WorkingCopyRecreated {
             session_id: "s-agent".into(),
-            identity: None,
+            identity: crate::leftover_folders::folder_identity(&worktree).unwrap(),
             outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
         });
 

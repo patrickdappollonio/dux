@@ -98,10 +98,12 @@ fn fixture() -> Fixture {
     }
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "init"]);
-    let worktree = tmp.path().join("wt-feat");
-    git(
+    let worktree = crate::test_git::add_dux_worktree(
         &repo,
-        &["worktree", "add", "-b", "feat", worktree.to_str().unwrap()],
+        "feat",
+        &tmp.path().join("wt-feat"),
+        &engine.paths.sessions_db_path,
+        "p1",
     );
 
     engine

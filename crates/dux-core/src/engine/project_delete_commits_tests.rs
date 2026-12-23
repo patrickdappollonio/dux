@@ -314,6 +314,7 @@ fn a_branch_whose_own_delete_waits_for_its_program_does_not_stay() {
         crate::engine::test_support::spawn_cat(&r),
     );
     let asked_before = engine.spine().projects[0].delete_question.clone();
+    crate::engine::test_support::record_agents_worktrees(&engine);
     let outcome = engine.begin_delete_session("r", crate::engine::WorktreeOnDelete::Remove, None);
     assert!(
         matches!(
@@ -341,6 +342,7 @@ fn a_branch_whose_own_removal_runs_does_not_stay() {
         .ops
         .hold(&r, crate::worktree_ops::WorktreeOpKind::Push)
         .unwrap();
+    crate::engine::test_support::record_agents_worktrees(&engine);
     let outcome = engine.begin_delete_session("r", crate::engine::WorktreeOnDelete::Remove, None);
     assert!(
         matches!(
@@ -471,6 +473,7 @@ fn a_branch_another_project_of_the_repository_is_removing_does_not_stay() {
         .ops
         .hold(&r, crate::worktree_ops::WorktreeOpKind::Push)
         .unwrap();
+    crate::engine::test_support::record_agents_worktrees(&engine);
     let outcome = engine.begin_delete_session("r", crate::engine::WorktreeOnDelete::Remove, None);
     assert!(
         matches!(
@@ -574,6 +577,7 @@ fn a_branch_of_the_same_name_removed_in_another_repository_stays() {
         .ops
         .hold(&theirs, crate::worktree_ops::WorktreeOpKind::Push)
         .unwrap();
+    crate::engine::test_support::record_agents_worktrees(&engine);
     engine.begin_delete_session("r2", crate::engine::WorktreeOnDelete::Remove, None);
     engine.finish_delete_session("r2").unwrap();
     assert!(engine.pending_deletions.contains("r2"), "the removal runs");

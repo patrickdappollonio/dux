@@ -555,3 +555,123 @@ fn a_settle_whose_folder_does_not_answer_leaves_the_record_removing() {
         record("created", "at_create", "removing", Some("worktree_manager"))
     );
 }
+
+/// Deletes dux's worktree at `worktree` by hand, prunes it, and adds the person's own there on
+/// branch `mine` with a file of theirs in it, answering that file.
+fn put_the_persons_worktree_at(repo: &Path, worktree: &Path) -> PathBuf {
+    std::fs::remove_dir_all(worktree).unwrap();
+    git(repo, &["worktree", "prune"]);
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    let theirs = worktree.join("notes.txt");
+    std::fs::write(&theirs, "my work").unwrap();
+    theirs
+}
+
+/// Whether the person's worktree at `worktree`, with its file `theirs` and branch `mine`, is
+/// still there and still a worktree of `repo`.
+fn the_persons_worktree_is_untouched(repo: &Path, worktree: &Path, theirs: &Path) {
+    assert_eq!(std::fs::read_to_string(theirs).unwrap(), "my work");
+    assert!(crate::git::branch_exists(repo, "mine").is_some());
+    assert!(
+        crate::git::list_worktrees(repo)
+            .unwrap()
+            .iter()
+            .any(|listed| listed.path == worktree),
+        "the person's worktree is still registered"
+    );
+}
+
+/// An agent deleted with its worktree, whose worktree the person deleted, pruned and replaced
+/// with their own at the same path, goes with its records, and the person's folder, files and
+/// branch stay as they were; the delete says why the worktree was kept.
+#[test]
+fn an_agent_delete_leaves_the_persons_worktree_put_where_its_own_was() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+    let theirs = put_the_persons_worktree_at(&repo, &worktrees[0]);
+
+    let outcome = engine.begin_delete_session("s-swapped", WorktreeOnDelete::Remove, Some(true));
+    assert!(
+        matches!(
+            outcome,
+            crate::engine::BeginDeleteSessionOutcome::AsyncStarted { .. }
+        ),
+        "{outcome:?}"
+    );
+    engine.finish_delete_session("s-swapped").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let reaction = loop {
+        assert!(Instant::now() < deadline, "the removal never reported");
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        let done = matches!(event, WorkerEvent::WorktreeRemoveCompleted { .. });
+        let reaction = engine.process_worker_event(event);
+        if done {
+            break reaction;
+        }
+    };
+
+    let crate::engine::EventReaction::WorktreeRemoveKept { reason, .. } = reaction else {
+        panic!("the worktree is kept, as no failure: {reaction:?}");
+    };
+    assert!(
+        reason.message().contains("not the one dux made"),
+        "{}",
+        reason.message()
+    );
+    the_persons_worktree_is_untouched(&repo, &worktrees[0], &theirs);
+    assert!(engine.session_store.load_sessions().unwrap().is_empty());
+}
+
+/// A project deleted with its worktrees, one of whose agents' worktree the person replaced
+/// with their own at the same path, leaves the person's folder, files and branch as they were
+/// and says so in its final.
+#[test]
+fn a_project_delete_leaves_the_persons_worktree_put_where_its_agents_was() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+    let theirs = put_the_persons_worktree_at(&repo, &worktrees[0]);
+
+    engine
+        .apply(crate::engine::Command::DeleteProject {
+            project_id: "p1".to_string(),
+            project_name: "p1-name".to_string(),
+        })
+        .unwrap();
+    finish_mount_check(&mut engine);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut said: Vec<String> = Vec::new();
+    while !said.iter().any(|said| said.contains("Deleted project")) {
+        assert!(Instant::now() < deadline, "the project delete never ended");
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        let reaction = engine.process_worker_event(event);
+        if !matches!(reaction, crate::engine::EventReaction::Nothing) {
+            said.push(format!("{reaction:?}"));
+        }
+    }
+
+    the_persons_worktree_is_untouched(&repo, &worktrees[0], &theirs);
+    assert!(engine.session_store.load_sessions().unwrap().is_empty());
+    assert!(
+        said.iter()
+            .any(|said| said.contains("was kept: the folder there is not the one dux made")),
+        "{said:?}"
+    );
+}

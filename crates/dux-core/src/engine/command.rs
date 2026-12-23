@@ -3778,6 +3778,7 @@ mod tests {
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
 
+        crate::engine::test_support::record_agents_worktrees(&engine);
         let reaction = engine
             .apply(Command::DeleteProject {
                 project_id: "p1".to_string(),

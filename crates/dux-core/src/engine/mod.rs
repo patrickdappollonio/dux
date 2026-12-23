@@ -5080,7 +5080,7 @@ impl Engine {
             },
             move |tx| {
                 let result = crate::worktree_manager::list_manageable_worktrees_with_busy(
-                    &project, &paths, &sessions, &ops, &busy,
+                    &project, &paths, &sessions, &projects, &ops, &busy,
                 )
                 .and_then(|managed| {
                     crate::worktree_manager::list_unmanaged_worktrees(

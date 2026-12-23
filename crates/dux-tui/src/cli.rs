@@ -1848,7 +1848,8 @@ enum SessionWorktreeReset {
 }
 
 /// Removes one agent's managed worktree during a factory reset. Takes a
-/// [`ManagedWorkspace`], not a session, and skips a worktree that is or holds an occupied folder.
+/// [`ManagedWorkspace`], not a session, and skips a worktree that is or holds an occupied folder,
+/// and one that is no longer the one dux made, with its branch.
 fn remove_session_worktree(
     paths: &DuxPaths,
     managed: &dux_core::model::ManagedWorkspace,
@@ -1889,6 +1890,16 @@ fn remove_session_worktree(
             "warning: keeping {}: {}",
             managed.worktree_path,
             worktree_inside_reason(&inside)
+        ));
+        return SessionWorktreeReset::Skipped;
+    }
+    if let Some(why) =
+        dux_core::worktree_manager::not_the_worktree_dux_made(&paths.sessions_db_path, worktree)
+    {
+        report.warn(format_args!(
+            "warning: keeping {}: {}",
+            managed.worktree_path,
+            why.plain()
         ));
         return SessionWorktreeReset::Skipped;
     }
@@ -5335,6 +5346,105 @@ mod tests {
         }
     }
 
+    /// A factory reset leaves an agent's worktree that the person deleted, pruned and replaced
+    /// with their own at the same path: their folder, files and branch stay, and the reset says
+    /// why it kept it.
+    #[test]
+    fn a_factory_reset_leaves_the_persons_worktree_put_where_an_agents_was() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().canonicalize().expect("real tempdir");
+        let paths = paths_under(&root);
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "initial"]);
+        let worktree = dux_core::test_git::add_dux_worktree(
+            &repo,
+            "feat",
+            &paths.worktrees_root.join("proj").join("feat"),
+            &paths.sessions_db_path,
+            "p1",
+        );
+        let now = Utc::now();
+        SessionStore::open(&paths.sessions_db_path)
+            .expect("store")
+            .create_session(&AgentSession {
+                id: "m1".to_string(),
+                slot_tab_id: "m1-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                workspace: dux_core::model::AgentWorkspace::Managed(
+                    dux_core::model::ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: Some(repo.to_string_lossy().to_string()),
+                        source_branch: "main".to_string(),
+                        branch_name: "feat".to_string(),
+                        initial_branch: "feat".to_string(),
+                        branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                        worktree_path: worktree.to_string_lossy().to_string(),
+                    },
+                ),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+            })
+            .expect("create the agent");
+        fs::remove_dir_all(&worktree).expect("delete dux's worktree by hand");
+        git(&repo, &["worktree", "prune"]);
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "mine",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        fs::write(worktree.join("notes.txt"), "my work").expect("the person's file");
+        let (mut report, _out, err) = reading_report();
+
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        assert_eq!(
+            fs::read_to_string(worktree.join("notes.txt")).expect("the person's file is kept"),
+            "my work"
+        );
+        let branches = dux_core::test_git::fixture_git()
+            .args(["-C", repo.to_str().unwrap(), "branch", "--list", "mine"])
+            .output()
+            .expect("git branch --list");
+        assert!(
+            String::from_utf8_lossy(&branches.stdout).contains("mine"),
+            "the person's branch stays"
+        );
+        assert!(
+            err.text()
+                .contains("the folder there is not the one dux made"),
+            "{}",
+            err.text()
+        );
+    }
+
     /// A factory reset resets what dux made. An agent attached to a branch the
     /// user already had gives up its worktree and keeps its branch: deleting
     /// `develop` because an agent once pointed at it is data loss, not a reset.
@@ -5403,6 +5513,23 @@ mod tests {
             ),
         };
 
+        // The worktree is dux's, as its create records it.
+        dux_core::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &session
+                .workspace
+                .as_managed()
+                .expect("the fixture builds a managed agent")
+                .project_id,
+            Path::new(
+                &session
+                    .workspace
+                    .as_managed()
+                    .expect("the fixture builds a managed agent")
+                    .worktree_path,
+            ),
+            None,
+        );
         remove_session_worktree(
             &paths,
             session
@@ -5512,6 +5639,23 @@ mod tests {
             ),
         };
 
+        // The worktree is dux's, as its create records it.
+        dux_core::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &session
+                .workspace
+                .as_managed()
+                .expect("the fixture builds a managed agent")
+                .project_id,
+            Path::new(
+                &session
+                    .workspace
+                    .as_managed()
+                    .expect("the fixture builds a managed agent")
+                    .worktree_path,
+            ),
+            None,
+        );
         remove_session_worktree(
             &paths,
             session
@@ -5695,6 +5839,23 @@ mod tests {
             ),
         };
 
+        // The worktree is dux's, as its create records it.
+        dux_core::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &session
+                .workspace
+                .as_managed()
+                .expect("the fixture builds a managed agent")
+                .project_id,
+            Path::new(
+                &session
+                    .workspace
+                    .as_managed()
+                    .expect("the fixture builds a managed agent")
+                    .worktree_path,
+            ),
+            None,
+        );
         remove_session_worktree(
             &paths,
             session
@@ -5874,6 +6035,13 @@ mod tests {
             worktree_path: worktree.to_string_lossy().to_string(),
         };
 
+        // The worktree is dux's, as its create records it.
+        dux_core::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &managed.project_id,
+            Path::new(&managed.worktree_path),
+            None,
+        );
         remove_session_worktree(
             &paths,
             &managed,
@@ -5967,6 +6135,23 @@ mod tests {
             ),
         };
 
+        // The worktree is dux's, as its create records it.
+        dux_core::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &session
+                .workspace
+                .as_managed()
+                .expect("the fixture builds a managed agent")
+                .project_id,
+            Path::new(
+                &session
+                    .workspace
+                    .as_managed()
+                    .expect("the fixture builds a managed agent")
+                    .worktree_path,
+            ),
+            None,
+        );
         remove_session_worktree(
             &paths,
             session

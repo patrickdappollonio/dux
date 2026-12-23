@@ -833,7 +833,7 @@ fn pump_until(
 }
 
 /// A working copy deleted by hand, which a look found gone, and recreated keeps its one
-/// record: present again, recreated, its count one higher.
+/// record: present again, recreated, its count one higher, with the recreated folder's identity.
 #[test]
 fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
     let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["otter"]);
@@ -881,6 +881,19 @@ fn a_recreated_working_copy_keeps_its_record_and_counts_the_recreate() {
         )
         .unwrap();
     assert_eq!(recreated, 1);
+    let recorded = store
+        .conn
+        .query_row(
+            "select dev, ino, birth_ns from worktree_records where id = ?1",
+            rusqlite::params![before],
+            |row| identity_in(row, 0),
+        )
+        .unwrap();
+    assert_eq!(
+        recorded,
+        crate::leftover_folders::folder_identity(worktree).unwrap(),
+        "the record holds the recreated folder's identity"
+    );
 }
 
 /// Renaming an agent, then its branch with it, adds the new name to its record and the

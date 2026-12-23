@@ -602,6 +602,7 @@ fn classify_managed_worktrees(
         &inputs.project,
         &inputs.paths,
         &inputs.sessions,
+        &inputs.projects,
         ops,
         &inputs.busy,
     )?

@@ -838,6 +838,13 @@ A record ends for good when its worktree does. If you delete dux's worktree by h
 a worktree of your own in its place, dux takes whatever is at that path afterwards for one
 it cannot tell who made, never for its own, however often it looks. Only recreating an
 agent's working copy, which dux does itself, brings the same worktree back as dux's.
+Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree
+only while it is still the one dux made; one you put in its place stays with its files and
+its branch, and dux says it kept it and why.
+
+dux knows the folder it made, not just its path. If you restore dux's `worktrees/` directory
+from a backup, or copy it somewhere else, dux can no longer tell which worktrees in it it
+made, and lists them as ones it cannot tell who made.
 
 Pick one with no agent and dux starts a new session in it, on its branch, with its files as
 they are. The branch came with the worktree, so the agent's delete dialog later offers that
@@ -924,13 +931,16 @@ one never deletes its branch: its confirmation has no branch box, and
 
 A worktree reached through a link, one elsewhere in dux's `worktrees/` directory, or, while
 dux cannot read its own records of the worktrees it made, one that looks like yours or lies
-in its project's folder there, is one dux cannot tell who made too. dux starts no agent in it
-and never removes it.
+in its project's folder there, is one dux cannot tell who made too. So is one at a path where
+dux once made a worktree that is gone, and one whose folder does not answer when dux looks.
+dux starts no agent in it, and removes it only once its folder is gone, as the next
+paragraph says.
 
 Once the folder of a worktree dux cannot tell who made is gone, anywhere in dux's
 `worktrees/` directory, the worktree manager lists it saying so and offers to remove it.
-That removal only drops git's registration of the worktree: there is nothing on disk left to
-delete, and its branch stays.
+Removing any worktree whose folder is gone, dux's own included, only drops git's
+registration of it: the folder may be on a disk that is not mounted, so nothing on disk is
+touched, its confirmation has no branch box, and its branch stays.
 
 Every surface lists each worktree dux cannot tell who made apart from dux's and yours, and
 says why dux cannot tell: the browser's manager and the terminal UI's picker under a heading

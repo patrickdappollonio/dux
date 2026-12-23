@@ -77,6 +77,11 @@ pub enum ManagerPlace {
     },
     /// Outside dux's worktree folder altogether: dux does not remove it.
     OutsideDuxFolder,
+    /// It is the checkout of another dux project, named here: dux does not remove it.
+    OtherProjectsCheckout {
+        /// That project's name.
+        name: String,
+    },
 }
 
 /// One row of the worktree manager: a managed worktree of a project, and
@@ -124,7 +129,9 @@ impl ManagedWorktree {
     pub fn removed_here(&self) -> bool {
         match self.place {
             ManagerPlace::ProjectFolder | ManagerPlace::ElsewhereInDuxFolder => true,
-            ManagerPlace::OtherProject { .. } | ManagerPlace::OutsideDuxFolder => false,
+            ManagerPlace::OtherProject { .. }
+            | ManagerPlace::OutsideDuxFolder
+            | ManagerPlace::OtherProjectsCheckout { .. } => false,
         }
     }
 
@@ -189,20 +196,33 @@ fn place_note(place: &ManagerPlace) -> Option<crate::prose::Prose> {
                 .name("git worktree remove")
                 .text(" if you no longer want it."),
         ),
+        ManagerPlace::OtherProjectsCheckout { name } => Some(
+            Prose::new()
+                .text("dux made it, and it is the checkout of project ")
+                .name(name.as_str())
+                .text(" now, so dux does not remove it."),
+        ),
         ManagerPlace::ProjectFolder | ManagerPlace::ElsewhereInDuxFolder => None,
     }
 }
 
 /// Who made `entry` and where it lies, when the manager of its project lists it:
-/// a worktree that is no checkout and that dux has a record of making, wherever
-/// it lies; one dux cannot tell who made in dux's folder for the project; and
+/// a worktree that is no checkout, or is another project's, and that dux has a record of
+/// making, wherever it lies; one dux cannot tell who made in dux's folder for the project; and
 /// one dux cannot tell who made anywhere in dux's folder whose folder is gone,
 /// so its registration can be cleaned. `None` for every other worktree, the
 /// person's among them.
 fn manager_row(entry: &ProjectWorktreeEntry) -> Option<(ManagerMaker, ManagerPlace)> {
-    use crate::worker::{MakerDoubt, WorktreeFolder, WorktreeMaker};
-    if entry.checkout.is_some() {
-        return None;
+    use crate::worker::{MakerDoubt, WorktreeCheckout, WorktreeFolder, WorktreeMaker};
+    match (&entry.checkout, entry.made_by) {
+        (None, _) => {}
+        (Some(WorktreeCheckout::OtherProject { name }), WorktreeMaker::Dux) => {
+            return Some((
+                ManagerMaker::Dux,
+                ManagerPlace::OtherProjectsCheckout { name: name.clone() },
+            ));
+        }
+        (Some(_), _) => return None,
     }
     let in_dux_folder = match entry.folder {
         WorktreeFolder::ProjectFolder => Some(ManagerPlace::ProjectFolder),
@@ -302,7 +322,7 @@ pub fn list_manageable_worktrees(
     sessions: &[AgentSession],
     ops: &WorktreeOps,
 ) -> Result<Vec<ManagedWorktree>, String> {
-    list_manageable_worktrees_with_busy(project, paths, sessions, ops, &[])
+    list_manageable_worktrees_with_busy(project, paths, sessions, &[], ops, &[])
 }
 
 /// Something occupying a folder, as the listing is told it: where, why, and the
@@ -331,7 +351,8 @@ pub(crate) fn in_use_by(
 }
 
 /// [`list_manageable_worktrees`] with each busy folder and each folder an agent is
-/// being created in marked, so no row is offered as removable when it is not.
+/// being created in marked, so no row is offered as removable when it is not; `projects` are
+/// every dux project, to name another project's checkout.
 ///
 /// # Errors
 ///
@@ -340,10 +361,13 @@ pub fn list_manageable_worktrees_with_busy(
     project: &Project,
     paths: &DuxPaths,
     sessions: &[AgentSession],
+    projects: &[Project],
     ops: &WorktreeOps,
     busy: &[BusyFolder],
 ) -> Result<Vec<ManagedWorktree>, String> {
-    list_manageable_worktrees_told(project, paths, sessions, ops, busy, |e| format!("{e:#}"))
+    list_manageable_worktrees_told(project, paths, sessions, projects, ops, busy, |e| {
+        format!("{e:#}")
+    })
 }
 
 /// [`list_manageable_worktrees_with_busy`] for a caller that only logs the
@@ -356,10 +380,11 @@ pub fn list_manageable_worktrees_whole_error(
     project: &Project,
     paths: &DuxPaths,
     sessions: &[AgentSession],
+    projects: &[Project],
     ops: &WorktreeOps,
     busy: &[BusyFolder],
 ) -> Result<Vec<ManagedWorktree>, String> {
-    list_manageable_worktrees_told(project, paths, sessions, ops, busy, |e| {
+    list_manageable_worktrees_told(project, paths, sessions, projects, ops, busy, |e| {
         crate::format_whole!("{e:#}")
     })
 }
@@ -368,17 +393,14 @@ fn list_manageable_worktrees_told(
     project: &Project,
     paths: &DuxPaths,
     sessions: &[AgentSession],
+    projects: &[Project],
     ops: &WorktreeOps,
     busy: &[BusyFolder],
     tell: impl FnOnce(&anyhow::Error) -> String,
 ) -> Result<Vec<ManagedWorktree>, String> {
     let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|e| tell(&e))?;
     let classified = crate::project_browser::classify_project_worktrees(
-        project,
-        paths,
-        sessions,
-        &[],
-        worktrees,
+        project, paths, sessions, projects, worktrees,
     );
     Ok(manageable_worktrees(classified)
         .into_iter()
@@ -426,6 +448,55 @@ fn list_manageable_worktrees_told(
             entry
         })
         .collect())
+}
+
+/// Why a removal of dux's own worktree at `worktree`, for an agent's delete, its project's
+/// delete or a factory reset, leaves its folder and branch as they are, as a clause to follow
+/// "the worktree was kept: ", or `None` while it is still the one dux made: its live record in
+/// the session database at `db` says dux made or adopted it, and the folder there is the one
+/// recorded, or the record holds no identity to compare, or no folder is there for the removal
+/// to take. Blocking: it reads the database and looks at the folder, waiting
+/// [`crate::folder_wait::START_WAIT`] at most.
+pub fn not_the_worktree_dux_made(db: &Path, worktree: &Path) -> Option<crate::prose::Prose> {
+    use crate::leftover_folders::RecordedFolder;
+    use crate::prose::Prose;
+    let record = crate::storage::SessionStore::open_live(db)
+        .and_then(|store| store.worktree_record_to_remove(&worktree.to_string_lossy()));
+    let identity = match record {
+        Ok(crate::storage::RecordToRemove::Duxs(identity)) => identity,
+        Ok(crate::storage::RecordToRemove::NotDuxs) => {
+            return Some(Prose::new().text(
+                "dux has no record that the worktree there now is one it made, so it left the \
+                 folder and its branch as they are",
+            ));
+        }
+        Err(err) => {
+            crate::logger::warn(&format!(
+                "could not read dux's record of the worktree at {}: {err:#}",
+                worktree.display()
+            ));
+            return Some(
+                Prose::new()
+                    .text("dux could not read its record of it, so it left the folder and its branch as they are; ")
+                    .name("dux.log")
+                    .text(" says why"),
+            );
+        }
+    };
+    match crate::leftover_folders::recorded_folder_within(
+        worktree,
+        identity,
+        crate::folder_wait::START_WAIT,
+    ) {
+        RecordedFolder::Same | RecordedFolder::Missing => None,
+        RecordedFolder::Other => Some(Prose::new().text(
+            "the folder there is not the one dux made, so dux left it and its branch as they are",
+        )),
+        RecordedFolder::Unread => Some(Prose::new().text(
+            "its folder did not answer when dux looked, so dux cannot tell it is the one it made, \
+             and left it and its branch as they are",
+        )),
+    }
 }
 
 /// The looks at dux's records of a project's worktrees under way, one per project checkout.
@@ -480,12 +551,14 @@ pub(crate) fn look_at_records(db: &Path, project: &Project, ops: &WorktreeOps) {
     }
 }
 
+/// Test builds only: what tests run between a look's read of the records and its listing.
+#[cfg(test)]
+type BetweenHooks = std::sync::Mutex<Vec<(String, Box<dyn FnOnce() + Send>)>>;
+
 /// Test builds only: what a test runs once a look at the records of the project whose checkout
 /// is the path given has read them, before git lists its worktrees.
 #[cfg(test)]
-pub(crate) static BETWEEN_READ_AND_LISTING: std::sync::Mutex<
-    Vec<(String, Box<dyn FnOnce() + Send>)>,
-> = std::sync::Mutex::new(Vec::new());
+pub(crate) static BETWEEN_READ_AND_LISTING: BetweenHooks = BetweenHooks::new(Vec::new());
 
 /// Test builds only: runs what a test set to run for the look at project checkout `checkout`
 /// between its read of the records and git's listing.
@@ -988,7 +1061,8 @@ pub fn outcome_refusal_prose_listing(
             Some(match reason {
                 crate::engine::KeptReason::AlreadyInstructs(_)
                 | crate::engine::KeptReason::Programs(_)
-                | crate::engine::KeptReason::WorktreeInside(_) => prose.text("."),
+                | crate::engine::KeptReason::WorktreeInside(_)
+                | crate::engine::KeptReason::NotTheOneMade(_) => prose.text("."),
                 crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
                     ". Try again once it has stopped (close that terminal, or wait for the \
                      deleted agent to finish stopping).",
@@ -1099,7 +1173,8 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
     match reason {
         crate::engine::KeptReason::AlreadyInstructs(_)
         | crate::engine::KeptReason::Programs(_)
-        | crate::engine::KeptReason::WorktreeInside(_) => prose.text("."),
+        | crate::engine::KeptReason::WorktreeInside(_)
+        | crate::engine::KeptReason::NotTheOneMade(_) => prose.text("."),
         crate::engine::KeptReason::NeedsInstruction(_) => {
             prose.text(". Remove it from the worktree manager once that has finished.")
         }
@@ -2075,6 +2150,49 @@ mod tests {
             .unwrap_or_else(|| panic!("{} is listed: {rows:?}", path.display()))
     }
 
+    /// A worktree dux made that another dux project now has as its checkout is listed by the
+    /// manager, saying whose checkout it is, and is never offered for removal.
+    #[test]
+    fn a_worktree_dux_made_that_is_another_projects_checkout_is_listed_and_not_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, free) = real_repo(root.path());
+        let free = free.canonicalize().unwrap();
+        let mut other = project.clone();
+        other.id = "p2".to_string();
+        other.name = "other".to_string();
+        other.path = free.to_string_lossy().into_owned();
+        let projects = [project.clone(), other];
+
+        let managed = list_manageable_worktrees_with_busy(
+            &project,
+            &paths,
+            &[],
+            &projects,
+            &WorktreeOps::new(),
+            &[],
+        )
+        .unwrap();
+        let unmanaged = list_unmanaged_worktrees(&project, &paths, &[], &projects).unwrap();
+
+        let row = row_at(&managed, &free);
+        assert_eq!(
+            row.place,
+            ManagerPlace::OtherProjectsCheckout {
+                name: "other".to_string()
+            }
+        );
+        assert!(!row.is_removable(), "{row:?}");
+        assert!(
+            row.note()
+                .is_some_and(|note| note.plain().contains("is the checkout of project other")),
+            "{row:?}"
+        );
+        assert!(
+            unmanaged.iter().all(|entry| entry.path != free),
+            "{unmanaged:?}"
+        );
+    }
+
     /// A worktree dux made under its project's former name, after the project was renamed,
     /// is listed as dux's and removed from the manager, though no agent starts in it.
     #[test]
@@ -2592,7 +2710,7 @@ mod tests {
         fs::write(worktree.join(".git"), "not a git directory\n").unwrap();
         let ops = WorktreeOps::new();
         let (listed, logged) = crate::logger::capture_for_test(|| {
-            list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+            list_manageable_worktrees_with_busy(&project, &paths, &[], &[], &ops, &[])
         });
         let rows = listed.expect("the worktree is still listed");
         let row = rows
@@ -2624,7 +2742,7 @@ mod tests {
         let ops = WorktreeOps::new();
 
         let (listed, lines) = crate::logger::capture_for_test(|| {
-            list_manageable_worktrees_whole_error(&project, &paths, &[], &ops, &[])
+            list_manageable_worktrees_whole_error(&project, &paths, &[], &[], &ops, &[])
         });
 
         let error = listed.expect_err("git cannot list the worktrees");
@@ -2649,7 +2767,7 @@ mod tests {
         let ops = WorktreeOps::new();
         let round = || {
             crate::logger::capture_for_test(|| {
-                list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+                list_manageable_worktrees_with_busy(&project, &paths, &[], &[], &ops, &[])
             })
         };
 
@@ -2698,7 +2816,7 @@ mod tests {
         fs::write(gitdir.join("index"), vec![0_u8; 200]).unwrap();
         let ops = WorktreeOps::new();
         let (listed, logged) = crate::logger::capture_for_test(|| {
-            list_manageable_worktrees_with_busy(&project, &paths, &[], &ops, &[])
+            list_manageable_worktrees_with_busy(&project, &paths, &[], &[], &ops, &[])
         });
         let rows = listed.expect("the worktree is still listed");
         let row = rows

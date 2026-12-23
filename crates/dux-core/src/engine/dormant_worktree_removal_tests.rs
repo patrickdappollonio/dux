@@ -255,6 +255,7 @@ fn every_removal_path_keeps_a_folder_a_dormant_agents_worktree_lives_in() {
         &project,
         &engine.paths,
         &engine.sessions,
+        &engine.projects,
         engine.worktree_ops(),
         &engine.busy_folders(),
     )

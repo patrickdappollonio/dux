@@ -405,6 +405,7 @@ fn the_manager_lists_a_folder_a_stopping_agent_still_runs_in_as_busy() {
         &project,
         &engine.paths,
         &engine.sessions,
+        &engine.projects,
         engine.worktree_ops(),
         &engine.busy_folders(),
     )
@@ -512,6 +513,7 @@ fn the_manager_lists_an_agent_held_worktree_as_held_and_still_refuses_it() {
         &project,
         &engine.paths,
         &engine.sessions,
+        &engine.projects,
         engine.worktree_ops(),
         &engine.busy_folders(),
     )
@@ -565,6 +567,7 @@ fn the_manager_lists_an_agent_held_worktree_a_terminal_uses_with_the_terminal() 
         &project,
         &engine.paths,
         &engine.sessions,
+        &engine.projects,
         engine.worktree_ops(),
         &engine.busy_folders(),
     )

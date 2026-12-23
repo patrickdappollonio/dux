@@ -424,6 +424,15 @@ const VETTED: &[(&str, Vetted, &str)] = &[
          branch and uncommitted files",
     ),
     (
+        "dux_core::worktree_manager::gone_folder_removal_prose",
+        Vetted::Function(
+            "crates/dux-core/src/worktree_manager.rs",
+            "gone_folder_removal_prose",
+        ),
+        "the question before unregistering a worktree whose folder is gone, built from its \
+         path and branch",
+    ),
+    (
         "dux_core::status_text::ReviewCopyOutlook",
         Vetted::Data,
         "the data a server answers with about a review copy; it has no code of its own",

@@ -347,6 +347,17 @@ pub struct DuxMadeWorktree {
     pub gone: bool,
 }
 
+/// What the live record at a worktree's path says to a removal of dux's own worktree there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordToRemove {
+    /// No live record there says dux made or adopted the worktree: there is none, it is the
+    /// person's, or dux wrote it only when a removal began.
+    NotDuxs,
+    /// dux made or adopted it, its folder's identity as recorded, `None` when dux did not read
+    /// it.
+    Duxs(Option<crate::leftover_folders::FolderIdentity>),
+}
+
 /// dux's worktrees folder, which dux keeps beside its database: as the database's
 /// folder spells it, as it resolves with a link at any level, itself included, and each
 /// project folder in it that is a link, by where it leads.
@@ -452,13 +463,12 @@ fn read_root_once(spelled: &std::path::Path) -> WorktreesRoot {
 enum RootRead {
     /// It is still under way.
     Late,
-    /// It ended without an answer, and none will come in this run.
+    /// It ended without an answer; the next open asks again.
     Never,
 }
 
 /// Says in dux.log, once per run, that the read of the worktrees folder `spelled` has not
-/// answered, so records match by its spelling alone until it does, or for the run when it
-/// never will.
+/// answered, so records match by its spelling alone until it, or a later open's read, does.
 fn say_slow_root(spelled: &std::path::Path, read: RootRead) {
     let mut said = SLOW_ROOTS
         .lock()
@@ -475,7 +485,7 @@ fn say_slow_root(spelled: &std::path::Path, read: RootRead) {
         ),
         RootRead::Never => format!(
             "dux could not read the worktrees folder {}, so it matches its worktree records by \
-             the folder as it is spelled for as long as it runs",
+             the folder as it is spelled until a later open of the session database reads it",
             spelled.display()
         ),
     });
@@ -1922,9 +1932,13 @@ pub(super) fn worktree_record_recreated_in(
 ) -> Result<()> {
     conn.execute(
         &format!(
-            "update worktree_records set state = 'present', state_reason = 'recreated', \
-             state_changed_at = ?2, checked_at = ?2, recreated_count = recreated_count + 1, \
-             dev = ?3, ino = ?4, birth_ns = ?5 where id = ?1 and state in ('present', 'gone') \
+            "update worktree_records set \
+             state = case state when 'removing' then state else 'present' end, \
+             state_reason = case state when 'removing' then state_reason else 'recreated' end, \
+             state_changed_at = case state when 'removing' then state_changed_at else ?2 end, \
+             checked_at = ?2, recreated_count = recreated_count + 1, \
+             dev = ?3, ino = ?4, birth_ns = ?5 \
+             where id = ?1 and state in ('present', 'gone', 'removing') \
              and not exists (select 1 from worktree_records o \
              where (o.path = worktree_records.path \
                     or o.path_in_root = worktree_records.path_in_root) \
@@ -2239,7 +2253,8 @@ impl SessionStore {
 
     /// Records that dux recreated the working copy of record `id`, present or gone, which now
     /// has `identity`, unknown when `None`: it is present again, its count one higher, while
-    /// no other record is live at its path.
+    /// no other record is live at its path; one being removed, as when its agent was deleted
+    /// while the recreate ran, takes the identity and stays being removed.
     ///
     /// # Errors
     ///
@@ -2332,7 +2347,8 @@ impl SessionStore {
         note_worktree_gone_in(&self.conn, id, reason)
     }
 
-    /// The record of the worktree the live record of agent `agent_id` names, if any.
+    /// The record of the worktree the newest record of agent `agent_id` names, if any, the
+    /// agent deleted included.
     ///
     /// # Errors
     ///
@@ -2341,7 +2357,8 @@ impl SessionStore {
         Ok(self
             .conn
             .query_row(
-                "select worktree_id from agent_records where agent_id = ?1 and deleted_at is null",
+                "select worktree_id from agent_records where agent_id = ?1 \
+                 order by seq desc limit 1",
                 params![agent_id],
                 |row| row.get::<_, Option<i64>>(0),
             )
@@ -2519,6 +2536,42 @@ impl SessionStore {
         tx.commit()
             .context("failed to commit what git lists of worktree records")?;
         Ok(())
+    }
+
+    /// What the live record of the worktree at `path`, present or being removed, says to a
+    /// removal of dux's own worktree there, as [`RecordToRemove`] tells.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn worktree_record_to_remove(&self, path: &str) -> Result<RecordToRemove> {
+        let found = self
+            .conn
+            .query_row(
+                &format!(
+                    "select origin, recorded_how, dev, ino, birth_ns from worktree_records \
+                     where {AT_PATH} and state in ('present', 'removing') order by id desc limit 1"
+                ),
+                params![path, self.worktrees_root.now().place_of(path)],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        identity_in(row, 2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(match found {
+            Some((origin, how, identity))
+                if origin != WorktreeOrigin::Imported.as_str()
+                    && how != WorktreeRecordedHow::AtRemoval.as_str()
+                    && how != WorktreeRecordedHow::FoundAtClaim.as_str() =>
+            {
+                RecordToRemove::Duxs(identity)
+            }
+            Some(_) | None => RecordToRemove::NotDuxs,
+        })
     }
 
     /// Every worktree the records say dux created that is present, being removed or gone: a
@@ -3488,11 +3541,39 @@ mod tests {
     }
 
     /// The worktrees folder is read from disk once in a run, however often a database
-    /// beside it is opened.
+    /// beside it is opened, two opens asking while the folder has not answered included.
     #[test]
     fn the_worktrees_folder_is_read_once_per_run() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("sessions.sqlite3");
+        let spelled = dir.path().join("worktrees");
+        std::fs::create_dir(&spelled).unwrap();
+        let silenced = crate::folder_wait::silence(&spelled);
+        let racing = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let opens: Vec<_> = (0..2)
+            .map(|_| {
+                let (db, racing) = (db.clone(), std::sync::Arc::clone(&racing));
+                std::thread::spawn(move || {
+                    racing.wait();
+                    RootBeside::of(&db)
+                })
+            })
+            .collect();
+        for open in opens {
+            open.join().unwrap();
+        }
+        drop(silenced);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !read_roots()
+            .as_ref()
+            .is_some_and(|read| read.contains_key(&spelled))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read never answered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         drop(SessionStore::open(&db).unwrap());
 
         for _ in 0..3 {
@@ -3500,7 +3581,6 @@ mod tests {
         }
         drop(SessionStore::open(&db).unwrap());
 
-        let spelled = dir.path().join("worktrees");
         // A read asked for after another ended, as when it ends between an open's check
         // and its ask, takes the answer the first one gave.
         read_root_once(&spelled);
@@ -3513,8 +3593,8 @@ mod tests {
         assert_eq!(reads, 1);
     }
 
-    /// A read of the worktrees folder that ends with no answer, which no later open in the run
-    /// gets either, is said in dux.log without promising one.
+    /// A read of the worktrees folder that ends with no answer is said in dux.log as lasting
+    /// until a later open reads the folder, which the next open asks for again.
     #[test]
     fn a_read_of_the_worktrees_folder_that_never_answers_promises_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -3524,7 +3604,10 @@ mod tests {
         });
         assert_eq!(logged.len(), 1, "{logged:?}");
         assert!(!logged[0].contains("until it does"), "{logged:?}");
-        assert!(logged[0].contains("for as long as it runs"), "{logged:?}");
+        assert!(
+            logged[0].contains("until a later open of the session database reads it"),
+            "{logged:?}"
+        );
     }
 
     /// A removal of a worktree whose only record is a claim still creating never says dux
