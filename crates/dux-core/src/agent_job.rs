@@ -280,15 +280,18 @@ pub(crate) fn settle_removal_record(
 ) {
     let look = match look_after(worktree, ran) {
         Some(crate::storage::WorktreeLook::Missing) => crate::storage::WorktreeLook::Missing,
-        Some(crate::storage::WorktreeLook::There | crate::storage::WorktreeLook::Folder(_)) => {
-            match crate::leftover_folders::worktree_look(worktree) {
-                Some(look @ crate::storage::WorktreeLook::Folder(_)) => look,
-                Some(
-                    crate::storage::WorktreeLook::There | crate::storage::WorktreeLook::Missing,
-                )
-                | None => return,
-            }
-        }
+        Some(
+            crate::storage::WorktreeLook::There
+            | crate::storage::WorktreeLook::Folder(_)
+            | crate::storage::WorktreeLook::NotAFolder,
+        ) => match crate::leftover_folders::worktree_look(worktree) {
+            Some(
+                look @ (crate::storage::WorktreeLook::Folder(_)
+                | crate::storage::WorktreeLook::NotAFolder),
+            ) => look,
+            Some(crate::storage::WorktreeLook::There | crate::storage::WorktreeLook::Missing)
+            | None => return,
+        },
         None => return,
     };
     let settled = crate::storage::SessionStore::open_live(db_path)

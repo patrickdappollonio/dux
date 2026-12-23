@@ -1185,3 +1185,35 @@ fn a_start_settles_a_record_left_removing_by_its_folder_identity() {
         start_until(&mut engine, left, &wanted);
     }
 }
+
+/// At a start, a record a removal left being removed whose path holds a file, not a folder,
+/// is gone: whatever is there is not the worktree dux made.
+#[test]
+fn a_start_settles_a_record_left_removing_whose_path_holds_a_file_gone() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["left"]);
+    let left = &worktrees[0];
+    record_folder_identity(&engine.session_store, left);
+    engine
+        .session_store
+        .worktree_removing(
+            &NewWorktreeRecord {
+                project: RecordProject {
+                    id: "p1",
+                    name: None,
+                    path: repo.to_str(),
+                },
+                path: left.to_str().unwrap(),
+                path_in_root: None,
+                branch: None,
+                branch_origin: None,
+            },
+            WorktreeStateReason::WorktreeManager,
+        )
+        .unwrap();
+    remove(&repo, left);
+    std::fs::write(left, "a file the person put there").unwrap();
+
+    engine.normalize_restored_sessions();
+
+    start_until(&mut engine, left, &state("gone", Some("replaced")));
+}

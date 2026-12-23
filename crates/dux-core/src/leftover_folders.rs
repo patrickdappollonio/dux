@@ -154,16 +154,17 @@ pub(crate) fn recorded_folder_within(
 }
 
 /// What a look at the folder of a worktree record being removed finds at `path`, the folder's
-/// identity included, for its settle to compare with the one recorded; `None` when something
-/// other than a folder is there or it could not be read. Blocking for as long as the drive
-/// takes: a caller runs it on a thread of its own.
+/// identity included, for its settle to compare with the one recorded; `None` when it could
+/// not be read. Blocking for as long as the drive takes: a caller runs it on a thread of its
+/// own.
 pub(crate) fn worktree_look(path: &Path) -> Option<crate::storage::WorktreeLook> {
     crate::folder_wait::reach_disk(path);
     match path.canonicalize() {
-        Ok(real) => folder_identity(&real)
-            .ok()
-            .flatten()
-            .map(crate::storage::WorktreeLook::Folder),
+        Ok(real) => match folder_identity(&real) {
+            Ok(Some(identity)) => Some(crate::storage::WorktreeLook::Folder(identity)),
+            Ok(None) => Some(crate::storage::WorktreeLook::NotAFolder),
+            Err(_) => None,
+        },
         Err(err)
             if matches!(
                 err.kind(),

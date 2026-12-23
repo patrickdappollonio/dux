@@ -264,6 +264,8 @@ pub enum WorktreeLook {
     There,
     /// A folder with this identity is there, which a settle compares with the one recorded.
     Folder(crate::leftover_folders::FolderIdentity),
+    /// Something that is not a folder is at its path: a file, or a link to one.
+    NotAFolder,
     /// Nothing is at its path.
     Missing,
 }
@@ -1750,8 +1752,17 @@ fn set_state_by_look(
 impl WorktreeLook {
     fn is_there(self) -> bool {
         match self {
-            Self::There | Self::Folder(_) => true,
+            Self::There | Self::Folder(_) | Self::NotAFolder => true,
             Self::Missing => false,
+        }
+    }
+
+    /// Whether the look found something other than the folder recorded as `recorded`.
+    fn found_another(self, recorded: Option<crate::leftover_folders::FolderIdentity>) -> bool {
+        match self {
+            Self::Folder(now) => recorded.is_some_and(|recorded| !recorded.is(&now)),
+            Self::NotAFolder => true,
+            Self::There | Self::Missing => false,
         }
     }
 }
@@ -1811,9 +1822,7 @@ pub(super) fn settle_removal_in(
     mark: RemovalMark,
     look: WorktreeLook,
 ) -> Result<()> {
-    if let WorktreeLook::Folder(now) = look
-        && recorded_identity(conn, mark.id)?.is_some_and(|recorded| !recorded.is(&now))
-    {
+    if look.found_another(recorded_identity(conn, mark.id)?) {
         conn.execute(
             "update worktree_records set state = 'gone', state_reason = ?3, \
              state_changed_at = ?4, checked_at = ?4 \
