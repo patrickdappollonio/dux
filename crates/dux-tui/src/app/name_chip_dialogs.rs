@@ -538,11 +538,6 @@ fn the_delete_project_dialog_counts_a_deletion_its_question_leaves_out() {
         ),
         "{outcome:?}"
     );
-    assert_ne!(
-        app.project_delete_question(&project.id),
-        before,
-        "the deletion is asked about until dux learns where it is"
-    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while app.project_delete_question(&project.id) != before {
         assert!(

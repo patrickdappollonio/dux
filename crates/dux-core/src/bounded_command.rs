@@ -394,19 +394,20 @@ mod tests {
         }
     }
 
-    /// A command returns as it exits. The child sleeps a tenth of
-    /// [`POLL_INTERVAL`], so it is still running when the call first looks at
-    /// it: a call that sleeps the whole interval after a look that finds the
-    /// child running takes at least the interval on every run, and one that
-    /// returns as the child exits takes about a tenth of it. A loaded machine
-    /// gets several runs to come in under the interval.
+    /// A command returns as it exits. The child sleeps three quarters of
+    /// [`POLL_INTERVAL`]. Certain: a call that returns as the child exits
+    /// takes about that long, and one that sleeps the whole interval once it
+    /// finds the child running takes at least the interval. Likely: such a
+    /// call's first look, right after the spawn, finds the child running,
+    /// unless its thread is paused for tens of milliseconds there. A loaded
+    /// machine gets several runs to come in under the interval.
     #[test]
     fn a_quick_command_returns_the_moment_it_exits() {
-        let runs = POLL_INTERVAL / 10;
+        let child_sleeps = POLL_INTERVAL * 3 / 4;
         let mut quickest = Duration::MAX;
-        for _ in 0..10 {
+        for _ in 0..20 {
             let mut sleeps = Command::new("sleep");
-            sleeps.arg(format!("{}", runs.as_secs_f64()));
+            sleeps.arg(format!("{}", child_sleeps.as_secs_f64()));
             let start = Instant::now();
             let outcome = run_command_with_timeout(
                 sleeps,
@@ -420,7 +421,10 @@ mod tests {
                 matches!(&outcome, CommandOutcome::Completed(output) if output.status.success()),
                 "{outcome:?}"
             );
-            assert!(took >= runs, "the child ran {took:?}, less than it sleeps");
+            assert!(
+                took >= child_sleeps,
+                "the child ran {took:?}, less than it sleeps"
+            );
             quickest = quickest.min(took);
             if quickest < POLL_INTERVAL {
                 break;

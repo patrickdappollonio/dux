@@ -3585,9 +3585,11 @@ impl Engine {
 
     /// What a look at git about a delete of `project_id` is asked about: each
     /// of its agents with its folder, and [`Self::project_delete_branches`]
-    /// but for the deletions in a repository dux learned lately is not the
-    /// project's, which [`crate::known_repositories`] learns off this thread.
-    /// Both surfaces ask git again when it changes. Read from memory only.
+    /// but for the deletions and creates in a repository dux learned lately
+    /// is not the project's. [`crate::known_repositories`] learns, off this
+    /// thread, which repository the project's checkout is of, and each
+    /// checkout other than it that has such a deletion or create. Both
+    /// surfaces ask git again when it changes. Read from memory only.
     pub fn project_delete_question(
         &self,
         project_id: &str,
@@ -3598,12 +3600,15 @@ impl Engine {
             .iter()
             .find(|project| project.id == project_id)
             .map(|project| std::path::Path::new(&project.path));
-        for project in &self.projects {
-            crate::known_repositories::learn(std::path::Path::new(&project.path));
-        }
         let elsewhere = |repo: &std::path::Path| {
-            crate::known_repositories::learn(repo);
-            checkout.is_some_and(|checkout| crate::known_repositories::known_apart(checkout, repo))
+            checkout.is_some_and(|checkout| {
+                if repo.components().eq(checkout.components()) {
+                    return false;
+                }
+                crate::known_repositories::learn(checkout);
+                crate::known_repositories::learn(repo);
+                crate::known_repositories::known_apart(checkout, repo)
+            })
         };
         branches.leaving.retain(|leaving| !elsewhere(&leaving.repo));
         branches

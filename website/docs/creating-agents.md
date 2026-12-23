@@ -1053,7 +1053,8 @@ project's name, its folder, its base branch and the branch the folder is on righ
     generated name, or one from a pull request), the dialog says it could not count for an
     agent whose commits that could change, and why. It asks git again whenever any of this
     changes, except for a change dux found, within the last ten seconds, to be in another
-    repository.
+    repository. So while something is being deleted or created in another project that
+    shares no repository with this one, the dialog may look again every few seconds.
 
   ![The browser's Delete project dialog for a project with four agents: a yellow callout saying three of dux's worktrees are deleted and the worktree you made stays, and a red callout counting the uncommitted files in two worktrees and the commits only one agent's branch holds.](/screens/project-delete-dialog.png)
 

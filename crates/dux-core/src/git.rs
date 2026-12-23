@@ -9863,6 +9863,24 @@ mod tests {
         assert!(!ran.exists(), "a read started after the deadline");
     }
 
+    /// A repository with a remote-tracking ref, whose read of whether it has
+    /// one was never started as the time to look had run out: the count of no
+    /// branches says it could not count, never that the repository has no
+    /// remote.
+    #[test]
+    fn a_remote_read_that_never_ran_is_no_answer_that_there_is_no_remote() {
+        let repo = init_test_repo();
+        run_git(
+            repo.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        let _limit = reads_limited_to(std::time::Duration::ZERO);
+
+        let counted = unpushed_commit_count(repo.path(), &[]);
+
+        assert!(counted.is_err(), "{counted:?}");
+    }
+
     thread_local! {
         static COMMITS_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }

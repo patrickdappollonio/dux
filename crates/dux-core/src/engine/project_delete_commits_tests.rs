@@ -586,11 +586,11 @@ fn a_branch_of_the_same_name_removed_in_another_repository_stays() {
 /// Project `p2` is on a repository of its own: once dux has learned which
 /// repository each project is on, a create in `p2` and the delete of `p2`'s
 /// agent leave the question `p1`'s delete asks as it was, so an open dialog
-/// does not ask git again.
+/// does not ask git again for as long as they run.
 #[test]
 fn a_create_and_a_delete_in_another_repository_leave_the_question_as_it_was() {
     let (mut engine, tmp) = test_engine();
-    let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
+    let _ = a_forked_agent(&mut engine, tmp.path());
     let other = tmp.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     git(&other, &["init", "-q", "-b", "main"]);
@@ -608,18 +608,6 @@ fn a_create_and_a_delete_in_another_repository_leave_the_question_as_it_was() {
         theirs.to_str().unwrap().to_string();
     engine.sessions.push(session);
     let asked = engine.project_delete_question("p1");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while [&repo, &other]
-        .iter()
-        .any(|checkout| crate::known_repositories::learned(checkout).is_none())
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "dux never learned the repositories"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(engine.project_delete_question("p1"), asked);
 
     engine.note_create_started("op-elsewhere", Some("p2"), None);
     let outcome = engine.begin_delete_session_full(
@@ -636,7 +624,14 @@ fn a_create_and_a_delete_in_another_repository_leave_the_question_as_it_was() {
         ),
         "{outcome:?}"
     );
-    assert_eq!(engine.project_delete_question("p1"), asked);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while engine.project_delete_question("p1") != asked {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dux never learned the create and the delete are in another repository"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     assert_ne!(
         engine.project_delete_question("p2").branches.undecided,
         Vec::new(),
@@ -660,18 +655,10 @@ fn a_deletion_in_a_checkout_that_became_the_projects_worktree_counts_its_branch_
     engine
         .projects
         .push(sample_project("p2", other.to_str().unwrap()));
-    let _ = engine.project_delete_question("p1");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while [&repo, &other]
-        .iter()
-        .any(|checkout| crate::known_repositories::learned(checkout).is_none())
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "dux never learned the repositories"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    for checkout in [&repo, &other] {
+        crate::known_repositories::learn(checkout);
     }
+    wait_until_learned(&[&repo, &other]);
     std::fs::remove_dir_all(&other).unwrap();
     git(
         &repo,
@@ -724,7 +711,9 @@ fn a_deletion_in_a_checkout_learned_long_ago_changes_the_question() {
     engine
         .projects
         .push(sample_project("p2", other.to_str().unwrap()));
-    let _ = engine.project_delete_question("p1");
+    for checkout in [&repo, &other] {
+        crate::known_repositories::learn(checkout);
+    }
     wait_until_learned(&[&repo, &other]);
     let asked = engine.project_delete_question("p1");
     std::fs::remove_dir_all(&other).unwrap();
@@ -747,6 +736,68 @@ fn a_deletion_in_a_checkout_learned_long_ago_changes_the_question() {
     }
 
     assert_ne!(engine.project_delete_question("p1"), asked);
+}
+
+/// Building the workspace has git asked which repository a checkout is of
+/// only while a deletion is registered in a checkout other than a project's
+/// own, and then only about that checkout and the project's.
+#[test]
+fn the_workspace_asks_git_about_checkouts_only_for_a_deletion_elsewhere() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
+    let other = a_repository(tmp.path(), "other");
+    engine
+        .projects
+        .push(sample_project("p2", other.to_str().unwrap()));
+
+    for _ in 0..3 {
+        let _ = engine.spine();
+    }
+    assert_eq!(
+        crate::known_repositories::asked_under(tmp.path()),
+        std::collections::BTreeSet::new(),
+        "git was asked with nothing registered"
+    );
+
+    let _deleting = engine.removal_coordination.ops.admit_branch_delete(
+        &other,
+        crate::worktree_ops::BranchesGoing::Named(vec!["r".to_string()]),
+    );
+    for _ in 0..3 {
+        let _ = engine.spine();
+    }
+
+    assert_eq!(
+        crate::known_repositories::asked_under(tmp.path()),
+        [repo, other].into_iter().collect()
+    );
+}
+
+/// What dux learned of a deletion's checkout and the project's, once older
+/// than [`crate::folder_wait::SILENT_AFTER`], has git asked again the next
+/// time the question is asked, without the question waiting for it.
+#[test]
+fn a_stale_answer_is_asked_again_in_the_background_when_next_needed() {
+    let (mut engine, tmp) = test_engine();
+    let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
+    let other = a_repository(tmp.path(), "other");
+    engine
+        .projects
+        .push(sample_project("p2", other.to_str().unwrap()));
+    let _deleting = engine.removal_coordination.ops.admit_branch_delete(
+        &other,
+        crate::worktree_ops::BranchesGoing::Named(vec!["r".to_string()]),
+    );
+    let _ = engine.project_delete_question("p1");
+    wait_until_learned(&[&repo, &other]);
+    let mut hangs = crate::folder_wait::GitHangs::at(&other);
+    for checkout in [&repo, &other] {
+        crate::known_repositories::age(checkout, crate::folder_wait::SILENT_AFTER);
+    }
+
+    let _ = engine.project_delete_question("p1");
+
+    hangs.wait_for_git();
 }
 
 /// Adding a project forgets which repository dux learned is at its folder.
@@ -814,15 +865,8 @@ fn a_config_reload_forgets_the_repository_learned_at_a_project_it_adds_or_drops(
 fn removing_a_project_forgets_the_repository_learned_at_its_folder() {
     let (mut engine, tmp) = test_engine();
     let (repo, _r, _a) = a_forked_agent(&mut engine, tmp.path());
-    let _ = engine.project_delete_question("p1");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while crate::known_repositories::learned(&repo).is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "dux never learned the repository"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    crate::known_repositories::learn(&repo);
+    wait_until_learned(&[&repo]);
 
     engine.remove_project_from_runtime("p1");
 

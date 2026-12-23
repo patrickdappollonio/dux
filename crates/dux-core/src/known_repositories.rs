@@ -57,8 +57,10 @@ fn known<R>(with: impl FnOnce(&mut Known) -> R) -> R {
     )
 }
 
-/// The questions [`learn`] has under way, one for each checkout and forget.
-static LOOKS: crate::folder_wait::Looks<(PathBuf, u64), ()> = crate::folder_wait::Looks::new();
+/// The questions [`learn`] has under way, one for each checkout and forget,
+/// each answered with what git said.
+static LOOKS: crate::folder_wait::Looks<(PathBuf, u64), Option<Repository>> =
+    crate::folder_wait::Looks::new();
 
 fn written(path: &Path) -> PathBuf {
     path.components().collect()
@@ -92,21 +94,28 @@ pub(crate) fn learn(checkout: &Path) {
     }) else {
         return;
     };
+    #[cfg(test)]
+    ASKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(path.clone());
     let _ = LOOKS.ask(&(path.clone(), forgotten), move || {
+        let asked = Instant::now();
         let answer = look_up(&path, crate::folder_wait::SILENT_AFTER);
         known(|known| {
             if known.forgotten(&path) != forgotten {
                 return;
             }
-            match answer {
+            match &answer {
                 Some(repository) => {
-                    known.learned.insert(path, (repository, Instant::now()));
+                    known.learned.insert(path, (repository.clone(), asked));
                 }
                 None => {
                     known.failed.insert(path, Instant::now());
                 }
             }
         });
+        answer
     });
 }
 
@@ -136,10 +145,11 @@ pub(crate) fn forget(checkout: &Path) {
 pub(crate) fn ask(checkout: &Path, limit: Duration) -> Option<PathBuf> {
     let path = written(checkout);
     let forgotten = known(|known| known.forgotten(&path));
+    let asked = Instant::now();
     let answer = look_up(checkout, limit)?;
     known(|known| {
         if known.forgotten(&path) == forgotten {
-            known.learned.insert(path, (answer.clone(), Instant::now()));
+            known.learned.insert(path, (answer.clone(), asked));
         }
     });
     answer.common_dir()
@@ -156,6 +166,23 @@ fn look_up(checkout: &Path, limit: Duration) -> Option<Repository> {
             .ok()?
             .map_or(Repository::Nameless, |(_, common)| Repository::At(common)),
     )
+}
+
+/// Every checkout [`learn`] has had git asked about, as written.
+#[cfg(test)]
+static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The checkouts under `root` that [`learn`] has had git asked about.
+#[cfg(test)]
+pub(crate) fn asked_under(root: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let root = written(root);
+    ASKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|path| path.starts_with(&root))
+        .cloned()
+        .collect()
 }
 
 /// Make what dux learned of `checkout` `by` older.
@@ -234,6 +261,16 @@ mod tests {
         (checkout, hangs)
     }
 
+    /// The look at `asked` under way for its `forgotten`th forget.
+    fn look_at(
+        asked: &std::path::Path,
+        forgotten: u64,
+    ) -> crate::folder_wait::Look<Option<super::Repository>> {
+        let mut looks = super::LOOKS.under_way(|(path, at)| path == asked && *at == forgotten);
+        assert_eq!(looks.len(), 1, "no question under way");
+        looks.remove(0)
+    }
+
     /// A question about a checkout that was forgotten while git was still
     /// answering it does not put git's answer back.
     #[test]
@@ -243,15 +280,19 @@ mod tests {
         let asked = super::written(&checkout);
         super::learn(&checkout);
         hangs.wait_for_git();
+        let look = look_at(&asked, 0);
 
         super::forget(&checkout);
         drop(hangs);
-        wait_until("the question never ended", || {
-            super::LOOKS
-                .under_way(|(path, _)| *path == asked)
-                .is_empty()
-        });
+        let answer = look.wait_until(Instant::now() + Duration::from_secs(20));
 
+        assert!(
+            matches!(
+                answer,
+                crate::folder_wait::Late::Answered(Some(super::Repository::At(_)))
+            ),
+            "git never answered: {answer:?}"
+        );
         assert_eq!(super::learned(&checkout), None, "the answer was kept");
     }
 
@@ -268,10 +309,28 @@ mod tests {
         super::forget(&checkout);
         super::learn(&checkout);
 
-        assert_eq!(
-            super::LOOKS.under_way(|(path, _)| *path == asked).len(),
-            2,
-            "the learn joined the question asked before the forget"
+        let _ = look_at(&asked, 1);
+    }
+
+    /// What git answers is as old as the question: a git slow to answer
+    /// leaves an answer that much older.
+    #[test]
+    fn an_answers_age_counts_from_when_git_was_asked() {
+        let dir = crate::test_scratch::ScratchDir::new();
+        let (checkout, mut hangs) = a_repository_where_git_hangs(&dir);
+        super::learn(&checkout);
+        hangs.wait_for_git();
+        let git_was_asked_by = Instant::now();
+        std::thread::sleep(Duration::from_millis(200));
+
+        drop(hangs);
+        wait_until("git never answered", || super::learned(&checkout).is_some());
+
+        let learned_at = super::known(|known| known.learned[&super::written(&checkout)].1);
+        assert!(
+            learned_at <= git_was_asked_by,
+            "the answer is {:?} younger than the question",
+            learned_at - git_was_asked_by
         );
     }
 }
