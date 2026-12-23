@@ -1061,6 +1061,60 @@ fn the_projects_environment_is_withheld_while_the_worktree_is_not_the_projects()
     ));
 }
 
+/// A terminal opened for the agent gets the project's variables only once git,
+/// in the terminal's own start, confirms the folder is the project's worktree:
+/// with a plain folder in its place since the last look, the terminal starts
+/// with the global variables alone and the person is told why.
+#[test]
+fn an_agent_terminal_gets_the_projects_environment_only_once_git_confirms_its_folder() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    engine.projects[0]
+        .env
+        .insert("PROJECT_ONLY".to_string(), "secret".to_string());
+    engine.config.terminal.command = "sh".to_string();
+    engine.config.terminal.args = vec![
+        "-c".to_string(),
+        "echo \"project=[$PROJECT_ONLY]\"; sleep 5".to_string(),
+    ];
+    assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
+
+    let (confirmed, _) = engine.create_companion_terminal("x1", 24, 80).unwrap();
+    let screen = terminal_text_once(&engine, &confirmed, "project=[");
+    assert!(screen.contains("project=[secret]"), "{screen}");
+
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+    let (replaced, _) = engine.create_companion_terminal("x1", 24, 80).unwrap();
+    let screen = terminal_text_once(&engine, &replaced, "project=[");
+    assert!(screen.contains("project=[]"), "{screen}");
+    let mut said = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatus(status) = event {
+            said.push(status.message);
+        }
+    }
+    assert!(
+        said.iter().any(|said| said.contains("global environment variables only")
+            && said.contains("no longer a git worktree")),
+        "{said:?}"
+    );
+}
+
+/// What terminal `id` shows once `needle` is on its screen, or after ten seconds.
+fn terminal_text_once(engine: &Engine, id: &str, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = engine.companion_terminals[id]
+            .client
+            .visible_text_excerpt(usize::MAX);
+        if text.contains(needle) || Instant::now() >= deadline {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// When it is the project's own folder that is gone, the sentence says so
 /// rather than asking the person to check a mount.
 #[test]

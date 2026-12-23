@@ -86,6 +86,23 @@ fn refuse_a_folder_that_does_not_answer(cwd: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Ask git through `check`, on a thread of its own, whether the folder is what
+/// it must be, for at most the wait the engine's thread may give a folder;
+/// `None` when git has not answered by then or the thread could not start.
+fn confirm_within_short_wait(
+    check: crate::engine::FolderCheck,
+    doing: crate::prose::Prose,
+) -> Option<Result<(), crate::engine::FolderRefused>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("dux-terminal-folder-check".to_string())
+        .spawn(move || {
+            let _ = tx.send(check.confirm(doing));
+        })
+        .ok()?;
+    rx.recv_timeout(crate::folder_wait::short_wait()).ok()
+}
+
 impl Engine {
     /// Spawn a companion terminal in the session's worktree, running the
     /// configured terminal command, and return its `(terminal_id, label)`.
@@ -122,11 +139,18 @@ impl Engine {
         // An agent's terminal runs with its agent's environment: the project's
         // overlaid on the global one, or the global one alone for a standalone
         // agent or a project record that is gone, never an empty one.
-        let env = crate::engine::resolve_env_or_refuse(
-            &self.config.env,
-            self.session_env_overlay(&session),
-            "open the terminal",
-        )?;
+        let env = match session.workspace.probe() {
+            crate::model::WorkspaceProbe::Presence | crate::model::WorkspaceProbe::Folder => {
+                crate::engine::resolve_env_or_refuse(
+                    &self.config.env,
+                    self.session_env_overlay(&session),
+                    "open the terminal",
+                )?
+            }
+            crate::model::WorkspaceProbe::ProjectRepository => {
+                self.persons_worktree_terminal_env(&session)?
+            }
+        };
 
         self.spawn_terminal(
             TerminalOwner::Session(session_id.to_string()),
@@ -134,6 +158,49 @@ impl Engine {
             &env,
             (rows, cols),
             None,
+        )
+    }
+
+    /// The environment a terminal of `session`, an agent in the person's own
+    /// worktree, starts with: its project's variables only once git confirms,
+    /// in this start, that the folder is the project's worktree. Otherwise it is
+    /// the global variables alone, and the person is told why.
+    fn persons_worktree_terminal_env(
+        &self,
+        session: &crate::model::AgentSession,
+    ) -> Result<Vec<(String, String)>> {
+        let overlay = self.project_env_overlay(session);
+        let with_project =
+            crate::engine::resolve_env_or_refuse(&self.config.env, overlay, "open the terminal")?;
+        let crate::engine::EnvOverlay::Project { name: project, .. } = overlay else {
+            return Ok(with_project);
+        };
+        let check = self.folder_check(session);
+        let folder = check.folder().to_path_buf();
+        let why = match confirm_within_short_wait(
+            check,
+            crate::engine::adding_project_variables(project),
+        ) {
+            Some(Ok(())) => return Ok(with_project),
+            Some(Err(refused)) => refused.into_prose(),
+            None => crate::prose::Prose::new()
+                .text("git did not answer in time whether ")
+                .name(crate::home_path::shorten_home(&folder))
+                .text(" is a worktree of project ")
+                .quoted(project)
+                .text(". Open another terminal once the folder answers."),
+        };
+        self.post_status(crate::engine::StatusUpdate::warning(
+            crate::prose::Prose::new()
+                .text("The terminal of agent ")
+                .quoted(session.display_label())
+                .text(" opened with the global environment variables only. ")
+                .then(why),
+        ));
+        crate::engine::resolve_env_or_refuse(
+            &self.config.env,
+            crate::engine::EnvOverlay::GlobalOnly,
+            "open the terminal",
         )
     }
 

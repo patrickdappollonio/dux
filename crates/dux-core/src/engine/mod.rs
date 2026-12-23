@@ -7137,15 +7137,21 @@ impl Engine {
     /// ones for an agent in a project worktree whose project is known and that
     /// [`Self::project_env_reaches`], the global ones alone otherwise.
     pub(crate) fn session_env_overlay<'a>(&'a self, session: &AgentSession) -> EnvOverlay<'a> {
-        let project = session
-            .workspace
-            .project_worktree()
-            .filter(|_| self.project_env_reaches(session))
-            .and_then(|worktree| {
-                self.projects
-                    .iter()
-                    .find(|project| project.id == worktree.project_id)
-            });
+        if self.project_env_reaches(session) {
+            self.project_env_overlay(session)
+        } else {
+            EnvOverlay::GlobalOnly
+        }
+    }
+
+    /// The variables of `session`'s project overlaid on the global ones, whatever dux
+    /// last found at its folder; the global ones alone when it has no known project.
+    pub(crate) fn project_env_overlay<'a>(&'a self, session: &AgentSession) -> EnvOverlay<'a> {
+        let project = session.workspace.project_worktree().and_then(|worktree| {
+            self.projects
+                .iter()
+                .find(|project| project.id == worktree.project_id)
+        });
         match project {
             Some(project) => EnvOverlay::Project {
                 name: &project.name,
