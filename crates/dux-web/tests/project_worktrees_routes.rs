@@ -289,6 +289,59 @@ async fn listing_reports_dirtiness_and_the_holding_agent() {
     );
 }
 
+/// A worktree inside one of dux's, under a name an older dux could have given
+/// its folder, is one dux cannot tell it made: the listing says so, with its
+/// uncommitted files counted, never offers it for adoption, and the delete
+/// refuses it unless the request says the person was told, and then keeps its
+/// branch whatever the branch box said.
+#[tokio::test]
+async fn a_worktree_dux_cannot_tell_it_made_is_listed_as_such_and_removed_keeping_its_branch() {
+    let f = boot().await;
+    let repo = f.tmp.path().join("repo");
+    let nested = f.free.join("feature-x");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature-x",
+            nested.to_string_lossy().as_ref(),
+        ],
+    );
+    std::fs::write(nested.join("one.txt"), "1").expect("write the test file");
+    std::fs::write(nested.join("two.txt"), "2").expect("write the test file");
+
+    let (status, body) = list(f.addr, "p1").await;
+    assert_eq!(status, 200, "got {body}");
+    assert_eq!(entry(&body, "free")["maker"], "dux");
+    let unknown = entry(&body, "feature-x");
+    assert_eq!(unknown["maker"], "unknown");
+    assert_eq!(unknown["adoptable"], false);
+    assert_eq!(unknown["uncommitted_files"], 2);
+
+    let (status, body) = delete_with(f.addr, "p1", &nested, "&delete_branch=true").await;
+    assert_eq!(status, 409, "asked as dux's own, it is refused: {body}");
+    assert!(
+        body.contains("cannot tell whether you or dux made"),
+        "{body}"
+    );
+    assert!(nested.join("one.txt").exists());
+
+    let (status, body) = delete_with(
+        f.addr,
+        "p1",
+        &nested,
+        "&delete_branch=true&maker_unknown=true",
+    )
+    .await;
+    assert_eq!(status, 200, "got {body}");
+    assert!(reply(&body)["branch"].is_null(), "no branch delete: {body}");
+    assert!(!nested.exists());
+    assert!(branch_exists(&repo, "feature-x"), "its branch is kept");
+}
+
 #[tokio::test]
 async fn deleting_an_adoptable_worktree_removes_it_from_disk_and_from_git() {
     let f = boot().await;

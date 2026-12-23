@@ -1293,15 +1293,16 @@ impl Engine {
 
     /// Decides a worktree-manager removal against live state and, when admitted,
     /// announces it; an occupant, a create or a removal under way refuses it.
+    /// What the person was asked, `asked`, is held against who made the
+    /// worktree once git has listed it.
     pub fn admit_manager_removal(
         &self,
         project_id: &str,
         requested: &Path,
-        branch: crate::worktree_manager::BranchRemoval,
+        asked: crate::worktree_manager::RemovalAsked,
     ) -> Option<crate::worktree_manager::RemovalAdmission> {
         use crate::worktree_manager::{AdmittedRemoval, RemovalAdmission, RemovalOutcome};
         let _quiet = crate::folder_wait::ask_nothing();
-        let delete_branch = branch == crate::worktree_manager::BranchRemoval::Delete;
         let project = self
             .projects
             .iter()
@@ -1344,7 +1345,7 @@ impl Engine {
             project,
             paths: self.paths.clone(),
             requested: requested.to_path_buf(),
-            delete_branch,
+            asked,
             wait: self.removal_wait(),
             processes: super::RemovalProcesses {
                 sessions: self.process_sessions_in(requested),
@@ -3139,7 +3140,9 @@ mod tests {
             .admit_manager_removal(
                 "p1",
                 &listed[0].path,
-                crate::worktree_manager::BranchRemoval::Delete,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Delete,
+                ),
             )
             .unwrap();
         assert!(matches!(
@@ -3171,7 +3174,9 @@ mod tests {
             .admit_manager_removal(
                 "p1",
                 &worktrees[0],
-                crate::worktree_manager::BranchRemoval::Delete,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Delete,
+                ),
             )
             .unwrap();
         assert!(matches!(
@@ -3198,7 +3203,9 @@ mod tests {
             .admit_manager_removal(
                 "p1",
                 &worktrees[0],
-                crate::worktree_manager::BranchRemoval::Keep,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Keep,
+                ),
             )
             .unwrap()
         else {
@@ -3240,7 +3247,9 @@ mod tests {
             .admit_manager_removal(
                 "p1",
                 &worktrees[0],
-                crate::worktree_manager::BranchRemoval::Keep,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Keep,
+                ),
             )
             .unwrap()
         else {
@@ -3515,7 +3524,9 @@ mod tests {
             .admit_manager_removal(
                 "p1",
                 &worktrees[0],
-                crate::worktree_manager::BranchRemoval::Delete,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Delete,
+                ),
             )
             .expect("known project");
         let crate::worktree_manager::RemovalAdmission::Refused(
@@ -3816,7 +3827,9 @@ mod tests {
             .admit_manager_removal(
                 "p1",
                 &worktrees[0],
-                crate::worktree_manager::BranchRemoval::Delete,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Delete,
+                ),
             )
             .expect("known project");
         let crate::worktree_manager::RemovalAdmission::Admitted(removal) = admission else {

@@ -264,6 +264,13 @@ struct ProjectWorktreeEntryView {
     /// The real branch, `null` for a detached worktree; `branch_name` is a display
     /// label, so the delete dialog offers its branch checkbox only when this is set.
     branch: Option<String>,
+    /// Who made it: `dux`, or `unknown` when dux cannot tell whether the person
+    /// did. An `unknown` row is never adoptable, offers no branch delete, and is
+    /// removed only with `maker_unknown=true` after a confirmation that says so.
+    maker: &'static str,
+    /// How many files are not committed, counted for an `unknown` row, whose
+    /// confirmation says it; `null` when not counted.
+    uncommitted_files: Option<u32>,
     adoptable: bool,
     reason: Option<String>,
     /// Whether the worktree may hold uncommitted work: git said it does, or dux
@@ -398,7 +405,19 @@ fn classify_managed_worktrees(
     )?
     .into_iter()
     .map(|entry| ProjectWorktreeEntryView {
-        adoptable: entry.is_removable(),
+        adoptable: entry.is_adoptable(),
+        maker: match entry.maker {
+            dux_core::worktree_manager::ManagerMaker::Dux => "dux",
+            dux_core::worktree_manager::ManagerMaker::Unknown => "unknown",
+        },
+        uncommitted_files: match entry.dirty {
+            dux_core::worktree_manager::DirtyState::Dirty { files } => files,
+            dux_core::worktree_manager::DirtyState::Clean => match entry.maker {
+                dux_core::worktree_manager::ManagerMaker::Unknown => Some(0),
+                dux_core::worktree_manager::ManagerMaker::Dux => None,
+            },
+            dux_core::worktree_manager::DirtyState::Unchecked(_) => None,
+        },
         in_use: entry.busy.as_ref().map(|busy| format!("In use: {busy}.")),
         reason: if entry.being_removed {
             Some("Being removed: its agent was just deleted.".to_string())
@@ -535,6 +554,11 @@ struct DeleteWorktreeQuery {
     /// manager's dialog defaults its checkbox on.
     #[serde(default)]
     delete_branch: bool,
+    /// The person confirmed removing a worktree dux cannot tell it made, in a
+    /// dialog that said so; such a worktree is refused without it, and its
+    /// branch is always kept.
+    #[serde(default)]
+    maker_unknown: bool,
 }
 
 /// What the removal did to the worktree's branch; `None` means no deletion was
@@ -611,7 +635,8 @@ fn worktree_outcome_response(
                 .into_response(),
             RemovalOutcome::Attached
             | RemovalOutcome::Busy { .. }
-            | RemovalOutcome::BeingRemoved => {
+            | RemovalOutcome::BeingRemoved
+            | RemovalOutcome::MakerUnknown => {
                 Answer::prose(Reason::InTheWay, prose).into_response()
             }
             RemovalOutcome::Removed { .. } => {
@@ -728,6 +753,10 @@ struct StopProgramsBody {
     asked: dux_core::folder_programs::QuestionId,
     folder: String,
     delete_branch: bool,
+    /// The delete was of a worktree dux cannot tell it made, asked after a
+    /// confirmation that said so.
+    #[serde(default)]
+    maker_unknown: bool,
     programs: Vec<dux_core::folder_programs::NamedProgram>,
 }
 
@@ -765,6 +794,7 @@ async fn stop_programs_and_delete_worktree(
             project_id: id,
             folder: body.folder,
             delete_branch: body.delete_branch,
+            maker_unknown: body.maker_unknown,
             programs: body.programs,
         },
     };
@@ -920,16 +950,22 @@ async fn delete_worktree(
         .into_response();
     }
     let requested = PathBuf::from(&query.path);
-    let branch = if query.delete_branch {
-        dux_core::worktree_manager::BranchRemoval::Delete
+    let asked = if query.maker_unknown {
+        dux_core::worktree_manager::RemovalAsked::MakerUnknown
+    } else if query.delete_branch {
+        dux_core::worktree_manager::RemovalAsked::Duxs(
+            dux_core::worktree_manager::BranchRemoval::Delete,
+        )
     } else {
-        dux_core::worktree_manager::BranchRemoval::Keep
+        dux_core::worktree_manager::RemovalAsked::Duxs(
+            dux_core::worktree_manager::BranchRemoval::Keep,
+        )
     };
     // Admitted against the engine's live state now, never the client's last listing,
     // and announced before the answer; the wait and the git work run off-thread.
     let result = match state
         .engine
-        .admit_manager_removal(id, requested, branch)
+        .admit_manager_removal(id, requested, asked)
         .await
     {
         Err(unanswered) => return unanswered.into_response(),

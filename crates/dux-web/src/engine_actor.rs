@@ -479,7 +479,7 @@ pub(crate) enum EngineRequest {
     AdmitManagerRemoval {
         project_id: String,
         path: std::path::PathBuf,
-        branch: dux_core::worktree_manager::BranchRemoval,
+        asked: dux_core::worktree_manager::RemovalAsked,
         reply: oneshot::Sender<Option<dux_core::worktree_manager::RemovalAdmission>>,
     },
     /// Admit a Delete folder request for a left-over worktree folder against live
@@ -2447,14 +2447,14 @@ impl EngineHandle {
         &self,
         project_id: String,
         path: std::path::PathBuf,
-        branch: dux_core::worktree_manager::BranchRemoval,
+        asked: dux_core::worktree_manager::RemovalAsked,
     ) -> Result<Option<dux_core::worktree_manager::RemovalAdmission>, Unanswered> {
         let (reply, rx) = oneshot::channel();
         self.question(
             EngineRequest::AdmitManagerRemoval {
                 project_id,
                 path,
-                branch,
+                asked,
                 reply,
             },
             rx,
@@ -5560,11 +5560,11 @@ fn handle_request(
         EngineRequest::AdmitManagerRemoval {
             project_id,
             path,
-            branch,
+            asked,
             reply,
         } => answer(
             reply,
-            engine.admit_manager_removal(&project_id, &path, branch),
+            engine.admit_manager_removal(&project_id, &path, asked),
         ),
         EngineRequest::AdmitLeftoverRemoval {
             project_id,
@@ -12367,7 +12367,9 @@ mod tests {
                 EngineRequest::AdmitManagerRemoval {
                     project_id: "p1".into(),
                     path: "/tmp/wt".into(),
-                    branch: dux_core::worktree_manager::BranchRemoval::Keep,
+                    asked: dux_core::worktree_manager::RemovalAsked::Duxs(
+                        dux_core::worktree_manager::BranchRemoval::Keep,
+                    ),
                     reply: dead_reply(),
                 },
                 false,

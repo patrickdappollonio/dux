@@ -214,7 +214,7 @@ fn a_job_left_before_a_clean_quit_is_ended_before_the_manager_removes_its_folder
     let admission = next.admit_manager_removal(
         "p1",
         &worktree,
-        crate::worktree_manager::BranchRemoval::Keep,
+        crate::worktree_manager::RemovalAsked::Duxs(crate::worktree_manager::BranchRemoval::Keep),
     );
     let outcome = match admission {
         Some(crate::worktree_manager::RemovalAdmission::Admitted(removal)) => Some(removal.run()),
@@ -248,7 +248,9 @@ fn the_managers_recheck_sees_an_agent_attached_after_admission() {
         .admit_manager_removal(
             "p1",
             &worktree,
-            crate::worktree_manager::BranchRemoval::Keep,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Keep,
+            ),
         )
     else {
         panic!("nothing occupies the folder at admission");

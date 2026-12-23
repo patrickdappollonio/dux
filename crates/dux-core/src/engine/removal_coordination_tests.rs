@@ -100,7 +100,9 @@ fn the_manager_refuses_a_worktree_a_new_agent_is_being_created_in() {
         .admit_manager_removal(
             "p1",
             &created,
-            crate::worktree_manager::BranchRemoval::Delete,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Delete,
+            ),
         )
         .expect("known project");
     let admitted = matches!(admission, RemovalAdmission::Admitted(_));
@@ -176,7 +178,9 @@ fn the_manager_does_not_remove_a_worktree_a_stopping_agent_still_runs_in() {
         .admit_manager_removal(
             "p1",
             &worktree,
-            crate::worktree_manager::BranchRemoval::Keep,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Keep,
+            ),
         )
         .expect("known project");
     let removed = match admission {
@@ -417,7 +421,7 @@ fn the_manager_lists_a_folder_a_stopping_agent_still_runs_in_as_busy() {
     match engine.admit_manager_removal(
         "p1",
         &worktree,
-        crate::worktree_manager::BranchRemoval::Keep,
+        crate::worktree_manager::RemovalAsked::Duxs(crate::worktree_manager::BranchRemoval::Keep),
     ) {
         Some(RemovalAdmission::Refused(crate::worktree_manager::RemovalOutcome::Busy {
             reason,
@@ -527,7 +531,9 @@ fn the_manager_lists_an_agent_held_worktree_as_held_and_still_refuses_it() {
             engine.admit_manager_removal(
                 "p1",
                 &worktree,
-                crate::worktree_manager::BranchRemoval::Keep
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Keep
+                )
             ),
             Some(RemovalAdmission::Refused(
                 crate::worktree_manager::RemovalOutcome::Attached
@@ -683,7 +689,11 @@ fn the_manager_refuses_a_worktree_with_a_mount_inside_it() {
     let mut sleeper = spawn_sleeper(&worktree);
 
     let mut ticket = match engine
-        .admit_manager_removal("p1", &worktree, BranchRemoval::Keep)
+        .admit_manager_removal(
+            "p1",
+            &worktree,
+            crate::worktree_manager::RemovalAsked::Duxs(BranchRemoval::Keep),
+        )
         .expect("known project")
     {
         RemovalAdmission::Admitted(ticket) => ticket,

@@ -397,9 +397,11 @@ fn worktree_manager_refusal_chips_terminal_agent_and_folder_when_terminal_occupi
     let wt_free = wt_free.canonicalize().unwrap();
 
     let (term_id, term_label) = spawn_agent_terminal_in(&mut engine, "s-helper", &wt_free);
-    let Some(RemovalAdmission::Admitted(ticket)) =
-        engine.admit_manager_removal("p1", &wt_free, BranchRemoval::Keep)
-    else {
+    let Some(RemovalAdmission::Admitted(ticket)) = engine.admit_manager_removal(
+        "p1",
+        &wt_free,
+        crate::worktree_manager::RemovalAsked::Duxs(BranchRemoval::Keep),
+    ) else {
         panic!("expected manager removal to be admitted and fail in worker");
     };
     let manager_err = ticket

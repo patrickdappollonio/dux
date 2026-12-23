@@ -798,7 +798,10 @@ The picker has two groups:
   a line saying it came with the worktree.
 - **Your own worktrees** (in the terminal UI and from the command line), which you created
   with `git worktree add` outside dux's `worktrees/` directory, or inside an agent's
-  worktree. dux starts the agent right in your worktree, on the branch it has checked out:
+  worktree under a folder whose name starts with a dot, such as `.worktrees/feature-x`. A
+  worktree inside an agent's worktree under a plain name, such as `feature-x`, could be one
+  an older dux made, so dux cannot tell whether you made it (see below). dux starts the
+  agent right in your worktree, on the branch it has checked out:
   no new worktree, no new branch, nothing copied. The agent edits your files where they
   are.
 
@@ -836,7 +839,11 @@ yourself.
 Sometimes dux cannot tell whether it made a worktree: one inside its `worktrees/`
 directory that it has no record of, or one reached through a link into or out of that
 directory. dux says so and starts no agent there. If the worktree is yours, move it out of
-dux's directory with `git worktree move`, then try again.
+dux's directory with `git worktree move`, then try again. The worktree manager lists one in
+its project's folder as a worktree dux cannot tell who made, never as one of its own.
+Removing it there asks first: the question says dux cannot tell who made it, how many
+uncommitted files it holds, that removing it deletes them, and that its branch stays,
+because dux deletes only branches it knows it created.
 
 The main checkout is never selectable; dux keeps that for you. Worktrees that already
 have an agent are shown but disabled, with a tooltip explaining why (in the browser they

@@ -33,6 +33,19 @@ struct ManagedEntry {
     branch: Option<String>,
     #[serde(default)]
     dirty: bool,
+    /// `unknown` when dux cannot tell whether it or the person made it.
+    #[serde(default)]
+    maker: Option<String>,
+    /// Its uncommitted files, counted for a worktree of unknown maker.
+    #[serde(default)]
+    uncommitted_files: Option<u32>,
+}
+
+impl ManagedEntry {
+    /// Whether dux cannot tell whether it or the person made the worktree.
+    fn maker_unknown(&self) -> bool {
+        self.maker.as_deref() == Some("unknown")
+    }
 }
 
 /// One left-over folder of the worktree manager's listing.
@@ -242,6 +255,9 @@ pub fn worktrees_rm(
         "worktree",
         &name,
     )?;
+    if entry.maker_unknown() {
+        return unknown_maker_removal(&id, &name, entry, branch);
+    }
     let changes = if entry.dirty {
         " and its uncommitted changes"
     } else {
@@ -276,6 +292,53 @@ pub fn worktrees_rm(
             delete && entry.branch.is_some()
         ),
         worktree: entry.worktree_path.clone(),
+        branch: entry.branch.clone(),
+    })
+}
+
+/// The removal of `entry`, a worktree of project `name` (id `id`) that dux
+/// cannot tell it made: its question says so, counts its uncommitted files and
+/// says its branch is kept, and the request says the person was told. A
+/// request to delete its branch is refused, since dux deletes only branches it
+/// knows it created.
+fn unknown_maker_removal(
+    id: &str,
+    name: &str,
+    entry: &ManagedEntry,
+    branch: BranchOnRemoval,
+) -> Result<WorktreeRemoval, CliError> {
+    let worktree = &entry.worktree_path;
+    if branch == BranchOnRemoval::Delete {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "dux cannot tell whether you or dux made the worktree at {worktree}, so it does \
+                 not delete its branch: it deletes only branches it knows it created. Run the \
+                 command again without --delete-branch to remove the worktree and keep its \
+                 branch."
+            ),
+        ));
+    }
+    let dirty = match entry.uncommitted_files {
+        Some(0) => crate::worktree_manager::DirtyState::Clean,
+        files @ Some(_) => crate::worktree_manager::DirtyState::Dirty { files },
+        None if entry.dirty => crate::worktree_manager::DirtyState::Dirty { files: None },
+        None => crate::worktree_manager::DirtyState::Clean,
+    };
+    let told = crate::worktree_manager::unknown_maker_removal_prose(
+        worktree,
+        entry.branch.as_deref(),
+        &dirty,
+    )
+    .plain();
+    Ok(WorktreeRemoval {
+        question: format!("{told} Remove the worktree at {worktree} from project {name}"),
+        path: format!(
+            "/api/v1/projects/{}/worktrees?path={}&delete_branch=false&maker_unknown=true",
+            segment(id),
+            segment(worktree),
+        ),
+        worktree: worktree.clone(),
         branch: entry.branch.clone(),
     })
 }
@@ -604,7 +667,9 @@ mod tests {
             {"worktree_path":"/wt/app/feat","branch_name":"feat","branch":"feat","dirty":true},
             {"worktree_path":"/wt/app/loose","branch_name":"detached abc1234","branch":null},
             {"worktree_path":"/wt/other/feat-2","branch_name":"feat-2","branch":"feat-2"},
-            {"worktree_path":"/wt/app/two","branch_name":"feat-2","branch":"feat-2"}
+            {"worktree_path":"/wt/app/two","branch_name":"feat-2","branch":"feat-2"},
+            {"worktree_path":"/wt/app/feat/feature-x","branch_name":"feature-x",
+             "branch":"feature-x","dirty":true,"maker":"unknown","uncommitted_files":2}
         ],
         "leftovers":[
             {"path":"/wt/app/old","folder_present":true,"branches":["old","older"],
@@ -718,6 +783,40 @@ mod tests {
             "{}",
             loose.path
         );
+    }
+
+    /// A worktree dux cannot tell it made is removed only after a question
+    /// that says so, counts its uncommitted files and keeps its branch; asking
+    /// to delete its branch is refused before anything is sent.
+    #[test]
+    fn a_worktree_dux_cannot_tell_it_made_is_asked_about_as_such_and_keeps_its_branch() {
+        let dux = reads();
+        let c = &dux.client;
+        let refused = worktrees_rm(c, "app", "feature-x", BranchOnRemoval::Delete).unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert!(
+            refused
+                .message
+                .contains("deletes only branches it knows it created"),
+            "{}",
+            refused.message
+        );
+        let removal = worktrees_rm(c, "app", "feature-x", BranchOnRemoval::IfDuxCreatedIt).unwrap();
+        assert_eq!(
+            removal.question,
+            "dux cannot tell whether you or dux made the worktree at /wt/app/feat/feature-x, so \
+             it may hold your work. It has 2 uncommitted files, and removing the worktree \
+             deletes them. Its branch feature-x is kept: dux deletes only branches it knows it \
+             created. Remove the worktree at /wt/app/feat/feature-x from project app"
+        );
+        assert!(
+            removal
+                .path
+                .ends_with("&delete_branch=false&maker_unknown=true"),
+            "{}",
+            removal.path
+        );
+        assert_eq!(changes(&dux), Vec::new());
     }
 
     #[test]

@@ -18,8 +18,12 @@ pub enum DirtyState {
     /// git answered: nothing is uncommitted.
     #[default]
     Clean,
-    /// git answered: there is uncommitted work to lose.
-    Dirty,
+    /// git answered: there is uncommitted work to lose, `files` of them when
+    /// dux counted them.
+    Dirty {
+        /// How many files are not committed, when dux counted them.
+        files: Option<u32>,
+    },
     /// git could not be asked, with its reason, so there may be work to lose.
     Unchecked(String),
 }
@@ -35,9 +39,20 @@ impl DirtyState {
     pub fn unchecked_reason(&self) -> Option<&str> {
         match self {
             Self::Unchecked(reason) => Some(reason),
-            Self::Clean | Self::Dirty => None,
+            Self::Clean | Self::Dirty { .. } => None,
         }
     }
+}
+
+/// Who made a worktree the manager lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagerMaker {
+    /// dux made it.
+    Dux,
+    /// dux cannot tell whether it or the person made it, so it may hold the
+    /// person's work: never adopted, and removed only with its branch kept,
+    /// after a confirmation that says so.
+    Unknown,
 }
 
 /// One row of the worktree manager: a managed worktree of a project, and
@@ -51,6 +66,8 @@ pub struct ManagedWorktree {
     pub label: String,
     /// The real branch, `None` for a detached worktree.
     pub branch: Option<String>,
+    /// Who made it.
+    pub maker: ManagerMaker,
     /// What git said about the worktree's uncommitted work; both surfaces treat
     /// anything but clean as work that goes with it, since removal is forced and
     /// there is no trash.
@@ -71,35 +88,58 @@ impl ManagedWorktree {
     pub fn is_removable(&self) -> bool {
         self.attached_session_id.is_none() && !self.being_removed && self.busy.is_none()
     }
+
+    /// Whether an agent may be started in it as dux's own: removable, and made
+    /// by dux.
+    pub fn is_adoptable(&self) -> bool {
+        self.is_removable() && self.maker == ManagerMaker::Dux
+    }
+
+    /// Whether its removal may also delete its branch: only a branch on a
+    /// worktree dux knows it made.
+    pub fn offers_branch_delete(&self) -> bool {
+        self.branch.is_some() && self.maker == ManagerMaker::Dux
+    }
 }
 
-/// Whether the manager lists `entry` and may remove it: a worktree in dux's
-/// folder for the project that dux made, or that it may have made under a name
-/// an older dux gave its folders, that is no checkout and whose folder is there.
-fn is_manageable(entry: &ProjectWorktreeEntry) -> bool {
+/// Who made `entry`, when the manager lists it: a worktree in dux's folder for
+/// the project that is no checkout, which dux made (its folder there or gone,
+/// so a stale registration can still be cleaned), or whose folder is there and
+/// that dux cannot tell it did not make under a name an older dux gave its
+/// folders. `None` for every other worktree, the person's among them.
+fn manager_maker(entry: &ProjectWorktreeEntry) -> Option<ManagerMaker> {
     use crate::worker::{MakerDoubt, WorktreeMaker};
-    let maybe_duxs = match entry.made_by {
-        WorktreeMaker::Dux | WorktreeMaker::Unknown(MakerDoubt::InDuxFolder) => true,
-        WorktreeMaker::Person
-        | WorktreeMaker::Unknown(MakerDoubt::ThroughLink | MakerDoubt::RecordsUnread) => false,
-    };
-    maybe_duxs && entry.in_project_folder && entry.checkout.is_none() && !entry.folder_gone
+    if !entry.in_project_folder || entry.checkout.is_some() {
+        return None;
+    }
+    match entry.made_by {
+        WorktreeMaker::Dux => Some(ManagerMaker::Dux),
+        WorktreeMaker::Unknown(MakerDoubt::InDuxFolder) if !entry.folder_gone => {
+            Some(ManagerMaker::Unknown)
+        }
+        WorktreeMaker::Unknown(MakerDoubt::InDuxFolder | MakerDoubt::ThroughLink)
+        | WorktreeMaker::Unknown(MakerDoubt::RecordsUnread)
+        | WorktreeMaker::Person => None,
+    }
 }
 
 /// Project a full worktree classification down to the manager's rows: the
-/// worktrees dux made, that are no checkout and whose folder is there.
+/// worktrees [`manager_maker`] says it lists, each with its maker.
 pub(crate) fn manageable_worktrees(entries: Vec<ProjectWorktreeEntry>) -> Vec<ManagedWorktree> {
     entries
         .into_iter()
-        .filter(is_manageable)
-        .map(|entry| ManagedWorktree {
-            attached_session_id: entry.existing_session_id().map(str::to_string),
-            path: entry.path,
-            label: entry.branch_name,
-            branch: entry.branch,
-            dirty: DirtyState::Clean,
-            being_removed: false,
-            busy: None,
+        .filter_map(|entry| {
+            let maker = manager_maker(&entry)?;
+            Some(ManagedWorktree {
+                attached_session_id: entry.existing_session_id().map(str::to_string),
+                path: entry.path,
+                label: entry.branch_name,
+                branch: entry.branch,
+                maker,
+                dirty: DirtyState::Clean,
+                being_removed: false,
+                busy: None,
+            })
         })
         .collect()
 }
@@ -208,14 +248,18 @@ fn list_manageable_worktrees_told(
             } else {
                 in_use_by(&entry.path, entry.attached_session_id.as_deref(), busy)
             };
-            entry.dirty = match git::worktree_is_dirty(&entry.path) {
+            // A worktree dux cannot tell it made is counted, since its removal's
+            // confirmation says how many files go with it.
+            let checked = match entry.maker {
+                ManagerMaker::Dux => git::worktree_is_dirty(&entry.path)
+                    .map(|dirty| dirty.then_some(DirtyState::Dirty { files: None })),
+                ManagerMaker::Unknown => git::uncommitted_file_count(&entry.path)
+                    .map(|files| (files > 0).then_some(DirtyState::Dirty { files: Some(files) })),
+            };
+            entry.dirty = match checked {
                 Ok(dirty) => {
                     ops.note_good_check(&entry.path);
-                    if dirty {
-                        DirtyState::Dirty
-                    } else {
-                        DirtyState::Clean
-                    }
+                    dirty.unwrap_or(DirtyState::Clean)
                 }
                 Err(err) => {
                     let said = crate::format_whole!("{err:#}");
@@ -244,13 +288,15 @@ pub enum RemovalResolution {
     NotManaged,
     /// An agent holds it. Deleting the agent is the supported route.
     Attached,
-    /// Removable; carries the canonical path git knows it by and the branch it
-    /// is on (`None` when detached, which is nothing to delete).
+    /// Removable; carries the canonical path git knows it by, the branch it
+    /// is on (`None` when detached, which is nothing to delete) and who made it.
     Removable {
         /// The canonical path git knows the worktree by.
         path: PathBuf,
         /// The branch it is on, or `None` when detached.
         branch: Option<String>,
+        /// Who made it.
+        maker: ManagerMaker,
     },
 }
 
@@ -267,6 +313,7 @@ pub fn resolve_removal(entries: Vec<ProjectWorktreeEntry>, requested: &Path) -> 
         Some(entry) => RemovalResolution::Removable {
             path: entry.path,
             branch: entry.branch,
+            maker: entry.maker,
         },
     }
 }
@@ -278,6 +325,26 @@ pub enum BranchRemoval {
     Delete,
     /// Keep the branch.
     Keep,
+}
+
+/// What the person was asked, and answered, before a manager removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalAsked {
+    /// The removal of a worktree dux made, with or without its branch.
+    Duxs(BranchRemoval),
+    /// The removal of a worktree dux cannot tell it made, after a
+    /// confirmation that said so; its branch is kept.
+    MakerUnknown,
+}
+
+impl RemovalAsked {
+    /// What happens to the branch.
+    fn branch(self) -> BranchRemoval {
+        match self {
+            Self::Duxs(branch) => branch,
+            Self::MakerUnknown => BranchRemoval::Keep,
+        }
+    }
 }
 
 /// Which branch, if any, a removal should delete: the request AND a branch to act
@@ -310,6 +377,9 @@ pub enum RemovalOutcome {
     /// A removal of this worktree has already begun (its agent was just
     /// deleted); nothing was done a second time.
     BeingRemoved,
+    /// dux cannot tell whether it made this worktree, and the request was
+    /// not one made after a confirmation that says so; nothing was done.
+    MakerUnknown,
     /// Something dux started is still running in the folder; nothing was removed,
     /// and this says what it is.
     Busy {
@@ -336,10 +406,21 @@ pub fn remove_managed_worktree(
     paths: &DuxPaths,
     sessions: &[AgentSession],
     requested: &Path,
-    branch_removal: BranchRemoval,
+    asked: RemovalAsked,
 ) -> Result<RemovalOutcome, String> {
-    remove_managed_worktree_once(project, paths, sessions, requested, branch_removal)
+    remove_managed_worktree_once(project, paths, sessions, requested, asked)
         .map_err(|e| format!("{e:#}"))
+}
+
+/// What `asked` makes of a removable worktree `dux` made or not: `None` when
+/// it goes ahead, else the refusal. A worktree dux cannot tell it made is
+/// removed only after the confirmation that says so, and so with its branch
+/// kept.
+fn refused_for_its_maker(maker: ManagerMaker, asked: RemovalAsked) -> Option<RemovalOutcome> {
+    match (maker, asked) {
+        (ManagerMaker::Unknown, RemovalAsked::Duxs(_)) => Some(RemovalOutcome::MakerUnknown),
+        (ManagerMaker::Dux, _) | (ManagerMaker::Unknown, RemovalAsked::MakerUnknown) => None,
+    }
 }
 
 /// [`remove_managed_worktree`], one git attempt, its error kept typed so a caller
@@ -349,7 +430,7 @@ fn remove_managed_worktree_once(
     paths: &DuxPaths,
     sessions: &[AgentSession],
     requested: &Path,
-    branch_removal: BranchRemoval,
+    asked: RemovalAsked,
 ) -> anyhow::Result<RemovalOutcome> {
     let repo_path = PathBuf::from(&project.path);
     let worktrees = git::list_worktrees(&repo_path)?;
@@ -363,8 +444,15 @@ fn remove_managed_worktree_once(
     match resolve_removal(classified, requested) {
         RemovalResolution::NotManaged => Ok(RemovalOutcome::NotManaged),
         RemovalResolution::Attached => Ok(RemovalOutcome::Attached),
-        RemovalResolution::Removable { path, branch } => {
-            if let Some(branch) = branch_to_delete(branch_removal, branch.as_deref()) {
+        RemovalResolution::Removable {
+            path,
+            branch,
+            maker,
+        } => {
+            if let Some(refused) = refused_for_its_maker(maker, asked) {
+                return Ok(refused);
+            }
+            if let Some(branch) = branch_to_delete(asked.branch(), branch.as_deref()) {
                 // The user asked for the branch too: `remove_worktree` deletes the
                 // branch the worktree is on, and an unheld worktree has no recorded birth.
                 let removed = git::remove_worktree(&repo_path, &path, branch, None)?;
@@ -512,7 +600,58 @@ pub fn outcome_refusal_prose_listing(
                      Wait for that removal to finish.",
                 ),
         ),
+        RemovalOutcome::MakerUnknown => Some(
+            crate::prose::Prose::new()
+                .text("Nothing was removed: dux cannot tell whether you or dux made ")
+                .name(requested_path)
+                .text(", so it may hold your work. ")
+                .text(match list_again {
+                    ListAgain::Refresh => "Refresh the worktree list, ",
+                    ListAgain::Reopen => "Reopen the worktree manager, ",
+                })
+                .text("which says so, and remove it there if you no longer want it."),
+        ),
         RemovalOutcome::Removed { .. } => None,
+    }
+}
+
+/// What the confirmation before removing a worktree dux cannot tell it made
+/// says, one sentence per fact: dux cannot tell whether the person or dux made
+/// the worktree at `path`, what is uncommitted in it by `dirty`, that removing
+/// it deletes that, and that its `branch` is kept, since dux deletes only
+/// branches it knows it created.
+pub fn unknown_maker_removal_prose(
+    path: &str,
+    branch: Option<&str>,
+    dirty: &DirtyState,
+) -> crate::prose::Prose {
+    let prose = crate::prose::Prose::new()
+        .text("dux cannot tell whether you or dux made the worktree at ")
+        .name(path)
+        .text(", so it may hold your work. ");
+    let prose = match dirty {
+        DirtyState::Clean => prose.text("It has no uncommitted files. "),
+        DirtyState::Dirty { files: Some(1) } => {
+            prose.text("It has 1 uncommitted file, and removing the worktree deletes it. ")
+        }
+        DirtyState::Dirty { files: Some(files) } => prose.text(format!(
+            "It has {files} uncommitted files, and removing the worktree deletes them. "
+        )),
+        DirtyState::Dirty { files: None } => {
+            prose.text("It has uncommitted files, and removing the worktree deletes them. ")
+        }
+        DirtyState::Unchecked(reason) => prose.text(format!(
+            "dux could not count its uncommitted files ({}), so removing the worktree may \
+             delete work. ",
+            reason.trim_end_matches('.')
+        )),
+    };
+    match branch {
+        Some(branch) => prose
+            .text("Its branch ")
+            .name(branch)
+            .text(" is kept: dux deletes only branches it knows it created."),
+        None => prose.text("It has no branch checked out, so no branch goes with it."),
     }
 }
 
@@ -631,9 +770,12 @@ pub fn leftover_folder_prose(leftover: &git::LeftoverWorktreeFolder) -> crate::p
 /// `None` when the worktree is removable.
 fn removal_refusal(
     classified: Result<RemovalResolution, String>,
+    asked: RemovalAsked,
 ) -> Option<Result<RemovalOutcome, RemovalError>> {
     match classified {
-        Ok(RemovalResolution::Removable { .. }) => None,
+        Ok(RemovalResolution::Removable { maker, .. }) => {
+            refused_for_its_maker(maker, asked).map(Ok)
+        }
         Ok(RemovalResolution::NotManaged) => Some(Ok(RemovalOutcome::NotManaged)),
         Ok(RemovalResolution::Attached) => Some(Ok(RemovalOutcome::Attached)),
         Err(message) => Some(Err(RemovalError::Failed(message))),
@@ -682,7 +824,7 @@ pub struct AdmittedRemoval {
     pub(crate) project: Project,
     pub(crate) paths: DuxPaths,
     pub(crate) requested: PathBuf,
-    pub(crate) delete_branch: bool,
+    pub(crate) asked: RemovalAsked,
     pub(crate) wait: std::time::Duration,
     /// Every process session dux registered as started in the folder, ended
     /// before git runs, and the registry for the last look after the wait.
@@ -765,7 +907,7 @@ impl AdmittedRemoval {
             project,
             paths,
             requested,
-            delete_branch,
+            asked,
             wait,
             processes,
             registry,
@@ -780,7 +922,7 @@ impl AdmittedRemoval {
             Ok(RemovalResolution::Removable { path, .. }) => path.clone(),
             _ => requested.clone(),
         };
-        if let Some(refused) = removal_refusal(classified) {
+        if let Some(refused) = removal_refusal(classified, asked) {
             return refused;
         }
         let lease = match ops.announce_removal(&worktree) {
@@ -790,15 +932,13 @@ impl AdmittedRemoval {
         // Re-validated under the claim: one occupancy rule (containment, never path
         // equality) over the agents and projects the session database has now.
         let reclassified = classify_requested_removal(&project, &paths, &requested);
-        let refused =
-            removal_refusal(reclassified).or_else(|| {
-                match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None)
-                {
-                    Ok(None) => None,
-                    Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome(&worktree))),
-                    Err(message) => Some(Err(RemovalError::Failed(message))),
-                }
-            });
+        let refused = removal_refusal(reclassified, asked).or_else(|| {
+            match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None) {
+                Ok(None) => None,
+                Ok(Some(occupant)) => Some(Ok(occupant.manager_outcome(&worktree))),
+                Err(message) => Some(Err(RemovalError::Failed(message))),
+            }
+        });
         if let Some(refused) = refused {
             // Dropping the lease unfinished withdraws the claim.
             drop(lease);
@@ -810,14 +950,9 @@ impl AdmittedRemoval {
         }
         // Programs standing in the worktree are a question: stop them and remove
         // it, or keep it. Anything else in the way is said as it is.
-        let branch = if delete_branch {
-            BranchRemoval::Delete
-        } else {
-            BranchRemoval::Keep
-        };
         // Said of the folder as the request spelled it, the spelling the person
         // was shown, never the one git resolved.
-        let kept = |reason| kept_error(&project.id, &requested, branch, reason);
+        let kept = |reason| kept_error(&project.id, &requested, asked, reason);
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
@@ -852,7 +987,7 @@ impl AdmittedRemoval {
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
-                remove_managed_worktree_once(&project, &paths, &[], &worktree, branch).map_err(
+                remove_managed_worktree_once(&project, &paths, &[], &worktree, asked).map_err(
                     |err| {
                         crate::leftover_folders::record_if_leftover(
                             &paths.sessions_db_path,
@@ -910,7 +1045,7 @@ fn last_look(
 fn kept_error(
     project_id: &str,
     worktree: &Path,
-    branch: BranchRemoval,
+    asked: RemovalAsked,
     reason: crate::engine::KeptReason,
 ) -> RemovalError {
     match reason {
@@ -919,7 +1054,8 @@ fn kept_error(
                 asked: crate::folder_programs::QuestionId::next(),
                 project_id: project_id.to_string(),
                 folder: worktree.to_string_lossy().into_owned(),
-                delete_branch: branch == BranchRemoval::Delete,
+                delete_branch: asked.branch() == BranchRemoval::Delete,
+                maker_unknown: asked == RemovalAsked::MakerUnknown,
                 programs: programs.programs.iter().map(Into::into).collect(),
             }),
         )),
@@ -1013,7 +1149,10 @@ fn late_removal_status(
         }
         Ok(RemovalOutcome::Busy { reason }) => reason.into_prose(),
         Ok(
-            RemovalOutcome::NotManaged | RemovalOutcome::Attached | RemovalOutcome::BeingRemoved,
+            RemovalOutcome::NotManaged
+            | RemovalOutcome::Attached
+            | RemovalOutcome::BeingRemoved
+            | RemovalOutcome::MakerUnknown,
         ) => crate::prose::Prose::from("It is no longer a worktree dux may remove."),
         Err(RemovalError::Mounted(prose) | RemovalError::InTheWay(prose)) => prose,
         Err(other) => crate::prose::Prose::from(other.to_string().as_str()),
@@ -1227,6 +1366,7 @@ mod tests {
             RemovalResolution::Removable {
                 path: free.clone(),
                 branch: Some("free".to_string()),
+                maker: ManagerMaker::Dux,
             }
         );
         assert_eq!(
@@ -1270,6 +1410,7 @@ mod tests {
             RemovalResolution::Removable {
                 path: detached.canonicalize().unwrap(),
                 branch: None,
+                maker: ManagerMaker::Dux,
             }
         );
     }
@@ -1344,54 +1485,73 @@ mod tests {
             .success()
     }
 
-    /// A worktree the person made inside one of dux's worktrees lies under dux's
-    /// folder but is theirs: the manager does not list it, and a request to
-    /// remove it removes nothing, neither its folder nor its branch.
-    #[test]
-    fn a_worktree_nested_inside_a_dux_worktree_is_never_removed() {
-        let root = tempfile::tempdir().unwrap();
-        let (project, paths, outer) = real_repo(root.path());
-        let nested = outer.join(".worktrees").join("mine");
-        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    /// `git worktree add` of a new branch `branch` at `path`, made in the
+    /// repository of `project`.
+    fn add_worktree(project: &Project, path: &Path, branch: &str) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         git_in(
             Path::new(&project.path),
-            &["worktree", "add", "-b", "mine", nested.to_str().unwrap()],
+            &["worktree", "add", "-b", branch, path.to_str().unwrap()],
         );
-        fs::write(nested.join("work.txt"), "mine\n").unwrap();
-        let nested = nested.canonicalize().unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    /// A worktree made inside one of dux's worktrees is never removed as
+    /// dux's. Under a name dux never gave a folder (one starting with a dot) it
+    /// is the person's: the manager does not list it and removes nothing. Under
+    /// a plain name an older dux could have given its folder, dux cannot tell
+    /// who made it: the manager lists it as such, never as dux's, and a removal
+    /// asked as of dux's own worktree removes nothing, neither its folder, its
+    /// files nor its branch.
+    #[test]
+    fn a_worktree_nested_inside_a_dux_worktree_is_never_removed_as_duxs() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, outer) = real_repo(root.path());
+        let persons = add_worktree(&project, &outer.join(".worktrees").join("mine"), "mine");
+        fs::write(persons.join("work.txt"), "mine\n").unwrap();
+        let in_doubt = add_worktree(&project, &outer.join("feature-x"), "feature-x");
+        fs::write(in_doubt.join("work.txt"), "mine too\n").unwrap();
 
         let rows = list_manageable_worktrees(&project, &paths, &[], &WorktreeOps::new()).unwrap();
         assert!(
-            rows.iter().all(|row| row.path != nested),
+            rows.iter().all(|row| row.path != persons),
             "the person's worktree is not the manager's: {rows:?}"
         );
-        let outcome =
-            remove_managed_worktree(&project, &paths, &[], &nested, BranchRemoval::Delete).unwrap();
-        assert_eq!(outcome, RemovalOutcome::NotManaged);
-        assert!(nested.join("work.txt").exists());
-        assert!(branch_exists(Path::new(&project.path), "mine"));
+        let row = rows
+            .iter()
+            .find(|row| row.path == in_doubt)
+            .unwrap_or_else(|| panic!("the worktree in doubt is listed: {rows:?}"));
+        assert_eq!(row.maker, ManagerMaker::Unknown);
+        assert!(!row.is_adoptable(), "never offered as dux's to adopt");
+        assert!(
+            !row.offers_branch_delete(),
+            "its branch is not dux's to delete"
+        );
+
+        for branch in [BranchRemoval::Delete, BranchRemoval::Keep] {
+            let asked = RemovalAsked::Duxs(branch);
+            let outcome = remove_managed_worktree(&project, &paths, &[], &persons, asked).unwrap();
+            assert_eq!(outcome, RemovalOutcome::NotManaged);
+            let outcome = remove_managed_worktree(&project, &paths, &[], &in_doubt, asked).unwrap();
+            assert_eq!(outcome, RemovalOutcome::MakerUnknown, "{branch:?}");
+        }
+        for (worktree, branch) in [(&persons, "mine"), (&in_doubt, "feature-x")] {
+            assert!(worktree.join("work.txt").exists(), "{}", worktree.display());
+            assert!(branch_exists(Path::new(&project.path), branch));
+        }
     }
 
     /// An older dux named a worktree's folder after its branch, slashes kept, so
-    /// one of its worktrees can lie inside another. The manager lists it, held
-    /// by its agent while dux records one, and removes it on request once no
-    /// agent holds it, even with no record left of who made it.
+    /// one of its worktrees can lie inside another. While dux records an agent in
+    /// it, it is dux's and held. With no record left, dux cannot tell who made
+    /// it: it is listed with its uncommitted files counted, and removed only
+    /// when asked as one dux cannot tell it made, its files gone and its branch
+    /// kept.
     #[test]
-    fn a_legacy_nested_dux_worktree_is_listed_and_removable() {
+    fn a_nested_worktree_dux_has_no_record_of_is_removed_only_as_unknown_keeping_its_branch() {
         let root = tempfile::tempdir().unwrap();
         let (project, paths, outer) = real_repo(root.path());
-        let legacy = outer.join("login");
-        git_in(
-            Path::new(&project.path),
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "free-login/x",
-                legacy.to_str().unwrap(),
-            ],
-        );
-        let legacy = legacy.canonicalize().unwrap();
+        let legacy = add_worktree(&project, &outer.join("login"), "free-login/x");
         let mut agent = crate::engine::test_support::sample_session("s1", "p1", "free-login/x");
         if let Some(managed) = agent.workspace.as_managed_mut() {
             managed.worktree_path = legacy.to_string_lossy().into_owned();
@@ -1409,16 +1569,74 @@ mod tests {
             .find(|row| row.path == legacy)
             .unwrap_or_else(|| panic!("the legacy worktree is listed: {rows:?}"));
         assert_eq!(row.attached_session_id.as_deref(), Some("s1"));
+        assert_eq!(row.maker, ManagerMaker::Dux);
+
+        fs::write(legacy.join("one.txt"), "1\n").unwrap();
+        fs::write(legacy.join("two.txt"), "2\n").unwrap();
+        let rows = list_manageable_worktrees(&project, &paths, &[], &WorktreeOps::new()).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.path == legacy)
+            .unwrap_or_else(|| panic!("the legacy worktree is listed: {rows:?}"));
+        assert_eq!(row.maker, ManagerMaker::Unknown);
+        assert_eq!(row.dirty, DirtyState::Dirty { files: Some(2) });
+
+        let refused = remove_managed_worktree(
+            &project,
+            &paths,
+            &[],
+            &legacy,
+            RemovalAsked::Duxs(BranchRemoval::Delete),
+        )
+        .unwrap();
+        assert_eq!(refused, RemovalOutcome::MakerUnknown);
+        assert!(legacy.join("one.txt").exists());
+        let outcome =
+            remove_managed_worktree(&project, &paths, &[], &legacy, RemovalAsked::MakerUnknown)
+                .unwrap();
+        assert!(
+            matches!(outcome, RemovalOutcome::Removed { branch: None, .. }),
+            "{outcome:?}"
+        );
+        assert!(!legacy.exists());
+        assert!(branch_exists(Path::new(&project.path), "free-login/x"));
+    }
+
+    /// A worktree dux made whose folder is gone stays in the manager, so the
+    /// registration git keeps for it can still be cleaned there.
+    #[test]
+    fn a_dux_worktree_whose_folder_is_gone_is_listed_and_cleaned() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, worktree) = real_repo(root.path());
+        let worktree = worktree.canonicalize().unwrap();
+        fs::remove_dir_all(&worktree).unwrap();
 
         let rows = list_manageable_worktrees(&project, &paths, &[], &WorktreeOps::new()).unwrap();
-        assert!(rows.iter().any(|row| row.path == legacy), "{rows:?}");
-        let outcome =
-            remove_managed_worktree(&project, &paths, &[], &legacy, BranchRemoval::Keep).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.path == worktree)
+            .unwrap_or_else(|| panic!("the gone worktree is listed: {rows:?}"));
+        assert_eq!(row.maker, ManagerMaker::Dux);
+        assert!(row.is_removable());
+
+        let outcome = remove_managed_worktree(
+            &project,
+            &paths,
+            &[],
+            &worktree,
+            RemovalAsked::Duxs(BranchRemoval::Keep),
+        )
+        .unwrap();
         assert!(
             matches!(outcome, RemovalOutcome::Removed { .. }),
             "{outcome:?}"
         );
-        assert!(!legacy.exists());
+        let listed = git::list_worktrees(Path::new(&project.path)).unwrap();
+        assert!(
+            listed.iter().all(|listed| listed.path != worktree),
+            "git no longer lists it: {listed:?}"
+        );
+        assert!(branch_exists(Path::new(&project.path), "free"));
     }
 
     /// A worktree whose uncommitted state git cannot read is never listed as
@@ -1562,8 +1780,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (project, paths, worktree) = real_repo(root.path());
         let repo = PathBuf::from(&project.path);
-        let outcome =
-            remove_managed_worktree(&project, &paths, &[], &worktree, BranchRemoval::Keep).unwrap();
+        let outcome = remove_managed_worktree(
+            &project,
+            &paths,
+            &[],
+            &worktree,
+            RemovalAsked::Duxs(BranchRemoval::Keep),
+        )
+        .unwrap();
         assert!(matches!(
             outcome,
             RemovalOutcome::Removed { branch: None, .. }
@@ -1577,9 +1801,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (project, paths, worktree) = real_repo(root.path());
         let repo = PathBuf::from(&project.path);
-        let outcome =
-            remove_managed_worktree(&project, &paths, &[], &worktree, BranchRemoval::Delete)
-                .unwrap();
+        let outcome = remove_managed_worktree(
+            &project,
+            &paths,
+            &[],
+            &worktree,
+            RemovalAsked::Duxs(BranchRemoval::Delete),
+        )
+        .unwrap();
         let RemovalOutcome::Removed {
             branch: Some(branch),
             ..
@@ -1603,7 +1832,7 @@ mod tests {
             &paths,
             &sessions,
             &worktree,
-            BranchRemoval::Delete,
+            RemovalAsked::Duxs(BranchRemoval::Delete),
         )
         .unwrap();
         assert_eq!(outcome, RemovalOutcome::Attached);

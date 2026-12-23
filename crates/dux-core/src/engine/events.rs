@@ -1109,6 +1109,7 @@ fn deferred_removal_result(
                     project_id: managed.project_id.clone(),
                     folder: managed.worktree_path.clone(),
                     delete_branch: !branches.delete.is_empty(),
+                    maker_unknown: false,
                     programs: kept.programs.iter().map(Into::into).collect(),
                 },
             )),

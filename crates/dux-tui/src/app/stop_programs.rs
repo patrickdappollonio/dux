@@ -245,6 +245,7 @@ mod tests {
                 project_id: "p-missing".to_string(),
                 folder: "/w/agent".to_string(),
                 delete_branch: false,
+                maker_unknown: false,
                 programs: vec![dux_core::folder_programs::NamedProgram {
                     pid: 0,
                     start_time: 1,
@@ -500,7 +501,9 @@ mod tests {
             app.engine.admit_manager_removal(
                 &project.id,
                 &worktree,
-                dux_core::worktree_manager::BranchRemoval::Keep,
+                dux_core::worktree_manager::RemovalAsked::Duxs(
+                    dux_core::worktree_manager::BranchRemoval::Keep,
+                ),
             )
         else {
             panic!("the manager admits the removal");

@@ -153,6 +153,10 @@ pub struct StopProgramsTarget {
     pub folder: String,
     /// Whether the delete asked for the worktree's branch to go too.
     pub delete_branch: bool,
+    /// Whether the delete was of a worktree dux cannot tell it made, asked
+    /// after a confirmation that said so.
+    #[serde(default)]
+    pub maker_unknown: bool,
     /// The programs to stop, and nothing else.
     pub programs: Vec<NamedProgram>,
 }

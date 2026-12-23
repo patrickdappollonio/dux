@@ -401,6 +401,20 @@ const VETTED: &[(&str, Vetted, &str)] = &[
          its paths shortened against the home folder",
     ),
     (
+        "dux_core::worktree_manager::DirtyState",
+        Vetted::Type("crates/dux-core/src/worktree_manager.rs", "DirtyState"),
+        "what git said of a worktree's uncommitted files, and whether that means work to lose",
+    ),
+    (
+        "dux_core::worktree_manager::unknown_maker_removal_prose",
+        Vetted::Function(
+            "crates/dux-core/src/worktree_manager.rs",
+            "unknown_maker_removal_prose",
+        ),
+        "the question before removing a worktree dux cannot tell it made, built from its path, \
+         branch and uncommitted files",
+    ),
+    (
         "dux_core::status_text::ReviewCopyOutlook",
         Vetted::Data,
         "the data a server answers with about a review copy; it has no code of its own",

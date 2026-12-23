@@ -118,7 +118,9 @@ fn the_manager_recheck_under_the_claim_sees_a_standalone_agent_inside() {
         .admit_manager_removal(
             "p1",
             &worktree,
-            crate::worktree_manager::BranchRemoval::Keep,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Keep,
+            ),
         )
         .expect("known project");
     let crate::worktree_manager::RemovalAdmission::Admitted(removal) = admission else {

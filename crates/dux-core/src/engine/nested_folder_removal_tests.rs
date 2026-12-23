@@ -115,7 +115,9 @@ fn the_manager_refuses_a_worktree_a_standalone_agent_runs_inside() {
         .admit_manager_removal(
             "p1",
             &worktree,
-            crate::worktree_manager::BranchRemoval::Keep,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Keep,
+            ),
         )
         .expect("known project");
     assert!(
@@ -353,7 +355,9 @@ fn the_manager_refuses_a_first_worktree_being_created_through_a_symlinked_root()
         .admit_manager_removal(
             "p1",
             &created,
-            crate::worktree_manager::BranchRemoval::Delete,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Delete,
+            ),
         )
         .expect("known project");
     let admitted = matches!(admission, RemovalAdmission::Admitted(_));

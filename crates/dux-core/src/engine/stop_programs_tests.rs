@@ -174,7 +174,7 @@ fn the_worktree_manager_asks_about_programs_in_a_kept_worktree() {
     let admitted = match engine.admit_manager_removal(
         "p1",
         &worktree,
-        crate::worktree_manager::BranchRemoval::Delete,
+        crate::worktree_manager::RemovalAsked::Duxs(crate::worktree_manager::BranchRemoval::Delete),
     ) {
         Some(crate::worktree_manager::RemovalAdmission::Admitted(ticket)) => ticket,
         other => panic!("admitted, got {other:?}"),
@@ -212,6 +212,7 @@ fn target_naming(
         project_id: "p1".to_string(),
         folder: "/w/agent".to_string(),
         delete_branch: false,
+        maker_unknown: false,
         programs: programs.iter().map(|program| (*program).into()).collect(),
     }
 }
@@ -376,6 +377,7 @@ fn a_shell_and_its_child_in_the_worktree_are_both_named_and_both_stopped() {
         project_id: "p1".to_string(),
         folder: worktree.to_string_lossy().into_owned(),
         delete_branch: false,
+        maker_unknown: false,
         programs,
     });
     assert!(
@@ -421,6 +423,7 @@ fn stopping_a_program_in_a_row_another_device_drives_is_refused_unless_forced() 
         project_id: "p1".to_string(),
         folder: worktree.to_string_lossy().into_owned(),
         delete_branch: false,
+        maker_unknown: false,
         programs: named_in(&engine, &worktree),
     };
     let owners = std::sync::Arc::new(crate::pty_owners::PtySizeOwners::default());
@@ -496,6 +499,7 @@ fn a_stop_asked_from_a_browser_reports_to_that_browser() {
         project_id: "p1".to_string(),
         folder: worktree.to_string_lossy().into_owned(),
         delete_branch: false,
+        maker_unknown: false,
         programs: named_in(&engine, &worktree),
     };
     let browser = crate::statusline::StatusScope::Connection("c1".to_string());
@@ -579,6 +583,7 @@ fn a_device_that_dropped_while_driving_the_programs_terminal_is_in_the_way() {
             project_id: "p1".to_string(),
             folder: worktree.to_string_lossy().into_owned(),
             delete_branch: false,
+            maker_unknown: false,
             programs: named_in(&engine, &worktree),
         },
     };
@@ -851,6 +856,7 @@ fn a_stop_answering_a_settled_question_is_refused_and_stops_nothing() {
         project_id: "p1".to_string(),
         folder: folder.clone(),
         delete_branch: false,
+        maker_unknown: false,
         programs: named_in(&engine, &worktree),
     };
     engine

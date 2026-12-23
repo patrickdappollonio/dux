@@ -291,10 +291,12 @@ impl App {
             path: entry.path.clone(),
             label: entry.label.clone(),
             branch: entry.branch.clone(),
+            maker: entry.maker,
             dirty: entry.dirty.clone(),
             // Default ON, matching the web dialog's checkbox: this surface
             // exists to delete a branch by hand, so the common case is default.
-            delete_branch: true,
+            // A worktree dux cannot tell it made has no box: its branch stays.
+            delete_branch: entry.offers_branch_delete(),
             focus: DeleteWorktreeFocus::Cancel,
         };
         self.prompt = PromptState::ConfirmDeleteWorktree(Box::new(confirm));
@@ -323,20 +325,13 @@ impl App {
     /// says what actually happened to the branch; `git branch -D` can refuse.
     fn dispatch_worktree_removal(&mut self, prompt: &ConfirmDeleteWorktreePrompt) {
         let path = prompt.path.clone();
-        let delete_branch = prompt.delete_branch;
         let display_path = dux_core::home_path::shorten_home(&path);
         let failure_path = display_path.clone();
         // Decided by the engine against LIVE state at this moment (the agents now,
         // an agent being created, a removal under way), never the listing on screen.
-        let admission = self.engine.admit_manager_removal(
-            &prompt.project.id,
-            &path,
-            if delete_branch {
-                dux_core::worktree_manager::BranchRemoval::Delete
-            } else {
-                dux_core::worktree_manager::BranchRemoval::Keep
-            },
-        );
+        let admission =
+            self.engine
+                .admit_manager_removal(&prompt.project.id, &path, prompt.asked());
         let outcome_final = move |outcome: &dux_core::worktree_manager::RemovalOutcome| {
             worktree_removal_final(&display_path, outcome)
         };
@@ -783,7 +778,10 @@ fn worktree_removal_final(
     let short = dux_core::home_path::shorten_home(std::path::Path::new(display_path));
     match outcome {
         RemovalOutcome::Attached => dux_core::engine::Final::warning(attached_prose(&short)),
-        RemovalOutcome::NotManaged | RemovalOutcome::Busy { .. } | RemovalOutcome::BeingRemoved => {
+        RemovalOutcome::NotManaged
+        | RemovalOutcome::Busy { .. }
+        | RemovalOutcome::BeingRemoved
+        | RemovalOutcome::MakerUnknown => {
             let prose = dux_core::worktree_manager::outcome_refusal_prose_listing(
                 &short,
                 outcome,
@@ -886,6 +884,7 @@ mod tests {
             path: PathBuf::from(format!("/srv/worktrees/demo/{name}")),
             label: format!("br-{name}"),
             branch: Some(format!("br-{name}")),
+            maker: dux_core::worktree_manager::ManagerMaker::Dux,
             dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: attached.map(str::to_string),
             being_removed: false,
@@ -906,6 +905,27 @@ mod tests {
         assert!(line.contains("held by an agent"), "{line}");
         assert!(!line.contains("in use"), "{line}");
         assert!(screen.contains("Held By An Agent"), "{screen}");
+    }
+
+    /// A worktree dux cannot tell it made is listed as what it is, never as
+    /// one of dux's own.
+    #[test]
+    fn a_row_dux_cannot_tell_it_made_says_so() {
+        let mut row = held_row("feature-x", None, None);
+        row.maker = dux_core::worktree_manager::ManagerMaker::Unknown;
+        let screen = manager_screen(vec![row, held_row("free", None, None)]);
+        let line = |branch: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(branch))
+                .unwrap_or_else(|| panic!("{branch} is listed:\n{screen}"))
+                .to_string()
+        };
+        assert!(
+            line("br-feature-x").contains("dux cannot tell who made this"),
+            "{screen}"
+        );
+        assert!(!line("br-free").contains("cannot tell"), "{screen}");
     }
 
     /// Held by its agent AND used by something else: both are said.
@@ -990,6 +1010,7 @@ mod tests {
             path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
             label: branch.unwrap_or("detached abc1234").to_string(),
             branch: branch.map(str::to_string),
+            maker: dux_core::worktree_manager::ManagerMaker::Dux,
             dirty: state,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,
@@ -2116,10 +2137,11 @@ mod tests {
         inner.path = worktree.to_string_lossy().into_owned();
         app.engine.projects.push(inner);
 
-        let Some(RemovalAdmission::Refused(outcome)) =
-            app.engine
-                .admit_manager_removal(&project.id, &worktree, BranchRemoval::Keep)
-        else {
+        let Some(RemovalAdmission::Refused(outcome)) = app.engine.admit_manager_removal(
+            &project.id,
+            &worktree,
+            dux_core::worktree_manager::RemovalAsked::Duxs(BranchRemoval::Keep),
+        ) else {
             panic!("occupied worktree must be refused");
         };
         let path_str = worktree.to_string_lossy().into_owned();
@@ -2704,6 +2726,7 @@ mod tests {
             path: PathBuf::from(format!("/tmp/worktrees/demo/{name}")),
             label: name.to_string(),
             branch: Some(name.to_string()),
+            maker: dux_core::worktree_manager::ManagerMaker::Dux,
             dirty: dux_core::worktree_manager::DirtyState::Clean,
             attached_session_id: agent.map(str::to_string),
             being_removed: false,

@@ -16504,6 +16504,7 @@ mod tests {
                 project_id: "p1".to_string(),
                 folder: "/w/feat".to_string(),
                 delete_branch: false,
+                maker_unknown: false,
                 programs: vec![crate::folder_programs::NamedProgram {
                     pid: 12,
                     start_time: 7,

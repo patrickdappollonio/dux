@@ -83,7 +83,13 @@ fn the_manager_kills_nothing_for_a_folder_it_then_refuses_as_not_managed() {
     register_leaderless(&engine, UNOWNED_PTYS, session, &repo);
 
     let admission = engine
-        .admit_manager_removal("p1", &repo, crate::worktree_manager::BranchRemoval::Keep)
+        .admit_manager_removal(
+            "p1",
+            &repo,
+            crate::worktree_manager::RemovalAsked::Duxs(
+                crate::worktree_manager::BranchRemoval::Keep,
+            ),
+        )
         .expect("known project");
     let outcome = match admission {
         RemovalAdmission::Refused(outcome) => Ok(outcome),
@@ -129,7 +135,13 @@ fn the_manager_ends_a_job_started_through_a_link_it_learns_when_it_looks_again()
     let admission = {
         let _quiet = crate::folder_wait::ask_nothing();
         engine
-            .admit_manager_removal("p1", &free, crate::worktree_manager::BranchRemoval::Keep)
+            .admit_manager_removal(
+                "p1",
+                &free,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Keep,
+                ),
+            )
             .expect("known project")
     };
     let outcome = match admission {
@@ -433,7 +445,13 @@ fn a_manager_refusal_leaves_nothing_claimed() {
         .push(sample_project("p1", repo.to_str().unwrap()));
     for path in [repo.clone(), tmp.path().to_path_buf(), PathBuf::from("/")] {
         let admission = engine
-            .admit_manager_removal("p1", &path, crate::worktree_manager::BranchRemoval::Keep)
+            .admit_manager_removal(
+                "p1",
+                &path,
+                crate::worktree_manager::RemovalAsked::Duxs(
+                    crate::worktree_manager::BranchRemoval::Keep,
+                ),
+            )
             .expect("known project");
         assert!(
             matches!(

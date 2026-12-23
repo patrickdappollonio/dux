@@ -8176,6 +8176,12 @@ impl App {
         // Dirtiness and the holding agent appear here because the web's list
         // carries both; the two managers show the same facts.
         let mut suffix_spans = Vec::new();
+        if entry.maker == dux_core::worktree_manager::ManagerMaker::Unknown {
+            suffix_spans.push(Span::styled(
+                "  dux cannot tell who made this",
+                Style::default().fg(self.theme.warning_fg),
+            ));
+        }
         if entry.dirty.has_uncommitted_work() {
             suffix_spans.push(Span::styled(
                 "  uncommitted changes",
@@ -8573,6 +8579,19 @@ impl App {
             &self.theme,
         ));
         body_lines.push(Line::from(""));
+        if prompt.maker == dux_core::worktree_manager::ManagerMaker::Unknown {
+            body_lines.extend(prose_lines(
+                &dux_core::worktree_manager::unknown_maker_removal_prose(
+                    &prompt.path.display().to_string(),
+                    prompt.branch.as_deref(),
+                    &prompt.dirty,
+                ),
+                " ",
+                Style::default().fg(self.theme.warning_fg),
+                &self.theme,
+            ));
+            return body_lines;
+        }
         body_lines.push(Line::from(vec![
             Span::raw(" "),
             name_chip(&prompt.path.display().to_string(), &self.theme),
@@ -32632,10 +32651,51 @@ mod tests {
             path: std::path::PathBuf::from("/tmp/worktrees/demo/free"),
             label: branch.unwrap_or("detached 1a2b3c4").to_string(),
             branch: branch.map(str::to_string),
+            maker: dux_core::worktree_manager::ManagerMaker::Dux,
             dirty: state,
             delete_branch: branch_removal == dux_core::worktree_manager::BranchRemoval::Delete,
             focus: super::DeleteWorktreeFocus::Cancel,
         }))
+    }
+
+    /// A worktree dux cannot tell it made gets its own confirmation: it says
+    /// so, counts the uncommitted files that go with it, says its branch is
+    /// kept, and has no branch checkbox; confirming asks for exactly that.
+    #[test]
+    fn the_removal_dialog_of_a_worktree_dux_cannot_tell_it_made_says_so_and_keeps_the_branch() {
+        let mut app = test_app(default_bindings());
+        let mut prompt = removal_confirmation(
+            &app,
+            Some("feature-x"),
+            crate::app::test_support::WorktreeState::Dirty { files: Some(2) },
+            dux_core::worktree_manager::BranchRemoval::Keep,
+        );
+        let PromptState::ConfirmDeleteWorktree(confirm) = &mut prompt else {
+            unreachable!("removal_confirmation builds a removal confirmation");
+        };
+        confirm.maker = dux_core::worktree_manager::ManagerMaker::Unknown;
+        assert!(!confirm.has_branch_checkbox());
+        assert_eq!(
+            confirm.asked(),
+            dux_core::worktree_manager::RemovalAsked::MakerUnknown
+        );
+        app.prompt = prompt;
+        let screen = rendered_screen(&mut app);
+        for said in [
+            "cannot tell whether",
+            "2 uncommitted files",
+            "deletes them",
+            "is kept",
+            "only branches it knows",
+        ] {
+            assert!(screen.contains(said), "{said}:\n{screen}");
+        }
+        assert!(
+            !screen.contains(&on_screen(&super::delete_worktree_checkbox_prose(Some(
+                "feature-x"
+            )))),
+            "no branch checkbox:\n{screen}"
+        );
     }
 
     /// The worktree manager's removal confirmation says what the web dialog
@@ -32677,7 +32737,7 @@ mod tests {
         app.prompt = removal_confirmation(
             &app,
             Some("free"),
-            crate::app::test_support::WorktreeState::Dirty,
+            crate::app::test_support::WorktreeState::Dirty { files: None },
             dux_core::worktree_manager::BranchRemoval::Keep,
         );
         let screen = rendered_screen(&mut app);

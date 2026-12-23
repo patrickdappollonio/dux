@@ -812,6 +812,10 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
                 cells: vec![
                     text(&entry, "worktree_path"),
                     text(&entry, "branch_name"),
+                    match entry.get("maker").and_then(Value::as_str) {
+                        Some("unknown") => "dux cannot tell who made this".to_string(),
+                        _ => "dux".to_string(),
+                    },
                     flag(&entry, "dirty"),
                     held_by,
                     text(&entry, "in_use"),
@@ -823,7 +827,9 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
         .collect();
     Ok(output::render(
         &Listing {
-            headers: vec!["PATH", "BRANCH", "DIRTY", "HELD BY", "IN USE", "REMOVING"],
+            headers: vec![
+                "PATH", "BRANCH", "MADE BY", "DIRTY", "HELD BY", "IN USE", "REMOVING",
+            ],
             rows,
         },
         shape,

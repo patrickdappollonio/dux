@@ -32,10 +32,12 @@ impl Engine {
     ) -> anyhow::Result<StatusUpdate> {
         let folder = PathBuf::from(&target.folder);
         let shown = crate::home_path::shorten_home(&folder);
-        let branch = if target.delete_branch {
-            BranchRemoval::Delete
+        let asked = if target.maker_unknown {
+            crate::worktree_manager::RemovalAsked::MakerUnknown
+        } else if target.delete_branch {
+            crate::worktree_manager::RemovalAsked::Duxs(BranchRemoval::Delete)
         } else {
-            BranchRemoval::Keep
+            crate::worktree_manager::RemovalAsked::Duxs(BranchRemoval::Keep)
         };
         // Before the admission, which settles the question itself.
         self.refuse_settled(
@@ -45,7 +47,7 @@ impl Engine {
             &shown,
             "Nothing was stopped or deleted",
         )?;
-        let ticket = match self.admit_manager_removal(&target.project_id, &folder, branch) {
+        let ticket = match self.admit_manager_removal(&target.project_id, &folder, asked) {
             None => {
                 return Err(refusal(crate::status_text![
                     "Nothing was stopped or deleted: the project that owned ",
@@ -209,6 +211,7 @@ fn removed_final(stopped: &[String], shown: &str, outcome: &RemovalOutcome) -> F
         RemovalOutcome::NotManaged
         | RemovalOutcome::Attached
         | RemovalOutcome::BeingRemoved
+        | RemovalOutcome::MakerUnknown
         | RemovalOutcome::Busy { .. } => {
             text.push(StatusText::from(
                 crate::worktree_manager::outcome_refusal_prose(shown, outcome).unwrap_or_default(),

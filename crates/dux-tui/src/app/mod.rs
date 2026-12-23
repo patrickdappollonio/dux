@@ -2656,6 +2656,9 @@ pub(crate) struct ConfirmDeleteWorktreePrompt {
     /// The branch the worktree is on, `None` when detached; it decides whether
     /// the branch checkbox exists at all.
     pub(crate) branch: Option<String>,
+    /// Who made the worktree; one dux cannot tell it made gets its own
+    /// confirmation, with no branch checkbox.
+    pub(crate) maker: dux_core::worktree_manager::ManagerMaker,
     /// Whether the worktree holds uncommitted work, or why dux could not check
     /// it; the confirmation says which.
     pub(crate) dirty: dux_core::worktree_manager::DirtyState,
@@ -2665,9 +2668,19 @@ pub(crate) struct ConfirmDeleteWorktreePrompt {
 
 impl ConfirmDeleteWorktreePrompt {
     /// Whether the branch checkbox is rendered, and so whether the focus ring has
-    /// its checkbox stop.
+    /// its checkbox stop: only for a branch on a worktree dux knows it made.
     pub(crate) fn has_branch_checkbox(&self) -> bool {
-        self.branch.is_some()
+        self.branch.is_some() && self.maker == dux_core::worktree_manager::ManagerMaker::Dux
+    }
+
+    /// What the person was asked, and answered, by this confirmation.
+    pub(crate) fn asked(&self) -> dux_core::worktree_manager::RemovalAsked {
+        use dux_core::worktree_manager::{BranchRemoval, ManagerMaker, RemovalAsked};
+        match self.maker {
+            ManagerMaker::Unknown => RemovalAsked::MakerUnknown,
+            ManagerMaker::Dux if self.delete_branch => RemovalAsked::Duxs(BranchRemoval::Delete),
+            ManagerMaker::Dux => RemovalAsked::Duxs(BranchRemoval::Keep),
+        }
     }
 }
 
