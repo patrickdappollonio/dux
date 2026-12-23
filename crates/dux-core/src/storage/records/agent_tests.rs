@@ -326,6 +326,7 @@ fn an_agent_deleted_through_the_engine_is_closed_and_listed_nowhere() {
     .expect("the agent was there");
 
     assert!(engine.sessions.iter().all(|s| s.id != "s-agent"));
+    assert!(engine.spine().sessions.iter().all(|s| s.id != "s-agent"));
     assert!(worktree.is_dir());
     let reopened = SessionStore::open(&engine.paths.sessions_db_path).unwrap();
     assert!(reopened.load_sessions().unwrap().is_empty());
@@ -335,4 +336,96 @@ fn an_agent_deleted_through_the_engine_is_closed_and_listed_nowhere() {
         record.directory.as_deref(),
         Some(worktree.to_str().unwrap())
     );
+}
+
+/// Removing a project through the engine, keeping its worktrees, closes its
+/// agents' records as removed with their project, and no list shows them.
+#[test]
+fn a_project_removed_through_the_engine_closes_its_agents_records() {
+    use crate::engine::test_support::{sample_project, test_engine};
+    let (mut engine, _tmp) = test_engine();
+    engine.projects.push(sample_project("p1", "/code/widget"));
+    let session = managed("s1");
+    engine.session_store.create_session(&session).unwrap();
+    engine.sessions.push(session);
+
+    engine
+        .apply(crate::engine::Command::RemoveProject {
+            project_id: "p1".to_string(),
+            project_name: "widget".to_string(),
+        })
+        .unwrap();
+
+    let listed: Vec<String> = engine.spine().sessions.into_iter().map(|s| s.id).collect();
+    assert_eq!(listed, Vec::<String>::new());
+    assert!(engine.session_store.load_sessions().unwrap().is_empty());
+    let record = only(&engine.session_store, "s1");
+    assert_eq!(record.deleted_how.as_deref(), Some("project_removed"));
+}
+
+/// What became of a folder dux created, as the engine's removal of it ended:
+/// deleted, found already gone, or kept because it is not the folder dux made.
+#[test]
+fn the_engine_records_how_the_removal_of_a_created_folder_ended() {
+    use crate::engine::test_support::test_engine;
+    use crate::engine::{FolderOnDelete, WorktreeOnDelete};
+    let (mut engine, tmp) = test_engine();
+    let root = tmp.path().join("agents");
+    for (id, before) in [
+        ("removed", None),
+        ("missing", Some("gone")),
+        ("kept", Some("replaced")),
+    ] {
+        let created = crate::agent_folders::create_agent_folder(&root, id).unwrap();
+        let mut session = sample_standalone_session(id, &created.path.to_string_lossy());
+        session.workspace = AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        match before {
+            Some("gone") => std::fs::remove_dir_all(&created.path).unwrap(),
+            Some(_) => {
+                std::fs::rename(&created.path, tmp.path().join("moved")).unwrap();
+                std::fs::create_dir(&created.path).unwrap();
+            }
+            None => {}
+        }
+        let outcome = engine.begin_delete_session_full(
+            id,
+            WorktreeOnDelete::Keep,
+            &crate::branch_history::BranchDeleteRequest::from_legacy(None),
+            FolderOnDelete::Remove,
+        );
+        assert!(
+            matches!(
+                outcome,
+                crate::engine::BeginDeleteSessionOutcome::Inline { .. }
+            ),
+            "{outcome:?}"
+        );
+        engine.finish_delete_session(id).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !engine
+            .session_store
+            .load_pending_folder_removals()
+            .unwrap()
+            .is_empty()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the removal of {id} never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    for id in ["removed", "missing", "kept"] {
+        assert_eq!(
+            only(&engine.session_store, id).folder_fate.as_deref(),
+            Some(id),
+            "{id}"
+        );
+    }
 }

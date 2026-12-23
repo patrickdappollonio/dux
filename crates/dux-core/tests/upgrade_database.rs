@@ -1136,6 +1136,7 @@ fn database_before_records() -> (tempfile::TempDir, std::path::PathBuf) {
         drop view worktree_records_now;
         drop table agent_records;
         drop table worktree_records;
+        delete from app_state where key = 'records_rebuilt';
         insert into projects (id, path, name, created_at, updated_at)
         values ('p1', '/home/ada/code/widget', 'widget', 'x', 'x');
         insert into agent_sessions

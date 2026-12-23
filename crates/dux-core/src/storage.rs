@@ -371,8 +371,14 @@ impl SessionStore {
         self.migrate_housekeeping_tables()?;
         self.migrate_branch_history()?;
         self.migrate_session_pull_requests()?;
-        let records_open = records::migrate(&self.conn)?;
-        records::repair(&self.conn, records_open)?;
+        // The records are for later questions: a failure to keep them is logged
+        // and the open goes on.
+        if let Err(err) = records::migrate(&self.conn).and_then(|()| records::repair(&self.conn)) {
+            crate::logger::warn(&format!(
+                "could not bring the worktree and agent records up to date; dux went on \
+                 without them: {err:#}"
+            ));
+        }
         // The slot-tab passes run last, after `agent_tabs` exists; a failure in one
         // aborts the open rather than leaving the workspace unaddressable.
         self.sweep_orphan_agent_tabs()?;
@@ -2352,6 +2358,40 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Forget a pending worktree removal once it has ended, settling its worktree's record in
+    /// the same transaction: still present when `look` found it there, else removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the row cannot be deleted; nothing is changed then. A record that
+    /// cannot be settled is logged and the row goes.
+    pub fn delete_pending_worktree_removal_settled(
+        &self,
+        session_id: &str,
+        look: WorktreeLook,
+    ) -> Result<()> {
+        let tx = immediate_tx(&self.conn)?;
+        let path: Option<String> = tx
+            .query_row(
+                "select worktree_path from pending_worktree_removals where session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.execute(
+            "delete from pending_worktree_removals where session_id = ?1",
+            params![session_id],
+        )
+        .context("failed to clear a pending worktree removal")?;
+        if let Some(path) = path {
+            records::keep_going(&tx, "settle a removed worktree's record", |tx| {
+                records::settle_removal_in(tx, &path, look)
+            });
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Forget a pending worktree removal, finished one way or the other.
     pub(crate) fn delete_pending_worktree_removal(&self, session_id: &str) -> Result<()> {
         self.conn
@@ -2381,7 +2421,11 @@ impl SessionStore {
             params![session_id],
         )
         .context("failed to clear a pending folder removal")?;
-        records::settle_created_folder(&tx, session_id, fate)?;
+        records::keep_going(
+            &tx,
+            "record what became of a deleted agent's folder",
+            |tx| records::settle_created_folder(tx, session_id, fate),
+        );
         tx.commit()?;
         Ok(())
     }
@@ -3156,9 +3200,15 @@ impl SessionStore {
             let rows = stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<String>>>()?
         };
-        for id in &ids {
-            records::close_agent_record(&tx, id, records::AgentDeletedHow::ProjectRemoved)?;
-        }
+        records::keep_going(
+            &tx,
+            "close the records of a removed project's agents",
+            |tx| {
+                ids.iter().try_for_each(|id| {
+                    records::close_agent_record(tx, id, records::AgentDeletedHow::ProjectRemoved)
+                })
+            },
+        );
         tx.execute(
             "delete from session_prs where session_id in \
              (select id from agent_sessions where project_id = ?1 and workspace_kind in ('managed', 'external'))",
@@ -3546,7 +3596,9 @@ impl SessionStore {
         )
         .with_context(|| format!("failed to write the first tab of agent {}", session.id))?;
         Self::upsert_session_in(&tx, session)?;
-        records::record_created_agent(&tx, session)?;
+        records::keep_going(&tx, "record a new agent", |tx| {
+            records::record_created_agent(tx, session)
+        });
         if let Some(managed) = session.workspace.as_managed()
             && !managed.initial_branch.is_empty()
         {
@@ -3557,13 +3609,17 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Inserts or updates an agent session row.
+    /// Inserts or updates an agent session row, with the name its record follows,
+    /// in one transaction.
     ///
     /// # Errors
     ///
-    /// Fails when the database write fails.
+    /// Fails when the database write fails; nothing is written then.
     pub fn upsert_session(&self, session: &AgentSession) -> Result<()> {
-        Self::upsert_session_in(&self.conn, session)
+        let tx = immediate_tx(&self.conn).context("failed to start saving the agent")?;
+        Self::upsert_session_in(&tx, session)?;
+        tx.commit().context("failed to commit the agent")?;
+        Ok(())
     }
 
     /// Records that dux minted this agent's branch itself, after recreating a working
@@ -3661,7 +3717,10 @@ impl SessionStore {
             ],
         )?;
         if updated > 0 {
-            return records::follow_agent_name(conn, &session.id, &session.display_label());
+            records::keep_going(conn, "record an agent's name", |conn| {
+                records::follow_agent_name(conn, &session.id, session.title.as_deref())
+            });
+            return Ok(());
         }
         // A new session lands one above the overall minimum (agents are one global list;
         // a per-project minimum would collide with another project's row).
@@ -3947,7 +4006,9 @@ impl SessionStore {
         if let Some(folder) = folder {
             insert_pending_folder_removal(&tx, folder)?;
         }
-        records::close_agent_record(&tx, id, records::AgentDeletedHow::AgentDelete)?;
+        records::keep_going(&tx, "close a deleted agent's record", |tx| {
+            records::close_agent_record(tx, id, records::AgentDeletedHow::AgentDelete)
+        });
         tx.execute("delete from session_prs where session_id = ?1", params![id])?;
         tx.execute(
             "delete from session_pr_overrides where session_id = ?1",
