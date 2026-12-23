@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { area, paneFrame, PANE_ORDER, PLACEMENTS, UNDER_TEXT, type PaneKey, type Stage } from "./heroLayout";
+import { area, LEFT_STEP_SECONDS, moveDue, paneFrame, PANE_ORDER, PLACEMENTS, UNDER_TEXT, type PaneKey, type Stage } from "./heroLayout";
 
 const left = (transform: string) => Number(/translate3d\(([-\d.]+)px/.exec(transform)![1]);
 
@@ -116,5 +116,31 @@ describe("the terminal UI and the web UI windows", () => {
   it.each(screens.map((stage) => [stage.width, stage]))("keep the terminal UI clear of the hero's fade and every window on the right inside the hero at %i wide", (_, stage) => {
     expect(edges("tui", stage).bottom).toBeLessThanOrEqual(stage.height - FADE);
     for (const key of Object.keys(HEIGHTS) as PaneKey[]) expect(edges(key, stage).bottom).toBeLessThanOrEqual(stage.height);
+  });
+});
+
+describe("how often a window is moved", () => {
+  it("moves a window on the right on every frame", () => {
+    for (const key of onSide("right")) expect(moveDue(key, 30, 30 - 0.001)).toBe(true);
+  });
+
+  it("moves a window on the left on every frame of its flight, then only every step", () => {
+    for (const key of onSide("left")) {
+      expect(moveDue(key, 0.5, 0.49)).toBe(true);
+      expect(moveDue(key, 30, 30 - LEFT_STEP_SECONDS / 2)).toBe(false);
+      expect(moveDue(key, 30, 30 - LEFT_STEP_SECONDS)).toBe(true);
+      expect(moveDue(key, 30, -Infinity)).toBe(true);
+    }
+  });
+
+  it("keeps a window on the left within a pixel of where it would be between two steps", () => {
+    const stage = stageAt(1920, 1024);
+    const top = (transform: string) => Number(/translate3d\([-\d.]+px, ([-\d.]+)px/.exec(transform)![1]);
+    for (const key of onSide("left")) {
+      for (let seconds = 5; seconds < 60; seconds += 0.37) {
+        const drift = Math.abs(top(paneFrame(key, stage, seconds + LEFT_STEP_SECONDS, false).transform) - top(paneFrame(key, stage, seconds, false).transform));
+        expect(drift).toBeLessThan(1);
+      }
+    }
   });
 });

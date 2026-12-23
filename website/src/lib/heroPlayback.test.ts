@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createClock, followConditions, followPointer, type Condition } from "./heroPlayback";
+import { createClock, drawAtMost, followConditions, followPointer, type Condition } from "./heroPlayback";
 import { createTourPlayer } from "./tourPlayer";
 import type { Tour } from "./tour";
 
@@ -164,6 +164,65 @@ describe("the windows' clock", () => {
     frame(6000);
     expect(clock.seconds).toBeCloseTo(0.15);
     expect(pending.size).toBe(0);
+  });
+});
+
+describe("a faint window drawn at most every so often", () => {
+  const setup = () => {
+    let now = 0;
+    const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
+    const draws: Array<{ rows: number[]; screen: string; at: number }> = [];
+    const view = drawAtMost<string, null>(
+      250,
+      {
+        now: () => now,
+        later(fn, ms) {
+          const timer = { at: now + ms, fn, live: true };
+          timers.push(timer);
+          return () => void (timer.live = false);
+        },
+      },
+      (rows, screen, _cursor, at) => draws.push({ rows: [...rows].sort((a, b) => a - b), screen, at }),
+    );
+    const advance = (to: number) => {
+      now = to;
+      for (const timer of timers.filter((t) => t.live && t.at <= to)) {
+        timer.live = false;
+        timer.fn();
+      }
+    };
+    return { view, draws, advance, pending: () => timers.filter((t) => t.live).length };
+  };
+
+  it("is drawn at once the first time, then holds the rows that change until the time is up and draws them together from the latest screen", () => {
+    const { view, draws, advance } = setup();
+    view.draw([0, 1, 2], "first", null, 0);
+    expect(draws).toEqual([{ rows: [0, 1, 2], screen: "first", at: 0 }]);
+    advance(60);
+    view.draw([4], "second", null, 60);
+    advance(120);
+    view.draw([7, 4], "third", null, 120);
+    expect(draws).toHaveLength(1);
+    advance(250);
+    expect(draws[1]).toEqual({ rows: [4, 7], screen: "third", at: 120 });
+  });
+
+  it("draws at once again when the time since the last draw is up", () => {
+    const { view, draws, advance, pending } = setup();
+    view.draw([0], "first", null, 0);
+    advance(400);
+    view.draw([3], "later", null, 400);
+    expect(draws.map((d) => d.screen)).toEqual(["first", "later"]);
+    expect(pending()).toBe(0);
+  });
+
+  it("draws nothing more once stopped", () => {
+    const { view, draws, advance } = setup();
+    view.draw([0], "first", null, 0);
+    view.draw([1], "held", null, 10);
+    view.stop();
+    advance(1000);
+    expect(draws).toHaveLength(1);
   });
 });
 

@@ -116,6 +116,23 @@ export function paneFrame(key: PaneKey, stage: Stage, seconds: number, still: bo
   };
 }
 
+/**
+ * How often, at most, a window on the left is moved once it has arrived, in seconds: it drifts
+ * by half a pixel in that time, too little to see, and a window left where it is costs a
+ * frame less than one moved.
+ */
+export const LEFT_STEP_SECONDS = 0.1;
+
+/**
+ * Whether a window is moved on a frame `seconds` into its flight, when it was last moved at
+ * `lastMoved` on the same clock: those on the left move less often once they have arrived.
+ */
+export function moveDue(key: PaneKey, seconds: number, lastMoved: number): boolean {
+  if (PLACEMENTS[key].side === "right") return true;
+  if (arrival(seconds, PANE_ORDER.indexOf(key)) < 1) return true;
+  return seconds - lastMoved >= LEFT_STEP_SECONDS;
+}
+
 /** The tilt of the whole set of windows towards the pointer, from -0.5 to 0.5 across the hero. */
 export function tilt(pointerX: number, pointerY: number): string {
   return `rotateY(${(pointerX * 6).toFixed(2)}deg) rotateX(${(-pointerY * 4).toFixed(2)}deg)`;

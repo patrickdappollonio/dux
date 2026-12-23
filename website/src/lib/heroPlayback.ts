@@ -165,3 +165,47 @@ export function followPointer(
     stop?.();
   };
 }
+
+export interface ThrottleHost {
+  now(): number;
+  /** Calls `fn` after `ms`; returns the way to cancel. */
+  later(fn: () => void, ms: number): () => void;
+}
+
+/**
+ * Draws the rows that changed at most once every `everyMs`, for a window too faint for each
+ * change to be seen: the rows that change in between are kept and drawn together, from the
+ * screen as it stands then, so none is left out. The first draw is at once.
+ */
+export function drawAtMost<Screen, Cursor>(
+  everyMs: number,
+  host: ThrottleHost,
+  draw: (rows: Iterable<number>, screen: Screen, cursor: Cursor, at: number) => void,
+) {
+  const pending = new Set<number>();
+  let latest: { screen: Screen; cursor: Cursor; at: number } | null = null;
+  let last = -Infinity;
+  let cancel: (() => void) | null = null;
+  const flush = () => {
+    cancel = null;
+    last = host.now();
+    if (!latest) return;
+    const rows = [...pending];
+    pending.clear();
+    draw(rows, latest.screen, latest.cursor, latest.at);
+  };
+  return {
+    draw(rows: Iterable<number>, screen: Screen, cursor: Cursor, at: number) {
+      for (const row of rows) pending.add(row);
+      latest = { screen, cursor, at };
+      if (cancel) return;
+      const wait = last + everyMs - host.now();
+      if (wait <= 0) flush();
+      else cancel = host.later(flush, wait);
+    },
+    stop() {
+      cancel?.();
+      cancel = null;
+    },
+  };
+}

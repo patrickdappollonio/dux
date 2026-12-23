@@ -13,20 +13,28 @@ import { gridCss, rowHtml, type Cursor, type Cut, type Runs, type Tour } from ".
 import { applyEdits, momentAt, type WebMoments } from "./webMoments";
 import { buildFlapShape } from "@/lib/flapShape";
 import { FLAP_FILL_VAR } from "@/lib/theaterFlight";
-import { paneFrame, PANE_ORDER, PLACEMENTS, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
-import { createClock, followConditions, followPointer, fromQuery, inView, tabShows } from "./heroPlayback";
+import { moveDue, paneFrame, PANE_ORDER, PLACEMENTS, STAGE_MIN_WIDTH, area, tilt, type PaneKey, type Stage } from "./heroLayout";
+import { createClock, drawAtMost, followConditions, followPointer, fromQuery, inView, tabShows } from "./heroPlayback";
 import { revealWhenReady, WINDOW_WAIT_MS, windowsFor } from "./heroWindows";
 
 /**
- * The windows that show the recording, with the width of a cell in whole pixels, so a
- * run of text lands on its column, and the window is as wide as its grid.
+ * How often, at most, the faint windows on the left are drawn again, in milliseconds: they
+ * are too faint for each change of the recording to be seen, and drawing them less often
+ * keeps them from adding to the cost of a frame.
  */
-const GRIDS: Partial<Record<PaneKey, { cut: Cut; cell: number }>> = {
+const FAINT_DRAW_MS = 500;
+
+/**
+ * The windows that show the recording, with the width of a cell in whole pixels, so a
+ * run of text lands on its column, and the window is as wide as its grid; `every` is how
+ * often, at most, one is drawn again.
+ */
+const GRIDS: Partial<Record<PaneKey, { cut: Cut; cell: number; every?: number }>> = {
   tui: { cut: { c0: 0, c1: 144, r0: 0, r1: 36 }, cell: 4 },
   roster: { cut: { c0: 0, c1: 29, r0: 1, r1: 15 }, cell: 6 },
   changes: { cut: { c0: 111, c1: 144, r0: 1, r1: 8 }, cell: 6 },
-  conversation: { cut: { c0: 29, c1: 111, r0: 1, r1: 25 }, cell: 7 },
-  agents: { cut: { c0: 0, c1: 29, r0: 1, r1: 34 }, cell: 6 },
+  conversation: { cut: { c0: 29, c1: 111, r0: 1, r1: 25 }, cell: 7, every: FAINT_DRAW_MS },
+  agents: { cut: { c0: 0, c1: 29, r0: 1, r1: 34 }, cell: 6, every: FAINT_DRAW_MS },
 };
 
 const SCOPE = ".hero-grid";
@@ -177,9 +185,20 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   const cleanups: Array<() => void> = [];
   let destroyed = false;
 
-  for (const [key, grid] of Object.entries(GRIDS) as Array<[PaneKey, { cut: Cut; cell: number }]>) {
+  for (const [key, grid] of Object.entries(GRIDS) as Array<[PaneKey, { cut: Cut; cell: number; every?: number }]>) {
     const el = stage.querySelector<HTMLElement>(`[data-grid="${key}"]`)!;
-    views.push(gridView(el, grid.cut, grid.cell));
+    const view = gridView(el, grid.cut, grid.cell);
+    if (grid.every === undefined) {
+      views.push(view);
+      continue;
+    }
+    const later = (fn: () => void, ms: number) => {
+      const timer = setTimeout(fn, ms);
+      return () => clearTimeout(timer);
+    };
+    const seldom = drawAtMost(grid.every, { now: () => performance.now(), later }, view.draw);
+    cleanups.push(() => seldom.stop());
+    views.push(seldom);
   }
 
   // The stage's measurements, read once per resize rather than once per frame.
@@ -208,12 +227,18 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
   const shownAt = new Map<PaneKey, number>();
   let pointer = { x: 0, y: 0 };
   let eased = { x: 0, y: 0 };
-  const place = () => {
+  // When each window was last moved, on its own flight's clock. A frame of the running clock
+  // may leave a faint window where it is; a resize, a reveal or a stop moves every window.
+  const movedAt = new Map<PaneKey, number>();
+  const place = (frameOnly = false) => {
     const still = reduced.matches;
     for (const { key, el } of panes) {
       const since = shownAt.get(key);
       if (since === undefined) continue;
-      const frame = paneFrame(key, measured, clock.seconds - since, still);
+      const seconds = clock.seconds - since;
+      if (frameOnly && !moveDue(key, seconds, movedAt.get(key) ?? -Infinity)) continue;
+      movedAt.set(key, seconds);
+      const frame = paneFrame(key, measured, seconds, still);
       el.style.transform = frame.transform;
       el.style.opacity = String(frame.opacity);
     }
@@ -223,7 +248,7 @@ export function mountHeroStage(hero: HTMLElement): HeroStage | null {
     { requestFrame: (callback) => requestAnimationFrame(callback), cancelFrame: (id) => cancelAnimationFrame(id), now: () => performance.now() },
     () => {
       eased = { x: eased.x + (pointer.x - eased.x) * 0.06, y: eased.y + (pointer.y - eased.y) * 0.06 };
-      place();
+      place(true);
     },
   );
   cleanups.push(() => clock.run(false));
