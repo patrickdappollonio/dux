@@ -39,7 +39,8 @@ describe("canRecreateWorkingCopy", () => {
       canRecreateWorkingCopy({
         ...managed,
         worktree_missing: true,
-        recreate_refused: "A folder dux did not make was at its path.",
+        recreate_refused:
+          "The working copy no longer exists on disk, and dux found a folder at its path since that it cannot confirm is the one it made, so dux will not put a working copy back there. Delete this agent if you no longer need it.",
       }),
     ).toBe(false)
   })

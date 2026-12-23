@@ -322,8 +322,9 @@ describe("missingDirectoryInfoLine", () => {
     ).toBeNull()
   })
 
-  // A working copy whose path a look found taken by a folder dux did not make
-  // is not recreated, so the line says the server's reason instead of offering it.
+  // A working copy whose path a look found taken by a folder dux cannot confirm
+  // it made is not recreated, so the line says the server's reason instead of
+  // offering it.
   it("says why no recreate is offered when the server refuses one", () => {
     const why = "The working copy no longer exists on disk, and dux will not put it back."
     expect(
