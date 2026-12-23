@@ -2558,7 +2558,12 @@ impl Engine {
 
         if let AgentLaunchKind::Create { status_op_id, .. } = &request.kind {
             let status_op_id = status_op_id.clone();
-            return self.process_create_launch_ready(request, client, &status_op_id, held_back);
+            let created = self.process_create_launch_ready(request, client, &status_op_id);
+            // A create's tab is new, so a committed create kept its launch.
+            if matches!(created.0.view, AgentLaunchReadyView::CreateCommitted { .. }) {
+                self.say_started_with_global_variables_only(&created.0.session, held_back);
+            }
+            return created;
         }
 
         // Non-Create branches share the "drop on missing session" guard.
@@ -2719,7 +2724,6 @@ impl Engine {
         request: crate::worker::AgentLaunchRequest,
         client: crate::pty::PtyClient,
         status_op_id: &str,
-        held_back: Option<crate::prose::Prose>,
     ) -> (AgentLaunchReadyOutcome, Option<ResolvedFinal>) {
         let session = request.session.clone();
         let pty_size = request.pty_size;
@@ -2765,7 +2769,6 @@ impl Engine {
             .then(|| self.detach_conflicting_worktree_session(&session))
             .flatten();
         if inserted.kept() {
-            self.say_started_with_global_variables_only(&session, held_back);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
         }
         self.list_created_agent_first(session.clone());
