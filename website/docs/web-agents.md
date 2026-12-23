@@ -212,7 +212,7 @@ branch and its path on disk. It sorts them into groups:
   folder is gone, says why under it.
 - **dux cannot tell who made these** holds the worktrees that could be yours or dux's (see
   [a worktree dux cannot tell who made](/docs/creating-agents#a-worktree-dux-cannot-tell-who-made)).
-  dux starts no agent in one; its `⋯` menu has **Copy path** and **Delete worktree…**.
+  dux starts no agent in one; its `⋯` menu has **Copy path** and, while nothing is using the worktree, **Delete worktree…**.
 - **Already has an agent**, **In use**, **Being removed** and **Left over after a delete**
   follow, described below.
 

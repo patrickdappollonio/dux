@@ -812,9 +812,10 @@ Each surface keeps your own worktrees apart from dux's:
 
 The project's own checkout is never selectable; dux keeps that for you. Neither is a
 worktree an agent already works in, one whose folder is gone, or one with no branch checked
-out. Both surfaces still list them, greyed out: the browser says on the row or in its
-tooltip why it cannot be picked, and the terminal UI lists them below the ones you can
-pick, the checkout under a heading of its own.
+out. Both surfaces still list those three, greyed out: the browser says on the row or in
+its tooltip why it cannot be picked, and the terminal UI lists them below the ones you can
+pick. The terminal UI lists the checkout too, under a heading of its own; the browser
+leaves it out.
 
 ### A worktree dux made
 
@@ -877,7 +878,7 @@ deletes its branch, whatever you do in dux:
 
 - **Deleting the agent** leaves both where they are. Its delete dialog has no worktree or
   branch box and says both stay, and `dux agents rm` refuses `--delete-worktree` and the
-  branch flags for it before asking anything.
+  flags that delete a branch for it before asking anything.
 - **Deleting or removing its project** keeps it, and the delete dialog names it among what
   stays (see [Managing a project](#managing-a-project)). So does a factory reset with
   `dux config reset --all`.
@@ -894,13 +895,16 @@ Removing it there asks first: the question says dux cannot tell who made it, how
 uncommitted files it holds, that removing it deletes them, and that its branch stays,
 because dux deletes only branches it knows it created.
 
-The same goes for a worktree inside an agent's worktree under a plain name, as above, and
-for every worktree that looks like yours while dux cannot read its own records of the
-worktrees it made. Each surface lists such a worktree apart from dux's and yours: the
-browser's manager under a heading of its own, the terminal UI's manager with a note on its
-row, and `dux projects worktrees ls` in its `MADE BY` column. Removing one never deletes its
-branch: its confirmation has no branch box, and `dux projects worktrees rm` refuses
+The same goes for a worktree inside an agent's worktree under a plain name, as above. Each
+surface lists such a worktree apart from dux's and yours: the browser's manager under a
+heading of its own, the terminal UI's manager with a note on its row, and
+`dux projects worktrees ls` in its `MADE BY` column. Removing one never deletes its branch:
+its confirmation has no branch box, and `dux projects worktrees rm` refuses
 `--delete-branch` for it.
+
+A worktree reached through a link, or one that looks like yours while dux cannot read its
+own records of the worktrees it made, is in none of those lists: only the terminal UI's
+picker shows it, greyed out, and dux starts no agent in it and never removes it.
 
 ### Deleting a worktree, and its branch
 
