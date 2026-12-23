@@ -685,6 +685,9 @@ impl Engine {
         pty_id: &str,
     ) -> Option<crate::file_drop::FileDropDestination> {
         if let Some(terminal) = self.companion_terminals.get(pty_id) {
+            if self.terminal_agent_out_of_reach(terminal).is_some() {
+                return None;
+            }
             return Some(crate::file_drop::FileDropDestination::Terminal(
                 terminal.client.working_directory(),
             ));
@@ -731,6 +734,9 @@ impl Engine {
         relative: &str,
     ) -> Option<crate::file_drop::FileDropDestination> {
         if let Some(terminal) = self.companion_terminals.get(pty_id) {
+            if self.terminal_agent_out_of_reach(terminal).is_some() {
+                return None;
+            }
             return Some(crate::file_drop::FileDropDestination::WorktreeDirectory {
                 worktree: terminal.client.spawn_dir().to_path_buf(),
                 relative: relative.to_string(),
@@ -747,15 +753,28 @@ impl Engine {
     }
 
     /// Why a file dropped onto the pane showing `pty_id` is not saved for its agent: the
-    /// agent's directory is out of reach, gone or a folder dux cannot confirm it made. `None`
-    /// for a terminal's pane, whose drop lands where its shell stands, and for an agent in
-    /// reach.
+    /// agent's directory is out of reach, gone or a folder dux cannot confirm it made, for the
+    /// agent's own pane and for a terminal of the agent's. `None` for a terminal of a project
+    /// or of nothing, whose drop lands where its shell stands, and for an agent in reach.
     pub fn file_drop_refusal(&self, pty_id: &str) -> Option<crate::prose::Prose> {
-        if self.companion_terminals.contains_key(pty_id) {
-            return None;
+        if let Some(terminal) = self.companion_terminals.get(pty_id) {
+            return self.terminal_agent_out_of_reach(terminal);
         }
         let session = self.session_behind_pty(pty_id)?;
         self.directory_out_of_reach_prose(&session.id)
+    }
+
+    /// Why nothing reaches the folder of the agent `terminal` belongs to, as for the agent's
+    /// own pane; `None` for a terminal of a project or of nothing.
+    fn terminal_agent_out_of_reach(
+        &self,
+        terminal: &crate::model::CompanionTerminal,
+    ) -> Option<crate::prose::Prose> {
+        match terminal.owner.as_ref() {
+            crate::model::TerminalOwnerRef::Session(id) => self.directory_out_of_reach_prose(id),
+            crate::model::TerminalOwnerRef::Project(_)
+            | crate::model::TerminalOwnerRef::Standalone => None,
+        }
     }
 
     /// The agent pane whose changed files a drop on `pty_id` could affect, or
@@ -1226,6 +1245,48 @@ mod tests {
             }
             other => panic!("a terminal resolved to {other:?}, not a live lookup"),
         }
+    }
+
+    /// An agent's own terminal is the agent's: once dux cannot confirm the agent's worktree
+    /// is the one it made, a file dropped on the terminal's pane or into its file tree is
+    /// refused with the agent's sentence and has nowhere to land, while a project's terminal
+    /// in the same folder takes it as before.
+    #[test]
+    fn a_drop_on_the_terminal_of_an_agent_whose_worktree_was_replaced_is_refused() {
+        let (mut engine, _tmp) = test_engine();
+        let worktree = tempfile::tempdir().expect("worktree dir");
+        engine.projects.push(sample_project(
+            "p1",
+            worktree.path().to_string_lossy().as_ref(),
+        ));
+        let mut session = sample_session("s1", "p1", "feature");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = worktree.path().to_string_lossy().to_string();
+        engine.sessions.push(session);
+        engine.config.terminal.command = "cat".to_string();
+        engine.config.terminal.args = vec![];
+        let (agents, _) = engine
+            .create_companion_terminal("s1", 24, 80)
+            .expect("the agent's terminal");
+        let (projects, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("the project's terminal");
+
+        engine.replaced_worktrees.insert("s1".to_string());
+
+        let refusal = engine
+            .file_drop_refusal(&agents)
+            .expect("the agent's terminal refuses")
+            .plain();
+        assert!(refusal.contains("cannot confirm the folder at"), "{refusal}");
+        assert!(engine.file_drop_destination(&agents).is_none());
+        assert!(engine.file_drop_tree_destination(&agents, "docs").is_none());
+        assert!(engine.file_drop_refusal(&projects).is_none());
+        assert!(engine.file_drop_destination(&projects).is_some());
+        assert!(engine.file_drop_tree_destination(&projects, "docs").is_some());
     }
 
     #[test]
