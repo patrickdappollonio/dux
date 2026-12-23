@@ -292,6 +292,31 @@ pub struct UnsettledWorktree {
     pub branch: Option<String>,
 }
 
+/// A worktree record a look holds against what git lists for its repository: present, gone,
+/// or left being removed with no pending removal of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldRecord {
+    /// The record.
+    pub id: WorktreeRecordId,
+    /// The path it names.
+    pub path: String,
+    /// Its place under dux's worktrees folder, when it is inside it.
+    pub path_in_root: Option<String>,
+    /// [`WorktreeState::Present`], [`WorktreeState::Gone`] or [`WorktreeState::Removing`].
+    pub state: WorktreeState,
+    /// How many times it had been marked being removed when it was read.
+    removal: i64,
+}
+
+/// What git's listing of a repository says of the worktree a [`HeldRecord`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitListing {
+    /// git lists it.
+    Listed,
+    /// git lists it no more.
+    NotListed,
+}
+
 /// A worktree the records say dux made: live, or removed with its folder left behind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DuxMadeWorktree {
@@ -1949,6 +1974,39 @@ pub(super) fn follow_worktree_branch_in(
     Ok(())
 }
 
+/// The pending worktree removals, as a record is matched against them: by the record each
+/// marked, by its worktree's path, and by that path's place under the worktrees folder.
+struct PendingRemovals {
+    ids: Vec<i64>,
+    paths: Vec<String>,
+    places: Vec<String>,
+}
+
+impl PendingRemovals {
+    fn read(conn: &Connection, root: &WorktreesRoot) -> Result<Self> {
+        let mut stmt =
+            conn.prepare("select worktree_path, worktree_record from pending_worktree_removals")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })?;
+        let (paths, ids): (Vec<String>, Vec<Option<i64>>) =
+            rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().unzip();
+        Ok(Self {
+            places: paths.iter().filter_map(|path| root.place_of(path)).collect(),
+            ids: ids.into_iter().flatten().collect(),
+            paths,
+        })
+    }
+
+    /// Whether a pending removal names the record `id` of the worktree at `path`, placed at
+    /// `place` under the worktrees folder.
+    fn cover(&self, id: i64, path: &str, place: Option<&str>) -> bool {
+        self.ids.contains(&id)
+            || self.paths.iter().any(|pending| pending == path)
+            || place.is_some_and(|place| self.places.iter().any(|pending| pending == place))
+    }
+}
+
 impl SessionStore {
     /// Records that dux is about to create the worktree `new` names, before git makes
     /// it, as a claim of its own: it only inserts, and no other record at that path
@@ -2176,21 +2234,7 @@ impl SessionStore {
     ///
     /// Fails when the read fails.
     pub fn unsettled_worktree_records(&self) -> Result<Vec<UnsettledWorktree>> {
-        let (pending, pending_ids): (Vec<String>, Vec<Option<i64>>) = {
-            let mut stmt = self
-                .conn
-                .prepare("select worktree_path, worktree_record from pending_worktree_removals")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .unzip()
-        };
-        let pending_places: Vec<String> = pending
-            .iter()
-            .filter_map(|path| self.worktrees_root.now().place_of(path))
-            .collect();
+        let pending = PendingRemovals::read(&self.conn, &self.worktrees_root.now())?;
         let mut stmt = self.conn.prepare(
             "select id, path, state, project_path, path_in_root, branch_first, removals \
              from worktree_records where state in ('creating', 'removing') order by id",
@@ -2210,9 +2254,7 @@ impl SessionStore {
         for row in rows {
             let (id, path, state, project_path, place, branch, removal) = row?;
             let state = WorktreeState::from_stored(&state);
-            let removal_pending = pending_ids.contains(&Some(id))
-                || pending.contains(&path)
-                || place.is_some_and(|place| pending_places.contains(&place));
+            let removal_pending = pending.cover(id, &path, place.as_deref());
             if let Some(state) = state
                 && !(state == WorktreeState::Removing && removal_pending)
             {
@@ -2230,6 +2272,119 @@ impl SessionStore {
             }
         }
         Ok(out)
+    }
+
+    /// The records of the worktrees of the repository at `repo`, which dux's project
+    /// `project_id` checks out, that a look holds against git's listing of it: each present
+    /// or gone, and each left being removed with no pending removal of it. A record names the
+    /// repository it was written for; one that names none is taken by its project.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn worktree_records_to_hold(
+        &self,
+        repo: &str,
+        project_id: &str,
+    ) -> Result<Vec<HeldRecord>> {
+        let pending = PendingRemovals::read(&self.conn, &self.worktrees_root.now())?;
+        let mut stmt = self.conn.prepare(
+            "select id, path, path_in_root, state, removals from worktree_records \
+             where (project_path = ?1 or (project_path is null and project_id = ?2)) \
+             and state in ('present', 'gone', 'removing') order by id",
+        )?;
+        let rows = stmt.query_map(params![repo, project_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut held = Vec::new();
+        for row in rows {
+            let (id, path, path_in_root, state, removal) = row?;
+            let Some(state) = WorktreeState::from_stored(&state) else {
+                continue;
+            };
+            if state == WorktreeState::Removing
+                && pending.cover(id, &path, path_in_root.as_deref())
+            {
+                continue;
+            }
+            held.push(HeldRecord {
+                id: WorktreeRecordId(id),
+                path,
+                path_in_root,
+                state,
+                removal,
+            });
+        }
+        Ok(held)
+    }
+
+    /// Where `path` lies under dux's worktrees folder, when it is inside it, as a record
+    /// holds it. Never blocks.
+    pub(crate) fn worktree_place(&self, path: &str) -> Option<String> {
+        self.worktrees_root.now().place_of(path)
+    }
+
+    /// Records what git's listing says of each of `seen`, each change naming its record and
+    /// the state it was read in: a present record git lists no more is gone, seen missing; a
+    /// gone one git lists again is present, while no other record is live at its path; and one
+    /// left being removed is settled, present when git still lists it and removed when not,
+    /// unless a pending removal names it now or a removal marked it again. Every record looked
+    /// at notes when.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a write fails; nothing is written then.
+    pub fn hold_worktree_records(&self, seen: &[(HeldRecord, GitListing)]) -> Result<()> {
+        let tx = immediate_tx(&self.conn).context("failed to start holding worktree records")?;
+        let pending = PendingRemovals::read(&tx, &self.worktrees_root.now())?;
+        for (record, listing) in seen {
+            let look = match listing {
+                GitListing::Listed => WorktreeLook::There,
+                GitListing::NotListed => WorktreeLook::Missing,
+            };
+            match (record.state, listing) {
+                (WorktreeState::Present, GitListing::NotListed)
+                | (WorktreeState::Gone, GitListing::Listed) => {
+                    note_worktree_look_in(&tx, record.id, look)?;
+                }
+                (WorktreeState::Present, GitListing::Listed)
+                | (WorktreeState::Gone, GitListing::NotListed) => {
+                    tx.execute(
+                        "update worktree_records set checked_at = ?3 where id = ?1 and state = ?2",
+                        params![
+                            record.id.0,
+                            record.state.as_str(),
+                            Utc::now().to_rfc3339()
+                        ],
+                    )?;
+                }
+                (WorktreeState::Removing, _) => {
+                    if !pending.cover(record.id.0, &record.path, record.path_in_root.as_deref()) {
+                        settle_removal_in(
+                            &tx,
+                            RemovalMark {
+                                id: record.id,
+                                removal: record.removal,
+                            },
+                            look,
+                        )?;
+                    }
+                }
+                (
+                    WorktreeState::Creating | WorktreeState::NotMade | WorktreeState::Removed,
+                    _,
+                ) => {}
+            }
+        }
+        tx.commit()
+            .context("failed to commit what git lists of worktree records")?;
+        Ok(())
     }
 
     /// Every worktree the records say dux created that is live or whose folder

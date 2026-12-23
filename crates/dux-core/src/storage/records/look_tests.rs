@@ -92,3 +92,259 @@ fn a_connection_opened_while_the_worktrees_folder_is_silent_matches_by_place_onc
         .collect();
     assert_eq!(said.len(), 1, "{logged:?}");
 }
+
+/// An engine with project `p1` over a real repository, stored with its path, and one dux
+/// worktree with its record for each of `names`, under `worktrees/p1-name/<name>`; no agent
+/// is in memory, so a start looks at none of their folders.
+fn engine_with_records(
+    names: &[&str],
+) -> (
+    crate::engine::Engine,
+    crate::test_scratch::ScratchDir,
+    std::path::PathBuf,
+    Vec<std::path::PathBuf>,
+) {
+    use crate::engine::test_support::{agent_worktree, repo, sample_project, test_engine};
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .session_store
+        .upsert_project(&crate::config::ProjectConfig {
+            id: "p1".to_string(),
+            path: repo.to_string_lossy().into_owned(),
+            name: None,
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .unwrap();
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let real = tmp.path().canonicalize().unwrap();
+    let worktrees = names
+        .iter()
+        .map(|name| agent_worktree(&mut engine, &real, &repo, name))
+        .collect();
+    for session in std::mem::take(&mut engine.sessions) {
+        engine.session_store.create_session(&session).unwrap();
+    }
+    (engine, tmp, repo, worktrees)
+}
+
+/// The state of the newest record at `path`, and why it last changed.
+fn state_at(store: &SessionStore, path: &std::path::Path) -> (String, Option<String>) {
+    store
+        .conn
+        .query_row(
+            "select state, state_reason from worktree_records where path = ?1 \
+             order by id desc limit 1",
+            rusqlite::params![path.to_str().unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+fn state(state: &str, reason: Option<&str>) -> (String, Option<String>) {
+    (state.to_string(), reason.map(str::to_string))
+}
+
+/// Hand what the engine's start waits for to it until the record at `path` is `wanted`.
+fn start_until(
+    engine: &mut crate::engine::Engine,
+    path: &std::path::Path,
+    wanted: &(String, Option<String>),
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while state_at(&engine.session_store, path) != *wanted {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start never held the record at {}",
+            path.display()
+        );
+        engine.poll_start_folders();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// At a start, a worktree the person deleted by hand and pruned is gone, seen missing; one
+/// git lists no more whose folder does not answer is left as its record says; and one marked
+/// gone that git lists again, its folder there, is present again.
+#[test]
+fn a_start_holds_each_record_against_what_git_lists() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["byhand", "far", "back"]);
+    let [byhand, far, back] = &worktrees[..] else {
+        unreachable!()
+    };
+    std::fs::remove_dir_all(byhand).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+    crate::engine::test_support::git(
+        &repo,
+        &["worktree", "remove", "--force", far.to_str().unwrap()],
+    );
+    let back_record = engine
+        .session_store
+        .conn
+        .query_row(
+            "select id from worktree_records where path = ?1",
+            rusqlite::params![back.to_str().unwrap()],
+            |row| row.get(0),
+        )
+        .map(WorktreeRecordId)
+        .unwrap();
+    engine
+        .session_store
+        .note_worktree_look(back_record, WorktreeLook::Missing)
+        .unwrap();
+    let silenced = crate::folder_wait::silence(far);
+
+    engine.normalize_restored_sessions();
+    // One write holds every record of the repository, so the first changed is all of them.
+    start_until(&mut engine, byhand, &state("gone", Some("seen_missing")));
+    drop(silenced);
+
+    let store = &engine.session_store;
+    assert_eq!(state_at(store, far), state("present", None));
+    assert_eq!(state_at(store, back), state("present", None));
+}
+
+/// The worktree manager's listing holds the records against the answer git gave it: a
+/// worktree removed by hand is gone.
+#[test]
+fn the_worktree_managers_listing_holds_each_record_against_what_git_lists() {
+    let (engine, _tmp, repo, worktrees) = engine_with_records(&["byhand", "kept"]);
+    crate::engine::test_support::git(
+        &repo,
+        &["worktree", "remove", "--force", worktrees[0].to_str().unwrap()],
+    );
+
+    crate::worktree_manager::list_manageable_worktrees(
+        &engine.projects[0],
+        &engine.paths,
+        &[],
+        &crate::worktree_ops::WorktreeOps::new(),
+    )
+    .unwrap();
+
+    let store = &engine.session_store;
+    assert_eq!(
+        state_at(store, &worktrees[0]),
+        state("gone", Some("seen_missing"))
+    );
+    assert_eq!(state_at(store, &worktrees[1]), state("present", None));
+}
+
+/// The adopt picker's listing holds the records against the answer git gave it: a worktree
+/// removed by hand is gone once the picker has its rows.
+#[test]
+fn the_adopt_pickers_listing_holds_each_record_against_what_git_lists() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["byhand"]);
+    crate::engine::test_support::git(
+        &repo,
+        &["worktree", "remove", "--force", worktrees[0].to_str().unwrap()],
+    );
+
+    let project = engine.projects[0].clone();
+    engine.spawn_project_worktrees_worker(project, None);
+    let listed = engine
+        .worker_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the picker's rows");
+
+    assert!(
+        matches!(
+            listed,
+            crate::worker::WorkerEvent::ProjectWorktreesReady { result: Ok(_), .. }
+        ),
+        "{listed:?}"
+    );
+    assert_eq!(
+        state_at(&engine.session_store, &worktrees[0]),
+        state("gone", Some("seen_missing"))
+    );
+}
+
+/// Writes down a removal of `worktree` by the deleted agent `session_id`, as an agent
+/// delete does before git runs.
+fn pending_removal(store: &SessionStore, repo: &std::path::Path, worktree: &std::path::Path, session_id: &str) {
+    let mut session = crate::engine::test_support::sample_session(session_id, "p1", "shared");
+    let managed = session.workspace.as_managed_mut().unwrap();
+    managed.worktree_path = worktree.to_string_lossy().into_owned();
+    let managed = managed.clone();
+    store
+        .insert_pending_worktree_removal(&crate::storage::PendingWorktreeRemoval {
+            session_id: session_id.to_string(),
+            label: session_id.to_string(),
+            project_path: repo.to_string_lossy().into_owned(),
+            branches: crate::branch_history::BranchPlan::legacy(&managed, None, Some(false)),
+            managed,
+            process_sessions: Vec::new(),
+            process_snapshot: Vec::new(),
+            process_registry: crate::process_sessions::RegistrySnapshot::default(),
+        })
+        .unwrap();
+}
+
+/// Removes `worktree` with git, as a removal does.
+fn remove(repo: &std::path::Path, worktree: &std::path::Path) {
+    crate::engine::test_support::git(
+        repo,
+        &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+    );
+}
+
+/// A look settles a record left being removed by what git lists, only while no pending
+/// removal names it and nothing dux runs holds its folder: a removal still to finish, or
+/// one running, settles it itself.
+#[test]
+fn a_look_settles_a_record_left_removing_only_while_nothing_is_to_settle_it() {
+    let (engine, _tmp, repo, worktrees) = engine_with_records(&["left", "pending", "running"]);
+    let [left, pending, running] = &worktrees[..] else {
+        unreachable!()
+    };
+    let store = &engine.session_store;
+    for worktree in [left, running] {
+        store
+            .worktree_removing(
+                &NewWorktreeRecord {
+                    project: RecordProject {
+                        id: "p1",
+                        name: None,
+                        path: repo.to_str(),
+                    },
+                    path: worktree.to_str().unwrap(),
+                    path_in_root: None,
+                    branch: None,
+                    branch_origin: None,
+                },
+                WorktreeStateReason::WorktreeManager,
+            )
+            .unwrap();
+    }
+    pending_removal(store, &repo, pending, "s-pending");
+    for worktree in &worktrees {
+        remove(&repo, worktree);
+    }
+    let ops = crate::worktree_ops::WorktreeOps::new();
+    let crate::worktree_ops::RemovalClaim::Lead(_lease) = ops.announce_removal(running) else {
+        panic!("the removal was not claimed");
+    };
+
+    crate::worktree_manager::hold_records_at_start(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &ops,
+    );
+
+    assert_eq!(
+        state_at(store, left),
+        state("removed", Some("worktree_manager"))
+    );
+    assert_eq!(state_at(store, pending), state("removing", Some("agent_delete")));
+    assert_eq!(
+        state_at(store, running),
+        state("removing", Some("worktree_manager"))
+    );
+}

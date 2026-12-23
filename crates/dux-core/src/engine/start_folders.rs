@@ -52,6 +52,10 @@ static TIP_LOOKS: Looks<PathBuf, BranchTips> = Looks::new();
 /// path; `None` when git did not answer.
 static CLAIM_LOOKS: Looks<(PathBuf, PathBuf), Option<ClaimLook>> = Looks::new();
 
+/// The holds of each repository's worktree records against what git lists of it, by
+/// repository.
+static RECORD_HOLDS: Looks<PathBuf, ()> = Looks::new();
+
 /// The folders dux is still waiting to hear from.
 #[derive(Debug, Default)]
 pub struct StartFolders {
@@ -72,6 +76,8 @@ pub struct StartFolders {
     /// The records of creates that did not say how they ended, each with the question
     /// to git that settles it and whether dux.log says git has not answered.
     claims: Vec<(UnsettledWorktree, Look<Option<ClaimLook>>, Said)>,
+    /// The holds of each project's worktree records against what git lists, under way.
+    holds: Vec<Look<()>>,
     /// The tabs of agents whose folder answered late that the startup reopen
     /// brings back, for the surface to start as its own start does.
     reopens: Vec<AutoReopenTab>,
@@ -192,7 +198,27 @@ impl Engine {
         }
         self.read_branch_tips();
         self.look_at_unsettled_worktrees();
+        self.hold_worktree_records();
         moved
+    }
+
+    /// Begin holding the worktree records of each project whose folder is there against
+    /// what git lists of its repository, one repository per thread.
+    fn hold_worktree_records(&mut self) {
+        let db = self.paths.sessions_db_path.clone();
+        let ops = self.worktree_ops().clone();
+        let holds = self
+            .projects
+            .iter()
+            .filter(|project| !project.path_missing)
+            .map(|project| {
+                let (project, db, ops) = (project.clone(), db.clone(), ops.clone());
+                RECORD_HOLDS.ask(&PathBuf::from(&project.path), move || {
+                    crate::worktree_manager::hold_records_at_start(&db, &project, &ops);
+                })
+            })
+            .collect();
+        self.start_folders.holds = holds;
     }
 
     /// Begin settling each worktree record a create or a removal left unsettled: a
@@ -248,6 +274,9 @@ impl Engine {
     /// answer leaves the record creating, which dux.log says once, and says once more
     /// when git answers with an error after that.
     fn take_unsettled_worktrees(&mut self) {
+        self.start_folders
+            .holds
+            .retain(|look| matches!(look.take(), Late::Waiting));
         let mut answered = Vec::new();
         self.start_folders
             .unsettled
@@ -423,6 +452,7 @@ impl Engine {
             || !self.start_folders.tips.is_empty()
             || !self.start_folders.unsettled.is_empty()
             || !self.start_folders.claims.is_empty()
+            || !self.start_folders.holds.is_empty()
     }
 
     /// The folders of the deletions the last run left unfinished, each once.
