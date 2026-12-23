@@ -429,6 +429,12 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
     if outcome.failures.is_empty() && outcome.kept_holding.is_empty() {
         return Final::info(project_deleted_message(outcome, &detail));
     }
+    // A worktree that was already gone left nothing for the person to clear.
+    let all_already_gone = outcome.failures.is_empty()
+        && outcome
+            .kept_holding
+            .iter()
+            .all(|(_, reason)| reason.said() == crate::engine::KeptSaid::AlreadyGone);
     let mut text = if outcome.failures.is_empty() {
         let removed = match outcome.removed {
             0 => String::new(),
@@ -450,7 +456,7 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
         text = match reason {
             // Whole sentences that name the worktree.
             crate::engine::KeptReason::FolderGone { prose, .. }
-            | crate::engine::KeptReason::Replaced(prose) => {
+            | crate::engine::KeptReason::Replaced { prose, .. } => {
                 crate::status_text![text, " ", prose.clone()]
             }
             crate::engine::KeptReason::NeedsInstruction(_)
@@ -474,6 +480,9 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
             persons_worktrees_kept(&outcome.kept_own, "The "),
             "."
         ];
+    }
+    if all_already_gone {
+        return Final::info(text);
     }
     // Sticky: folders were left behind that the user has to remove by hand.
     Final::warning(text).sticky()
@@ -1308,21 +1317,33 @@ impl Engine {
             // The deletion's operation record, when a client asked for one,
             // names each agent's worktree and what became of it.
             if let Some(op) = deletion.op.as_ref() {
+                let subject = deletion.paths.get(session_id).cloned().unwrap_or_default();
+                let mut parts = vec![match failure {
+                    Some(kept) if kept.keeps_without_failing() => {
+                        crate::operations::left_worktree_part(&subject, &kept.plain(), kept.said())
+                    }
+                    failure => crate::operations::OperationPart {
+                        part: crate::operations::PartKind::Worktree,
+                        subject,
+                        outcome: if failure.is_some() {
+                            crate::operations::PartOutcome::Failed
+                        } else {
+                            crate::operations::PartOutcome::Removed
+                        },
+                        reason: failure.map(crate::engine::KeptReason::plain),
+                    },
+                }];
+                parts.extend(
+                    failure
+                        .map(crate::engine::KeptReason::branch_outcomes)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(crate::operations::branch_outcome_part),
+                );
                 self.operations.note(
                     op.id(),
                     &crate::operations::OperationNotes {
-                        parts: vec![crate::operations::OperationPart {
-                            part: crate::operations::PartKind::Worktree,
-                            subject: deletion.paths.get(session_id).cloned().unwrap_or_default(),
-                            outcome: match failure {
-                                Some(kept) if kept.keeps_without_failing() => {
-                                    crate::operations::PartOutcome::Kept
-                                }
-                                Some(_) => crate::operations::PartOutcome::Failed,
-                                None => crate::operations::PartOutcome::Removed,
-                            },
-                            reason: failure.map(crate::engine::KeptReason::plain),
-                        }],
+                        parts,
                         ..Default::default()
                     },
                 );

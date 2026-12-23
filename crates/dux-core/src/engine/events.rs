@@ -296,6 +296,9 @@ pub enum EventReaction {
         reason: StatusText,
         /// How `reason` is worded.
         said: KeptSaid,
+        /// What became of each branch the removal was asked to delete, when it left the
+        /// worktree's path as it is and handled them itself; empty otherwise.
+        branches: Vec<crate::branch_history::BranchOutcome>,
     },
     /// A deleted agent's worktree removal is waiting for operations still
     /// running in it; each surface re-emits its delete busy with `message`.
@@ -1116,10 +1119,12 @@ fn left_in_place(
             LeftBecause::FolderGone => KeptReason::FolderGone {
                 prose: crate::worktree_manager::folder_gone_prose(worktree, &gone, unregister),
                 registration: gone.registration,
+                branches: gone.branches,
             },
-            LeftBecause::Replaced => KeptReason::Replaced(
-                crate::worktree_manager::replaced_prose(worktree, &gone, unregister),
-            ),
+            LeftBecause::Replaced => KeptReason::Replaced {
+                prose: crate::worktree_manager::replaced_prose(worktree, &gone, unregister),
+                branches: gone.branches,
+            },
         },
         Err(err) => {
             logger::warn(&format!(
@@ -1520,7 +1525,12 @@ pub enum KeptReason {
     /// registration of whatever worktree is there, and every branch dux cannot show it created
     /// for the agent stays too, which is no failure. Its prose is whole sentences naming the
     /// folder and the branches.
-    Replaced(crate::prose::Prose),
+    Replaced {
+        /// What the removal did and left.
+        prose: crate::prose::Prose,
+        /// What became of each branch the removal was asked to delete.
+        branches: Vec<crate::branch_history::BranchOutcome>,
+    },
     /// Nothing is at the worktree's path, so git's registration of whatever worktree it has
     /// there stays, and every branch dux cannot show it created for the agent with it, which
     /// is no failure. Its prose is whole sentences naming the worktree and its branches.
@@ -1529,6 +1539,8 @@ pub enum KeptReason {
         prose: crate::prose::Prose,
         /// Whether git still registers a worktree at the path.
         registration: crate::storage::Registration,
+        /// What became of each branch the removal was asked to delete.
+        branches: Vec<crate::branch_history::BranchOutcome>,
     },
 }
 
@@ -1537,8 +1549,11 @@ pub enum KeptReason {
 pub enum KeptSaid {
     /// As a clause that follows "its worktree was kept: ".
     WhyKept,
-    /// As whole sentences that name the worktree, for a folder that is not there.
+    /// As whole sentences that name the worktree, for a folder that is not there or is not the
+    /// one dux made.
     Whole,
+    /// As whole sentences that name the worktree, for one that was already gone: a success.
+    AlreadyGone,
 }
 
 /// The programs that kept a folder, and the sentence for a surface that
@@ -1558,7 +1573,7 @@ impl KeptReason {
             | Self::AlreadyInstructs(prose)
             | Self::WorktreeInside(prose)
             | Self::NotTheOneMade(prose)
-            | Self::Replaced(prose)
+            | Self::Replaced { prose, .. }
             | Self::FolderGone { prose, .. } => prose,
             Self::Programs(kept) => &kept.prose,
         }
@@ -1571,7 +1586,7 @@ impl KeptReason {
             | Self::AlreadyInstructs(prose)
             | Self::WorktreeInside(prose)
             | Self::NotTheOneMade(prose)
-            | Self::Replaced(prose)
+            | Self::Replaced { prose, .. }
             | Self::FolderGone { prose, .. } => prose,
             Self::Programs(kept) => kept.prose,
         }
@@ -1609,10 +1624,15 @@ impl KeptReason {
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
             Self::WorktreeInside(_) => Self::WorktreeInside(prose),
             Self::NotTheOneMade(_) => Self::NotTheOneMade(prose),
-            Self::Replaced(_) => Self::Replaced(prose),
-            Self::FolderGone { registration, .. } => Self::FolderGone {
+            Self::Replaced { branches, .. } => Self::Replaced { prose, branches },
+            Self::FolderGone {
+                registration,
+                branches,
+                ..
+            } => Self::FolderGone {
                 prose,
                 registration,
+                branches,
             },
         }
     }
@@ -1623,7 +1643,7 @@ impl KeptReason {
         match self {
             Self::WorktreeInside(_)
             | Self::NotTheOneMade(_)
-            | Self::Replaced(_)
+            | Self::Replaced { .. }
             | Self::FolderGone { .. } => true,
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) | Self::Programs(_) => false,
         }
@@ -1632,6 +1652,45 @@ impl KeptReason {
     /// The plain-text spelling for logs and tests.
     pub fn plain(&self) -> String {
         self.prose().plain()
+    }
+
+    /// What became of each branch a removal that left the worktree's path as it is was asked
+    /// to delete; empty for any other reason, which keeps every branch.
+    pub(crate) fn branch_outcomes(&self) -> &[crate::branch_history::BranchOutcome] {
+        match self {
+            Self::FolderGone { branches, .. } | Self::Replaced { branches, .. } => branches,
+            Self::NeedsInstruction(_)
+            | Self::AlreadyInstructs(_)
+            | Self::Programs(_)
+            | Self::WorktreeInside(_)
+            | Self::NotTheOneMade(_) => &[],
+        }
+    }
+
+    /// How this reason is worded: a worktree that was already gone, with no branch git refused
+    /// to delete, is a success said in whole sentences.
+    pub fn said(&self) -> KeptSaid {
+        match self {
+            Self::FolderGone {
+                registration: crate::storage::Registration::Unregistered,
+                branches,
+                ..
+            } if !branches.iter().any(|outcome| {
+                matches!(
+                    outcome.fate,
+                    crate::branch_history::BranchFate::Refused { .. }
+                )
+            }) =>
+            {
+                KeptSaid::AlreadyGone
+            }
+            Self::FolderGone { .. } | Self::Replaced { .. } => KeptSaid::Whole,
+            Self::NeedsInstruction(_)
+            | Self::AlreadyInstructs(_)
+            | Self::Programs(_)
+            | Self::WorktreeInside(_)
+            | Self::NotTheOneMade(_) => KeptSaid::WhyKept,
+        }
     }
 }
 
@@ -2034,7 +2093,7 @@ pub(crate) fn occupied_after_wait_message(
         | KeptReason::Programs(_)
         | KeptReason::WorktreeInside(_)
         | KeptReason::NotTheOneMade(_)
-        | KeptReason::Replaced(_)
+        | KeptReason::Replaced { .. }
         | KeptReason::FolderGone { .. } => prose.text("."),
         KeptReason::NeedsInstruction(_) => prose.text(
             ". Remove it from the worktree manager once that has finished, if you still want it \
@@ -5423,14 +5482,8 @@ impl Engine {
                 our_busy_message,
             },
             (Err(reason), Some(kept)) if kept.keeps_without_failing() => {
-                let said = match kept {
-                    KeptReason::FolderGone { .. } | KeptReason::Replaced(_) => KeptSaid::Whole,
-                    KeptReason::NeedsInstruction(_)
-                    | KeptReason::AlreadyInstructs(_)
-                    | KeptReason::Programs(_)
-                    | KeptReason::WorktreeInside(_)
-                    | KeptReason::NotTheOneMade(_) => KeptSaid::WhyKept,
-                };
+                let said = kept.said();
+                let branches = kept.branch_outcomes().to_vec();
                 let reason = if project_gone {
                     StatusText::from(super::removal::kept_for_a_deleted_project(kept).into_prose())
                 } else {
@@ -5440,6 +5493,7 @@ impl Engine {
                     session_id,
                     reason,
                     said,
+                    branches,
                 }
             }
             (Err(message), _) => EventReaction::WorktreeRemoveFailed {

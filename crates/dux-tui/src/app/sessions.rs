@@ -3160,6 +3160,7 @@ impl App {
                 ),
                 TuiDeleteOutcome::Kept { reason, said } => dux_core::wire::delete_kept_final(
                     dux_core::wire::delete_session_kept_message(Some(&facts), reason, *said),
+                    *said,
                 ),
             }
         })

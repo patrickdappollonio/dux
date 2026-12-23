@@ -1256,7 +1256,7 @@ pub fn outcome_refusal_prose_listing(
                 | crate::engine::KeptReason::Programs(_)
                 | crate::engine::KeptReason::WorktreeInside(_)
                 | crate::engine::KeptReason::NotTheOneMade(_)
-                | crate::engine::KeptReason::Replaced(_)
+                | crate::engine::KeptReason::Replaced { .. }
                 | crate::engine::KeptReason::FolderGone { .. } => prose.text("."),
                 crate::engine::KeptReason::NeedsInstruction(_) => prose.text(
                     ". Try again once it has stopped (close that terminal, or wait for the \
@@ -1372,7 +1372,7 @@ fn in_the_way_prose(worktree: &Path, reason: &crate::engine::KeptReason) -> crat
         | crate::engine::KeptReason::Programs(_)
         | crate::engine::KeptReason::WorktreeInside(_)
         | crate::engine::KeptReason::NotTheOneMade(_)
-        | crate::engine::KeptReason::Replaced(_)
+        | crate::engine::KeptReason::Replaced { .. }
         | crate::engine::KeptReason::FolderGone { .. } => prose.text("."),
         crate::engine::KeptReason::NeedsInstruction(_) => {
             prose.text(". Remove it from the worktree manager once that has finished.")

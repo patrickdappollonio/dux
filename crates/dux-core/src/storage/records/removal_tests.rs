@@ -966,6 +966,173 @@ fn an_agent_delete_whose_worktree_was_replaced_deletes_duxs_branch_and_says_what
     }
 }
 
+/// Applies `command` as a client that follows it, and processes what the engine's workers send,
+/// as the server does, until its record ends; answers the record and every status it raised.
+fn followed(
+    engine: &mut Engine,
+    command: crate::wire::WireCommand,
+    kind: crate::operations::OperationKind,
+) -> (crate::operations::OperationView, Vec<crate::wire::WireStatus>) {
+    let outcome = engine.apply_wire_operation(command, kind).unwrap();
+    let id = outcome.operation_id.clone().expect("an operation id");
+    let mut statuses: Vec<_> = outcome.status.into_iter().collect();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        // A surface ends the records waiting on a keyed final as it lands.
+        for status in &statuses {
+            if status.tone != "busy"
+                && let Some(key) = &status.key
+            {
+                engine.operations.finish_by_key(
+                    key,
+                    crate::statusline::StatusTone::from_wire(&status.tone),
+                    &status.message,
+                    status.segments.as_deref(),
+                    Instant::now(),
+                );
+            }
+        }
+        let view = engine.operations.view(&id, Instant::now()).unwrap();
+        if view.state != crate::operations::OperationState::Running {
+            return (view, statuses);
+        }
+        assert!(Instant::now() < deadline, "the change never ended: {view:?}");
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        let reaction = engine.process_worker_event(event);
+        statuses.extend(engine.drive_delete_followup(&reaction));
+        statuses.extend(crate::wire::wire_statuses_from_reaction(&reaction));
+    }
+}
+
+/// The delete dialog's answers with its first box ticked over the branch it offers for agent
+/// `session_id`, as the browser sends them.
+fn ticking_the_current_branch(
+    engine: &Engine,
+    session_id: &str,
+) -> crate::branch_history::BranchAnswersWire {
+    let offer = crate::branch_history::delete_branch_offer(
+        &engine
+            .branch_delete_inputs(session_id)
+            .expect("the dialog's inputs"),
+    );
+    let current = offer.current.expect("the agent's branch is offered");
+    crate::branch_history::BranchAnswersWire {
+        current: Some(crate::branch_history::BoxWire {
+            delete: true,
+            branches: vec![crate::branch_history::PinnedBranch {
+                name: current.name.clone(),
+                oid: current.oid.clone(),
+            }],
+            unchecked: None,
+            offered: vec![current.name],
+        }),
+        others: None,
+    }
+}
+
+/// Deletes the worktree of agent `name` by hand and prunes it, as the person does.
+fn deleted_and_pruned(engine: &Engine, repo: &Path, worktree: &Path) {
+    std::fs::remove_dir_all(worktree).unwrap();
+    git(repo, &["worktree", "prune"]);
+    crate::worktree_manager::look_at_records(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &crate::worktree_ops::WorktreeOps::new(),
+    );
+}
+
+/// The parts a record names for `worktree` and for `branch`.
+fn worktree_and_branch_parts(
+    view: &crate::operations::OperationView,
+    worktree: &Path,
+    branch: &str,
+) -> Vec<(crate::operations::PartKind, crate::operations::PartOutcome)> {
+    view.parts
+        .iter()
+        .filter(|part| part.subject == worktree.to_str().unwrap() || part.subject == branch)
+        .map(|part| (part.part, part.outcome))
+        .collect()
+}
+
+/// An agent deleted with its worktree and its branch, whose worktree the person deleted and
+/// pruned, ends as a success that is not left on screen, and its record says the worktree was
+/// already gone and the branch deleted.
+#[test]
+fn an_agent_delete_whose_worktree_was_already_gone_is_a_success_and_its_record_says_so() {
+    use crate::operations::{PartKind, PartOutcome};
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["pruned"]);
+    let worktree = &worktrees[0];
+    deleted_and_pruned(&engine, &repo, worktree);
+    let branches = ticking_the_current_branch(&engine, "s-pruned");
+
+    let (view, statuses) = followed(
+        &mut engine,
+        crate::wire::WireCommand::DeleteSession {
+            session_id: "s-pruned".to_string(),
+            delete_worktree: true,
+            delete_branch: None,
+            branches: Some(branches),
+            delete_folder: None,
+        },
+        crate::operations::OperationKind::AgentDelete,
+    );
+
+    let last = statuses.last().expect("the delete's final");
+    assert!(last.message.contains("already gone"), "{statuses:?}");
+    assert_eq!(last.tone, "info", "{statuses:?}");
+    assert!(!last.sticky, "{statuses:?}");
+    assert!(crate::git::branch_exists(&repo, "pruned").is_none());
+    assert_eq!(
+        worktree_and_branch_parts(&view, worktree, "pruned"),
+        vec![
+            (PartKind::Worktree, PartOutcome::AlreadyGone),
+            (PartKind::Branch, PartOutcome::Deleted),
+        ],
+        "{view:?}"
+    );
+}
+
+/// A project deleted with its worktrees, one of which the person deleted and pruned, ends as a
+/// success that is not left on screen, and its record says that worktree was already gone and
+/// its branch deleted.
+#[test]
+fn a_project_delete_whose_worktree_was_already_gone_is_a_success_and_its_record_says_so() {
+    use crate::operations::{PartKind, PartOutcome};
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["pruned"]);
+    let worktree = &worktrees[0];
+    deleted_and_pruned(&engine, &repo, worktree);
+
+    let (view, statuses) = followed(
+        &mut engine,
+        crate::wire::WireCommand::DeleteProject {
+            project_id: "p1".to_string(),
+        },
+        crate::operations::OperationKind::ProjectRemove,
+    );
+
+    let last = statuses
+        .iter()
+        .rev()
+        .find(|status| status.message.contains("Deleted project"))
+        .expect("the delete's final");
+    assert!(last.message.contains("already gone"), "{statuses:?}");
+    assert_eq!(last.tone, "info", "{statuses:?}");
+    assert!(!last.sticky, "{statuses:?}");
+    assert_eq!(
+        worktree_and_branch_parts(&view, worktree, "pruned"),
+        vec![
+            (PartKind::Worktree, PartOutcome::AlreadyGone),
+            (PartKind::Branch, PartOutcome::Deleted),
+        ],
+        "{view:?}"
+    );
+}
+
 /// A recreate of an agent's working copy after the person put their own worktree where the
 /// agent's was and its folder then went missing refuses: git's registration of the person's
 /// worktree, its entry and the person's branch stay, whether that branch is their own or

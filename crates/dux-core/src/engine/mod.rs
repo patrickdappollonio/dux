@@ -1431,11 +1431,13 @@ pub enum WebDeleteOutcome {
         /// The failure sentence.
         message: StatusText,
     },
-    /// The worktree was kept because another worktree is registered inside
-    /// it; `message` is the authored sentence, which says why.
+    /// The worktree was kept, or was already gone; `message` is the authored sentence,
+    /// which says why.
     Kept {
         /// The sentence.
         message: StatusText,
+        /// How the reason in it is worded.
+        said: KeptSaid,
     },
     /// Git removal succeeded but the post-removal `FinishDeleteSession` cascade
     /// failed; `message` is the formatted error.

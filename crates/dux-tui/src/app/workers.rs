@@ -819,6 +819,7 @@ impl App {
                 session_id,
                 reason,
                 said,
+                branches: _,
             } => {
                 if let Some(op) = self.pending_delete_ops.remove(&session_id) {
                     let outcome = TuiDeleteOutcome::Kept { reason, said };

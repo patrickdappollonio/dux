@@ -338,7 +338,7 @@ pub enum PartOutcome {
     Kept,
     /// A branch git deleted.
     Deleted,
-    /// A branch that was already gone.
+    /// A branch, or a worktree, that was already gone.
     AlreadyGone,
     /// A branch git refused to delete; it is still there.
     Refused,
@@ -1334,25 +1334,7 @@ pub(crate) fn agent_delete_parts(
             branches: RemovedBranches::Outcomes(outcomes),
         } => {
             let mut parts = vec![worktree(PartOutcome::Removed)];
-            parts.extend(outcomes.iter().map(|outcome| {
-                use crate::branch_history::BranchFate;
-                let (outcome_kind, reason) = match &outcome.fate {
-                    BranchFate::Deleted => (PartOutcome::Deleted, None),
-                    BranchFate::AlreadyGone => (PartOutcome::AlreadyGone, None),
-                    BranchFate::Refused { reason } => (PartOutcome::Refused, Some(reason.clone())),
-                    BranchFate::Moved => (
-                        PartOutcome::Kept,
-                        Some("it moved after the dialog read it".to_string()),
-                    ),
-                    BranchFate::Kept(because) => (PartOutcome::Kept, Some(because.reason())),
-                };
-                OperationPart {
-                    part: PartKind::Branch,
-                    subject: outcome.name.clone(),
-                    outcome: outcome_kind,
-                    reason,
-                }
-            }));
+            parts.extend(outcomes.iter().map(branch_outcome_part));
             parts
         }
         WorktreeRemoval::Performed {
@@ -1370,6 +1352,27 @@ pub(crate) fn agent_delete_parts(
     }
 }
 
+/// The part of a delete that says what became of one branch.
+pub(crate) fn branch_outcome_part(outcome: &crate::branch_history::BranchOutcome) -> OperationPart {
+    use crate::branch_history::BranchFate;
+    let (outcome_kind, reason) = match &outcome.fate {
+        BranchFate::Deleted => (PartOutcome::Deleted, None),
+        BranchFate::AlreadyGone => (PartOutcome::AlreadyGone, None),
+        BranchFate::Refused { reason } => (PartOutcome::Refused, Some(reason.clone())),
+        BranchFate::Moved => (
+            PartOutcome::Kept,
+            Some("it moved after the dialog read it".to_string()),
+        ),
+        BranchFate::Kept(because) => (PartOutcome::Kept, Some(because.reason())),
+    };
+    OperationPart {
+        part: PartKind::Branch,
+        subject: outcome.name.clone(),
+        outcome: outcome_kind,
+        reason,
+    }
+}
+
 /// What an agent delete whose worktree removal failed left behind: the
 /// worktree, still on disk, and its branch, never reached.
 pub(crate) fn agent_delete_failure_parts(
@@ -1380,14 +1383,53 @@ pub(crate) fn agent_delete_failure_parts(
     agent_delete_kept_worktree_parts(directory, branch, PartOutcome::Failed, reason)
 }
 
-/// The parts of an agent delete whose worktree at `directory` was kept for
-/// `reason`, another worktree inside it, with the branch it was on.
+/// The parts of an agent delete whose worktree at `directory` was kept for `reason`, said as
+/// `said`, or was already gone: the worktree, and each branch as `branches` says when the
+/// removal handled them itself, else the branch it was on, kept.
 pub(crate) fn agent_delete_kept_parts(
     directory: &str,
     branch: &str,
     reason: &str,
+    said: crate::engine::KeptSaid,
+    branches: &[crate::branch_history::BranchOutcome],
 ) -> Vec<OperationPart> {
-    agent_delete_kept_worktree_parts(directory, branch, PartOutcome::Kept, reason)
+    if branches.is_empty() && said == crate::engine::KeptSaid::WhyKept {
+        return agent_delete_kept_worktree_parts(directory, branch, PartOutcome::Kept, reason);
+    }
+    let mut parts = vec![left_worktree_part(directory, reason, said)];
+    if branches.is_empty() && !branch.is_empty() {
+        parts.push(OperationPart {
+            part: PartKind::Branch,
+            subject: branch.to_string(),
+            outcome: PartOutcome::Kept,
+            reason: None,
+        });
+    }
+    parts.extend(branches.iter().map(branch_outcome_part));
+    parts
+}
+
+/// The part of a delete that left the worktree at `directory` as it is, for `reason`, said as
+/// `said`: already gone, or kept.
+pub(crate) fn left_worktree_part(
+    directory: &str,
+    reason: &str,
+    said: crate::engine::KeptSaid,
+) -> OperationPart {
+    match said {
+        crate::engine::KeptSaid::AlreadyGone => OperationPart {
+            part: PartKind::Worktree,
+            subject: directory.to_string(),
+            outcome: PartOutcome::AlreadyGone,
+            reason: None,
+        },
+        crate::engine::KeptSaid::WhyKept | crate::engine::KeptSaid::Whole => OperationPart {
+            part: PartKind::Worktree,
+            subject: directory.to_string(),
+            outcome: PartOutcome::Kept,
+            reason: Some(reason.to_string()),
+        },
+    }
 }
 
 /// The parts of an agent delete that left its worktree at `directory`, with

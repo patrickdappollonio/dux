@@ -2084,7 +2084,10 @@ pub fn delete_session_kept_message(
     reason: &StatusText,
     said: crate::engine::KeptSaid,
 ) -> StatusText {
-    if said == crate::engine::KeptSaid::Whole {
+    if matches!(
+        said,
+        crate::engine::KeptSaid::Whole | crate::engine::KeptSaid::AlreadyGone
+    ) {
         return match facts {
             Some(facts) if !facts.label.is_empty() => {
                 crate::status_text![facts.agent_phrase(), ". ", reason.clone()]
@@ -2109,10 +2112,16 @@ pub fn delete_session_kept_message(
     }
 }
 
-/// The final of a delete whose worktree was kept for a worktree inside it:
-/// a warning that waits, because the agent's row was its last mention.
-pub fn delete_kept_final(text: StatusText) -> crate::engine::Final {
-    crate::engine::Final::warning(text).sticky()
+/// The final of a delete whose worktree was kept, said as `said`: a warning that waits,
+/// because the agent's row was its last mention, unless the worktree was already gone, which
+/// is a success.
+pub fn delete_kept_final(text: StatusText, said: crate::engine::KeptSaid) -> crate::engine::Final {
+    match said {
+        crate::engine::KeptSaid::AlreadyGone => crate::engine::Final::info(text),
+        crate::engine::KeptSaid::WhyKept | crate::engine::KeptSaid::Whole => {
+            crate::engine::Final::warning(text).sticky()
+        }
+    }
 }
 
 /// The final of a delete whose worktree was kept: a warning that asks, when
@@ -2555,7 +2564,7 @@ fn delete_final(o: &crate::engine::WebDeleteOutcome) -> crate::engine::Final {
         // STICKY: the agent row is gone but its worktree is still on disk, leaving an orphaned
         // directory only `git worktree remove` clears; the sentence is authored at the call site.
         WebDeleteOutcome::Failed { message } => delete_failure_final(message.clone()).sticky(),
-        WebDeleteOutcome::Kept { message } => delete_kept_final(message.clone()),
+        WebDeleteOutcome::Kept { message, said } => delete_kept_final(message.clone(), *said),
         // STICKY: same half-done delete from the other side, the worktree went but the records
         // did not, so the agent can come back on restart.
         WebDeleteOutcome::CleanupFailed { message } => {
@@ -5334,7 +5343,8 @@ impl Engine {
                 session_id,
                 reason,
                 said,
-            } => self.resolve_kept_web_delete(session_id, reason, *said),
+                branches,
+            } => self.resolve_kept_web_delete(session_id, reason, *said, branches),
             _ => vec![],
         }
     }
@@ -5372,13 +5382,15 @@ impl Engine {
 
     /// Pop the web delete op for `session_id` and resolve it into its keyed final. Returns `[]`
     /// when no op is stashed (the TUI path, or a synthetic completion with no `AsyncStarted`).
-    /// Resolve a web delete whose worktree was kept for `reason`, another
-    /// worktree inside it, noting it as kept in the delete's record.
+    /// Resolve a web delete whose worktree was kept for `reason`, said as `said`, noting in
+    /// the delete's record what became of the worktree and of each branch, `branches` when the
+    /// removal handled them itself.
     fn resolve_kept_web_delete(
         &mut self,
         session_id: &str,
         reason: &StatusText,
         said: crate::engine::KeptSaid,
+        branches: &[crate::branch_history::BranchOutcome],
     ) -> Vec<WireStatus> {
         let facts = self.pending_delete_reports_web.get(session_id).cloned();
         if let Some(facts) = &facts {
@@ -5388,6 +5400,8 @@ impl Engine {
                     &facts.directory,
                     &facts.branch_name,
                     reason.message(),
+                    said,
+                    branches,
                 ),
             );
         }
@@ -5395,6 +5409,7 @@ impl Engine {
             session_id,
             &crate::engine::WebDeleteOutcome::Kept {
                 message: delete_session_kept_message(facts.as_ref(), reason, said),
+                said,
             },
         )
     }
@@ -16582,6 +16597,7 @@ mod tests {
             session_id: "s1".to_string(),
             reason: "the worktree at /tmp/w/inner, which git lists, is inside it".into(),
             said: crate::engine::KeptSaid::WhyKept,
+            branches: Vec::new(),
         };
         let statuses = engine.drive_delete_followup(&reaction);
         assert_eq!(statuses.len(), 1);

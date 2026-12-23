@@ -3809,6 +3809,7 @@ mod tests {
             panic!("expected the cascade's final");
         };
         assert_eq!(status.key, busy.key, "the final replaces the busy");
+        assert_eq!(status.tone, StatusTone::Info, "expected a success status");
         assert!(
             status.message.contains("its agent") && status.message.contains("was already gone"),
             "message should mention the removed agent and the worktree that was gone: {}",
