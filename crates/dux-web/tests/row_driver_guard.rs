@@ -47,6 +47,15 @@ async fn boot_with_terminal(
     command: &str,
     args: &[&str],
 ) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    boot_with(("cat", &[]), (command, args)).await
+}
+
+/// [`boot`], with `claude` and `mytool` running `provider` and every terminal
+/// running `terminal`, each a command and its arguments.
+async fn boot_with(
+    provider: (&str, &[&str]),
+    terminal: (&str, &[&str]),
+) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     let run = |args: &[&str]| {
@@ -116,13 +125,14 @@ async fn boot_with_terminal(
         engine.config.providers.commands.insert(
             name.to_string(),
             ProviderCommandConfig {
-                command: "cat".to_string(),
+                command: provider.0.to_string(),
+                args: provider.1.iter().map(|arg| (*arg).to_string()).collect(),
                 ..Default::default()
             },
         );
     }
-    engine.config.terminal.command = command.to_string();
-    engine.config.terminal.args = args.iter().map(|arg| (*arg).to_string()).collect();
+    engine.config.terminal.command = terminal.0.to_string();
+    engine.config.terminal.args = terminal.1.iter().map(|arg| (*arg).to_string()).collect();
     let handle = spawn_test_engine(engine, &tmp);
     let app = router(handle);
     let addr = serve_on_loopback(app).await;
@@ -1554,7 +1564,12 @@ async fn listed(addr: SocketAddr, id: &str) -> serde_json::Value {
 /// Whether anybody drives agent `s1`'s row: a write anybody may make there
 /// is refused only then.
 async fn s1_is_driven(addr: SocketAddr) -> bool {
-    writable(addr, As::Nobody).await == 423
+    let (status, body) = writable_answer(addr, As::Nobody).await;
+    match status {
+        423 => true,
+        204 => false,
+        _ => panic!("the write check answered neither driven nor free: {status} {body}"),
+    }
 }
 
 async fn delete_s1(addr: SocketAddr, sender: As<'_>) -> (u16, String) {
@@ -1762,6 +1777,30 @@ async fn a_lost_driver_is_not_in_the_way_of_the_device_that_took_the_row_over() 
     assert_eq!(status, 204, "the laptop's delete: {body}");
 }
 
+/// A provider that prints without pause, so a dropped terminal socket always
+/// has output on its way.
+const PRINTING_PROVIDER: &str = "while :; do echo dux-test-output; done";
+
+/// A driving phone drops off the network while looked at and while its agent
+/// prints, with output it never read still on its way: the server notices a
+/// failed send of output before, or instead of, the broken read, and the phone
+/// is in the way of a delete for the presence grace all the same, from the
+/// command line and from a laptop alike, named in the refusal.
+#[tokio::test]
+async fn a_driver_lost_while_its_agent_prints_is_in_the_way() {
+    let (addr, _tmp) = boot_with(("sh", &["-c", PRINTING_PROVIDER]), ("cat", &[])).await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let socket = phone.show(addr, "/ws/sessions/s1/pty").await;
+    phone.type_into(socket).await;
+    wait_until_driving(addr, &phone.events, 1).await;
+    lose_while_driving(addr, &mut phone, socket).await;
+
+    let laptop = Page::open(addr, FIREFOX).await;
+    let (status, body) = delete_s1(addr, As::Page(&laptop.id)).await;
+    assert_eq!(status, 409, "the laptop's delete: {body}");
+    assert!(body.contains("Safari on iOS"), "names the phone: {body}");
+}
+
 /// A driving phone changes network: its new socket drives through the seat
 /// the old one still holds, and the old one is lost only after that, so the
 /// phone is connected and was never without a socket. A laptop then takes the
@@ -1793,8 +1832,13 @@ async fn a_page_back_before_its_old_socket_is_lost_is_not_in_the_way_once_taken_
 
 /// Whether a write under the agent's editor root would be let through.
 async fn writable(addr: SocketAddr, sender: As<'_>) -> u16 {
+    writable_answer(addr, sender).await.0
+}
+
+/// [`writable`], with the answer's body.
+async fn writable_answer(addr: SocketAddr, sender: As<'_>) -> (u16, String) {
     let path = "/api/v1/sessions/s1/files/writable";
-    send(addr, &Method::POST, path, None, sender).await.0
+    send(addr, &Method::POST, path, None, sender).await
 }
 
 /// A page whose terminal socket opened before its events socket said its id
