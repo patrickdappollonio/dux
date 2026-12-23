@@ -2091,6 +2091,115 @@ fn a_replaced_worktree_with_a_terminal_running_there_is_said_once_and_the_termin
     assert!(running.client.is_live(), "the terminal was stopped");
 }
 
+/// The sentences of every status the engine has sent so far.
+fn statuses_sent(engine: &crate::engine::Engine) -> Vec<String> {
+    let mut said = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let crate::worker::WorkerEvent::PollerStatus(status) = event {
+            said.push(status.message);
+        }
+    }
+    said
+}
+
+/// Lets every read of `store`'s connection through again after
+/// [`SessionStore::refuse_every_read_for_tests`].
+fn let_reads_through(store: &SessionStore) {
+    store.conn.flush_prepared_statement_cache();
+    store
+        .conn
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .unwrap();
+}
+
+/// An agent dux knows was replaced, with a terminal running in its folder, whose record then
+/// cannot be read once and reads again: dux.log says the read failed and why without saying
+/// what the record holds, and the person hears of the programs left running only the once.
+#[test]
+fn a_failed_read_of_a_replaced_agents_record_is_logged_as_such_and_tells_nothing_again() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    engine
+        .create_companion_terminal("s-agent", 24, 80)
+        .expect("a terminal in the agent's worktree");
+    replaced_in_the_records(&engine.session_store, &worktrees[0]);
+    engine.update_branch_sync_sessions();
+
+    let reads = engine.session_store.refuse_every_read_for_tests();
+    let ((), failed) = crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
+    let_reads_through(&engine.session_store);
+    let ((), read) = crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
+
+    assert!(reads.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    let told: Vec<_> = statuses_sent(&engine)
+        .into_iter()
+        .filter(|said| said.contains("keep running"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        failed.iter().any(|line| {
+            line.contains("could not read the record of the agent's worktree")
+                && line.contains("not authorized")
+        }),
+        "{failed:?}"
+    );
+    assert!(
+        !failed.iter().any(|line| line.contains("worktree says")
+            || line.contains("it says")),
+        "{failed:?}"
+    );
+    assert!(
+        read.iter()
+            .any(|line| line.contains("says the folder there is not the one dux made")),
+        "{read:?}"
+    );
+}
+
+/// An agent whose record could not be read, whose record then reads as gone or as not
+/// settled, is logged as what the record says, never as being in the folder dux made.
+#[test]
+fn an_unread_record_that_reads_gone_or_unsettled_is_logged_as_what_it_says() {
+    for (state, reason) in [("gone", Some("seen_missing")), ("removing", None)] {
+        let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+        engine.sessions = engine.session_store.load_sessions().unwrap();
+        let record = record_id_at(&engine.session_store, &worktrees[0]);
+        engine
+            .session_store
+            .conn
+            .execute(
+                "update worktree_records set dev = 'not a number' where id = ?1",
+                rusqlite::params![record],
+            )
+            .unwrap();
+        engine.update_branch_sync_sessions();
+        engine
+            .session_store
+            .conn
+            .execute(
+                "update worktree_records set dev = null, state = ?2, state_reason = ?3 \
+                 where id = ?1",
+                rusqlite::params![record, state, reason],
+            )
+            .unwrap();
+
+        let ((), logged) =
+            crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
+
+        assert!(
+            !logged.iter().any(|line| line.contains("is the one dux made")),
+            "{state}: {logged:?}"
+        );
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains("says the worktree is gone or not settled")),
+            "{state}: {logged:?}"
+        );
+    }
+}
+
 /// The folder dux made, moved back to its path after a pass found another there, comes back
 /// at a branch-sync pass only while git lists it at that path as a worktree of the project:
 /// one git lists elsewhere, since it was repaired while it was aside, stays out of reach.

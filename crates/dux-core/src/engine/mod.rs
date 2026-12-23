@@ -6410,8 +6410,10 @@ impl Engine {
     }
 
     /// Hold memory of which worktrees were replaced, and of whose records could not be read,
-    /// to `records`, what the records say of each agent's now. An agent this puts back in
-    /// reach has its checkout's repository read again.
+    /// to `records`, what the records say of each agent's now. dux.log says what each record
+    /// read as where memory changed, the person hears of programs left running only where an
+    /// agent is newly known replaced, and an agent this puts back in reach has its checkout's
+    /// repository read again.
     fn hold_verdicts_to_records(&mut self, records: &HashMap<String, MadeWorktreeNow>) {
         let mut learned = Vec::new();
         for (session_id, now) in records {
@@ -6421,12 +6423,13 @@ impl Engine {
                 self.unread_worktrees.remove(session_id)
             };
             let replaced = self.replaced_worktrees.contains(session_id);
-            let replaced_changed = match now {
+            let newly_replaced = match now {
                 MadeWorktreeNow::Replaced(_) if !replaced => {
                     self.replaced_worktrees.insert(session_id.clone())
                 }
                 MadeWorktreeNow::Present(_) if replaced => {
-                    self.replaced_worktrees.remove(session_id)
+                    self.replaced_worktrees.remove(session_id);
+                    false
                 }
                 MadeWorktreeNow::Replaced(_)
                 | MadeWorktreeNow::Present(_)
@@ -6434,45 +6437,50 @@ impl Engine {
                 | MadeWorktreeNow::Unsettled
                 | MadeWorktreeNow::Unread(_) => false,
             };
-            if read_changed || replaced_changed {
-                learned.push(session_id.clone());
+            let returned = replaced && !self.replaced_worktrees.contains(session_id);
+            if read_changed || newly_replaced || returned {
+                learned.push((session_id, now, newly_replaced));
             }
         }
         if learned.is_empty() {
             return;
         }
-        learned.sort();
-        for session_id in &learned {
-            match self.worktree_unconfirmed(session_id) {
-                Some(WorktreeUnconfirmed::Replaced) => {
+        learned.sort_by_key(|(session_id, ..)| *session_id);
+        for (session_id, now, newly_replaced) in &learned {
+            match now {
+                MadeWorktreeNow::Unread(why) => crate::logger::warn(&format!(
+                    "[{session_id}] could not read the record of the agent's worktree, so dux \
+                     leaves its folder alone until it reads the record again: {why}"
+                )),
+                MadeWorktreeNow::Replaced(_) if *newly_replaced => {
                     crate::logger::info(&format!(
-                        "[{session_id}] the records say the folder at the agent's worktree is \
-                         not the one dux made, which dux had not learned"
+                        "[{session_id}] the record of the agent's worktree says the folder there \
+                         is not the one dux made, which dux had not learned"
                     ));
                     self.tell_of_programs_left_running(session_id);
                 }
-                Some(WorktreeUnconfirmed::RecordsUnread) => {
-                    let why = match records.get(session_id) {
-                        Some(MadeWorktreeNow::Unread(why)) => why.as_str(),
-                        _ => "",
-                    };
-                    crate::logger::warn(&format!(
-                        "[{session_id}] could not read the record of the agent's worktree, so dux \
-                         leaves its folder alone until a later branch-sync plan reads it: {why}"
-                    ));
-                }
-                None => {
+                MadeWorktreeNow::Replaced(_) => crate::logger::info(&format!(
+                    "[{session_id}] read the record of the agent's worktree again: it says the \
+                     folder there is not the one dux made"
+                )),
+                MadeWorktreeNow::Present(_) => crate::logger::info(&format!(
+                    "[{session_id}] the record of the agent's worktree says the folder there is \
+                     the one dux made, so dux works in it again"
+                )),
+                MadeWorktreeNow::Gone | MadeWorktreeNow::Unsettled => {
                     crate::logger::info(&format!(
-                        "[{session_id}] the records say the folder at the agent's worktree is \
-                         the one dux made, so dux works in it again"
+                        "[{session_id}] read the record of the agent's worktree again: it says \
+                         the worktree is gone or not settled"
                     ));
-                    self.spawn_checkout_repository_read(session_id);
                 }
+            }
+            if self.worktree_unconfirmed(session_id).is_none() {
+                self.spawn_checkout_repository_read(session_id);
             }
         }
         self.update_pr_sync_sessions();
-        for session_id in learned {
-            self.rewatch_if_watched(&session_id);
+        for (session_id, ..) in learned {
+            self.rewatch_if_watched(session_id);
         }
     }
 
