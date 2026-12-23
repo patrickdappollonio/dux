@@ -59,7 +59,7 @@ async function tapOutside(H, dev) {
 
 module.exports = {
   protects:
-    "On a phone the editor shows the file tree with no file open, hides it when a file is opened, shows it again from the header's toggle, and keeps it shown after the explorer's ⋯ menu opens and closes, on a tap outside it and on Escape.",
+    "On a phone the editor shows the file tree with no file open, hides it when a file is opened, shows it again from the header's toggle, and keeps it shown after the explorer's ⋯ menu opens and closes, on a tap outside it and on Escape. The first file opened from the tree is one step the browser's Back undoes, and switching to another file adds none.",
   async run(ctx, H) {
     const dev = await H.device(ctx, "phone")
     await H.openEditor(dev, await H.agentId(AGENT))

@@ -1298,15 +1298,17 @@ function endOpeningReplay(): void {
   if (successes > 1) {
     notifySuccess(`${successes} operations finished successfully just before this page opened.`)
   }
-  for (const status of held) {
-    if (successes > 1 && foldable(status)) {
-      // Its spinner ends with it rather than waiting out its guard.
-      const id = status.key ?? ANON_TOAST_ID
-      if (busy.has(id)) dismissNotification(id)
-      continue
-    }
-    raiseStatusToast(status)
+  const folded = successes > 1 ? held.filter(foldable) : []
+  // Statuses with no key share one id, and sonner drops a toast raised on an id
+  // it was just told to dismiss; a toast raised on the id replaces the spinner.
+  const raised = held.filter((status) => !folded.includes(status))
+  const raisedIds = new Set(raised.map((status) => status.key ?? ANON_TOAST_ID))
+  for (const status of folded) {
+    // Its spinner ends with it rather than waiting out its guard.
+    const id = status.key ?? ANON_TOAST_ID
+    if (busy.has(id) && !raisedIds.has(id)) dismissNotification(id)
   }
+  for (const status of raised) raiseStatusToast(status)
 }
 
 // Holds a final status the opening replay brings; a busy is told as it comes.

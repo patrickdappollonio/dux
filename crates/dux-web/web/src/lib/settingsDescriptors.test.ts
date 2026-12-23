@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest"
 
 import type { Bootstrap } from "./bootstrapApi"
-import { SETTING_TOPICS, allSettingDescriptors, topicSettings } from "./settingsDescriptors"
+import { isApplePlatform } from "./platform"
+import {
+  SETTING_TOPICS,
+  allSettingDescriptors,
+  topicSettings,
+  uploadPastedTextDescription,
+} from "./settingsDescriptors"
+import { forcesTextPaste } from "./termkeys"
 
 // A fully-populated bootstrap so every descriptor's `read()` has a real,
 // distinguishable value to check against (never the fallback default).
@@ -119,14 +126,37 @@ describe("settingsDescriptors", () => {
     }
   })
 
-  // Keys are configurable, so help that spells one out goes stale.
-  it("no help text names a key", () => {
-    const chord = /\b(Ctrl|Control|Cmd|Command|Shift|Alt|Option|Meta)\s*\+/i
-    for (const d of allSettingDescriptors()) {
-      expect(d.description, `description for ${d.key}`).not.toMatch(chord)
-      const zero = d.control.kind === "number" ? (d.control.zeroMeaning ?? "") : ""
-      expect(zero, `zero meaning for ${d.key}`).not.toMatch(chord)
-    }
+  // The paste-as-text chord is fixed, not a binding, so the long-paste help
+  // names it; the modifier it names must be one the terminal really catches.
+  it.each([
+    { isMac: true, named: "\u2318 Command", other: "Ctrl", modifier: "metaKey" },
+    { isMac: false, named: "Ctrl", other: "Command", modifier: "ctrlKey" },
+  ] as const)(
+    "the long-paste help names the chord the terminal catches (isMac=$isMac)",
+    ({ isMac, named, other, modifier }) => {
+      const help = uploadPastedTextDescription(isMac)
+      expect(help).toContain(named)
+      expect(help).not.toContain(other)
+      expect(help).toMatch(/\bShift\b/)
+      expect(help).toMatch(/\bV\b/)
+      const chord = {
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+        code: "KeyV",
+        keyCode: 86,
+        isMac,
+        [modifier]: true,
+      }
+      expect(forcesTextPaste(chord)).toBe(true)
+      expect(forcesTextPaste({ ...chord, altKey: true })).toBe(false)
+    },
+  )
+
+  it("the Preferences row for long pastes carries the help for this machine", () => {
+    const d = allSettingDescriptors().find((x) => x.key === "ui.upload_pasted_text_chars")
+    expect(d?.description).toBe(uploadPastedTextDescription(isApplePlatform()))
   })
 
   it("the Changes-pane description says the runtime toggle saves this same preference", () => {

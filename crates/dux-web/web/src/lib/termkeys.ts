@@ -228,6 +228,12 @@ export function classifyClipboardKey(ev: ClipboardKeyEvent): ClipboardKeyAction 
   return clipboardModifierGate(ev) ?? controlClipboardAction(ev)
 }
 
+/** The modifier a person names for the chords that hold a hatch or force text
+ * (link-click forward, paste as text): Command on an Apple platform, Ctrl elsewhere. */
+export function primaryModifierLabel(isMac: boolean): string {
+  return isMac ? "\u2318 Command" : "Ctrl"
+}
+
 /** True for Ctrl/Cmd+Shift+V (bypassing image-wins paste); separate from
  * `classifyClipboardKey` because that passes all `Cmd` chords through first. */
 export function forcesTextPaste(ev: ClipboardKeyEvent): boolean {

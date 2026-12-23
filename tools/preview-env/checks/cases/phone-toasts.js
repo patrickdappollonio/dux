@@ -57,7 +57,7 @@ const RETURN_MS = 1000
 
 module.exports = {
   protects:
-    "On a phone a toast starts below the lowest top chrome on the hub, on an agent pane (header and action flap) and under a full-screen dialog's title row, goes back below the flap once that dialog closes, and sits at the top of the screen in theater mode.",
+    "On a phone a toast starts below the lowest top chrome on the hub (the agents list's header, with its Sort and search, included), on an agent pane (header and action flap) and under a full-screen dialog's title row, goes back below the flap once that dialog closes, and sits at the top of the screen in theater mode.",
   async run(ctx, H) {
     const dev = await H.device(ctx, "phone")
 

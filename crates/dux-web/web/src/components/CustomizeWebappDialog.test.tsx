@@ -736,12 +736,10 @@ describe("CustomizeWebappDialog", () => {
     seed()
     render(<CustomizeWebappDialog />)
 
-    // The swatch control's wrapper (`SettingRow`'s `shrink-0` div) is an
-    // auto-width flex child, so a swatch that derives
-    // its size from `aspect-square` inside a `grid-cols-6` column blows up
-    // to that column's shrink-to-fit width instead of a fixed size. Every
-    // swatch button must carry an explicit fixed square size (`size-10`) and
-    // must NOT rely on `aspect-square` for sizing.
+    // The swatches sit in fixed-width grid columns (`repeat(5,2.5rem)`), so a
+    // swatch that took its size from `aspect-square` would measure itself
+    // against its column rather than the fixed square. Every swatch button
+    // carries an explicit `size-10` and must NOT rely on `aspect-square`.
     const original = screen.getByRole("button", { name: "Original" })
     expect(original.className).toMatch(/\bsize-10\b/)
     expect(original.className).not.toMatch(/\baspect-square\b/)

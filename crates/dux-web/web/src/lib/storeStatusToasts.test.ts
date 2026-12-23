@@ -1016,6 +1016,60 @@ describe("the statuses a page hears as it first connects", () => {
     expect(toast.success).toHaveBeenCalledWith("Configuration reloaded.", expect.objectContaining({ id: "reload" }))
   })
 
+  it("raises a warning on an id no folded success has just dismissed", async () => {
+    // Statuses with no key share one toast id. A folded success that dismissed
+    // that id would have sonner drop the warning raised on it right after.
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    mod.eventsSocket.onEvent({ event: "connected", id: "c1" })
+    status(mod, null, "busy", "Refreshing demo-api…")
+    status(mod, null, "info", "Agent a shut down.")
+    status(mod, null, "info", "Configuration reloaded.")
+    status(mod, null, "warning", "Could not refresh demo-api.")
+
+    mod.eventsSocket.onEvent({ event: "session.changes" })
+    expect(vi.mocked(toast.warning).mock.calls.map(toastText)).toEqual(["Could not refresh demo-api."])
+    const warningId = (vi.mocked(toast.warning).mock.calls[0]?.[1] as { id: string }).id
+    expect(vi.mocked(toast.dismiss).mock.calls.map((c) => c[0])).not.toContain(warningId)
+  })
+
+  it("ends the fold on its timer when no other frame arrives", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    vi.useFakeTimers()
+    mod.eventsSocket.onEvent({ event: "connected", id: "c1" })
+    status(mod, "stop-a", "info", "Agent a shut down.")
+    status(mod, "reload", "info", "Configuration reloaded.")
+    status(mod, "pull-c", "error", "Pull failed.")
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1499)
+    expect(toast.success).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(vi.mocked(toast.success).mock.calls.map(toastText)).toEqual([
+      "2 operations finished successfully just before this page opened.",
+    ])
+    expect(vi.mocked(toast.error).mock.calls.map(toastText)).toEqual(["Pull failed."])
+
+    // The fold is over: the next success is told as it is.
+    status(mod, "later", "info", "Agent d shut down.")
+    expect(vi.mocked(toast.success).mock.calls.map(toastText).at(-1)).toBe("Agent d shut down.")
+  })
+
+  it("folds nothing on a phone", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    vi.stubGlobal("window", { innerWidth: 390, addEventListener: () => {} })
+    mod.eventsSocket.onEvent({ event: "connected", id: "c1" })
+    status(mod, "stop-a", "info", "Agent a shut down.")
+    status(mod, "reload", "info", "Configuration reloaded.")
+    expect(vi.mocked(toast.success).mock.calls.map(toastText)).toEqual([
+      "Agent a shut down.",
+      "Configuration reloaded.",
+    ])
+  })
+
   it("folds nothing a reconnect replays, which this page has already shown", async () => {
     const mod = await loadStore()
     const { toast } = await import("sonner")
