@@ -34,7 +34,7 @@ module.exports = async ({ createAgent, palette, repos, seedLooseWorktree, sendKe
   await sleep(1200)
 }
 
-module.exports.expectText = ["New Agent From Worktree", "retry-budget", "external", "docs-pass", "managed", "cache-warmup", "Unavailable", "old-spike"]
+module.exports.expectText = ["New Agent From Worktree", "Available Worktrees", "retry-budget", "external", "docs-pass", "managed", "Already Has Agent", "cache-warmup", "Unavailable", "old-spike", "Project Checkout"]
 
 module.exports.file = "tui-new-agent-from-worktree.png"
 module.exports.cols = 140

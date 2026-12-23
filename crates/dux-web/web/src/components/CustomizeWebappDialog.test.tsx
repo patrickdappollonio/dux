@@ -736,12 +736,10 @@ describe("CustomizeWebappDialog", () => {
     seed()
     render(<CustomizeWebappDialog />)
 
-    // The swatch control's wrapper (`SettingRow`'s `shrink-0` div) is an
-    // auto-width flex child, so a swatch that derives
-    // its size from `aspect-square` inside a `grid-cols-6` column blows up
-    // to that column's shrink-to-fit width instead of a fixed size. Every
-    // swatch button must carry an explicit fixed square size (`size-10`) and
-    // must NOT rely on `aspect-square` for sizing.
+    // The swatches sit in fixed-width grid columns (`repeat(5,2.5rem)`), so a
+    // swatch that took its size from `aspect-square` would measure itself
+    // against its column rather than the fixed square. Every swatch button
+    // carries an explicit `size-10` and must NOT rely on `aspect-square`.
     const original = screen.getByRole("button", { name: "Original" })
     expect(original.className).toMatch(/\bsize-10\b/)
     expect(original.className).not.toMatch(/\baspect-square\b/)
@@ -1628,6 +1626,36 @@ describe("CustomizeWebappDialog on a phone", () => {
     )
   })
 
+  // A value beside its help squeezes the help into a narrow column on a phone;
+  // a switch is narrow enough to stay beside its label.
+  it("puts every value under its help, and keeps a switch beside its label", () => {
+    const layouts = (onPhone: boolean) => {
+      phone = onPhone
+      const seen = new Map<string, string | null>()
+      for (const t of SETTING_TOPICS) {
+        seed()
+        mockState.customizeWebappTopic = t.id
+        render(<CustomizeWebappDialog />)
+        for (const row of document.querySelectorAll("[data-setting-row]")) {
+          const layout = row.querySelector("[data-form-layout]")?.getAttribute("data-form-layout") ?? null
+          seen.set(row.getAttribute("data-setting-row")!, layout)
+        }
+        cleanup()
+      }
+      return seen
+    }
+    const generic = allSettingDescriptors().filter((d) => d.control.kind !== "password")
+    const onPhone = layouts(true)
+    for (const d of generic) {
+      const want = d.control.kind === "bool" ? "side" : "stacked"
+      expect(onPhone.get(d.key), `${d.label} (${d.control.kind}) on a phone`).toBe(want)
+    }
+    const onComputer = layouts(false)
+    for (const d of generic) {
+      expect(onComputer.get(d.key), `${d.label} (${d.control.kind}) on a computer`).toBe("side")
+    }
+  })
+
   it("opens straight on the topic an opener names", () => {
     phone = true
     seed()
@@ -1845,7 +1873,7 @@ describe("CustomizeWebappDialog edge rows", () => {
     const { rerender } = render(<CustomizeWebappDialog />)
     await opened()
     topic("Changed from default")
-    fireEvent.click(screen.getByRole("button", { name: "Reset all 1…" }))
+    fireEvent.click(screen.getByRole("button", { name: "Reset 1 setting…" }))
     const confirm = await screen.findByRole("dialog", { name: "Reset 1 setting to its default?" })
 
     seed({ title: "prod dux", github_integration: true, copy_on_select: false })

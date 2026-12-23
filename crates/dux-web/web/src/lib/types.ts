@@ -352,7 +352,12 @@ export interface ProjectWorktreeEntryView {
   uncommitted_files: number | null
   /** git's reason when dux could not look for uncommitted files, else null. */
   uncommitted_files_error: string | null
+  /** Why dux cannot tell who made an `unknown` row, which the row says; null for dux's. */
+  maker_doubt: MakerDoubt | null
 }
+
+/** Why dux cannot tell who made a worktree; mirrors `dux_core::worker::MakerDoubt`. */
+export type MakerDoubt = "in_dux_folder" | "through_link" | "records_unread"
 
 /** Why no agent may be started in a worktree; mirrors `dux_core::worker::WorktreeUnavailable`. */
 export type WorktreeUnavailableView =
@@ -361,11 +366,12 @@ export type WorktreeUnavailableView =
   | { kind: "main_working_tree" }
   | { kind: "held_by_agent"; name: string }
   | { kind: "outside_project_folder" }
-  | { kind: "maker_unknown" }
+  | { kind: "maker_unknown"; doubt: MakerDoubt }
   | { kind: "folder_gone" }
   | { kind: "no_branch" }
 
-/** One of the project's worktrees the person made, the checkout included. */
+/** One of the project's worktrees the manager lists but never removes: the
+ * person's own, or one dux cannot tell who made; never the project's checkout. */
 export interface PersonsWorktreeView {
   worktree_path: string
   /** The path with the server's home written `~`. */
@@ -376,6 +382,8 @@ export interface PersonsWorktreeView {
   agent_id: string | null
   /** Why no agent may be started in it, or null when one may. */
   unavailable: WorktreeUnavailableView | null
+  /** Why dux cannot tell who made it, or null for one the person made. */
+  maker_doubt: MakerDoubt | null
 }
 
 /** Worktree directory left behind after git finished removal (e.g. concurrent writes);

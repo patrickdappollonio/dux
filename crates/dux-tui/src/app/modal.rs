@@ -153,6 +153,8 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         // A left-over folder's actions: rows with a selection cursor, and
         // picking one runs it. No buttons.
         | PromptState::LeftoverFolderActions(_)
+        // One of the person's own worktrees' actions, the same.
+        | PromptState::OwnWorktreeActions(_)
         | PromptState::ChangeTheme(_)
         | PromptState::ChangeAgentProvider(_)
         | PromptState::ChangeDefaultProvider(_)
@@ -247,6 +249,7 @@ pub(crate) fn prompt_text_inputs(prompt: &PromptState) -> Vec<&TextInput> {
         | PromptState::ManageWorktrees(_)
         | PromptState::ConfirmDeleteWorktree(_)
         | PromptState::LeftoverFolderActions(_)
+        | PromptState::OwnWorktreeActions(_)
         | PromptState::ConfirmDeleteLeftoverFolder(_)
         | PromptState::ChangeTheme(_)
         | PromptState::ChangeAgentProvider(_)
@@ -341,6 +344,7 @@ pub(crate) fn layout_publishes_confirm_button(layout: &OverlayMouseLayout) -> bo
         | OverlayMouseLayout::PickProjectWorktree { .. }
         | OverlayMouseLayout::ManageWorktrees { .. }
         | OverlayMouseLayout::LeftoverFolderActions { .. }
+        | OverlayMouseLayout::OwnWorktreeActions { .. }
         | OverlayMouseLayout::PickProject { .. }
         | OverlayMouseLayout::ProjectActions { .. }
         | OverlayMouseLayout::ChangeBaseBranch { .. }
@@ -721,6 +725,7 @@ pub(super) mod tests {
             return_to: None,
             project: project.clone(),
             entries: Vec::new(),
+            others: Vec::new(),
             leftovers: Vec::new(),
             loading: false,
             selected: None,
@@ -1021,6 +1026,25 @@ pub(super) mod tests {
                 PromptState::LeftoverFolderActions(Box::new(leftover_folder_actions_prompt(
                     &project,
                 ))),
+            ),
+            (
+                "OwnWorktreeActions",
+                PromptState::OwnWorktreeActions(Box::new(
+                    crate::app::OwnWorktreeActionsPrompt::new(
+                        manage_worktrees_prompt(&project),
+                        dux_core::worker::ProjectWorktreeEntry {
+                            path: PathBuf::from("/tmp/mine"),
+                            branch_name: "mine".to_string(),
+                            branch: Some("mine".to_string()),
+                            made_by: dux_core::worker::WorktreeMaker::Person,
+                            checkout: None,
+                            holder: None,
+                            in_project_folder: false,
+                            folder_gone: false,
+                            locked: false,
+                        },
+                    ),
+                )),
             ),
             (
                 "ConfirmDeleteLeftoverFolder",

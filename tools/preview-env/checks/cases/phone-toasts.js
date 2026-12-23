@@ -1,6 +1,7 @@
 // On a phone a toast starts below whatever chrome is at the top of the screen,
 // so its buttons and the chrome's stay reachable, and in theater, where there
-// is no top chrome, it is at the top.
+// is no top chrome, it is at the top. On the hub that chrome includes the
+// agents list's header, where Sort and the search are.
 const { AGENT } = require("../dialogs.js")
 
 // A toast every open page is told about.
@@ -30,31 +31,33 @@ async function toastTop(H, dev) {
 // the action flap hanging off it, found by its theater and macro controls,
 // named the way a screen reader says them. Every landmark asked for must be
 // there: a renamed control would otherwise quietly leave the flap unmeasured.
-async function chromeBottom(H, dev, { flap }) {
+async function chromeBottom(H, dev, { flap = false, list = false }) {
+  const names = [...(flap ? FLAP_CONTROLS : []), ...(list ? LIST_CONTROLS : [])]
   const found = await dev.page.evaluate((names) => {
     const shown = (r) => r.height > 0 && r.top < innerHeight / 3
     const header = [...document.querySelectorAll("header")].map((h) => h.getBoundingClientRect()).filter(shown)
     const controls = {}
-    for (const b of document.querySelectorAll("button")) {
+    for (const b of document.querySelectorAll("button,input")) {
       const name = window.__checkNameOf(b)
       const r = b.getBoundingClientRect()
       if (names.includes(name) && shown(r)) controls[name] = r.bottom
     }
     return { header: header.map((r) => r.bottom), controls }
-  }, FLAP_CONTROLS)
+  }, names)
   H.expect(found.header.length, "there is no header at the top of the screen to measure")
-  const missing = flap ? FLAP_CONTROLS.filter((name) => !(name in found.controls)) : []
-  H.expect(!missing.length, `the action flap should carry ${missing.map((n) => `"${n}"`).join(" and ")} at the top of the screen; it does not`)
+  const missing = names.filter((name) => !(name in found.controls))
+  H.expect(!missing.length, `the top of the screen should carry ${missing.map((n) => `"${n}"`).join(" and ")}; it does not`)
   return Math.max(...found.header, ...Object.values(found.controls))
 }
 
 const FLAP_CONTROLS = ["Theater mode", "Run a macro"]
+const LIST_CONTROLS = ["Sort agents", "Search agents and terminals"]
 // Phone toasts re-measure the chrome above them every 250ms while one is up.
 const RETURN_MS = 1000
 
 module.exports = {
   protects:
-    "On a phone a toast starts below the lowest top chrome on the hub, on an agent pane (header and action flap) and under a full-screen dialog's title row, goes back below the flap once that dialog closes, and sits at the top of the screen in theater mode.",
+    "On a phone a toast starts below the lowest top chrome on the hub (the agents list's header, with its Sort and search, included), on an agent pane (header and action flap) and under a full-screen dialog's title row, goes back below the flap once that dialog closes, and sits at the top of the screen in theater mode.",
   async run(ctx, H) {
     const dev = await H.device(ctx, "phone")
 
@@ -68,7 +71,7 @@ module.exports = {
     }
 
     await H.goto(dev, "")
-    await below("On the hub", await chromeBottom(H, dev, { flap: false }))
+    await below("On the hub", await chromeBottom(H, dev, { list: true }))
 
     await H.goto(dev, H.agentHash(await H.agentId(AGENT)))
     await H.drive(dev)

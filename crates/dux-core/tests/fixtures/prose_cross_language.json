@@ -2952,13 +2952,36 @@
       ]
     },
     {
-      "what": "the caption of a worktree that cannot take an agent: maker unknown",
+      "what": "the caption of a worktree that cannot take an agent: maker unknown, in dux's folder",
       "sentence": "worktree_unavailable_caption",
       "args": {
-        "kind": "maker_unknown"
+        "kind": "maker_unknown",
+        "doubt": "in_dux_folder"
       },
       "segments": [
-        "dux cannot tell who made it."
+        "dux cannot tell who made it: it is in dux's own worktree folder, and dux has no record of making it."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: maker unknown, through a link",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "maker_unknown",
+        "doubt": "through_link"
+      },
+      "segments": [
+        "dux cannot tell who made it: it is reached through a link into or out of dux's own worktree folder."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: maker unknown, records unread",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "maker_unknown",
+        "doubt": "records_unread"
+      },
+      "segments": [
+        "dux cannot tell who made it: dux could not read its records of the worktrees it made."
       ]
     },
     {

@@ -193,7 +193,7 @@ const LAUNCHER_COPY: Record<string, { title: string; description: string }> = {
   "new-agent-from-worktree": {
     title: "New agent from existing worktree",
     description:
-      "Start an agent in a working copy an earlier agent left behind. Its branch and files stay as they are.",
+      "Start an agent in a worktree the project already has, one an earlier agent left behind or one you made. Its branch and files stay as they are.",
   },
   "new-standalone-agent": {
     title: "New standalone agent",

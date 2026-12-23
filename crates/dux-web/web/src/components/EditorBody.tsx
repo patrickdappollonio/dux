@@ -474,6 +474,19 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     else panel.resize(explorerExpandTarget(lastExpandedExplorerPxRef.current))
   }, [isMobile])
 
+  // On a phone the address says tree or file: Back from a file lands on the
+  // tree's address with the file's tab still open, and Forward on the file.
+  const routePath =
+    editorRoute !== null && rootKey(editorRoute.root) === key ? editorRoute.path : undefined
+  const routePathSeenRef = useRef(routePath)
+  useEffect(() => {
+    if (routePathSeenRef.current === routePath) return
+    routePathSeenRef.current = routePath
+    if (routePath === undefined) return
+    fitExplorerToFile(routePath !== null && !noFileOpen)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routePath])
+
   // Fallback if react-resizable-panels ignores defaultLayout on mount; mount-only
   // so later resizes do not re-collapse an explorer the user opened.
   useEffect(() => {
@@ -994,6 +1007,10 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     editorOpenFile(root, path, opts)
     // Picking the file already open changes no tab, and still asks for it.
     fitExplorerToFile(true)
+    // Nor does it tell the address, which still names the tree after a Back.
+    if (isMobile && routePath === null && activeTab !== null && activeTab.path === path) {
+      editorSyncActiveTab(root, activeTab.mode, path, localViewFor(activeTab))
+    }
   }
 
   // Kept current here (an effect, not render) so the diff fetch's late callback

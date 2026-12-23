@@ -1519,6 +1519,16 @@ describe("FlatAgentList Agents header", () => {
     expect(screen.queryByRole("button", { name: "New agent" })).toBeNull()
   })
 
+  // The toaster on a phone starts below every `data-toast-clear` box that
+  // hangs from the top of the screen.
+  it("is chrome a phone's toast sits below, its sort and search included", () => {
+    render(<FlatAgentList handlers={handlers} />)
+    const sort = screen.getByRole("button", { name: "Sort agents" })
+    const chrome = sort.closest("[data-toast-clear]")
+    expect(chrome).not.toBeNull()
+    expect(chrome!.contains(screen.getByRole("searchbox"))).toBe(true)
+  })
+
   it("hides the sort trigger when there is no agent to sort", () => {
     mockState = {
       ...makeState("name"),

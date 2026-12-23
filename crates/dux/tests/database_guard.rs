@@ -453,6 +453,19 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "whether two paths name one directory on disk",
     ),
     (
+        "dux_core::project_browser::worktree_unavailable_caption",
+        Vetted::Function(
+            "crates/dux-core/src/project_browser.rs",
+            "worktree_unavailable_caption",
+        ),
+        "the sentence under a worktree row that no agent may start in, built as prose from the reason",
+    ),
+    (
+        "dux_core::worker::WorktreeUnavailable",
+        Vetted::Data,
+        "why no agent may start in a worktree, with the holder's name or the doubt about its maker; it has no code of its own",
+    ),
+    (
         "dux_core::config_keys::NOT_SHOWN",
         Vetted::Data,
         "the placeholder printed for a hidden value",

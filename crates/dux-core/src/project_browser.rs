@@ -1023,7 +1023,7 @@ pub fn worktree_unavailable_caption(
     reason: &crate::worker::WorktreeUnavailable,
 ) -> crate::prose::Prose {
     use crate::prose::Prose;
-    use crate::worker::WorktreeUnavailable;
+    use crate::worker::{MakerDoubt, WorktreeUnavailable};
 
     match reason {
         WorktreeUnavailable::ProjectCheckout => {
@@ -1043,7 +1043,18 @@ pub fn worktree_unavailable_caption(
         WorktreeUnavailable::OutsideProjectFolder => {
             Prose::new().text("dux made it, but outside its worktree folder for this project.")
         }
-        WorktreeUnavailable::MakerUnknown(_) => Prose::new().text("dux cannot tell who made it."),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::InDuxFolder) => Prose::new().text(
+            "dux cannot tell who made it: it is in dux's own worktree folder, and dux has no \
+             record of making it.",
+        ),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::ThroughLink) => Prose::new().text(
+            "dux cannot tell who made it: it is reached through a link into or out of dux's own \
+             worktree folder.",
+        ),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::RecordsUnread) => Prose::new().text(
+            "dux cannot tell who made it: dux could not read its records of the worktrees it \
+             made.",
+        ),
         WorktreeUnavailable::FolderGone => Prose::new().text("Its folder is gone."),
         WorktreeUnavailable::NoBranch => Prose::new().text("It has no branch checked out."),
     }

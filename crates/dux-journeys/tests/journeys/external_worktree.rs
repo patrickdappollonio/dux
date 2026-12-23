@@ -96,7 +96,10 @@ else
 fi
 echo "registered=$(git -C @REPO@ worktree list --porcelain | tr '\n' ';')"
 echo "registration=$(stat -c '%n %F mode %a inode %i born %w' @REGISTRATION@ 2>&1 | tr '\n' ';')"
-echo "registration files=$(cd @REGISTRATION@ 2>/dev/null && find . -type f ! -name '*.lock' | LC_ALL=C sort | xargs -d '\n' stat -c '%n mode %a inode %i born %w' 2>&1 | tr '\n' ';')"
+# Git's own index file is left out: any read that refreshes its cache of file times
+# rewrites it under a new inode, which dux's reads of an agent's changes can cause.
+# Its content is held by the index line above.
+echo "registration files=$(cd @REGISTRATION@ 2>/dev/null && find . -type f ! -name '*.lock' ! -path ./index | LC_ALL=C sort | xargs -d '\n' stat -c '%n mode %a inode %i born %w' 2>&1 | tr '\n' ';')"
 echo "registration link=$(cat @REGISTRATION@/gitdir 2>&1)"
 echo "branches=$(git -C @REPO@ for-each-ref --format='%(refname) %(objectname)' refs/heads | tr '\n' ';')"
 echo "stash=$(git -C @REPO@ stash list | tr '\n' ';')"
@@ -316,8 +319,9 @@ async fn assert_runs_in_the_persons_worktree(dux: &Dux, client: &Client, id: &st
 }
 
 /// The worktree manager does not take the person's worktree for one of its own,
-/// whether or not an agent runs in it: the command line finds no such worktree
-/// by any name it takes, with the branch kept or asked for, and the delete route
+/// whether or not an agent runs in it: the command line lists it as the person's
+/// and refuses to remove it by any name it takes, with the branch kept or asked
+/// for, naming the worktree's folder, and the delete route
 /// behind it says the same to a request for the path, with the branch asked for
 /// and with the answer a command line gives for a worktree dux cannot tell who
 /// made. The worktree is as the person left it.
@@ -342,11 +346,12 @@ async fn the_worktree_manager_does_not_remove_it(
         )
         .await;
         assert!(
-            asked.code == 1
-                && asked
-                    .stderr
-                    .contains("has no worktree whose folder or branch is"),
-            "{when}, projects worktrees rm {worktree}{flags} finds no worktree of the project: {}",
+            asked.code == 2
+                && asked.stderr.contains(&format!(
+                    "dux did not create the worktree at {MINE}: it is yours, so dux never \
+                     removes it or its branch."
+                )),
+            "{when}, projects worktrees rm {worktree}{flags} says the worktree is the person's and refuses: {}",
             asked.output()
         );
         assert_untouched(

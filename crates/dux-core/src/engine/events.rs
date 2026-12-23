@@ -252,6 +252,9 @@ pub enum EventReaction {
         /// The left-over folders recorded for the project (empty when the
         /// worktrees could not be listed).
         leftovers: Vec<crate::leftover_folders::LeftoverFolder>,
+        /// The worktrees the manager lists but never removes, the person's
+        /// and those dux cannot tell who made.
+        others: Vec<ProjectWorktreeEntry>,
         /// The op whose final the handler resolves, if any.
         status_op_id: Option<String>,
     },
@@ -886,6 +889,7 @@ pub(crate) fn perform_deferred_removal_in(
     // Held outside the unwind boundary, so even a panic below finishes it.
     let mut lease = None;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let processes = &with_late_sessions(processes, &[&registry, &live], &managed.worktree_path);
         if let Some(reason) = kept_before_anything_ends(
             &registry,
             &live,
@@ -978,6 +982,28 @@ pub(crate) fn perform_deferred_removal_in(
     result
 }
 
+/// `processes` with every session registered in `folder` by now, after waiting
+/// up to [`crate::process_sessions::SPAWN_WAIT`] for the spawns there to register
+/// (one still unregistered is left to the last look). A deleted agent's startup
+/// command spawned before the delete registers its session after `processes`
+/// was taken, and every session started in the folder is the removal's to end.
+/// Blocking.
+fn with_late_sessions(
+    processes: &crate::engine::RemovalProcesses,
+    registries: &[&crate::process_sessions::AgentProcessRegistry],
+    folder: &str,
+) -> crate::engine::RemovalProcesses {
+    let folder = std::path::Path::new(folder);
+    let mut processes = processes.clone();
+    for registry in registries {
+        let _ = registry.wait_for_spawns(folder, crate::process_sessions::SPAWN_WAIT);
+        processes.sessions.extend(registry.sessions_in(folder));
+    }
+    processes.sessions.sort_by_key(|session| session.sid);
+    processes.sessions.dedup();
+    processes
+}
+
 /// The reason a removal keeps the folder before it ends any process: the folder or
 /// its project does not answer, a worktree is inside it, or something dux never
 /// ends runs in it. Blocking.
@@ -1013,7 +1039,11 @@ fn kept_before_anything_ends(
             standalone_processes_keep_in(registry, folder, place).map(KeptReason::AlreadyInstructs)
         })
         // Nor is a shell dux started (a project or standalone terminal).
-        .or_else(|| cwd_keeps_reason(live, folder, processes, place))
+        .or_else(|| {
+            #[cfg(test)]
+            first_look_hooks::hold(live, std::path::Path::new(folder));
+            cwd_keeps_reason(live, folder, processes, place)
+        })
 }
 
 /// Look again at `folders` and at every folder the programs of `registries` were
@@ -1718,6 +1748,39 @@ pub(crate) mod removal_snapshot_hooks {
             .and_then(|delays| delays.get(db_path).copied());
         if let Some(delay) = delay {
             std::thread::sleep(delay);
+        }
+    }
+}
+
+/// Test-only: hold a removal's first look at who stands in a folder until a
+/// session is registered there, so a test can order a late registration
+/// before that look.
+#[cfg(test)]
+pub(crate) mod first_look_hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static FOLDERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub(crate) fn hold_until_registered_in(folder: &Path) {
+        FOLDERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(folder.to_path_buf());
+    }
+
+    /// Wait, at most 10 s, until `registry` has a session in `folder` when a
+    /// test asked for it.
+    pub(super) fn hold(registry: &crate::process_sessions::AgentProcessRegistry, folder: &Path) {
+        let held = FOLDERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|held| held == folder);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while held && registry.sessions_in(folder).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -6592,11 +6655,13 @@ impl Engine {
                 project_id,
                 result,
                 leftovers,
+                others,
                 status_op_id,
             } => EventReaction::ManageableWorktreesArrived {
                 project_id,
                 result,
                 leftovers,
+                others,
                 status_op_id,
             },
             WorkerEvent::WorktreeRemoveCompleted {

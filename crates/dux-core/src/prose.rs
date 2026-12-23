@@ -536,7 +536,9 @@ mod tests {
                 name: name(),
             }),
             "outside_project_folder" => WorktreeUnavailable::OutsideProjectFolder,
-            "maker_unknown" => WorktreeUnavailable::MakerUnknown(MakerDoubt::InDuxFolder),
+            "maker_unknown" => WorktreeUnavailable::MakerUnknown(
+                serde_json::from_value::<MakerDoubt>(args["doubt"].clone()).expect("doubt"),
+            ),
             "folder_gone" => WorktreeUnavailable::FolderGone,
             "no_branch" => WorktreeUnavailable::NoBranch,
             other => panic!("no such reason a worktree cannot take an agent: {other}"),

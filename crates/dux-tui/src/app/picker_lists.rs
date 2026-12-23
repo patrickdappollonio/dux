@@ -110,6 +110,11 @@ fn published_list(layout: OverlayMouseLayout) -> (Rect, usize, usize) {
             items,
             offset,
         }
+        | OverlayMouseLayout::OwnWorktreeActions {
+            list,
+            items,
+            offset,
+        }
         | OverlayMouseLayout::PickProject {
             list,
             items,
@@ -447,6 +452,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                     return_to: None,
                     project: project.clone(),
                     entries: labels.iter().map(|l| managed_worktree(l)).collect(),
+                    others: Vec::new(),
                     leftovers: Vec::new(),
                     loading: false,
                     selected,
@@ -635,6 +641,7 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
                         return_to: None,
                         project: project.clone(),
                         entries: Vec::new(),
+                        others: Vec::new(),
                         leftovers: Vec::new(),
                         loading: false,
                         selected: None,
@@ -663,6 +670,50 @@ fn fixture(app: &mut App, name: &str) -> PickerFixture {
             PickerFixture {
                 tall: actions(TALL),
                 last_label: Some("Delete folder…".to_string()),
+                empty: actions(0),
+                empty_text: "No actions",
+                row_height: 1,
+            }
+        }
+        "OwnWorktreeActions" => {
+            // The real list has two rows; the fixture repeats them.
+            let actions = |count: usize| {
+                let mut prompt = crate::app::OwnWorktreeActionsPrompt::new(
+                    ManageWorktreesPrompt {
+                        return_to: None,
+                        project: project.clone(),
+                        entries: Vec::new(),
+                        others: Vec::new(),
+                        leftovers: Vec::new(),
+                        loading: false,
+                        selected: None,
+                        error: None,
+                    },
+                    dux_core::worker::ProjectWorktreeEntry {
+                        path: std::path::PathBuf::from("/tmp/mine"),
+                        branch_name: "mine".to_string(),
+                        branch: Some("mine".to_string()),
+                        made_by: dux_core::worker::WorktreeMaker::Person,
+                        checkout: None,
+                        holder: None,
+                        in_project_folder: false,
+                        folder_gone: false,
+                        locked: false,
+                    },
+                );
+                prompt.actions = [
+                    crate::app::OwnWorktreeAction::StartAgent,
+                    crate::app::OwnWorktreeAction::CopyPath,
+                ]
+                .into_iter()
+                .cycle()
+                .take(count)
+                .collect();
+                PromptState::OwnWorktreeActions(Box::new(prompt))
+            };
+            PickerFixture {
+                tall: actions(TALL),
+                last_label: Some("Copy path".to_string()),
                 empty: actions(0),
                 empty_text: "No actions",
                 row_height: 1,

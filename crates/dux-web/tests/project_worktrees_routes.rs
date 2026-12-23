@@ -449,6 +449,58 @@ async fn a_project_with_only_its_own_checkout_lists_no_worktree_of_the_persons()
     assert_eq!(body["persons"], serde_json::json!([]), "got {body}");
 }
 
+/// A worktree reached through a link into dux's folder is one dux cannot
+/// tell who made that the manager does not remove: it comes in a list of its
+/// own, saying why dux cannot tell, never among dux's or the person's, and a
+/// delete of it removes nothing.
+#[tokio::test]
+async fn a_worktree_reached_through_a_link_is_listed_apart_and_not_removed() {
+    let f = boot().await;
+    let repo = f.tmp.path().join("repo");
+    let linked = f.tmp.path().join("outside").join("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked.to_string_lossy().as_ref(),
+        ],
+    );
+    let moved = f.tmp.path().join("worktrees").join("repo").join("linked");
+    std::fs::rename(&linked, &moved).expect("move the test worktree");
+    std::os::unix::fs::symlink(&moved, &linked).expect("link the test worktree");
+    let moved = std::fs::canonicalize(&moved).expect("resolve the test worktree");
+
+    let (status, body) = list(f.addr, "p1").await;
+    assert_eq!(status, 200, "got {body}");
+    let unknown = body["unknown"].as_array().expect("unknown array");
+    let row = unknown
+        .iter()
+        .find(|row| row["worktree_path"] == moved.to_string_lossy().as_ref())
+        .unwrap_or_else(|| panic!("no row for {} in {body}", moved.display()));
+    assert_eq!(row["maker_doubt"], "through_link");
+    assert_eq!(row["unavailable"]["kind"], "maker_unknown");
+    assert_eq!(row["unavailable"]["doubt"], "through_link");
+    for list in ["entries", "persons"] {
+        assert!(
+            body[list]
+                .as_array()
+                .expect("an array")
+                .iter()
+                .all(|row| row["branch_name"] != "linked"),
+            "not in {list}: {body}"
+        );
+    }
+
+    let (status, body) = delete_with(f.addr, "p1", &moved, "&maker_unknown=true").await;
+    assert_ne!(status, 200, "nothing is removed: {body}");
+    assert!(moved.is_dir());
+    assert!(branch_exists(&repo, "linked"));
+}
+
 #[tokio::test]
 async fn a_worktree_dux_cannot_tell_it_made_is_listed_as_such_and_removed_keeping_its_branch() {
     let f = boot().await;
@@ -473,6 +525,7 @@ async fn a_worktree_dux_cannot_tell_it_made_is_listed_as_such_and_removed_keepin
     assert_eq!(entry(&body, "free")["maker"], "dux");
     let unknown = entry(&body, "feature-x");
     assert_eq!(unknown["maker"], "unknown");
+    assert_eq!(unknown["maker_doubt"], "in_dux_folder");
     assert_eq!(unknown["adoptable"], false);
     assert_eq!(unknown["uncommitted_files"], 2);
 

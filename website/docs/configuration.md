@@ -284,7 +284,8 @@ Some things to know:
   hidden file is removed, and the reset goes on. A folder you kept when you deleted its agent is no longer recorded,
   and stays.
 - **A worktree you made is never removed,** even one an agent of dux ran in: the reset
-  keeps it, its files and its branch.
+  keeps it, its files and its branch, and names each one that still has an agent among
+  what it kept.
 - **Branches kept with a left-over folder go too,** when dux created them and they still
   point where they did when the folder was left behind. A branch that existed before its
   agent is kept, as a delete keeps it.
@@ -1008,8 +1009,8 @@ and the next **Save** sends only those still unsaved.
 
 A setting that differs from what dux ships with carries a dot and its own reset button, and
 its small line names the default. **Changed from default**, at the top of the side list,
-gathers every such setting in one place, with **Reset all** (it shows how many) to put them all
-back after you confirm. Like any other change, a reset only writes `config.toml` when you save, and a
+gathers every such setting in one place, with a reset button that says how many it puts back
+and puts them all back after you confirm. Like any other change, a reset only writes `config.toml` when you save, and a
 setting you reset stays in that list, with the button that puts it back, until you leave it.
 
 Lost in there? Type in **Search settings** at the top and every topic is searched at once,

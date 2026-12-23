@@ -95,6 +95,16 @@ impl ManagedWorktree {
         self.is_removable() && self.maker == ManagerMaker::Dux
     }
 
+    /// Why dux cannot tell who made it, or `None` when dux made it. The
+    /// manager lists a worktree of unknown maker only for the one doubt
+    /// [`manager_maker`] admits: it lies in dux's folder for the project.
+    pub fn maker_doubt(&self) -> Option<crate::worker::MakerDoubt> {
+        match self.maker {
+            ManagerMaker::Dux => None,
+            ManagerMaker::Unknown => Some(crate::worker::MakerDoubt::InDuxFolder),
+        }
+    }
+
     /// Whether its removal may also delete its branch: only a branch on a
     /// worktree dux knows it made.
     pub fn offers_branch_delete(&self) -> bool {
@@ -143,6 +153,35 @@ pub(crate) fn manageable_worktrees(entries: Vec<ProjectWorktreeEntry>) -> Vec<Ma
             })
         })
         .collect()
+}
+
+/// The worktrees of a project the manager lists but never removes, as
+/// [`crate::project_browser::classify_project_worktrees`] says of them: each
+/// the person made and each dux cannot tell who made that [`manager_maker`]
+/// leaves out, never the project's own checkout. `projects` are every dux
+/// project, to name another project's checkout. Blocking: it runs git.
+///
+/// # Errors
+///
+/// Fails with git's reason when the project's worktrees cannot be listed.
+pub fn list_unmanaged_worktrees(
+    project: &Project,
+    paths: &DuxPaths,
+    sessions: &[AgentSession],
+    projects: &[Project],
+) -> anyhow::Result<Vec<ProjectWorktreeEntry>> {
+    use crate::worker::WorktreeMaker;
+    let worktrees = git::list_worktrees(Path::new(&project.path))?;
+    Ok(crate::project_browser::classify_project_worktrees(
+        project, paths, sessions, projects, worktrees,
+    )
+    .into_iter()
+    .filter(|entry| manager_maker(entry).is_none() && !entry.is_project_checkout())
+    .filter(|entry| match entry.made_by {
+        WorktreeMaker::Person | WorktreeMaker::Unknown(_) => true,
+        WorktreeMaker::Dux => false,
+    })
+    .collect())
 }
 
 /// List a project's manageable worktrees, dirtiness included; it shells to git,
@@ -1649,6 +1688,101 @@ mod tests {
             assert!(worktree.join("work.txt").exists(), "{}", worktree.display());
             assert!(branch_exists(Path::new(&project.path), branch));
         }
+    }
+
+    /// The worktrees the manager lists but never offers to remove: the
+    /// person's own, and each dux cannot tell who made that it does not remove
+    /// (one reached through a link, one in dux's folder under another project's
+    /// name), each with who made it; never the project's checkout or a worktree
+    /// dux made. A removal of any of them, however it is asked, removes nothing.
+    #[test]
+    fn the_persons_worktrees_and_those_of_unknown_maker_are_listed_and_never_removed() {
+        use crate::worker::{MakerDoubt, WorktreeMaker};
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, duxs) = real_repo(root.path());
+        let duxs = duxs.canonicalize().unwrap();
+        let mine = add_worktree(&project, &root.path().join("mine"), "mine");
+        let linked = add_worktree(&project, &root.path().join("linked"), "linked");
+        let moved = paths.worktrees_root.join("demo").join("linked");
+        fs::rename(&linked, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &linked).unwrap();
+        let moved = moved.canonicalize().unwrap();
+        let stray = add_worktree(
+            &project,
+            &paths.worktrees_root.join("old-name").join("stray"),
+            "stray",
+        );
+
+        let listed = list_unmanaged_worktrees(&project, &paths, &[], &[]).unwrap();
+        let made_by = |path: &Path| {
+            listed
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap_or_else(|| panic!("{} is listed: {listed:?}", path.display()))
+                .made_by
+        };
+        assert_eq!(made_by(&mine), WorktreeMaker::Person);
+        assert_eq!(
+            made_by(&moved),
+            WorktreeMaker::Unknown(MakerDoubt::ThroughLink)
+        );
+        assert_eq!(
+            made_by(&stray),
+            WorktreeMaker::Unknown(MakerDoubt::InDuxFolder)
+        );
+        assert_eq!(
+            listed.len(),
+            3,
+            "neither dux's nor the checkout: {listed:?}"
+        );
+        assert!(listed.iter().all(|entry| entry.path != duxs));
+
+        for worktree in [&mine, &moved, &stray] {
+            for asked in [
+                RemovalAsked::MakerUnknown,
+                RemovalAsked::Duxs(BranchRemoval::Delete),
+            ] {
+                let outcome =
+                    remove_managed_worktree(&project, &paths, &[], worktree, asked).unwrap();
+                assert_eq!(
+                    outcome,
+                    RemovalOutcome::NotManaged,
+                    "{}",
+                    worktree.display()
+                );
+            }
+            assert!(worktree.is_dir(), "{}", worktree.display());
+        }
+        for branch in ["mine", "linked", "stray"] {
+            assert!(branch_exists(Path::new(&project.path), branch), "{branch}");
+        }
+    }
+
+    /// While dux cannot read its records of the worktrees it made, a worktree
+    /// that looks like the person's is listed as one dux cannot tell who made,
+    /// and is not removed.
+    #[test]
+    fn a_worktree_seen_while_the_records_are_unread_is_listed_as_of_unknown_maker() {
+        use crate::worker::{MakerDoubt, WorktreeMaker};
+        let root = tempfile::tempdir().unwrap();
+        let (project, paths, _) = real_repo(root.path());
+        let mine = add_worktree(&project, &root.path().join("mine"), "mine");
+        fs::create_dir_all(&paths.sessions_db_path).unwrap();
+
+        let listed = list_unmanaged_worktrees(&project, &paths, &[], &[]).unwrap();
+        let entry = listed
+            .iter()
+            .find(|entry| entry.path == mine)
+            .unwrap_or_else(|| panic!("the worktree is listed: {listed:?}"));
+        assert_eq!(
+            entry.made_by,
+            WorktreeMaker::Unknown(MakerDoubt::RecordsUnread)
+        );
+        let outcome =
+            remove_managed_worktree(&project, &paths, &[], &mine, RemovalAsked::MakerUnknown)
+                .unwrap();
+        assert_eq!(outcome, RemovalOutcome::NotManaged);
+        assert!(mine.is_dir());
     }
 
     /// An older dux named a worktree's folder after its branch, slashes kept, so

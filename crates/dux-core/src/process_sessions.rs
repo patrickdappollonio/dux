@@ -2485,11 +2485,15 @@ pub struct StartupRunGuard {
 
 impl StartupRunGuard {
     /// Register the run's session, or end it at once and answer `true` when the
-    /// agent was deleted first. Blocking in that case.
+    /// agent was deleted first. Blocking in that case. The spawn `spawning`
+    /// announced is let go once the session is registered and before it is
+    /// ended, so a removal waiting for the spawn finds the session and ends it
+    /// itself rather than waiting out that ending's grace.
     pub(crate) fn register_session(
         &self,
         session: ProcessSession,
         folder: &std::path::Path,
+        spawning: Option<SpawnTicket>,
     ) -> bool {
         self.registry.register(&self.agent_id, session, folder);
         let (deleted, stop) = {
@@ -2506,6 +2510,7 @@ impl StartupRunGuard {
                 inner.startup_stop.clone(),
             )
         };
+        drop(spawning);
         if deleted {
             self.registry.end_startup_session(session, stop);
         }
@@ -3019,7 +3024,7 @@ mod tests {
         }
         let mut child = command.spawn().unwrap();
         let session = ProcessSession::started_now(child.id());
-        let ended = guard.register_session(session, std::path::Path::new("/tmp"));
+        let ended = guard.register_session(session, std::path::Path::new("/tmp"), None);
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut gone = false;
         while Instant::now() < deadline {
@@ -3033,6 +3038,45 @@ mod tests {
         let _ = child.wait();
         assert!(ended, "the registration said it ended the session");
         assert!(gone, "the deleted agent's startup command was ended");
+    }
+
+    /// A spawn announced before the delete is let go as soon as its session is
+    /// registered, so a removal waiting for it is not held for the grace the
+    /// deleted agent's command gets to stop.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_late_registration_lets_its_spawn_go_before_the_command_is_ended() {
+        use std::os::unix::process::CommandExt;
+        let registry = AgentProcessRegistry::default();
+        registry.on_startup_stop_failure(Duration::from_secs(3), |_| {});
+        let folder = std::path::Path::new("/tmp");
+        let guard = registry.begin_startup_run("agent").unwrap();
+        let spawning = guard.begin_spawn(folder).expect("not deleted yet");
+        let _ = registry.forget_agent("agent");
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "trap '' TERM HUP; while :; do sleep 1; done"]);
+        // SAFETY: `setsid` is async-signal-safe and touches no Rust state.
+        unsafe {
+            command.pre_exec(|| {
+                rustix::process::setsid().map_err(std::io::Error::from)?;
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let session = ProcessSession::started_now(child.id());
+        let ending = std::thread::spawn(move || {
+            guard.register_session(session, folder, Some(spawning));
+        });
+        let let_go = registry.wait_for_spawns(folder, Duration::from_secs(1));
+        let still_running = child.try_wait().ok().flatten().is_none();
+        ending.join().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            let_go,
+            "the spawn was let go once the session was registered"
+        );
+        assert!(still_running, "the command was still being ended then");
     }
 
     /// A zombie leader still leads: its pid is allocated until it is reaped,
@@ -3403,7 +3447,7 @@ mod tests {
             "a second run is refused"
         );
         assert!(registry.begin_startup_run("a2").is_some(), "per agent");
-        guard.register_session(session(100), std::path::Path::new("/work/a1"));
+        guard.register_session(session(100), std::path::Path::new("/work/a1"), None);
         assert!(!guard.agent_deleted());
         assert_eq!(registry.forget_agent("a1"), vec![session(100)]);
         assert!(guard.agent_deleted());

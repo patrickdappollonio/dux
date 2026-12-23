@@ -39,6 +39,7 @@ import {
 import {
   chip,
   externalWorktreeNoteProse,
+  makerDoubtCaptionProse,
   type Prose,
   renderProse,
   unknownMakerRemovalProse,
@@ -89,6 +90,7 @@ function WorktreeRowBody({
   // Server's sentence for non-agent use of this worktree.
   inUse?: string | null
 }) {
+  const doubt = entry.maker_doubt
   return (
     <>
       <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
@@ -98,6 +100,11 @@ function WorktreeRowBody({
         <span className="text-xs break-all text-muted-foreground">
           {entry.worktree_path}
         </span>
+        {doubt !== null ? (
+          <span className="text-xs text-muted-foreground">
+            {renderProse(makerDoubtCaptionProse(doubt))}
+          </span>
+        ) : null}
         {heldBy ? (
           <span className="truncate text-xs text-muted-foreground">
             Held by <InlineCode>{heldBy}</InlineCode>
@@ -253,7 +260,15 @@ function ConfirmDeleteWorktree() {
   )
 }
 
+// A row of the person's own worktrees, or of the worktrees dux cannot tell
+// who made that it never removes: it says why dux cannot tell, and why no
+// agent can start in it when that is something else.
 function PersonsWorktreeRowBody({ worktree }: { worktree: PersonsWorktreeView }) {
+  const captions: Prose[] = []
+  if (worktree.maker_doubt !== null) captions.push(makerDoubtCaptionProse(worktree.maker_doubt))
+  if (worktree.unavailable !== null && worktree.unavailable.kind !== "maker_unknown") {
+    captions.push(worktreeUnavailableCaptionProse(worktree.unavailable))
+  }
   return (
     <>
       <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
@@ -262,11 +277,11 @@ function PersonsWorktreeRowBody({ worktree }: { worktree: PersonsWorktreeView })
         <span className="text-xs break-all text-muted-foreground">
           {worktree.worktree_label}
         </span>
-        {worktree.unavailable !== null ? (
-          <span className="text-xs text-muted-foreground">
-            {renderProse(worktreeUnavailableCaptionProse(worktree.unavailable))}
+        {captions.map((caption, index) => (
+          <span key={index} className="text-xs text-muted-foreground">
+            {renderProse(caption)}
           </span>
-        ) : null}
+        ))}
       </div>
     </>
   )
@@ -537,6 +552,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const attachWorktreeEntries = useHeldWhileClosed(open, state.attachWorktreeEntries)
   const attachWorktreeLeftovers = useHeldWhileClosed(open, state.attachWorktreeLeftovers)
   const attachWorktreePersons = useHeldWhileClosed(open, state.attachWorktreePersons)
+  const attachWorktreeUnknown = useHeldWhileClosed(open, state.attachWorktreeUnknown)
   const attachWorktreeLoading = useHeldWhileClosed(open, state.attachWorktreeLoading)
   const attachWorktreeError = useHeldWhileClosed(open, state.attachWorktreeError) ?? null
   const attachWorktreeFromPicker = useHeldWhileClosed(open, state.attachWorktreeFromPicker)
@@ -640,6 +656,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
             </div>
           ) : attachWorktreeEntries.length === 0 &&
             attachWorktreePersons.length === 0 &&
+            attachWorktreeUnknown.length === 0 &&
             attachWorktreeLeftovers.length === 0 ? (
             // The spinner's box, so the dialog keeps its height when the list
             // turns out empty or failed to load.
@@ -659,7 +676,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
               ) : (
                 <EmptyState
                   size="compact"
-                  title="This project has no worktrees dux manages yet. Create an agent and one appears here."
+                  title="This project has no worktrees yet. Create an agent and one appears here."
                 />
               )}
             </div>
@@ -737,10 +754,10 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                   )}
                 </>
               ) : null}
-              {unknownMaker.length > 0 ? (
+              {unknownMaker.length > 0 || attachWorktreeUnknown.length > 0 ? (
                 <>
                   <div className="pt-2">
-                    <ModalGroupHeading inset caption="Either of you may have made them, so dux starts no agent in them. Removing one keeps its branch.">
+                    <ModalGroupHeading inset caption="Either of you may have made them, so dux starts no agent in them. Each says why. Removing one, where offered, keeps its branch.">
                       dux cannot tell who made these
                     </ModalGroupHeading>
                   </div>
@@ -767,6 +784,25 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                               Delete worktree…
                             </DropdownMenuItem>
                           ) : null}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  ))}
+                  {attachWorktreeUnknown.map((worktree) => (
+                    <div
+                      key={worktree.worktree_path}
+                      className="flex min-h-11 w-full items-center gap-1 pr-1 md:min-h-0"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 max-md:flex-wrap">
+                        <PersonsWorktreeRowBody worktree={worktree} />
+                      </div>
+                      <DropdownMenu>
+                        <EllipsisMenuTrigger placement="row" aria-label="Worktree actions" />
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onClick={() => clipboardWorktree(worktree.worktree_path)}>
+                            <Copy />
+                            Copy path
+                          </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>

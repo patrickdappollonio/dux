@@ -8068,7 +8068,7 @@ impl App {
         let bottom_spans = self.picker_footer(
             area.width.saturating_sub(2),
             match prompt.selected {
-                Some(ManagerSelection::Leftover(_)) => "actions",
+                Some(ManagerSelection::Leftover(_) | ManagerSelection::Own(_)) => "actions",
                 Some(ManagerSelection::Worktree(_)) | None => "remove",
             },
         );
@@ -8101,6 +8101,7 @@ impl App {
 
         let rows = manage_worktree_visual_rows(
             &prompt.entries,
+            &prompt.others,
             &prompt.leftovers,
             if prompt.loading {
                 Listing::Loading
@@ -8138,6 +8139,7 @@ impl App {
             .entries
             .iter()
             .map(|entry| entry.path.as_path())
+            .chain(prompt.others.iter().map(|entry| entry.path.as_path()))
             .chain(prompt.leftovers.iter().map(|folder| folder.path.as_path()))
             .map(|path| {
                 path.file_name()
@@ -8160,6 +8162,9 @@ impl App {
                 ))),
                 ManageWorktreeVisualRow::Entry(index) => {
                     self.manage_worktree_entry_item(&prompt.entries[*index], path_col)
+                }
+                ManageWorktreeVisualRow::Other(index) => {
+                    self.manage_worktree_other_item(&prompt.others[*index], path_col)
                 }
                 ManageWorktreeVisualRow::Leftover(index) => {
                     self.manage_worktree_leftover_item(&prompt.leftovers[*index], path_col)
@@ -8192,10 +8197,14 @@ impl App {
         // Dirtiness and the holding agent appear here because the web's list
         // carries both; the two managers show the same facts.
         let mut suffix_spans = Vec::new();
-        if entry.maker == dux_core::worktree_manager::ManagerMaker::Unknown {
-            suffix_spans.push(Span::styled(
-                "  dux cannot tell who made this",
+        if let Some(doubt) = entry.maker_doubt() {
+            suffix_spans.push(Span::raw("  "));
+            suffix_spans.extend(prose_spans(
+                &dux_core::project_browser::worktree_unavailable_caption(
+                    &dux_core::worker::WorktreeUnavailable::MakerUnknown(doubt),
+                ),
                 Style::default().fg(self.theme.warning_fg),
+                &self.theme,
             ));
         }
         if entry.dirty.has_uncommitted_work() {
@@ -8244,6 +8253,68 @@ impl App {
         ];
         spans.extend(suffix_spans);
         ListItem::new(Line::from(spans))
+    }
+
+    /// A row of a worktree the manager lists but never removes: one of the
+    /// person's own, saying why no agent can start in it when none can, or
+    /// one dux cannot tell who made, saying why it cannot tell.
+    fn manage_worktree_other_item<'a>(
+        &self,
+        entry: &'a crate::app::ProjectWorktreeEntry,
+        path_col: usize,
+    ) -> ListItem<'a> {
+        let startable = entry.is_external() && entry.is_selectable();
+        let (name_style, branch_label_style, branch_value_style) = if startable {
+            (
+                Style::default().fg(self.theme.text_fg),
+                Style::default().fg(self.theme.branch_fg),
+                Style::default().fg(self.theme.hint_desc_fg),
+            )
+        } else {
+            let dim = Style::default().fg(self.theme.hint_dim_desc_fg);
+            (dim, dim, dim)
+        };
+        let name = ellipsize_middle(&entry.display_name(), path_col);
+        let mut spans = vec![
+            Span::styled(
+                format!("  {}", pad_to_width(&name, path_col)),
+                name_style.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  branch: ", branch_label_style),
+            Span::styled(entry.branch_name.as_str(), branch_value_style),
+        ];
+        self.push_worktree_captions(&mut spans, entry);
+        ListItem::new(Line::from(spans))
+    }
+
+    /// The captions of a worktree row in a list of the project's worktrees:
+    /// why dux cannot tell who made it, and why no agent can start in it when
+    /// that is something else.
+    fn push_worktree_captions(
+        &self,
+        spans: &mut Vec<Span<'_>>,
+        entry: &crate::app::ProjectWorktreeEntry,
+    ) {
+        use dux_core::worker::WorktreeUnavailable;
+        let doubt = entry.maker_doubt();
+        let reasons = doubt
+            .map(WorktreeUnavailable::MakerUnknown)
+            .into_iter()
+            .map(|reason| (reason, self.theme.warning_fg))
+            .chain(
+                entry
+                    .unavailable()
+                    .filter(|reason| !matches!(reason, WorktreeUnavailable::MakerUnknown(_)))
+                    .map(|reason| (reason, self.theme.hint_dim_desc_fg)),
+            );
+        for (reason, fg) in reasons {
+            spans.push(Span::raw("  "));
+            spans.extend(prose_spans(
+                &dux_core::project_browser::worktree_unavailable_caption(&reason),
+                Style::default().fg(fg),
+                &self.theme,
+            ));
+        }
     }
 
     fn manage_worktree_leftover_item<'a>(
@@ -8371,6 +8442,71 @@ impl App {
             .block(list_block)
             .render(frame, list_area, &self.theme);
         self.overlay_layout.active = OverlayMouseLayout::LeftoverFolderActions {
+            list: rendered.list,
+            items: rendered.items,
+            offset: rendered.offset,
+        };
+    }
+
+    fn render_own_worktree_actions_prompt(&mut self, frame: &mut Frame<'_>) {
+        let PromptState::OwnWorktreeActions(prompt) = &self.prompt else {
+            return;
+        };
+        let actions = prompt.actions.clone();
+        let selected = (!actions.is_empty()).then(|| prompt.selected.min(actions.len() - 1));
+        let worktree = prompt.worktree.clone();
+        self.render_dim_overlay(frame);
+        let area = self.centered_modal(72, 50, frame.area());
+        self.clear_overlay_area(frame, area);
+
+        let label_style = Style::default().fg(self.theme.hint_desc_fg);
+        let header = vec![
+            labelled_name(
+                " Worktree: ",
+                &worktree.path.display().to_string(),
+                label_style,
+                &self.theme,
+            ),
+            labelled_name(" Branch: ", &worktree.branch_name, label_style, &self.theme),
+        ];
+        let hints = modal_hint_line(
+            &self.theme,
+            &[
+                Hint::key(self.bindings.label_for(Action::MoveDown), "down"),
+                Hint::key(self.bindings.label_for(Action::MoveUp), "up"),
+                Hint::key(self.bindings.label_for(Action::Confirm), "run"),
+                Hint::key(self.bindings.label_for(Action::CloseOverlay), "back").pinned(),
+            ],
+            area.width.saturating_sub(2),
+        );
+        let header_height = usize_to_u16_wrapping(header.len()) + 2;
+        let [details_area, list_area] = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(header_height), Constraint::Min(3)])
+            .areas(area);
+        Paragraph::new(header)
+            .block(self.themed_overlay_block("Your Worktree"))
+            .render(details_area, frame.buffer_mut());
+
+        let text_style = Style::default().fg(self.theme.text_fg);
+        let items = actions
+            .iter()
+            .map(|action| {
+                ListItem::new(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(action.label(), text_style),
+                ]))
+            })
+            .collect::<Vec<_>>();
+        let list_block = Block::default()
+            .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM)
+            .border_style(Style::default().fg(self.theme.overlay_border))
+            .style(Style::default().bg(self.theme.overlay_bg))
+            .title_bottom(hints);
+        let rendered = PickerList::new(items, selected, "No actions for this worktree.")
+            .block(list_block)
+            .render(frame, list_area, &self.theme);
+        self.overlay_layout.active = OverlayMouseLayout::OwnWorktreeActions {
             list: rendered.list,
             items: rendered.items,
             offset: rendered.offset,
@@ -8770,10 +8906,6 @@ impl App {
                 dux_core::worker::WorktreeMaker::Unknown(_) => "unknown",
             }
         };
-        let session_suffix = entry
-            .holder
-            .as_ref()
-            .map_or_default(|holder| format!("  agent {}", holder.name));
         let kind_style = if !entry.is_selectable() {
             Style::default().fg(self.theme.hint_dim_desc_fg)
         } else if !entry.is_external() {
@@ -8792,7 +8924,6 @@ impl App {
             self.theme.hint_dim_desc_fg
         });
         let name = ellipsize_middle(&entry.display_name(), path_col);
-        let dim = Style::default().fg(self.theme.hint_dim_desc_fg);
         let mut spans = vec![
             Span::styled(
                 format!("  {}", pad_to_width(&name, path_col)),
@@ -8801,13 +8932,17 @@ impl App {
             Span::styled(format!("  {kind:<8}"), kind_style),
             Span::styled("  branch: ", branch_label_style),
             Span::styled(entry.branch_name.as_str(), branch_value_style),
-            Span::styled(session_suffix, dim),
         ];
-        // A row under no heading that says why it cannot be picked says it itself.
-        if entry.holder.is_none()
-            && !entry.is_project_checkout()
+        let dim = Style::default().fg(self.theme.hint_dim_desc_fg);
+        if entry.maker_doubt().is_some() {
+            self.push_worktree_captions(&mut spans, entry);
+        } else if let Some(holder) = &entry.holder {
+            spans.push(Span::styled("  agent ", dim));
+            spans.push(name_chip_in(&holder.name, dim, &self.theme));
+        } else if !entry.is_project_checkout()
             && let Some(reason) = entry.unavailable()
         {
+            // A row under no heading that says why it cannot be picked says it itself.
             spans.push(Span::styled("  ", dim));
             spans.extend(prose_spans(
                 &dux_core::project_browser::worktree_unavailable_caption(&reason),
@@ -14585,6 +14720,7 @@ impl App {
             PromptState::LeftoverFolderActions(_) => {
                 self.render_leftover_folder_actions_prompt(frame);
             }
+            PromptState::OwnWorktreeActions(_) => self.render_own_worktree_actions_prompt(frame),
             PromptState::PickProjectWorktree(_) => self.render_pick_project_worktree_prompt(frame),
             PromptState::PickProject { .. } => self.render_pick_project_prompt(frame),
             PromptState::ProjectActions(_) => self.render_project_actions_prompt(frame),
@@ -32779,6 +32915,7 @@ mod tests {
                 return_to: None,
                 project: project.clone(),
                 entries: Vec::new(),
+                others: Vec::new(),
                 leftovers: Vec::new(),
                 loading: false,
                 selected: None,

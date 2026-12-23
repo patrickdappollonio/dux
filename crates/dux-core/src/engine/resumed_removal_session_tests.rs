@@ -217,7 +217,7 @@ fn a_session_registered_after_the_delete_is_kept_current_in_the_pending_row() {
         .spawn()
         .expect("spawn the startup command");
     let session = ProcessSession::started_now(command.id());
-    claim.run.register_session(session, &worktree);
+    claim.run.register_session(session, &worktree, None);
     // The registry's writer thread saves each change a moment after it is
     // made (never on the engine thread); the crash comes after that moment.
     assert!(first.process_registry.flush(Duration::from_secs(10)));

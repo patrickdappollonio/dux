@@ -5038,6 +5038,7 @@ impl Engine {
     ) {
         let paths = self.paths.clone();
         let sessions = self.sessions.clone();
+        let projects = self.projects.clone();
         let ops = self.worktree_ops().clone();
         let busy = self.busy_folders();
         let project_id_for_panic = project.id.clone();
@@ -5053,6 +5054,7 @@ impl Engine {
                         project_id: project_id_for_panic,
                         result: Err(format!("Worktree-manager worker panicked: {reason}")),
                         leftovers: Vec::new(),
+                        others: Vec::new(),
                         status_op_id: status_op_id_for_panic,
                     }
                 })),
@@ -5060,16 +5062,29 @@ impl Engine {
             move |tx| {
                 let result = crate::worktree_manager::list_manageable_worktrees_with_busy(
                     &project, &paths, &sessions, &ops, &busy,
-                );
-                let leftovers = if result.is_ok() {
-                    crate::leftover_folders::list_leftover_folders(&project, &paths, &ops, &busy)
-                } else {
-                    Vec::new()
+                )
+                .and_then(|managed| {
+                    crate::worktree_manager::list_unmanaged_worktrees(
+                        &project, &paths, &sessions, &projects,
+                    )
+                    .map(|others| (managed, others))
+                    .map_err(|err| format!("{err:#}"))
+                });
+                let (result, leftovers, others) = match result {
+                    Ok((managed, others)) => (
+                        Ok(managed),
+                        crate::leftover_folders::list_leftover_folders(
+                            &project, &paths, &ops, &busy,
+                        ),
+                        others,
+                    ),
+                    Err(error) => (Err(error), Vec::new(), Vec::new()),
                 };
                 let _ = tx.send(WorkerEvent::ManageableWorktreesReady {
                     project_id: project.id,
                     result,
                     leftovers,
+                    others,
                     status_op_id,
                 });
             },
@@ -5082,6 +5097,7 @@ impl Engine {
                         "dux could not start a worker thread to list the worktrees".to_string()
                     ),
                     leftovers: Vec::new(),
+                    others: Vec::new(),
                     status_op_id: status_op_id_if_unspawned,
                 });
         }

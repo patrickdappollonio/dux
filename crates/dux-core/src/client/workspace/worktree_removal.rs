@@ -156,12 +156,53 @@ impl UndeletableBranch {
     }
 }
 
+/// A worktree the manager lists but never removes, as the removal reads it.
+#[derive(Deserialize)]
+struct UnmanagedEntry {
+    worktree_path: String,
+    #[serde(default)]
+    branch: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Listed {
     #[serde(default)]
     entries: Vec<ManagedEntry>,
     #[serde(default)]
     leftovers: Vec<LeftoverEntry>,
+    /// The person's own worktrees.
+    #[serde(default)]
+    persons: Vec<UnmanagedEntry>,
+    /// The worktrees dux cannot tell who made that it does not remove.
+    #[serde(default)]
+    unknown: Vec<UnmanagedEntry>,
+}
+
+/// One worktree of the listing a removal can name: one the manager removes,
+/// or one it lists but never removes.
+enum Named<'a> {
+    /// One of the manager's entries.
+    Managed(&'a ManagedEntry),
+    /// One the person made.
+    Persons(&'a UnmanagedEntry),
+    /// One dux cannot tell who made that it does not remove.
+    Unknown(&'a UnmanagedEntry),
+}
+
+impl Named<'_> {
+    fn path(&self) -> &str {
+        match self {
+            Self::Managed(entry) => &entry.worktree_path,
+            Self::Persons(entry) | Self::Unknown(entry) => &entry.worktree_path,
+        }
+    }
+
+    fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Managed(entry) => entry.branch.as_deref(),
+            Self::Persons(entry) | Self::Unknown(entry) => entry.branch.as_deref(),
+        }
+    }
 }
 
 /// The manager's listing of project `query`: its id, its name and the listing.
@@ -247,14 +288,45 @@ pub fn worktrees_rm(
     branch: BranchOnRemoval,
 ) -> Result<WorktreeRemoval, CliError> {
     let (id, name, listed) = listing(client, project)?;
-    let entry = pick(
-        &listed.entries,
+    let named: Vec<Named<'_>> = listed
+        .entries
+        .iter()
+        .map(Named::Managed)
+        .chain(listed.persons.iter().map(Named::Persons))
+        .chain(listed.unknown.iter().map(Named::Unknown))
+        .collect();
+    let entry = match pick(
+        &named,
         worktree,
-        |entry| &entry.worktree_path,
-        |entry| entry.branch.as_deref().into_iter().collect(),
+        Named::path,
+        |entry| entry.branch().into_iter().collect(),
         "worktree",
         &name,
-    )?;
+    )? {
+        Named::Managed(entry) => entry,
+        Named::Persons(entry) => {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "dux did not create the worktree at {}: it is yours, so dux never removes \
+                     it or its branch. Remove it yourself with git worktree remove if you no \
+                     longer want it.",
+                    entry.worktree_path
+                ),
+            ));
+        }
+        Named::Unknown(entry) => {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "dux cannot tell who made the worktree at {}, so it does not remove it or \
+                     its branch. Remove it yourself with git worktree remove if you no longer \
+                     want it.",
+                    entry.worktree_path
+                ),
+            ));
+        }
+    };
     if entry.maker_unknown() {
         return unknown_maker_removal(&id, &name, entry, branch);
     }
@@ -669,7 +741,8 @@ mod tests {
             {"worktree_path":"/wt/other/feat-2","branch_name":"feat-2","branch":"feat-2"},
             {"worktree_path":"/wt/app/two","branch_name":"feat-2","branch":"feat-2"},
             {"worktree_path":"/wt/app/feat/feature-x","branch_name":"feature-x",
-             "branch":"feature-x","dirty":true,"maker":"unknown","uncommitted_files":2}
+             "branch":"feature-x","dirty":true,"maker":"unknown","uncommitted_files":2,
+             "maker_doubt":"in_dux_folder"}
         ],
         "leftovers":[
             {"path":"/wt/app/old","folder_present":true,"branches":["old","older"],
@@ -691,6 +764,19 @@ mod tests {
              "branch_origins":[{"name":"made","provenance":"created"},
                                {"name":"kept","provenance":null}],
              "undeletable":[],"branch_provenance":"created","left_by":"agent","offers_delete":true}
+        ],
+        "persons":[
+            {"worktree_path":"/src/mine","worktree_label":"/src/mine","branch_name":"mine",
+             "branch":"mine","agent_id":null,"unavailable":null},
+            {"worktree_path":"/src/taken","worktree_label":"/src/taken","branch_name":"taken",
+             "branch":"taken","agent_id":"a1",
+             "unavailable":{"kind":"held_by_agent","name":"fixer"}}
+        ],
+        "unknown":[
+            {"worktree_path":"/wt/app/linked","worktree_label":"/wt/app/linked",
+             "branch_name":"linked","branch":"linked","agent_id":null,
+             "unavailable":{"kind":"maker_unknown","doubt":"through_link"},
+             "maker_doubt":"through_link"}
         ]
     }"#;
 
@@ -815,6 +901,91 @@ mod tests {
                 .ends_with("&delete_branch=false&maker_unknown=true"),
             "{}",
             removal.path
+        );
+        assert_eq!(changes(&dux), Vec::new());
+    }
+
+    /// The listing names who made each worktree, the person's and those dux
+    /// cannot tell who made included, with the reason for the latter, and
+    /// says of each whether an agent can be started in it.
+    #[test]
+    fn the_listing_says_who_made_each_worktree_and_whether_an_agent_can_start_in_it() {
+        let dux = dux(|seen| match seen.path.as_str() {
+            "/api/v1/sessions" => Reply::json(200, "[]"),
+            _ => Reply::json(404, "{}"),
+        });
+        let table =
+            crate::client::workspace::worktrees_ls(&dux.client, "app", Shape::Table).unwrap();
+        let row = |path: &str| {
+            table
+                .lines()
+                .find(|line| line.starts_with(&format!("{path} ")))
+                .unwrap_or_else(|| panic!("{path} is listed:\n{table}"))
+                .to_string()
+        };
+        let has = |line: &str, cell: &str| line.split_whitespace().any(|word| word == cell);
+        assert!(
+            table.lines().next().unwrap().contains("NEW AGENT"),
+            "{table}"
+        );
+        let mine = row("/src/mine");
+        assert!(has(&mine, "you") && has(&mine, "yes"), "{mine}");
+        let taken = row("/src/taken");
+        assert!(has(&taken, "you") && has(&taken, "no"), "{taken}");
+        assert!(has(&taken, "a1"), "{taken}");
+        let linked = row("/wt/app/linked");
+        assert!(
+            linked.contains(
+                "dux cannot tell who made it: it is reached through a link into or out of \
+                 dux's own worktree folder."
+            ),
+            "{linked}"
+        );
+        assert!(has(&linked, "no"), "{linked}");
+        let in_doubt = row("/wt/app/feat/feature-x");
+        assert!(
+            in_doubt.contains("dux cannot tell who made it: it is in dux's own worktree folder"),
+            "{in_doubt}"
+        );
+        assert!(has(&row("/wt/app/feat"), "dux"));
+
+        let json = crate::client::workspace::worktrees_ls(&dux.client, "app", Shape::Json).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let made_by = |path: &str| {
+            rows.iter()
+                .find(|row| row["worktree_path"] == path)
+                .map(|row| (row["made_by"].clone(), row["agent_can_start"].clone()))
+        };
+        assert_eq!(made_by("/src/mine"), Some((json!("you"), json!(true))));
+        assert_eq!(
+            made_by("/wt/app/linked"),
+            Some((json!("unknown"), json!(false)))
+        );
+        assert_eq!(made_by("/wt/app/feat"), Some((json!("dux"), json!(false))));
+    }
+
+    /// A worktree the person made, or one dux cannot tell who made that it
+    /// does not remove, is refused by name before anything is sent.
+    #[test]
+    fn a_worktree_dux_does_not_remove_is_refused_saying_why() {
+        let dux = reads();
+        let mine = worktrees_rm(&dux.client, "app", "mine", BranchOnRemoval::Keep).unwrap_err();
+        assert_eq!(mine.exit, Exit::Usage);
+        assert!(
+            mine.message
+                .contains("dux did not create the worktree at /src/mine"),
+            "{}",
+            mine.message
+        );
+        let linked =
+            worktrees_rm(&dux.client, "app", "/wt/app/linked", BranchOnRemoval::Keep).unwrap_err();
+        assert_eq!(linked.exit, Exit::Usage);
+        assert!(
+            linked
+                .message
+                .contains("dux cannot tell who made the worktree at /wt/app/linked"),
+            "{}",
+            linked.message
         );
         assert_eq!(changes(&dux), Vec::new());
     }
