@@ -60,6 +60,9 @@ export type AgentWorkspaceWire =
       no_branch_checked_out?: boolean
       /** Server-computed recreate dialog payload; null or absent while the working copy exists. */
       recreate?: RecreateWire | null
+      /** Why no recreate is offered for a working copy that is gone, said in place of the
+       * line that offers it; null or absent otherwise. */
+      recreate_refused?: string | null
     }
   | {
       kind: "folder"
@@ -301,7 +304,10 @@ export function missingDirectoryInfoLine(
   workspace: AgentWorkspaceWire,
 ): string | null {
   return matchWorkspace(workspace, {
-    managed: (w) => (w.worktree_missing ? MISSING_WORKING_COPY_INFO_LINE : null),
+    managed: (w) =>
+      w.worktree_missing
+        ? (w.recreate_refused ?? MISSING_WORKING_COPY_INFO_LINE)
+        : null,
     folder: (w) => (w.repo_status === "missing" ? MISSING_FOLDER_INFO_LINE : null),
     external: (w) =>
       w.repo_status === "missing" ? MISSING_EXTERNAL_WORKTREE_INFO_LINE : null,

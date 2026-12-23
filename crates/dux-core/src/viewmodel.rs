@@ -561,6 +561,10 @@ pub enum AgentWorkspaceView {
         /// What the recreate confirmation says about the running tabs; `None` while the
         /// working copy is there.
         recreate: Option<RecreateView>,
+        /// Why no recreate is offered for a working copy that is gone, said in place of the
+        /// line that offers it: a look found a folder dux did not make at its path. `None`
+        /// otherwise.
+        recreate_refused: Option<String>,
     },
     /// A standalone agent's folder: one the user chose, or one dux created.
     Folder {
@@ -628,6 +632,7 @@ impl AgentWorkspaceView {
         conversation: ConversationResume,
         recreate: Option<RecreateView>,
         checkout: crate::worker::BranchCheckout,
+        replaced: bool,
     ) -> Self {
         match workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -650,6 +655,9 @@ impl AgentWorkspaceView {
                     no_branch_checked_out: checkout == crate::worker::BranchCheckout::NoBranch,
                     conversation_resumes: conversation == ConversationResume::Resumes,
                     recreate,
+                    recreate_refused: (repo_status == crate::git::FolderRepoStatus::Missing
+                        && replaced)
+                        .then(|| crate::working_copy::REPLACED_WORKING_COPY_INFO_LINE.to_string()),
                 }
             }
             crate::model::AgentWorkspace::Folder(folder) => Self::Folder {
@@ -1688,6 +1696,7 @@ impl Engine {
                 } else {
                     crate::worker::BranchCheckout::OnBranch
                 },
+                self.worktree_replaced(&s.id),
             ),
             status: s.status.as_str().to_string(),
             auto_reopen_enabled: s.auto_reopen_enabled,
@@ -2141,6 +2150,7 @@ mod tests {
                 // The fixture agent runs claude, which resumes per directory.
                 conversation_resumes: true,
                 recreate: None,
+                recreate_refused: None,
             }
         );
         assert_eq!(spine.sessions[0].status, "detached");

@@ -34,6 +34,16 @@ describe("canRecreateWorkingCopy", () => {
     ).toBe(true)
   })
 
+  it("is false for a working copy whose recreate the server refuses", () => {
+    expect(
+      canRecreateWorkingCopy({
+        ...managed,
+        worktree_missing: true,
+        recreate_refused: "A folder dux did not make was at its path.",
+      }),
+    ).toBe(false)
+  })
+
   // dux never creates, moves or removes a standalone agent's folder.
   it("is false for a standalone agent whatever its folder looks like", () => {
     const folder: AgentWorkspaceWire = {

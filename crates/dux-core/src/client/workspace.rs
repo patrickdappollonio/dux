@@ -79,6 +79,9 @@ enum Workspace {
         /// What recreating the gone worktree would restart; absent while it is there.
         #[serde(default)]
         recreate: Option<RecreateOffer>,
+        /// Why dux offers no recreate for the gone worktree; absent otherwise.
+        #[serde(default)]
+        recreate_refused: Option<String>,
     },
     Folder {
         folder_path: String,
@@ -3609,6 +3612,18 @@ pub fn agents_recreate(
             ),
         ));
     }
+    if let Workspace::Managed {
+        recreate_refused: Some(refused),
+        ..
+    } = &agent.workspace
+    {
+        return Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "dux did not recreate agent {name}'s working copy at {worktree_path}: {refused}"
+            ),
+        ));
+    }
     let offer = if let Workspace::Managed {
         recreate: Some(recreate),
         ..
@@ -6431,6 +6446,7 @@ mod agents_rm_tests {
             worktree_path: "/w".to_string(),
             worktree_label: None,
             recreate: None,
+            recreate_refused: None,
         };
         assert_eq!(folder_clause(&managed, None, &nobody), "");
     }
@@ -6537,6 +6553,7 @@ mod agents_rm_tests {
             worktree_path: "/w".to_string(),
             worktree_label: None,
             recreate: None,
+            recreate_refused: None,
         };
         let chosen = Workspace::Folder {
             folder_path: "/f".to_string(),
@@ -10201,7 +10218,11 @@ mod repair_tests {
         {"id":"f1","provider":"claude","status":"detached","workspace":{"kind":"folder",
          "folder_path":"/home/me/notes","folder_label":"~/notes"}},
         {"id":"a4","provider":"claude","status":"detached","workspace":{"kind":"managed",
-         "project_id":"p1","branch_name":"fresh","worktree_path":"/wt/fresh"}}
+         "project_id":"p1","branch_name":"fresh","worktree_path":"/wt/fresh"}},
+        {"id":"a5","provider":"claude","status":"detached","workspace":{"kind":"managed",
+         "project_id":"p1","branch_name":"swapped","worktree_path":"/wt/swapped",
+         "worktree_missing":true,"recreate":null,
+         "recreate_refused":"dux will not put this working copy back."}}
     ]"#;
     const LOGS: &str = r#"{"entries":[
         {"name":"run-2.log","modified_at":"2026-12-05T10:00:00Z"},
@@ -10232,7 +10253,8 @@ mod repair_tests {
             // a4's folder went since the listing was made, which only a look sees.
             "/api/v1/sessions/a1/working-copy"
             | "/api/v1/sessions/a3/working-copy"
-            | "/api/v1/sessions/a4/working-copy" => Reply::json(200, r#"{"missing":true}"#),
+            | "/api/v1/sessions/a4/working-copy"
+            | "/api/v1/sessions/a5/working-copy" => Reply::json(200, r#"{"missing":true}"#),
             "/api/v1/sessions/a2/working-copy" => Reply::json(200, r#"{"missing":false}"#),
             _ => answer(seen),
         });
@@ -10384,6 +10406,13 @@ mod repair_tests {
                 Exit::Failed,
                 "dux looked, and agent here's working copy at /wt/here is there, so there is \
                  nothing to recreate: dux recreates a working copy only once its folder is gone."
+                    .to_string(),
+            ),
+            (
+                agents_recreate(c, "swapped", RestartTabs::Leave, IfAttached::Refuse).unwrap_err(),
+                Exit::Failed,
+                "dux did not recreate agent swapped's working copy at /wt/swapped: dux will not \
+                 put this working copy back."
                     .to_string(),
             ),
             (
