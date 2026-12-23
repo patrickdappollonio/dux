@@ -1780,6 +1780,13 @@ pub(crate) fn forget_pending_removal_in(
     }
 }
 
+/// [`forget_pending_removal_in`] once the removal ran, settling the record of its
+/// worktree at `worktree` by a look at its folder. Blocking.
+pub(crate) fn forget_ran_removal_in(db_path: &std::path::Path, session_id: &str, worktree: &str) {
+    let look = crate::agent_job::look_at_folder(std::path::Path::new(worktree));
+    forget_pending_removal_in(db_path, session_id, look);
+}
+
 /// How long a removal waits for the delete's own process snapshot. Only bounds a
 /// thread that never ran; taking the snapshot takes milliseconds.
 const REMOVAL_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -4299,13 +4306,7 @@ impl Engine {
                     );
                     // Finished either way: a failure has told the user what is left,
                     // and running it again at the next start would say it twice.
-                    forget_pending_removal_in(
-                        &db_path,
-                        &session_id,
-                        crate::agent_job::look_at_folder(std::path::Path::new(
-                            &managed.worktree_path,
-                        )),
-                    );
+                    forget_ran_removal_in(&db_path, &session_id, &managed.worktree_path);
                     unwatch.unwatch_pending(&session_id);
                     outcome
                 }

@@ -47,13 +47,14 @@ fn record_at(store: &SessionStore, path: &Path) -> Record {
         .unwrap()
 }
 
-fn record(origin: &str, how: &str, state: &str, reason: Option<&str>, left: bool) -> Record {
+/// A record whose folder was not left behind.
+fn record(origin: &str, how: &str, state: &str, reason: Option<&str>) -> Record {
     Record {
         origin: origin.to_string(),
         recorded_how: how.to_string(),
         state: state.to_string(),
         reason: reason.map(str::to_string),
-        left_behind: left,
+        left_behind: false,
     }
 }
 
@@ -110,25 +111,13 @@ fn an_agent_delete_records_its_worktree_removed_or_still_there() {
     let store = &engine.session_store;
     assert_eq!(
         record_at(store, &worktrees[0]),
-        record(
-            "created",
-            "at_create",
-            "removed",
-            Some("agent_delete"),
-            false
-        )
+        record("created", "at_create", "removed", Some("agent_delete"))
     );
     assert_eq!(
         record_at(store, &worktrees[1]),
-        record(
-            "created",
-            "at_create",
-            "present",
-            Some("not_removed"),
-            false
-        )
+        record("created", "at_create", "present", Some("not_removed"))
     );
-    assert!(store.load_pending_worktree_removals().unwrap().is_empty());
+    assert_eq!(store.load_pending_worktree_removals().unwrap(), Vec::new());
 }
 
 /// Every event the engine's workers send until one matches, each processed.
@@ -202,13 +191,7 @@ fn a_project_removal_keeps_its_worktrees_records_and_a_project_delete_removes_th
     assert_eq!(now_at(store, &kept[0]), "kept_no_agent");
     assert_eq!(
         record_at(store, &removed),
-        record(
-            "created",
-            "at_create",
-            "removed",
-            Some("project_delete"),
-            false
-        )
+        record("created", "at_create", "removed", Some("project_delete"))
     );
 }
 
@@ -242,23 +225,11 @@ fn the_worktree_manager_records_what_it_removes() {
     assert!(!worktrees[0].exists() && !stray.exists());
     assert_eq!(
         record_at(store, &worktrees[0]),
-        record(
-            "created",
-            "at_create",
-            "removed",
-            Some("worktree_manager"),
-            false
-        )
+        record("created", "at_create", "removed", Some("worktree_manager"))
     );
     assert_eq!(
         record_at(store, &stray),
-        record(
-            "unknown",
-            "at_removal",
-            "removed",
-            Some("worktree_manager"),
-            false
-        )
+        record("unknown", "at_removal", "removed", Some("worktree_manager"))
     );
 }
 
@@ -309,13 +280,10 @@ fn a_folder_a_removal_leaves_behind_is_marked_until_it_is_deleted() {
     assert!(worktrees[0].exists());
     assert_eq!(
         record_at(&engine.session_store, &worktrees[0]),
-        record(
-            "created",
-            "at_create",
-            "removed",
-            Some("agent_delete"),
-            true
-        )
+        Record {
+            left_behind: true,
+            ..record("created", "at_create", "removed", Some("agent_delete"))
+        }
     );
 
     drop(writable_again);
@@ -328,12 +296,6 @@ fn a_folder_a_removal_leaves_behind_is_marked_until_it_is_deleted() {
     assert!(!worktrees[0].exists());
     assert_eq!(
         record_at(&engine.session_store, &worktrees[0]),
-        record(
-            "created",
-            "at_create",
-            "removed",
-            Some("agent_delete"),
-            false
-        )
+        record("created", "at_create", "removed", Some("agent_delete"))
     );
 }

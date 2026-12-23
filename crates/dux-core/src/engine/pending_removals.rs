@@ -428,12 +428,10 @@ impl Engine {
                     },
                     super::events::RemovalPlace::Worktree,
                 );
-                super::events::forget_pending_removal_in(
+                super::events::forget_ran_removal_in(
                     &db_path,
                     &row.session_id,
-                    crate::agent_job::look_at_folder(std::path::Path::new(
-                        &row.managed.worktree_path,
-                    )),
+                    &row.managed.worktree_path,
                 );
                 result
             })

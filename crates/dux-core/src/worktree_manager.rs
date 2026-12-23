@@ -1009,22 +1009,9 @@ impl AdmittedRemoval {
             )
             .map_err(kept)
         };
-        record_removal_begun(&paths, &project, &worktree);
         let outcome = crate::engine::remove_after_last_look_with(
             look,
-            || {
-                remove_managed_worktree_once(&project, &paths, &[], &worktree, asked).map_err(
-                    |err| {
-                        crate::leftover_folders::record_if_leftover(
-                            &paths.sessions_db_path,
-                            Path::new(&project.path),
-                            &project.id,
-                            None,
-                            err,
-                        )
-                    },
-                )
-            },
+            || recorded_removal(&project, &paths, &worktree, asked),
             |err| match err.downcast::<git::LeftoverWorktreeFolder>() {
                 Ok(leftover) => RemovalError::LeftoverFolder(Box::new(leftover)),
                 Err(err) => match err.downcast::<git::WorktreeMounted>() {
@@ -1033,10 +1020,33 @@ impl AdmittedRemoval {
                 },
             },
         );
-        record_removal_ended(&paths, &worktree);
         lease.finish(lease_outcome(&outcome));
         outcome
     }
+}
+
+/// The manager's one removal of the worktree at `worktree` by git, a folder it leaves
+/// behind recorded for the manager, with its record saying it is being removed first
+/// and settled by a look at its folder after. Blocking.
+fn recorded_removal(
+    project: &Project,
+    paths: &DuxPaths,
+    worktree: &Path,
+    asked: RemovalAsked,
+) -> anyhow::Result<RemovalOutcome> {
+    record_removal_begun(paths, project, worktree);
+    let removed =
+        remove_managed_worktree_once(project, paths, &[], worktree, asked).map_err(|err| {
+            crate::leftover_folders::record_if_leftover(
+                &paths.sessions_db_path,
+                Path::new(&project.path),
+                &project.id,
+                None,
+                err,
+            )
+        });
+    record_removal_ended(paths, worktree);
+    removed
 }
 
 /// Records that the manager is removing the worktree at `worktree`, with a record of
