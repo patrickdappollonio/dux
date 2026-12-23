@@ -125,46 +125,78 @@ pub(crate) struct ProjectDeletion {
     persist_failure: Option<(String, String)>,
 }
 
-/// Why `folder` stays while a worktree git lists for `repo` is inside it, ending
-/// on `then`, what the person does once it is out; `None` when none is. Blocking.
+/// Why `folder`, a worktree of the repository at `repo` on `branch`, stays
+/// while a worktree is inside it, ending on `then`, what the person does once
+/// it is out; `None` when none is. A worktree inside is found by
+/// [`crate::leftover_folders::worktree_inside`]: git's list of `repo`, then the
+/// folder itself. Blocking.
 pub(crate) fn worktree_inside_keeps(
     repo: &str,
     folder: &str,
     branch: Option<&str>,
     then: &str,
 ) -> Option<crate::engine::KeptReason> {
-    let inside = crate::leftover_folders::registered_worktree_inside(
-        std::path::Path::new(repo),
+    worktree_inside_keeps_but(repo, folder, branch, then, &|_| false)
+}
+
+/// [`worktree_inside_keeps`], before anything in `folder` is ended: a
+/// worktree `going` says dux is removing already is passed over, since this
+/// removal waits for it, and not being able to look through the folder is
+/// left to the look for a mount, which walks the same folders and keeps it
+/// before anything is ended too. Blocking.
+pub(crate) fn worktree_inside_keeps_before_ending(
+    repo: &str,
+    folder: &str,
+    branch: Option<&str>,
+    then: &str,
+    going: &dyn Fn(&Path) -> bool,
+) -> Option<crate::engine::KeptReason> {
+    worktree_inside_keeps_but(repo, folder, branch, then, going).filter(|reason| match reason {
+        crate::engine::KeptReason::WorktreeInside(_) => true,
+        crate::engine::KeptReason::AlreadyInstructs(_)
+        | crate::engine::KeptReason::NeedsInstruction(_)
+        | crate::engine::KeptReason::Programs(_) => false,
+    })
+}
+
+fn worktree_inside_keeps_but(
+    repo: &str,
+    folder: &str,
+    branch: Option<&str>,
+    then: &str,
+    going: &dyn Fn(&Path) -> bool,
+) -> Option<crate::engine::KeptReason> {
+    let inside = crate::leftover_folders::worktree_inside_but(
         std::path::Path::new(folder),
-    );
-    let prose = match inside {
-        Ok(None) => return None,
-        Ok(Some(inner)) => {
-            let stays = crate::prose::Prose::new()
-                .text("the worktree at ")
-                .name(crate::home_path::shorten_home(&inner))
-                .text(", which git lists, is inside it, and removing this one would delete it");
-            let stays = match branch.filter(|branch| !branch.is_empty()) {
-                Some(branch) => stays
-                    .text(", so this one stays with its branch ")
-                    .name(branch),
-                None => stays.text(", so this one stays"),
-            };
-            return Some(crate::engine::KeptReason::WorktreeInside(
+        Some(std::path::Path::new(repo)),
+        crate::leftover_folders::OwnGitFile::IsItself,
+        going,
+    )?;
+    let stays = inside.prose();
+    let stays = match branch.filter(|branch| !branch.is_empty()) {
+        Some(branch) => stays
+            .text(", so this one stays with its branch ")
+            .name(branch),
+        None => stays.text(", so this one stays"),
+    };
+    Some(match inside {
+        crate::leftover_folders::WorktreeInside::Listed(_)
+        | crate::leftover_folders::WorktreeInside::Marked(_) => {
+            crate::engine::KeptReason::WorktreeInside(
                 stays
                     .text("; move that worktree out with ")
                     .name("git worktree move")
                     .text(" or remove it with ")
                     .name("git worktree remove")
                     .text(format!(", then {then}")),
-            ));
+            )
         }
-        Err(error) => crate::prose::Prose::new().text(format!(
-            "git could not list the project's worktrees to tell whether one is inside it \
-             ({error}), so it stays; check that the project's repository is there, then {then}"
-        )),
-    };
-    Some(crate::engine::KeptReason::AlreadyInstructs(prose))
+        crate::leftover_folders::WorktreeInside::Undecided { .. } => {
+            crate::engine::KeptReason::AlreadyInstructs(
+                stays.text(format!("; make it readable, then {then}")),
+            )
+        }
+    })
 }
 
 /// [`worktree_inside_keeps`] for the managed worktree a delete removes, worded
@@ -174,18 +206,40 @@ pub(crate) fn managed_worktree_inside_keeps(
     managed: &crate::model::ManagedWorkspace,
     place: crate::engine::RemovalPlace,
 ) -> Option<crate::engine::KeptReason> {
-    let then = match place {
-        crate::engine::RemovalPlace::Worktree => "remove this one from the worktree manager",
-        crate::engine::RemovalPlace::CreatedFolder => {
-            "delete this one yourself if you no longer want it"
-        }
-    };
     worktree_inside_keeps(
         project_path,
         &managed.worktree_path,
         Some(&managed.branch_name),
-        then,
+        then_for(place),
     )
+}
+
+/// [`managed_worktree_inside_keeps`] before anything is ended, as
+/// [`worktree_inside_keeps_before_ending`] says.
+pub(crate) fn managed_worktree_inside_keeps_before_ending(
+    project_path: &str,
+    managed: &crate::model::ManagedWorkspace,
+    place: crate::engine::RemovalPlace,
+    going: &dyn Fn(&Path) -> bool,
+) -> Option<crate::engine::KeptReason> {
+    worktree_inside_keeps_before_ending(
+        project_path,
+        &managed.worktree_path,
+        Some(&managed.branch_name),
+        then_for(place),
+        going,
+    )
+}
+
+/// What the person does once a worktree inside one a removal of `place`
+/// kept is out of it.
+fn then_for(place: crate::engine::RemovalPlace) -> &'static str {
+    match place {
+        crate::engine::RemovalPlace::Worktree => "remove this one from the worktree manager",
+        crate::engine::RemovalPlace::CreatedFolder => {
+            "delete this one yourself if you no longer want it"
+        }
+    }
 }
 
 /// A worktree a project deletion keeps, as it notes it.
@@ -3649,6 +3703,111 @@ mod tests {
             "the worktree at {}, which git lists, is inside it",
             crate::home_path::shorten_home(inner)
         )
+    }
+
+    /// A worktree of `repo`, a repository of its own made for the test, at
+    /// `at` on branch `branch`, with an uncommitted file in it.
+    fn other_repository_worktree(root: &Path, at: &Path, branch: &str) -> PathBuf {
+        let other = root.join("other-repo");
+        std::fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "--initial-branch=main"]);
+        git(&other, &["config", "user.email", "t@example.com"]);
+        git(&other, &["config", "user.name", "t"]);
+        std::fs::write(other.join("f.txt"), "theirs").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-m", "init"]);
+        add_persons_worktree(&other, at, branch);
+        other
+    }
+
+    /// A worktree of another repository inside a managed worktree keeps it
+    /// through a delete of its agent, though git's list of the project's
+    /// repository does not name it: dux looks in the folder itself. It is
+    /// kept before anything in it is ended, so the agent's program still runs.
+    #[test]
+    fn a_delete_keeps_a_worktree_holding_another_repositorys_worktree_and_ends_nothing() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let worktree = worktrees[0].clone();
+        let inner = worktree.join("vendor").join("theirs");
+        let other = other_repository_worktree(tmp.path(), &inner, "theirs");
+        let mut sleeper = spawn_sleeper(&worktree);
+        let processes = processes_running(&sleeper);
+        let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        let claim = engine.removal_coordination.ops.announce_removal(&worktree);
+        let refused = crate::engine::perform_deferred_removal(
+            "s-agent",
+            &engine.projects[0].path,
+            &managed,
+            &crate::branch_history::BranchPlan::legacy(&managed, None, None),
+            &processes,
+            crate::engine::RemovalCoordinationInputs {
+                claim,
+                wait: Duration::from_secs(1),
+                waiting_tx: None,
+                registry: engine.process_registry.clone(),
+                live: engine.process_registry.clone(),
+                db_path: engine.paths.sessions_db_path.clone(),
+            },
+        )
+        .expect_err("a worktree holding another repository's worktree is kept");
+        let alive = sleeper.try_wait().unwrap().is_none();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+
+        let text = refused.message();
+        assert!(
+            text.contains(&format!(
+                "the worktree at {} is inside it",
+                crate::home_path::shorten_home(&inner)
+            )),
+            "{text}"
+        );
+        assert!(alive, "nothing in the folder was ended: {text}");
+        assert!(worktree.join("f.txt").is_file());
+        assert!(branch_exists(&repo, "agent"));
+        assert_persons_worktree_untouched(&other, &inner, "theirs");
+    }
+
+    /// When the project's repository is gone, git cannot list its worktrees,
+    /// and the delete looks in the folder itself: a worktree there keeps it.
+    #[test]
+    fn a_delete_whose_repository_is_gone_keeps_a_worktree_holding_one() {
+        let (mut engine, tmp) = test_engine();
+        let (repo, worktrees) = world(&mut engine, tmp.path(), &["agent"]);
+        let worktree = worktrees[0].clone();
+        let inner = worktree.join("nested");
+        add_persons_worktree(&repo, &inner, "nested");
+        let moved = tmp.path().join("repo-moved");
+        std::fs::rename(&repo, &moved).unwrap();
+        let managed = engine.sessions[0].workspace.as_managed().unwrap().clone();
+        let claim = engine.removal_coordination.ops.announce_removal(&worktree);
+        let refused = crate::engine::perform_deferred_removal(
+            "s-agent",
+            &engine.projects[0].path,
+            &managed,
+            &crate::branch_history::BranchPlan::legacy(&managed, None, None),
+            &crate::engine::RemovalProcesses::none(),
+            crate::engine::RemovalCoordinationInputs {
+                claim,
+                wait: Duration::from_secs(1),
+                waiting_tx: None,
+                registry: engine.process_registry.clone(),
+                live: engine.process_registry.clone(),
+                db_path: engine.paths.sessions_db_path.clone(),
+            },
+        )
+        .expect_err("a worktree holding one is kept");
+        let text = refused.message();
+        assert!(
+            text.contains(&format!(
+                "the worktree at {} is inside it",
+                crate::home_path::shorten_home(&inner)
+            )),
+            "{text}"
+        );
+        assert!(inner.join("notes.txt").is_file());
+        assert!(worktree.join("f.txt").is_file());
     }
 
     /// A worktree the person made inside a managed worktree, with no agent in

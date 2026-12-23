@@ -1323,6 +1323,19 @@ fn remove_created_folders(
             kept.push((path.clone(), identity.mark));
             continue;
         }
+        if let Some(inside) = dux_core::leftover_folders::worktree_inside(
+            path,
+            None,
+            dux_core::leftover_folders::OwnGitFile::IsInside,
+        ) {
+            report.warn(format_args!(
+                "warning: kept the standalone agent folder {}: {}",
+                path.display(),
+                worktree_inside_reason(&inside)
+            ));
+            kept.push((path.clone(), identity.mark));
+            continue;
+        }
         match dux_core::agent_folders::remove_created_folder(path, *identity) {
             Ok(_) => removed += 1,
             Err(folder_kept) => {
@@ -1598,11 +1611,28 @@ fn reset_repositories(
     repositories
 }
 
+/// Why the reset keeps a folder with `inside` in it, the person's next step
+/// included.
+fn worktree_inside_reason(inside: &dux_core::leftover_folders::WorktreeInside) -> String {
+    match inside {
+        dux_core::leftover_folders::WorktreeInside::Listed(_)
+        | dux_core::leftover_folders::WorktreeInside::Marked(_) => format!(
+            "{}; move that worktree out with git worktree move or remove it with git worktree \
+             remove, then reset again",
+            inside.plain()
+        ),
+        dux_core::leftover_folders::WorktreeInside::Undecided { .. } => {
+            format!("{}, so it stays", inside.plain())
+        }
+    }
+}
+
 /// Why the reset keeps `folder`: a worktree git lists for one of
-/// `repositories` is `folder` or inside it, or git could not tell. A
+/// `repositories` is `folder` or inside it, or git could not tell, or a
+/// worktree's `.git` file lies in it, whatever repository it belongs to. A
 /// repository that is gone lists nothing.
 fn registered_worktree_keeps(repositories: &[PathBuf], folder: &Path) -> Option<String> {
-    repositories
+    let listed = repositories
         .iter()
         .filter(|repository| repository.exists())
         .find_map(|repository| {
@@ -1621,7 +1651,15 @@ fn registered_worktree_keeps(repositories: &[PathBuf], folder: &Path) -> Option<
                     repository.display()
                 )),
             }
-        })
+        });
+    listed.or_else(|| {
+        dux_core::leftover_folders::worktree_inside(
+            folder,
+            None,
+            dux_core::leftover_folders::OwnGitFile::IsInside,
+        )
+        .map(|inside| worktree_inside_reason(&inside))
+    })
 }
 
 /// Clear the worktrees root, keeping every entry that contains or canonically is a
@@ -1711,8 +1749,8 @@ fn sweep_worktrees_root(
     }
     if kept > 0 {
         report.say(format_args!(
-            "reset {} but kept {kept} entr{} holding a standalone agent's folder, a worktree you \
-             made or a project's repository",
+            "reset {} but kept {kept} entr{} holding a standalone agent's folder, a git worktree \
+             or a project's repository",
             root.display(),
             if kept == 1 { "y" } else { "ies" }
         ));
@@ -1792,31 +1830,22 @@ fn remove_session_worktree(
         ));
         return SessionWorktreeReset::Skipped;
     }
+    // git's list of the repository when it is still there, then the folder
+    // itself, which finds a worktree of any repository.
     let repository = managed
         .project_path
         .as_deref()
         .map(PathBuf::from)
         .filter(|repository| repository.exists());
-    if let Some(inner) = repository.and_then(|repository| {
-        match dux_core::leftover_folders::registered_worktree_inside(&repository, worktree) {
-            Ok(inner) => inner.map(|inner| {
-                format!(
-                    "git lists the worktree at {} inside it, and removing this one would delete \
-                     it; move that worktree out with git worktree move or remove it with git \
-                     worktree remove, then reset again",
-                    inner.display()
-                )
-            }),
-            Err(error) => Some(format!(
-                "git could not list the worktrees of {} to tell whether one is inside it \
-                 ({error})",
-                repository.display()
-            )),
-        }
-    }) {
+    if let Some(inside) = dux_core::leftover_folders::worktree_inside(
+        worktree,
+        repository.as_deref(),
+        dux_core::leftover_folders::OwnGitFile::IsItself,
+    ) {
         report.warn(format_args!(
-            "warning: keeping {}: {inner}",
-            managed.worktree_path
+            "warning: keeping {}: {}",
+            managed.worktree_path,
+            worktree_inside_reason(&inside)
         ));
         return SessionWorktreeReset::Skipped;
     }
@@ -2850,6 +2879,131 @@ mod tests {
                 created.path.display(),
                 working.id()
             )),
+            "{heard}"
+        );
+    }
+
+    /// A git worktree inside a folder dux created keeps the folder through a
+    /// factory reset, whatever repository it belongs to.
+    #[test]
+    fn a_factory_reset_keeps_a_created_folder_holding_a_git_worktree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let created =
+            dux_core::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
+                .expect("created");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let git = |args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        let inner = created.path.join("checkout");
+        git(&["worktree", "add", "-b", "mine", inner.to_str().unwrap()]);
+        fs::write(inner.join("work.txt"), "mine").expect("seed");
+        let warnings = Heard::default();
+        let mut report = ResetReport {
+            out: Box::new(std::io::sink()),
+            err: Box::new(warnings.clone()),
+        };
+        let mut kept = Vec::new();
+
+        remove_created_folders(
+            &[(created.path.clone(), created.identity)],
+            &mut kept,
+            &mut report,
+        );
+
+        assert!(
+            inner.join("work.txt").is_file(),
+            "the worktree inside is kept"
+        );
+        assert_eq!(kept, vec![(created.path.clone(), created.identity.mark)]);
+        let heard = String::from_utf8(warnings.0.borrow().clone()).unwrap();
+        assert!(
+            heard.contains(&format!("the worktree at {} is inside it", inner.display())),
+            "{heard}"
+        );
+    }
+
+    /// When an agent's repository is gone, git cannot list its worktrees, and
+    /// the reset looks in the agent's worktree itself: a worktree there keeps it.
+    #[test]
+    fn a_factory_reset_keeps_a_worktree_holding_one_when_its_repository_is_gone() {
+        let tempdir = TempDir::new().expect("tempdir");
+        let repo = tempdir.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let git = |args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        let paths = paths_under(tempdir.path());
+        let worktree = paths.worktrees_root.join("proj").join("wt");
+        git(&["worktree", "add", "-b", "wt", worktree.to_str().unwrap()]);
+        let inner = worktree.join("mine");
+        git(&["worktree", "add", "-b", "mine", inner.to_str().unwrap()]);
+        fs::write(inner.join("work.txt"), "mine").expect("seed");
+        fs::rename(&repo, tempdir.path().join("repo-moved")).expect("move the repository");
+        let managed = dux_core::model::ManagedWorkspace {
+            project_id: "proj".to_string(),
+            project_path: Some(repo.to_string_lossy().to_string()),
+            source_branch: "main".to_string(),
+            branch_name: "wt".to_string(),
+            initial_branch: "wt".to_string(),
+            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+            worktree_path: worktree.to_string_lossy().to_string(),
+        };
+        let warnings = Heard::default();
+        let mut report = ResetReport {
+            out: Box::new(std::io::sink()),
+            err: Box::new(warnings.clone()),
+        };
+
+        let outcome = remove_session_worktree(
+            &paths,
+            &managed,
+            &dux_core::branch_history::unasked_plan(&managed, Utc::now(), &[]),
+            &[],
+            &mut report,
+        );
+
+        assert!(matches!(outcome, SessionWorktreeReset::Skipped));
+        assert!(
+            inner.join("work.txt").is_file(),
+            "the worktree inside is kept"
+        );
+        let heard = String::from_utf8(warnings.0.borrow().clone()).unwrap();
+        assert!(
+            heard.contains(&format!("the worktree at {} is inside it", inner.display())),
             "{heard}"
         );
     }
@@ -3993,12 +4147,71 @@ mod tests {
         let said = out.text();
         assert!(
             said.contains(&format!(
-                "reset {} but kept 1 entry holding a standalone agent's folder, a worktree you \
-                 made or a project's repository",
+                "reset {} but kept 1 entry holding a standalone agent's folder, a git worktree \
+                 or a project's repository",
                 paths.worktrees_root.display()
             )),
             "{said}"
         );
+    }
+
+    /// A worktree git lists under the worktrees root that no agent records is
+    /// kept by the sweep, since dux cannot tell who made it, and nothing calls
+    /// it a worktree the person made.
+    #[test]
+    fn a_factory_reset_keeps_a_worktree_no_agent_records_without_calling_it_the_persons() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = paths_under(tmp.path());
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let git = |args: &[&str]| {
+            let out = dux_core::test_git::fixture_git()
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        let unrecorded = paths.worktrees_root.join("repo").join("old");
+        git(&["worktree", "add", "-b", "old", unrecorded.to_str().unwrap()]);
+        fs::write(unrecorded.join("work.txt"), "work").expect("seed");
+        let store = SessionStore::open(&paths.sessions_db_path).expect("store");
+        store
+            .upsert_project(&dux_core::config::ProjectConfig {
+                id: "p1".to_string(),
+                path: repo.to_string_lossy().into_owned(),
+                name: Some("repo".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: std::collections::BTreeMap::new(),
+            })
+            .expect("project");
+        drop(store);
+
+        let (mut report, out, err) = reading_report();
+        run_reset(&paths, ResetScope::Everything, &mut report).expect("reset");
+
+        assert!(
+            unrecorded.join("work.txt").is_file(),
+            "the worktree is kept"
+        );
+        let (said, warned) = (out.text(), err.text());
+        assert!(warned.contains("git lists the worktree at"), "{warned}");
+        assert!(!said.contains("you made"), "{said}");
+        assert!(!warned.contains("you made"), "{warned}");
     }
 
     /// The sweep's summary names the reason it kept an entry: a standalone
@@ -4039,8 +4252,8 @@ mod tests {
         let said = out.text();
         assert!(
             said.contains(&format!(
-                "reset {} but kept 1 entry holding a standalone agent's folder, a worktree you \
-                 made or a project's repository",
+                "reset {} but kept 1 entry holding a standalone agent's folder, a git worktree \
+                 or a project's repository",
                 paths.worktrees_root.display()
             )),
             "{said}"

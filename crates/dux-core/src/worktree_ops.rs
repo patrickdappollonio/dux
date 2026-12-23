@@ -851,6 +851,16 @@ impl WorktreeOps {
         self.lock().removal_covering(&spelled).is_some()
     }
 
+    /// Whether a removal of `path` itself has been announced and not finished;
+    /// a removal of a folder around it does not count.
+    pub fn removal_announced_at(&self, path: impl AsRef<Path>) -> bool {
+        let spelled = Spelled::of(path.as_ref());
+        self.lock()
+            .paths
+            .values()
+            .any(|entry| entry.removal.is_some() && entry.spelled.same(&spelled))
+    }
+
     /// Announce a removal of `path`; from now on new holds on it are refused.
     /// The first announcement leads, and one made while another is unfinished joins it.
     #[must_use = "a refused hold or claim must be answered, never dropped"]

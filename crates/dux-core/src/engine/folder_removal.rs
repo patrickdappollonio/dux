@@ -569,6 +569,7 @@ fn perform_created_folder_removal(
                             None,
                         )
                     })
+                    .or_else(|| worktree_inside_created_folder(folder))
                     .or_else(|| {
                         program_working_in(folder).map(|reason| {
                             super::events::KeptReason::NeedsInstruction(crate::prose::Prose::from(
@@ -599,6 +600,27 @@ fn perform_created_folder_removal(
         );
     }
     result
+}
+
+/// Why a folder dux created for a standalone agent stays: a git worktree is
+/// inside it, of any repository, or dux cannot tell whether one is. Blocking.
+pub(crate) fn worktree_inside_created_folder(folder: &Path) -> Option<super::events::KeptReason> {
+    use crate::leftover_folders::WorktreeInside;
+    let inside = crate::leftover_folders::worktree_inside(
+        folder,
+        None,
+        crate::leftover_folders::OwnGitFile::IsInside,
+    )?;
+    let said = inside.prose();
+    Some(super::events::KeptReason::AlreadyInstructs(match inside {
+        WorktreeInside::Listed(_) | WorktreeInside::Marked(_) => said
+            .text("; move that worktree out with ")
+            .name("git worktree move")
+            .text(" or remove it with ")
+            .name("git worktree remove")
+            .text(", then delete the folder yourself if you no longer want it"),
+        WorktreeInside::Undecided { .. } => said.text(", so it stays"),
+    }))
 }
 
 /// The agent or project the database now has in the folder the lease removes, besides

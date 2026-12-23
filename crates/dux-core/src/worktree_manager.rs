@@ -956,6 +956,19 @@ impl AdmittedRemoval {
         // What dux started in the folder and left behind is ended first, then the
         // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
+        // A worktree inside keeps this one before anything in it is ended; the
+        // last look asks again, for one made while the removal waited.
+        if let Some(reason) = crate::engine::removal::worktree_inside_keeps_before_ending(
+            &project.path,
+            &requested.to_string_lossy(),
+            None,
+            REMOVE_AGAIN,
+            &|inner| ops.removal_announced_at(inner),
+        ) {
+            let error = kept(reason);
+            lease.finish(Err(removal_error_status(&error)));
+            return Err(error);
+        }
         let processes = chosen_again(&registry, &worktree, processes);
         if let Err(error) =
             end_processes_left_in(&registry, &processes, &worktree, &requested_text, &kept)
@@ -1030,15 +1043,22 @@ fn last_look(
         processes,
         Some((&paths.sessions_db_path, None)),
     )
-    .or_else(|| {
-        crate::engine::removal::worktree_inside_keeps(
-            repo,
-            &requested.to_string_lossy(),
-            None,
-            "remove this one again",
-        )
-    })
+    .or_else(|| worktree_inside_keeps(repo, requested))
 }
+
+/// Why the manager keeps the worktree the request spelled `requested`, of the
+/// repository at `repo`: a worktree inside it. Blocking.
+fn worktree_inside_keeps(repo: &str, requested: &Path) -> Option<crate::engine::KeptReason> {
+    crate::engine::removal::worktree_inside_keeps(
+        repo,
+        &requested.to_string_lossy(),
+        None,
+        REMOVE_AGAIN,
+    )
+}
+
+/// What the person does once a worktree inside one the manager kept is out.
+const REMOVE_AGAIN: &str = "remove this one again";
 
 /// The error for a worktree kept by `reason`: programs standing in it are the
 /// question whether to stop them and remove it; anything else is said as it is.

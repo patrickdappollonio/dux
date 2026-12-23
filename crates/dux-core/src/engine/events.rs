@@ -883,9 +883,23 @@ pub(crate) fn perform_deferred_removal_in(
     // Held outside the unwind boundary, so even a panic below finishes it.
     let mut lease = None;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        if let Some(reason) =
-            kept_before_anything_ends(&registry, &live, managed, project_path, processes, place)
-        {
+        let ops = match &claim {
+            crate::worktree_ops::RemovalClaim::Lead(leading) => Some(leading.ops().clone()),
+            crate::worktree_ops::RemovalClaim::Join(_) => None,
+        };
+        let going = |inner: &std::path::Path| {
+            ops.as_ref()
+                .is_some_and(|ops| ops.removal_announced_at(inner))
+        };
+        if let Some(reason) = kept_before_anything_ends(
+            &registry,
+            &live,
+            managed,
+            project_path,
+            processes,
+            place,
+            &going,
+        ) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
@@ -970,7 +984,8 @@ pub(crate) fn perform_deferred_removal_in(
 }
 
 /// The reason a removal keeps the folder before it ends any process: the folder or
-/// its project does not answer, or something dux never ends runs in it. Blocking.
+/// its project does not answer, a worktree is inside it, or something dux never
+/// ends runs in it. Blocking.
 fn kept_before_anything_ends(
     registry: &crate::process_sessions::AgentProcessRegistry,
     live: &crate::process_sessions::AgentProcessRegistry,
@@ -978,9 +993,19 @@ fn kept_before_anything_ends(
     project_path: &str,
     processes: &crate::engine::RemovalProcesses,
     place: RemovalPlace,
+    going: &dyn Fn(&std::path::Path) -> bool,
 ) -> Option<KeptReason> {
     let folder = &managed.worktree_path;
     removal_folders_silent(&[registry, live], folder, project_path, place)
+        // Asked again in the last look, for one made while the removal waited.
+        .or_else(|| {
+            super::removal::managed_worktree_inside_keeps_before_ending(
+                project_path,
+                managed,
+                place,
+                going,
+            )
+        })
         // A standalone agent's processes are never ended.
         .or_else(|| {
             standalone_processes_keep_in(registry, folder, place).map(KeptReason::AlreadyInstructs)

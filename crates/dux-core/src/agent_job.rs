@@ -432,6 +432,21 @@ struct LocalBranchJudgement {
     containment: HeadContainment,
 }
 
+/// Remove the worktree at `worktree`, which this create just made in the
+/// repository at `repo`, keeping its branch; kept, and an error that says why,
+/// while a worktree is inside it, so nothing made there since is deleted.
+/// Blocking: runs git.
+fn undo_new_worktree(repo: &Path, worktree: &Path) -> anyhow::Result<()> {
+    if let Some(inside) = crate::leftover_folders::worktree_inside(
+        worktree,
+        Some(repo),
+        crate::leftover_folders::OwnGitFile::IsItself,
+    ) {
+        anyhow::bail!("kept it: {}", inside.plain());
+    }
+    git::remove_worktree_keep_branch(repo, worktree)
+}
+
 /// The note a create leaves when it moved the user's local branch
 /// `resolved_name` forward to the head of PR `number`.
 fn moved_forward_note(resolved_name: &str, number: u64) -> crate::status_text::StatusText {
@@ -2285,7 +2300,7 @@ impl CreatePlanContext<'_> {
                 Ok(moved)
             }
             Err(sentence) => {
-                if let Err(err) = git::remove_worktree_keep_branch(fetch.repo_path, worktree_path) {
+                if let Err(err) = undo_new_worktree(fetch.repo_path, worktree_path) {
                     logger::error(&crate::format_whole!(
                         "could not remove {} after refusing to reuse \"{resolved_name}\": {err:#}",
                         worktree_path.display()
@@ -9479,6 +9494,66 @@ mod tests {
                 failed.message
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod undo_new_worktree_tests {
+    use std::path::Path;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = crate::git::test_support::git_command()
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// Undoing the worktree a pull-request create just made keeps it while a
+    /// worktree has been made inside it since, and removes it, its branch
+    /// kept, once there is none.
+    #[test]
+    fn the_undo_of_a_new_worktree_keeps_it_while_a_worktree_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let new = tmp.path().join("worktrees/pr-7");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "pr-7", new.to_str().unwrap()],
+        );
+        let inner = new.join("mine");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "mine", inner.to_str().unwrap()],
+        );
+        std::fs::write(inner.join("work.txt"), "mine").unwrap();
+
+        let kept = super::undo_new_worktree(&repo, &new).expect_err("it is kept");
+        assert!(format!("{kept:#}").contains("is inside it"), "{kept:#}");
+        assert!(inner.join("work.txt").is_file());
+
+        git(
+            &repo,
+            &["worktree", "remove", "--force", inner.to_str().unwrap()],
+        );
+        super::undo_new_worktree(&repo, &new).expect("removed once nothing is inside");
+        assert!(!new.exists());
     }
 }
 

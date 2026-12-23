@@ -589,6 +589,197 @@ pub fn registered_worktree_inside(repo: &Path, folder: &Path) -> Result<Option<P
         .find(|path| crate::worktree_ops::path_key(path) != own))
 }
 
+/// A git worktree a folder's removal would delete with it, or why dux cannot
+/// tell whether there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeInside {
+    /// git lists it for the repository it was asked about.
+    Listed(PathBuf),
+    /// Its `.git` file, found in the folder, points at a repository's
+    /// `worktrees` folder: a worktree of a repository git was not asked about,
+    /// or one git could not be asked about.
+    Marked(PathBuf),
+    /// dux could not look through the folder: where it stopped and why, and
+    /// what git said when it could not list the repository either.
+    Undecided {
+        /// The subfolder dux could not read.
+        path: PathBuf,
+        /// Why.
+        reason: String,
+    },
+}
+
+impl WorktreeInside {
+    /// The sentence part that says what is inside `folder`, ending where the
+    /// caller says what it does about it: "the worktree at <path>, which git
+    /// lists, is inside it, and removing this one would delete it".
+    pub fn prose(&self) -> Prose {
+        match self {
+            Self::Listed(inner) => Prose::new()
+                .text("the worktree at ")
+                .name(crate::home_path::shorten_home(inner))
+                .text(", which git lists, is inside it, and removing this one would delete it"),
+            Self::Marked(inner) => Prose::new()
+                .text("the worktree at ")
+                .name(crate::home_path::shorten_home(inner))
+                .text(" is inside it, and removing this one would delete it"),
+            Self::Undecided { path, reason } => Prose::new()
+                .text(
+                    "dux could not look through it for a worktree inside, since it could not read ",
+                )
+                .name(crate::home_path::shorten_home(path))
+                .text(format!(" ({reason})")),
+        }
+    }
+
+    /// The same as plain text, for a surface with no chips.
+    pub fn plain(&self) -> String {
+        self.prose().plain()
+    }
+}
+
+/// Whether the `.git` file at the top of `folder` counts as a worktree inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnGitFile {
+    /// It is the folder's own: the folder is the worktree being removed.
+    IsItself,
+    /// It is a worktree inside the folder like any other: the folder is not
+    /// itself a worktree.
+    IsInside,
+}
+
+/// A git worktree inside `folder` that removing it would delete. git's list of
+/// `repo`, when there is one, is asked first; then the folder itself is looked
+/// through, without following links, for a `.git` file that points at a
+/// repository's `worktrees` folder, which finds a worktree of any repository,
+/// and one whose repository git cannot be asked about. Not finding one, when
+/// git could not answer, is an answer; a subfolder dux cannot read is not, and
+/// is [`WorktreeInside::Undecided`]. A `folder` that is gone holds nothing.
+/// Blocking: runs git and walks the folder.
+pub fn worktree_inside(
+    folder: &Path,
+    repo: Option<&Path>,
+    own: OwnGitFile,
+) -> Option<WorktreeInside> {
+    worktree_inside_but(folder, repo, own, &|_| false)
+}
+
+/// [`worktree_inside`], passing over each worktree `going` says is on its
+/// way out already, such as one whose own removal dux is running.
+pub fn worktree_inside_but(
+    folder: &Path,
+    repo: Option<&Path>,
+    own: OwnGitFile,
+    going: &dyn Fn(&Path) -> bool,
+) -> Option<WorktreeInside> {
+    if std::fs::symlink_metadata(folder).is_err() {
+        return None;
+    }
+    if let Some(repo) = repo {
+        let own_key = crate::worktree_ops::path_key(folder);
+        match registered_worktrees_within(repo, folder) {
+            Ok(within) => {
+                if let Some(inner) = within
+                    .into_iter()
+                    .find(|inner| crate::worktree_ops::path_key(inner) != own_key && !going(inner))
+                {
+                    return Some(WorktreeInside::Listed(inner));
+                }
+            }
+            Err(error) => crate::logger::warn(&format!(
+                "git could not list the worktrees of {} to tell whether one is inside {}, so dux \
+                 looks through the folder instead: {error}",
+                repo.display(),
+                folder.display()
+            )),
+        }
+    }
+    worktree_marker_inside(folder, own, going)
+}
+
+/// The first worktree whose `.git` file lies in `folder`, as
+/// [`worktree_inside`] looks for one; `.git` folders are not entered.
+fn worktree_marker_inside(
+    folder: &Path,
+    own: OwnGitFile,
+    going: &dyn Fn(&Path) -> bool,
+) -> Option<WorktreeInside> {
+    // A subfolder dux cannot read leaves the answer open, but a worktree found
+    // anywhere else still settles it.
+    let mut unread = None;
+    let mut walk = walkdir::WalkDir::new(folder)
+        .follow_links(false)
+        .min_depth(1)
+        .into_iter();
+    while let Some(entry) = walk.next() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                unread.get_or_insert_with(|| WorktreeInside::Undecided {
+                    path: err
+                        .path()
+                        .map_or_else(|| folder.to_path_buf(), Path::to_path_buf),
+                    reason: err
+                        .io_error()
+                        .map_or_else(|| err.to_string(), ToString::to_string),
+                });
+                continue;
+            }
+        };
+        if entry.file_name() != ".git" {
+            continue;
+        }
+        if entry.file_type().is_dir() {
+            walk.skip_current_dir();
+            continue;
+        }
+        let at_the_top = entry.depth() == 1;
+        if !entry.file_type().is_file() || (at_the_top && own == OwnGitFile::IsItself) {
+            continue;
+        }
+        match points_at_a_worktrees_folder(entry.path()) {
+            Ok(false) => {}
+            Ok(true) => {
+                let worktree = entry
+                    .path()
+                    .parent()
+                    .map_or_else(|| folder.to_path_buf(), Path::to_path_buf);
+                if !going(&worktree) {
+                    return Some(WorktreeInside::Marked(worktree));
+                }
+            }
+            Err(error) => {
+                unread.get_or_insert_with(|| WorktreeInside::Undecided {
+                    path: entry.path().to_path_buf(),
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+    unread
+}
+
+/// Whether the `.git` file at `path` is a linked worktree's: `gitdir: <path>`
+/// naming a folder inside a repository's `worktrees` folder. A submodule's
+/// points at the repository's `modules` folder instead, and is part of the
+/// folder it lies in.
+fn points_at_a_worktrees_folder(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(4096)
+        .read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("gitdir:"))
+        .map(|gitdir| Path::new(gitdir.trim()))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "worktrees"))
+}
+
 /// A repository inside `folder`: a `.git` entry below its top level (a worktree
 /// or clone of anything), or a `.git` directory at it (a whole repository).
 /// Walked without following links; a subfolder the walk cannot read refuses
@@ -1360,6 +1551,119 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// A repository at `at` with one commit.
+    fn repository(at: &Path) {
+        std::fs::create_dir_all(at).unwrap();
+        git(at, &["init", "--initial-branch=main"]);
+        git(
+            at,
+            &[
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=t",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+    }
+
+    /// A worktree inside a folder is found whoever's repository it is: by
+    /// git's list of the repository asked about, by its `.git` file for any
+    /// other or when the repository is gone. The folder's own `.git` file is
+    /// the folder itself when it is the worktree being removed, and a
+    /// submodule's `.git` file is part of the folder.
+    #[test]
+    fn a_worktree_inside_is_found_by_git_or_by_its_git_file() {
+        let tmp = ScratchDir::new();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let (repo, other) = (root.join("repo"), root.join("other"));
+        repository(&repo);
+        repository(&other);
+        let folder = root.join("wt");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "wt", folder.to_str().unwrap()],
+        );
+        assert_eq!(
+            worktree_inside(&folder, Some(&repo), OwnGitFile::IsItself),
+            None
+        );
+        assert!(matches!(
+            worktree_inside(&folder, Some(&repo), OwnGitFile::IsInside),
+            Some(WorktreeInside::Marked(found)) if found == folder
+        ));
+
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert_eq!(
+            worktree_inside(&folder, Some(&repo), OwnGitFile::IsItself),
+            None
+        );
+
+        let theirs = folder.join("vendor/theirs");
+        git(
+            &other,
+            &["worktree", "add", "-b", "theirs", theirs.to_str().unwrap()],
+        );
+        assert_eq!(
+            worktree_inside(&folder, Some(&repo), OwnGitFile::IsItself),
+            Some(WorktreeInside::Marked(theirs.clone()))
+        );
+        std::fs::remove_dir_all(&theirs).unwrap();
+
+        let mine = folder.join("mine");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "mine", mine.to_str().unwrap()],
+        );
+        assert_eq!(
+            worktree_inside(&folder, Some(&repo), OwnGitFile::IsItself),
+            Some(WorktreeInside::Listed(mine.clone()))
+        );
+        let gone = root.join("gone");
+        std::fs::rename(&repo, &gone).unwrap();
+        assert_eq!(
+            worktree_inside(&folder, Some(&repo), OwnGitFile::IsItself),
+            Some(WorktreeInside::Marked(mine))
+        );
+    }
+
+    /// A subfolder dux cannot read leaves it unable to tell; a worktree it can
+    /// see elsewhere still answers.
+    #[test]
+    fn a_folder_dux_cannot_read_through_is_undecided_unless_a_worktree_is_seen() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root reads every folder");
+            return;
+        }
+        let tmp = ScratchDir::new();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let folder = root.join("folder");
+        let closed = folder.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let undecided = worktree_inside(&folder, None, OwnGitFile::IsInside);
+        let repo = root.join("repo");
+        repository(&repo);
+        let seen = folder.join("seen");
+        git(
+            &repo,
+            &["worktree", "add", "-b", "seen", seen.to_str().unwrap()],
+        );
+        let decided = worktree_inside(&folder, None, OwnGitFile::IsInside);
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            matches!(&undecided, Some(WorktreeInside::Undecided { path, .. }) if *path == closed),
+            "{undecided:?}"
+        );
+        assert_eq!(decided, Some(WorktreeInside::Marked(seen)));
     }
 
     struct Fixture {

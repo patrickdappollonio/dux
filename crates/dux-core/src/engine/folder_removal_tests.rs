@@ -292,10 +292,65 @@ fn a_deletion_whose_work_cannot_start_lets_go_of_the_folder() {
     assert!(!engine.worktree_ops().is_being_removed(&folder));
 }
 
-/// A deletion that cannot go on names where it stopped, keeps the rest, and
-/// is not tried again.
+/// A git worktree inside a folder dux created for a standalone agent keeps
+/// the folder, whatever repository it belongs to: dux finds it by its `.git`
+/// file, says what it found, and deletes nothing.
 #[test]
-fn a_deletion_that_stops_says_where_and_is_not_tried_again() {
+fn a_created_folder_holding_a_git_worktree_is_kept_and_says_so() {
+    let (mut engine, tmp) = test_engine();
+    let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = crate::test_git::fixture_git()
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&repo, &["init", "--initial-branch=main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    let inner = folder.join("checkout");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "mine", inner.to_str().unwrap()],
+    );
+    std::fs::write(inner.join("work.txt"), "mine").unwrap();
+    std::fs::write(folder.join("notes.txt"), "the agent's").unwrap();
+
+    let _ = delete(&mut engine, "otter", FolderOnDelete::Remove);
+    let text = folder_final(&engine);
+    assert!(
+        text.contains(&format!(
+            "the worktree at {} is inside it",
+            crate::home_path::shorten_home(&inner)
+        )),
+        "{text}"
+    );
+    assert!(inner.join("work.txt").is_file());
+    assert!(folder.join("notes.txt").is_file(), "nothing was deleted");
+    assert_eq!(pending_rows(&engine), Vec::<String>::new());
+}
+
+/// A folder with a subfolder dux cannot read is kept whole, since dux cannot
+/// tell whether a worktree is in there: the final names the subfolder, and
+/// the deletion is not tried again.
+#[test]
+fn a_folder_dux_cannot_look_through_is_kept_says_where_and_is_not_tried_again() {
     use std::os::unix::fs::PermissionsExt as _;
     let (mut engine, tmp) = test_engine();
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
@@ -307,13 +362,10 @@ fn a_deletion_that_stops_says_where_and_is_not_tried_again() {
     let text = folder_final(&engine);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(
-        text.contains(
-            "dux could not delete \\\"locked\\\", because dux does not have permission to \
-             delete it, so nothing in it was deleted. Delete it yourself if you no longer \
-             need it."
-        ),
+        text.contains("dux could not look through it for a worktree inside"),
         "{text}"
     );
+    assert!(text.contains(&locked.display().to_string()), "{text}");
     assert!(locked.join("inner.txt").exists());
     assert_eq!(pending_rows(&engine), Vec::<String>::new());
     wait_for_marker_to_go(&folder);
