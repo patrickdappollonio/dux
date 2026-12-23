@@ -898,8 +898,9 @@ pub(crate) fn perform_deferred_removal_in(
             processes,
             place,
             &claim,
-            &db_path,
-        ) {
+        )
+        .or_else(|| not_the_one_made(&db_path, managed))
+        {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
@@ -942,16 +943,7 @@ pub(crate) fn perform_deferred_removal_in(
                         processes,
                         Some((&db_path, Some(session_id))),
                     )
-                    .or_else(|| {
-                        super::removal::managed_worktree_inside_keeps(project_path, managed, place)
-                    })
-                    .or_else(|| {
-                        crate::worktree_manager::not_the_worktree_dux_made(
-                            &db_path,
-                            std::path::Path::new(&managed.worktree_path),
-                        )
-                        .map(KeptReason::NotTheOneMade)
-                    })
+                    .or_else(|| kept_at_the_last_look(project_path, managed, place, &db_path))
                 },
             )
         };
@@ -990,6 +982,31 @@ pub(crate) fn perform_deferred_removal_in(
     result
 }
 
+/// Why a removal's last look keeps `managed`'s worktree, as nothing in it does: a worktree is
+/// inside it, or it is not the one dux made. Blocking.
+fn kept_at_the_last_look(
+    project_path: &str,
+    managed: &crate::model::ManagedWorkspace,
+    place: RemovalPlace,
+    db_path: &std::path::Path,
+) -> Option<KeptReason> {
+    super::removal::managed_worktree_inside_keeps(project_path, managed, place)
+        .or_else(|| not_the_one_made(db_path, managed))
+}
+
+/// Why a removal keeps `managed`'s worktree and its branch: it is not the one dux made, or
+/// dux cannot tell it is, as the session database at `db_path` records it. Blocking.
+fn not_the_one_made(
+    db_path: &std::path::Path,
+    managed: &crate::model::ManagedWorkspace,
+) -> Option<KeptReason> {
+    crate::worktree_manager::not_the_worktree_dux_made(
+        db_path,
+        std::path::Path::new(&managed.worktree_path),
+    )
+    .map(KeptReason::NotTheOneMade)
+}
+
 /// `processes` with every session registered in `folder` by now, after waiting
 /// up to [`crate::process_sessions::SPAWN_WAIT`] for the spawns there to register
 /// (one still unregistered is left to the last look). A deleted agent's startup
@@ -1013,8 +1030,7 @@ fn with_late_sessions(
 }
 
 /// The reason a removal keeps the folder before it ends any process: the folder or
-/// its project does not answer, a worktree is no longer the one dux made as the session
-/// database at `db_path` records it, a worktree is inside it, or something dux never
+/// its project does not answer, a worktree is inside it, or something dux never
 /// ends runs in it. Blocking.
 fn kept_before_anything_ends(
     registry: &crate::process_sessions::AgentProcessRegistry,
@@ -1024,7 +1040,6 @@ fn kept_before_anything_ends(
     processes: &crate::engine::RemovalProcesses,
     place: RemovalPlace,
     claim: &crate::worktree_ops::RemovalClaim,
-    db_path: &std::path::Path,
 ) -> Option<KeptReason> {
     let folder = &managed.worktree_path;
     // A worktree inside whose own removal dux runs is waited for, not a reason.
@@ -1035,14 +1050,6 @@ fn kept_before_anything_ends(
         crate::worktree_ops::RemovalClaim::Join(_) => false,
     };
     removal_folders_silent(&[registry, live], folder, project_path, place)
-        // A folder that is not the one dux made is never dux's to take, nor its branch.
-        .or_else(|| {
-            crate::worktree_manager::not_the_worktree_dux_made(
-                db_path,
-                std::path::Path::new(folder),
-            )
-            .map(KeptReason::NotTheOneMade)
-        })
         // Asked again in the last look, for one made while the removal waited.
         .or_else(|| {
             super::removal::managed_worktree_inside_keeps_before_ending(

@@ -2887,11 +2887,14 @@
       ]
     },
     {
-      "what": "removing a worktree whose folder is not there, on no branch",
-      "sentence": "gone_folder_removal",
+      "what": "removing a worktree whose maker dux cannot tell, whose folder is not there, on no branch",
+      "sentence": "unknown_maker_removal",
       "args": {
         "path": "/w/dux/gone",
-        "branch": null
+        "branch": null,
+        "dirty": {
+          "state": "no_folder"
+        }
       },
       "segments": [
         "The folder of the worktree at ",

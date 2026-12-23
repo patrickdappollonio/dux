@@ -5346,6 +5346,16 @@ mod tests {
         }
     }
 
+    /// Records that dux made `managed`'s worktree, as its create does.
+    fn record_as_duxs(paths: &DuxPaths, managed: &dux_core::model::ManagedWorkspace) {
+        dux_core::test_git::record_dux_worktree(
+            &paths.sessions_db_path,
+            &managed.project_id,
+            Path::new(&managed.worktree_path),
+            None,
+        );
+    }
+
     /// A factory reset leaves an agent's worktree that the person deleted, pruned and replaced
     /// with their own at the same path: their folder, files and branch stay, and the reset says
     /// why it kept it.
@@ -5513,22 +5523,12 @@ mod tests {
             ),
         };
 
-        // The worktree is dux's, as its create records it.
-        dux_core::test_git::record_dux_worktree(
-            &paths.sessions_db_path,
-            &session
+        record_as_duxs(
+            &paths,
+            session
                 .workspace
                 .as_managed()
-                .expect("the fixture builds a managed agent")
-                .project_id,
-            Path::new(
-                &session
-                    .workspace
-                    .as_managed()
-                    .expect("the fixture builds a managed agent")
-                    .worktree_path,
-            ),
-            None,
+                .expect("the fixture builds a managed agent"),
         );
         remove_session_worktree(
             &paths,
@@ -5639,22 +5639,12 @@ mod tests {
             ),
         };
 
-        // The worktree is dux's, as its create records it.
-        dux_core::test_git::record_dux_worktree(
-            &paths.sessions_db_path,
-            &session
+        record_as_duxs(
+            &paths,
+            session
                 .workspace
                 .as_managed()
-                .expect("the fixture builds a managed agent")
-                .project_id,
-            Path::new(
-                &session
-                    .workspace
-                    .as_managed()
-                    .expect("the fixture builds a managed agent")
-                    .worktree_path,
-            ),
-            None,
+                .expect("the fixture builds a managed agent"),
         );
         remove_session_worktree(
             &paths,
@@ -5839,37 +5829,15 @@ mod tests {
             ),
         };
 
-        // The worktree is dux's, as its create records it.
-        dux_core::test_git::record_dux_worktree(
-            &paths.sessions_db_path,
-            &session
-                .workspace
-                .as_managed()
-                .expect("the fixture builds a managed agent")
-                .project_id,
-            Path::new(
-                &session
-                    .workspace
-                    .as_managed()
-                    .expect("the fixture builds a managed agent")
-                    .worktree_path,
-            ),
-            None,
-        );
+        let managed = session
+            .workspace
+            .as_managed()
+            .expect("the fixture builds a managed agent");
+        record_as_duxs(&paths, managed);
         remove_session_worktree(
             &paths,
-            session
-                .workspace
-                .as_managed()
-                .expect("the fixture builds a managed agent"),
-            &dux_core::branch_history::unasked_plan(
-                session
-                    .workspace
-                    .as_managed()
-                    .expect("the fixture builds a managed agent"),
-                session.created_at,
-                &[],
-            ),
+            managed,
+            &dux_core::branch_history::unasked_plan(managed, session.created_at, &[]),
             &[],
             &mut ResetReport::discarding(),
         );
@@ -6035,13 +6003,7 @@ mod tests {
             worktree_path: worktree.to_string_lossy().to_string(),
         };
 
-        // The worktree is dux's, as its create records it.
-        dux_core::test_git::record_dux_worktree(
-            &paths.sessions_db_path,
-            &managed.project_id,
-            Path::new(&managed.worktree_path),
-            None,
-        );
+        record_as_duxs(&paths, &managed);
         remove_session_worktree(
             &paths,
             &managed,
@@ -6135,22 +6097,12 @@ mod tests {
             ),
         };
 
-        // The worktree is dux's, as its create records it.
-        dux_core::test_git::record_dux_worktree(
-            &paths.sessions_db_path,
-            &session
+        record_as_duxs(
+            &paths,
+            session
                 .workspace
                 .as_managed()
-                .expect("the fixture builds a managed agent")
-                .project_id,
-            Path::new(
-                &session
-                    .workspace
-                    .as_managed()
-                    .expect("the fixture builds a managed agent")
-                    .worktree_path,
-            ),
-            None,
+                .expect("the fixture builds a managed agent"),
         );
         remove_session_worktree(
             &paths,

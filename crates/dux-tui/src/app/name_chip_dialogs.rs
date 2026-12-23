@@ -2021,14 +2021,11 @@ fn the_delete_worktree_dialog_reds_what_it_destroys_and_yellows_a_caution() {
     ] {
         let buf = prompt(maker, DirtyState::NoFolder);
         assert_eq!(fg(&buf, "it may be on a disk"), warning);
-        assert!(
-            occurrences(&buf, "Its branch").len() == 1,
-            "{}",
-            screen(&buf)
-        );
-        assert!(occurrences(&buf, "will be removed from disk").is_empty());
-        assert!(
-            occurrences(&buf, "Also delete").is_empty(),
+        assert_eq!(occurrences(&buf, "Its branch").len(), 1, "{}", screen(&buf));
+        assert_eq!(occurrences(&buf, "will be removed from disk"), Vec::new());
+        assert_eq!(
+            occurrences(&buf, "Also delete"),
+            Vec::new(),
             "{}",
             screen(&buf)
         );
