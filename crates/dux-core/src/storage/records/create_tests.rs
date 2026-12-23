@@ -297,13 +297,21 @@ fn a_create_whose_agent_cannot_be_saved_leaves_its_worktree_recorded_present() {
 
 /// A create that stopped between its claim and git's answer leaves a record
 /// still creating: the next start looks at its folder, and a worktree there is
-/// present while nothing there was never made.
+/// present, one git lists with its folder gone went, and nothing there that git
+/// does not list was never made.
 #[test]
 fn a_start_settles_a_create_that_never_said_how_it_ended() {
     let (mut engine, tmp) = crate::engine::test_support::test_engine();
     let made = tmp.path().join("worktrees/made");
     std::fs::create_dir_all(&made).unwrap();
     let missing = tmp.path().join("worktrees/missing");
+    let repo = repo(tmp.path());
+    let went = tmp.path().join("worktrees/went");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "went", went.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(&went).unwrap();
     let claim = |path: &Path| {
         engine
             .session_store
@@ -311,7 +319,7 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
                 project: crate::storage::RecordProject {
                     id: "p1",
                     name: None,
-                    path: None,
+                    path: repo.to_str(),
                 },
                 path: path.to_str().unwrap(),
                 path_in_root: None,
@@ -322,6 +330,7 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
     };
     let made_id = claim(&made);
     let missing_id = claim(&missing);
+    let went_id = claim(&went);
 
     engine.normalize_restored_sessions();
     let state = |engine: &crate::engine::Engine, id: crate::storage::WorktreeRecordId| -> String {
@@ -336,7 +345,10 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
             .unwrap()
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while state(&engine, made_id) == "creating" || state(&engine, missing_id) == "creating" {
+    while [made_id, missing_id, went_id]
+        .into_iter()
+        .any(|id| state(&engine, id) == "creating")
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "the start never settled them"
@@ -347,4 +359,5 @@ fn a_start_settles_a_create_that_never_said_how_it_ended() {
 
     assert_eq!(state(&engine, made_id), "present");
     assert_eq!(state(&engine, missing_id), "not_made");
+    assert_eq!(state(&engine, went_id), "gone");
 }

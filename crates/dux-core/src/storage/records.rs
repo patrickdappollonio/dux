@@ -9,7 +9,7 @@ use super::{SessionStore, immediate_tx};
 use crate::model::AgentSession;
 
 /// The states in which a worktree record names a worktree that is, or is about to
-/// be, on disk; one such row per path.
+/// be, on disk; one present or removing row per path, and a claim beside it.
 const LIVE_STATES: &str = "('creating', 'present', 'removing')";
 
 /// Where a worktree came from.
@@ -134,6 +134,8 @@ pub enum WorktreeStateReason {
     Recreated,
     /// dux created another worktree at its path, so it was no longer there.
     PathReused,
+    /// A removal dux started ended with it still there.
+    NotRemoved,
 }
 
 impl WorktreeStateReason {
@@ -147,6 +149,7 @@ impl WorktreeStateReason {
             Self::SeenMissing => "seen_missing",
             Self::Recreated => "recreated",
             Self::PathReused => "path_reused",
+            Self::NotRemoved => "not_removed",
         }
     }
 }
@@ -219,8 +222,11 @@ pub struct NewWorktreeRecord<'a> {
 pub enum WorktreeLook {
     /// The folder is there.
     There,
-    /// Nothing is at its path and git no longer lists it.
+    /// Nothing is at its path, and for a worktree being created git does not
+    /// list it either: it was never made.
     Missing,
+    /// Nothing is at its path, yet git lists it: it was made and has gone.
+    MissingButListed,
 }
 
 /// A worktree record whose create or removal did not say how it ended, which a
@@ -233,6 +239,8 @@ pub struct UnsettledWorktree {
     pub path: String,
     /// [`WorktreeState::Creating`] or [`WorktreeState::Removing`].
     pub state: WorktreeState,
+    /// The checkout of its project, whose git says whether a create made it.
+    pub project_path: Option<String>,
 }
 
 /// A worktree the records say dux made: live, or removed with its folder left behind.
@@ -364,7 +372,7 @@ const TABLES: &str = r"
     );
     create index if not exists idx_worktree_records_path on worktree_records(path);
     create unique index if not exists idx_worktree_records_live on worktree_records(path)
-        where state in ('creating', 'present', 'removing');
+        where state in ('present', 'removing');
 
     create table if not exists agent_records (
         seq integer primary key autoincrement,
@@ -575,13 +583,18 @@ pub(super) fn record_created_agent(
 }
 
 /// The live record of a new agent's worktree, written when there is none: dux cannot say it
-/// made a worktree it adopted, and an external one is the person's.
+/// made a worktree it adopted, and an external one is the person's. A claim left creating
+/// is the record of the worktree its agent now runs in, so it is the one made.
 fn worktree_of_new_agent(
     conn: &Connection,
     root: &WorktreesRoot,
     session: &AgentSession,
     worktree: crate::model::ProjectWorktree<'_>,
 ) -> Result<WorktreeRecordId> {
+    if let Some(id) = claimed_worktree_at(conn, root, worktree.worktree_path)? {
+        worktree_record_made_in(conn, id, worktree.worktree_path, None)?;
+        return Ok(id);
+    }
     if let Some(id) = live_worktree_at(conn, worktree.worktree_path)? {
         return Ok(id);
     }
@@ -1199,19 +1212,15 @@ pub(super) fn record_worktree_in(
 
 /// Ends every live record at `path` but `keep`: git makes a worktree only where
 /// none is, so whatever a record said was there is not.
-fn end_live_records_at(
-    conn: &Connection,
-    path: &str,
-    keep: Option<WorktreeRecordId>,
-) -> Result<()> {
+fn end_live_records_at(conn: &Connection, path: &str, keep: WorktreeRecordId) -> Result<()> {
     conn.execute(
         &format!(
             "update worktree_records set state = 'gone', state_reason = ?3, \
-             state_changed_at = ?4 where path = ?1 and id is not ?2 and state in {LIVE_STATES}"
+             state_changed_at = ?4 where path = ?1 and id <> ?2 and state in {LIVE_STATES}"
         ),
         params![
             path,
-            keep.map(|id| id.0),
+            keep.0,
             WorktreeStateReason::PathReused.as_str(),
             Utc::now().to_rfc3339()
         ],
@@ -1225,7 +1234,6 @@ pub(super) fn claim_worktree_record_in(
     root: &WorktreesRoot,
     new: &NewWorktreeRecord<'_>,
 ) -> Result<WorktreeRecordId> {
-    end_live_records_at(conn, new.path, None)?;
     insert_worktree(
         conn,
         root,
@@ -1243,11 +1251,22 @@ pub(super) fn worktree_record_made_in(
     path: &str,
     identity: Option<crate::leftover_folders::FolderIdentity>,
 ) -> Result<()> {
-    end_live_records_at(conn, path, Some(id))?;
+    let claimed: Option<String> = conn
+        .query_row(
+            "select path from worktree_records where id = ?1 and state = 'creating'",
+            params![id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(claimed) = claimed else {
+        return Ok(());
+    };
+    end_live_records_at(conn, &claimed, id)?;
+    end_live_records_at(conn, path, id)?;
     conn.execute(
         "update worktree_records set state = 'present', state_changed_at = ?3, \
          made_at = ?3, checked_at = ?3, path = ?2, dev = ?4, ino = ?5, birth_ns = ?6 \
-         where id = ?1 and state = 'creating'",
+         where id = ?1",
         params![
             id.0,
             path,
@@ -1261,19 +1280,24 @@ pub(super) fn worktree_record_made_in(
     Ok(())
 }
 
-impl WorktreeLook {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::There => "there",
-            Self::Missing => "missing",
-        }
-    }
+/// The record a create claimed for the worktree at `path`, still creating because
+/// the write that git made it failed: claimed at `path`, or at the place `path`
+/// has under the worktrees folder when the claim spelled it otherwise.
+fn claimed_worktree_at(
+    conn: &Connection,
+    root: &WorktreesRoot,
+    path: &str,
+) -> Result<Option<WorktreeRecordId>> {
+    Ok(conn
+        .query_row(
+            "select id from worktree_records where state = 'creating' \
+             and (path = ?1 or path_in_root = ?2) order by id desc limit 1",
+            params![path, root.place_of(path)],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(WorktreeRecordId))
 }
-
-/// The `set` clause that settles a creating or removing record by what a look found.
-const SETTLE_BY_LOOK: &str = "state = case when ?2 = 'there' then 'present' \
-     when state = 'creating' then 'not_made' else 'removed' end, \
-     state_changed_at = ?3, checked_at = ?3";
 
 /// [`SessionStore::settle_worktree_record`] on `conn`, for a caller inside a transaction.
 pub(super) fn settle_worktree_record_in(
@@ -1281,25 +1305,89 @@ pub(super) fn settle_worktree_record_in(
     id: WorktreeRecordId,
     look: WorktreeLook,
 ) -> Result<()> {
-    conn.execute(
-        &format!(
-            "update worktree_records set {SETTLE_BY_LOOK} \
-             where id = ?1 and state in ('creating', 'removing')"
+    let state: Option<String> = conn
+        .query_row(
+            "select state from worktree_records where id = ?1",
+            params![id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match (state.as_deref().and_then(WorktreeState::from_stored), look) {
+        (Some(WorktreeState::Creating), WorktreeLook::There) => {
+            let path: String = conn.query_row(
+                "select path from worktree_records where id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )?;
+            worktree_record_made_in(conn, id, &path, None)
+        }
+        (Some(WorktreeState::Creating), WorktreeLook::Missing) => {
+            set_state_by_look(conn, id, WorktreeState::NotMade, None)
+        }
+        (Some(WorktreeState::Creating), WorktreeLook::MissingButListed) => set_state_by_look(
+            conn,
+            id,
+            WorktreeState::Gone,
+            Some(WorktreeStateReason::SeenMissing),
         ),
-        params![id.0, look.as_str(), Utc::now().to_rfc3339()],
-    )
-    .context("failed to settle a worktree's record")?;
+        (Some(WorktreeState::Removing), look) => conn
+            .execute(
+                &format!("update worktree_records set {SETTLE_REMOVAL} where id = ?1"),
+                params![id.0, look.is_there(), Utc::now().to_rfc3339()],
+            )
+            .map(drop)
+            .map_err(Into::into),
+        _ => Ok(()),
+    }
+    .context("failed to settle a worktree's record")
+}
+
+/// Sets the state of record `id` and why, as a look found it.
+fn set_state_by_look(
+    conn: &Connection,
+    id: WorktreeRecordId,
+    state: WorktreeState,
+    reason: Option<WorktreeStateReason>,
+) -> Result<()> {
+    conn.execute(
+        "update worktree_records set state = ?2, state_reason = ?3, \
+         state_changed_at = ?4, checked_at = ?4 where id = ?1",
+        params![
+            id.0,
+            state.as_str(),
+            reason.map(WorktreeStateReason::as_str),
+            Utc::now().to_rfc3339()
+        ],
+    )?;
     Ok(())
 }
+
+impl WorktreeLook {
+    fn is_there(self) -> bool {
+        match self {
+            Self::There => true,
+            Self::Missing | Self::MissingButListed => false,
+        }
+    }
+}
+
+/// The `set` clause that settles a removing record, `?2` being whether a look found
+/// its folder there: a folder still there kept it, unless the removal left only a
+/// folder git no longer counts as a worktree.
+const SETTLE_REMOVAL: &str = "\
+     state = case when ?2 and folder_left_behind = 0 then 'present' else 'removed' end, \
+     state_reason = case when ?2 and folder_left_behind = 0 then 'not_removed' \
+                         else state_reason end, \
+     state_changed_at = ?3, checked_at = ?3";
 
 /// Settles the record being removed at `path` by what a look found once its
 /// removal ended; callers run it in the transaction that forgets the removal.
 pub(super) fn settle_removal_in(conn: &Connection, path: &str, look: WorktreeLook) -> Result<()> {
     conn.execute(
         &format!(
-            "update worktree_records set {SETTLE_BY_LOOK} where path = ?1 and state = 'removing'"
+            "update worktree_records set {SETTLE_REMOVAL} where path = ?1 and state = 'removing'"
         ),
-        params![path, look.as_str(), Utc::now().to_rfc3339()],
+        params![path, look.is_there(), Utc::now().to_rfc3339()],
     )
     .context("failed to settle the record of a removed worktree")?;
     Ok(())
@@ -1308,22 +1396,44 @@ pub(super) fn settle_removal_in(conn: &Connection, path: &str, look: WorktreeLoo
 /// [`SessionStore::worktree_record_rolled_back`] on `conn`, for a caller inside a transaction.
 pub(super) fn worktree_record_rolled_back_in(
     conn: &Connection,
+    root: &WorktreesRoot,
     path: &str,
     look: WorktreeLook,
 ) -> Result<()> {
-    let now = Utc::now().to_rfc3339();
-    match look {
-        WorktreeLook::Missing => conn.execute(
-            "update worktree_records set state = 'removed', state_reason = ?2, \
-             state_changed_at = ?3, checked_at = ?3 where path = ?1 and state = 'present'",
-            params![path, WorktreeStateReason::CreateRollback.as_str(), now],
-        ),
-        WorktreeLook::There => conn.execute(
-            "update worktree_records set checked_at = ?2 where path = ?1 and state = 'present'",
-            params![path, now],
-        ),
+    let found = conn
+        .query_row(
+            "select id, state, folder_left_behind from worktree_records \
+             where state in ('creating', 'present') and (path = ?1 or path_in_root = ?2) \
+             order by state = 'present' desc, id desc limit 1",
+            params![path, root.place_of(path)],
+            |row| {
+                Ok((
+                    WorktreeRecordId(row.get(0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, state, left_behind)) = found else {
+        return Ok(());
+    };
+    if look.is_there() && !left_behind {
+        if state == WorktreeState::Creating.as_str() {
+            worktree_record_made_in(conn, id, path, None)?;
+        }
+        conn.execute(
+            "update worktree_records set checked_at = ?2 where id = ?1",
+            params![id.0, Utc::now().to_rfc3339()],
+        )?;
+    } else {
+        set_state_by_look(
+            conn,
+            id,
+            WorktreeState::Removed,
+            Some(WorktreeStateReason::CreateRollback),
+        )?;
     }
-    .context("failed to record a failed create's worktree")?;
     Ok(())
 }
 
@@ -1407,7 +1517,7 @@ pub(super) fn note_worktree_look_in(
     let now = Utc::now().to_rfc3339();
     let (from, to, reason) = match look {
         WorktreeLook::There => ("gone", "present", None),
-        WorktreeLook::Missing => (
+        WorktreeLook::Missing | WorktreeLook::MissingButListed => (
             "present",
             "gone",
             Some(WorktreeStateReason::SeenMissing.as_str()),
@@ -1484,8 +1594,9 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Settles record `id`, left creating or removing, by what a look at its
-    /// folder found: there means present, missing means never made or removed.
+    /// Settles record `id`, left creating or removing, by what a look at its folder
+    /// found: a creating one is made when there, gone when git lists it with its folder
+    /// gone, else never made; a removing one is removed unless its worktree is still there.
     ///
     /// # Errors
     ///
@@ -1495,13 +1606,14 @@ impl SessionStore {
     }
 
     /// Records what became of the worktree at `path` once a failed create tried to
-    /// take it back: removed when a look found it missing, else still present.
+    /// take it back: removed when a look found it missing or only a folder left, else
+    /// still present. Its record is found also where the create claimed it.
     ///
     /// # Errors
     ///
     /// Fails when the write fails.
     pub fn worktree_record_rolled_back(&self, path: &str, look: WorktreeLook) -> Result<()> {
-        worktree_record_rolled_back_in(&self.conn, path, look)
+        worktree_record_rolled_back_in(&self.conn, &self.worktrees_root, path, look)
     }
 
     /// Answers the live record of the worktree `new` names, writing one in
@@ -1612,7 +1724,7 @@ impl SessionStore {
     /// Fails when the read fails.
     pub fn unsettled_worktree_records(&self) -> Result<Vec<UnsettledWorktree>> {
         let mut stmt = self.conn.prepare(
-            "select id, path, state from worktree_records \
+            "select id, path, state, project_path from worktree_records \
              where state = 'creating' \
                 or (state = 'removing' and path not in \
                     (select worktree_path from pending_worktree_removals)) \
@@ -1623,16 +1735,18 @@ impl SessionStore {
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, path, state) = row?;
+            let (id, path, state, project_path) = row?;
             if let Some(state) = WorktreeState::from_stored(&state) {
                 out.push(UnsettledWorktree {
                     id: WorktreeRecordId(id),
                     path,
                     state,
+                    project_path,
                 });
             }
         }
@@ -1763,9 +1877,9 @@ mod tests {
 
     /// A claim is written before git makes the worktree: git's answer turns it
     /// into a worktree that is there or one never made, and a second claim at the
-    /// same path ends the first record rather than sharing it.
+    /// same path ends the first record only once git has made the new worktree.
     #[test]
-    fn a_claim_becomes_made_or_not_made_and_a_new_claim_at_its_path_ends_it() {
+    fn a_claim_becomes_made_or_not_made_and_ends_a_record_at_its_path_once_made() {
         let (_dir, store) = store();
         let made = store
             .claim_worktree_record(&worktree("/w/a", "p1"))
@@ -1801,6 +1915,11 @@ mod tests {
             .claim_worktree_record(&worktree("/real/w/a", "p1"))
             .unwrap();
         assert_ne!(again, made);
+        assert_eq!(state_of(&store, made), ("present".to_string(), None));
+
+        store
+            .worktree_record_made(again, "/real/w/a", None)
+            .unwrap();
         assert_eq!(
             state_of(&store, made),
             ("gone".to_string(), Some("path_reused".to_string()))
@@ -2185,8 +2304,10 @@ mod tests {
         let cases = [
             (creating("/w/1"), WorktreeLook::There, "present"),
             (creating("/w/2"), WorktreeLook::Missing, "not_made"),
+            (creating("/w/6"), WorktreeLook::MissingButListed, "gone"),
             (removing("/w/3"), WorktreeLook::There, "present"),
             (removing("/w/4"), WorktreeLook::Missing, "removed"),
+            (removing("/w/7"), WorktreeLook::MissingButListed, "removed"),
         ];
         let gone = store
             .record_worktree(
@@ -2288,7 +2409,10 @@ mod tests {
             state_of(&store, ids[0]),
             ("removed".to_string(), Some("agent_delete".to_string()))
         );
-        assert_eq!(state_of(&store, ids[1]).0, "present");
+        assert_eq!(
+            state_of(&store, ids[1]),
+            ("present".to_string(), Some("not_removed".to_string()))
+        );
         assert_eq!(
             count(&store, "select count(*) from pending_worktree_removals"),
             0

@@ -8,7 +8,7 @@ use crate::folder_wait::{FolderLead, Late, Look, Looks, Place, SILENT_AFTER, STA
 use crate::model::SessionStatus;
 use crate::project_browser::{LateProject, ProjectLook};
 use crate::prose::Prose;
-use crate::storage::{UnsettledWorktree, UntippedBranch, WorktreeLook};
+use crate::storage::{UnsettledWorktree, UntippedBranch, WorktreeLook, WorktreeState};
 use crate::worker::WorkerEvent;
 
 use super::auto_reopen::AutoReopenTab;
@@ -48,6 +48,10 @@ type BranchTips = Vec<(UntippedBranch, Option<String>)>;
 /// The reads of branch tips under way, by worktree.
 static TIP_LOOKS: Looks<PathBuf, BranchTips> = Looks::new();
 
+/// The questions to git whether it lists a worktree, by worktree; `None` when
+/// git did not answer.
+static LISTED_LOOKS: Looks<PathBuf, Option<bool>> = Looks::new();
+
 /// The folders dux is still waiting to hear from.
 #[derive(Debug, Default)]
 pub struct StartFolders {
@@ -65,6 +69,9 @@ pub struct StartFolders {
     /// The worktree records a create or a removal left without saying how it
     /// ended, each with the look at its folder that settles it.
     unsettled: Vec<(UnsettledWorktree, Look<Place>)>,
+    /// The records of creates whose folder was not there, each with whether
+    /// git lists the worktree, which tells one made and gone from one never made.
+    unlisted: Vec<(UnsettledWorktree, Look<Option<bool>>)>,
     /// The tabs of agents whose folder answered late that the startup reopen
     /// brings back, for the surface to start as its own start does.
     reopens: Vec<AutoReopenTab>,
@@ -209,24 +216,54 @@ impl Engine {
     }
 
     /// Settle each unsettled worktree record whose folder answered: a folder
-    /// there makes it present, nothing there never made or removed.
+    /// there makes it present, and nothing there removed; a create's record with
+    /// nothing there waits for git to say whether it lists the worktree.
     fn take_unsettled_worktrees(&mut self) {
         let mut answered = Vec::new();
+        let mut unlisted = Vec::new();
         self.start_folders
             .unsettled
             .retain(|(record, look)| match look.take() {
                 Late::Waiting => true,
                 Late::Answered(place) if place.is_unheard() => false,
-                Late::Answered(place) => {
-                    let found = if place.is_gone() {
-                        WorktreeLook::Missing
-                    } else {
-                        WorktreeLook::There
-                    };
-                    answered.push((record.id, found));
+                Late::Answered(place) if !place.is_gone() => {
+                    answered.push((record.id, WorktreeLook::There));
+                    false
+                }
+                Late::Answered(_) if record.state == WorktreeState::Creating => {
+                    unlisted.push(record.clone());
+                    false
+                }
+                Late::Answered(_) => {
+                    answered.push((record.id, WorktreeLook::Missing));
                     false
                 }
                 Late::Never => false,
+            });
+        for record in unlisted {
+            // Without the project's checkout git cannot be asked, and the record stays.
+            let Some(repo) = record.project_path.clone() else {
+                continue;
+            };
+            let path = PathBuf::from(&record.path);
+            let look = LISTED_LOOKS.ask(&path.clone(), move || {
+                crate::git::worktree_registration_checked(Path::new(&repo), &path).ok()
+            });
+            self.start_folders.unlisted.push((record, look));
+        }
+        self.start_folders
+            .unlisted
+            .retain(|(record, look)| match look.take() {
+                Late::Waiting => true,
+                Late::Answered(Some(true)) => {
+                    answered.push((record.id, WorktreeLook::MissingButListed));
+                    false
+                }
+                Late::Answered(Some(false)) => {
+                    answered.push((record.id, WorktreeLook::Missing));
+                    false
+                }
+                Late::Answered(None) | Late::Never => false,
             });
         for (id, found) in answered {
             if let Err(err) = self.session_store.settle_worktree_record(id, found) {

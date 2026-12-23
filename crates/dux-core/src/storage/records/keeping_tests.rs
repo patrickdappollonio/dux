@@ -242,6 +242,80 @@ fn a_worktree_in_the_worktrees_folder_is_recorded_with_its_place_there() {
     );
 }
 
+/// A store whose folder is reached through a link, so the path a create claims
+/// under dux's worktrees folder and the path git names differ in spelling: the
+/// claimed path, git's path, and the store.
+fn store_through_a_link() -> (tempfile::TempDir, String, String, SessionStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = SessionStore::open(&link.join("sessions.sqlite3")).unwrap();
+    let claimed = link.join("worktrees/widget/otter");
+    let named = real.join("worktrees/widget/otter");
+    (
+        dir,
+        claimed.to_string_lossy().into_owned(),
+        named.to_string_lossy().into_owned(),
+        store,
+    )
+}
+
+/// The live worktree records: path, state and why.
+fn live_worktrees(store: &SessionStore) -> Vec<(String, String, Option<String>)> {
+    let mut stmt = store
+        .conn
+        .prepare(
+            "select path, state, state_reason from worktree_records \
+             where state in ('creating', 'present', 'removing') order by id",
+        )
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// A create whose write that git made the worktree failed leaves its record
+/// creating at the path it claimed: the agent saved at the path git named takes
+/// that record, so the worktree has one live record, and a failed create's
+/// rollback finds it.
+#[test]
+fn a_create_whose_made_write_failed_keeps_one_record_its_agent_or_rollback_finds() {
+    let (_dir, claimed, named, store) = store_through_a_link();
+    let mut session = sample_session("s1", "p1", "otter");
+    if let AgentWorkspace::Managed(managed) = &mut session.workspace {
+        managed.worktree_path.clone_from(&named);
+    }
+    let claim = |store: &SessionStore, claimed: &str| {
+        store.claim_worktree_record(&worktree(claimed)).unwrap();
+    };
+
+    claim(&store, &claimed);
+    store.create_session(&session).unwrap();
+    assert_eq!(
+        live_worktrees(&store),
+        [(named.clone(), "present".to_string(), None)]
+    );
+
+    let (_dir, claimed, named, store) = store_through_a_link();
+    claim(&store, &claimed);
+    store
+        .worktree_record_rolled_back(&named, crate::storage::WorktreeLook::Missing)
+        .unwrap();
+    assert_eq!(live_worktrees(&store), []);
+    assert_eq!(
+        count(
+            &store,
+            "select count(*) from worktree_records \
+             where state = 'removed' and state_reason = 'create_rollback'"
+        ),
+        1,
+        "{claimed}"
+    );
+}
+
 /// An open of a database whose records are up to date changes no schema: the
 /// view is not dropped and made again.
 #[test]
