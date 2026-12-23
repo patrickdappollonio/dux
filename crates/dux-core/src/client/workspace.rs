@@ -3545,6 +3545,23 @@ pub enum RestartTabs {
     Restart,
 }
 
+/// The refusal of a recreate of agent `name`'s working copy at `worktree_path` when the dux
+/// offers none for `workspace`, with the dux's reason.
+fn refused_by_dux(workspace: &Workspace, name: &str, worktree_path: &str) -> Result<(), CliError> {
+    match workspace {
+        Workspace::Managed {
+            recreate_refused: Some(refused),
+            ..
+        } => Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "dux did not recreate agent {name}'s working copy at {worktree_path}: {refused}"
+            ),
+        )),
+        Workspace::Managed { .. } | Workspace::Folder { .. } | Workspace::External { .. } => Ok(()),
+    }
+}
+
 /// `dux agents recreate <a>`: check the agent's branch out again where its
 /// working copy was.
 ///
@@ -3612,18 +3629,7 @@ pub fn agents_recreate(
             ),
         ));
     }
-    if let Workspace::Managed {
-        recreate_refused: Some(refused),
-        ..
-    } = &agent.workspace
-    {
-        return Err(CliError::new(
-            Exit::Failed,
-            format!(
-                "dux did not recreate agent {name}'s working copy at {worktree_path}: {refused}"
-            ),
-        ));
-    }
+    refused_by_dux(&agent.workspace, &name, worktree_path)?;
     let offer = if let Workspace::Managed {
         recreate: Some(recreate),
         ..

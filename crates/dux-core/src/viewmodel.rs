@@ -632,7 +632,7 @@ impl AgentWorkspaceView {
         conversation: ConversationResume,
         recreate: Option<RecreateView>,
         checkout: crate::worker::BranchCheckout,
-        replaced: bool,
+        recreate_refused: Option<String>,
     ) -> Self {
         match workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -655,9 +655,8 @@ impl AgentWorkspaceView {
                     no_branch_checked_out: checkout == crate::worker::BranchCheckout::NoBranch,
                     conversation_resumes: conversation == ConversationResume::Resumes,
                     recreate,
-                    recreate_refused: (repo_status == crate::git::FolderRepoStatus::Missing
-                        && replaced)
-                        .then(|| crate::working_copy::REPLACED_WORKING_COPY_INFO_LINE.to_string()),
+                    recreate_refused: recreate_refused
+                        .filter(|_| repo_status == crate::git::FolderRepoStatus::Missing),
                 }
             }
             crate::model::AgentWorkspace::Folder(folder) => Self::Folder {
@@ -1696,7 +1695,8 @@ impl Engine {
                 } else {
                     crate::worker::BranchCheckout::OnBranch
                 },
-                self.worktree_replaced(&s.id),
+                self.worktree_replaced(&s.id)
+                    .then(|| crate::working_copy::REPLACED_WORKING_COPY_INFO_LINE.to_string()),
             ),
             status: s.status.as_str().to_string(),
             auto_reopen_enabled: s.auto_reopen_enabled,
