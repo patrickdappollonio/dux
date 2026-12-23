@@ -9081,8 +9081,7 @@ mod tests {
 
         app.rerun_startup_command_on_agent();
 
-        let said =
-            crate::app::test_support::wait_for_status(&mut app, "no longer a git worktree");
+        let said = crate::app::test_support::wait_for_status(&mut app, "no longer a git worktree");
         assert!(!said.contains("logs"), "{said}");
     }
 

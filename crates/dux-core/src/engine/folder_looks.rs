@@ -46,7 +46,10 @@ impl FolderLooks {
 
     /// Note that a probe of `session_id`'s folder was asked for while one runs.
     pub(crate) fn ask_again(&mut self, session_id: &str) {
-        self.0.entry(session_id.to_string()).or_default().asked_again = true;
+        self.0
+            .entry(session_id.to_string())
+            .or_default()
+            .asked_again = true;
     }
 
     /// Take in a verdict on `session_id`'s folder from a look that began at `looked`.

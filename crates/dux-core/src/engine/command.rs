@@ -2994,7 +2994,8 @@ fn run_session_pull(
     timeout: Option<std::time::Duration>,
     rule: crate::git::RemoteRule,
 ) -> anyhow::Result<PullOutcome> {
-    if let Err(refused) = check.and_then(|check| check.map_or(Ok(()), |check| check.confirm("pull")))
+    if let Err(refused) =
+        check.and_then(|check| check.map_or(Ok(()), |check| check.confirm("pull")))
     {
         return Err(anyhow::Error::new(crate::answer::Refused::prose(
             refused.into_prose(),
@@ -4975,14 +4976,46 @@ mod tests {
             assert!(ok, "git {args:?} failed");
         };
         let origin = root.path().join("origin.git");
-        run(root.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        run(
+            root.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
         let ahead = root.path().join("ahead");
         run(root.path(), &["clone", "-q", "origin.git", "ahead"]);
-        run(&ahead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        run(
+            &ahead,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
         run(&ahead, &["push", "-q", "origin", "HEAD:main"]);
         let behind = root.path().join("behind");
-        run(root.path(), &["clone", "-q", origin.to_str().unwrap(), "behind"]);
-        run(&ahead, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "two"]);
+        run(
+            root.path(),
+            &["clone", "-q", origin.to_str().unwrap(), "behind"],
+        );
+        run(
+            &ahead,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "two",
+            ],
+        );
         run(&ahead, &["push", "-q", "origin", "HEAD:main"]);
         let head = |dir: &std::path::Path| {
             let out = crate::git::test_support::git_command()

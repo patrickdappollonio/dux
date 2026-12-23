@@ -334,9 +334,11 @@ fn another_looks_verdict_does_not_end_the_probe() {
     );
     engine.process_worker_event(reported);
 
-    assert!(engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
-        "x1".to_string()
-    )));
+    assert!(
+        engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
+            "x1".to_string()
+        ))
+    );
 }
 
 /// A verdict from a look that began before the one behind the verdict held,
@@ -376,9 +378,11 @@ fn a_probe_asked_for_while_one_runs_is_followed_by_another() {
         |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
     );
 
-    assert!(engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
-        "x1".to_string()
-    )));
+    assert!(
+        engine.is_in_flight(&crate::engine::InFlightKey::FolderRepoProbe(
+            "x1".to_string()
+        ))
+    );
 }
 
 /// The browser's own look at the folder may record what it found; a look
@@ -1205,8 +1209,9 @@ fn an_agent_terminal_gets_the_projects_environment_only_once_git_confirms_its_fo
         }
     }
     assert!(
-        said.iter().any(|said| said.contains("global environment variables only")
-            && said.contains("no longer a git worktree")),
+        said.iter()
+            .any(|said| said.contains("global environment variables only")
+                && said.contains("no longer a git worktree")),
         "{said:?}"
     );
 }

@@ -1960,7 +1960,10 @@ mod tests {
         // folder's sentence (422), distinct from the unknown-session 404 above.
         match svc.get("s_err").await {
             Err(GitError::Refused(said)) => {
-                assert!(said.plain().contains("no longer a git worktree"), "{said:?}");
+                assert!(
+                    said.plain().contains("no longer a git worktree"),
+                    "{said:?}"
+                );
             }
             _ => panic!("expected a refusal for a non-repo worktree"),
         }
