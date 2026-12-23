@@ -1094,8 +1094,13 @@ pub struct Engine {
     /// Managed agents whose worktree record a look or a branch-sync pass found replaced by a
     /// folder dux cannot confirm it made, so nothing dux does reaches their folder and no
     /// recreate is offered for them. Learned once from the records at start and then from
-    /// what the looks and the passes report; read through [`Engine::worktree_replaced`].
+    /// what the looks and the passes report, and held to the records at each branch-sync
+    /// plan; read through [`Engine::worktree_replaced`].
     pub replaced_worktrees: HashSet<String>,
+    /// Whether the records of which worktrees were found replaced could not be read at start,
+    /// so no managed agent's worktree is in reach until a branch-sync plan reads them; read
+    /// through [`Engine::worktree_unconfirmed`].
+    pub replaced_worktrees_unread: bool,
     /// The changed-files failure streaks, shared by both pollers so both surfaces say
     /// the same thing. Fed through [`Engine::note_changed_files_outcome`], never directly.
     pub changed_files_failures: crate::changes_status::ChangedFilesFailures,
@@ -3966,6 +3971,43 @@ pub(crate) mod in_flight_hooks {
     }
 }
 
+/// Why dux cannot confirm a managed agent's worktree is the one it made, so nothing it does
+/// reaches the folder there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WorktreeUnconfirmed {
+    /// A look or a branch-sync pass found a folder other than the one dux made at its path.
+    Replaced,
+    /// The records of which worktrees were found replaced could not be read.
+    RecordsUnread,
+}
+
+impl WorktreeUnconfirmed {
+    /// Why nothing dux does reaches agent `agent`'s working copy at `folder`.
+    fn prose(self, agent: &str, folder: &Path) -> crate::prose::Prose {
+        match self {
+            Self::Replaced => crate::working_copy::replaced_working_copy_prose(agent, folder),
+            Self::RecordsUnread => crate::working_copy::records_unread_prose(agent, folder),
+        }
+    }
+
+    /// The refusal of `doing` in agent `agent`'s working copy at `folder`.
+    pub(crate) fn write_refusal(
+        self,
+        agent: &str,
+        doing: crate::prose::Prose,
+        folder: &Path,
+    ) -> crate::prose::Prose {
+        match self {
+            Self::Replaced => {
+                crate::working_copy::replaced_working_copy_write_refusal(agent, doing, folder)
+            }
+            Self::RecordsUnread => {
+                crate::working_copy::records_unread_write_refusal(agent, doing, folder)
+            }
+        }
+    }
+}
+
 /// What the records say of the worktree dux made for a managed agent, as the branch sync
 /// enrolls it.
 pub(crate) enum MadeWorktreeNow {
@@ -3987,6 +4029,11 @@ pub(crate) enum MadeWorktreeNow {
             crate::leftover_folders::FolderIdentity,
         )>,
     ),
+    /// No record says it is present or gone: none, or one being made or removed, or not an
+    /// agent in a working copy dux made.
+    Unsettled,
+    /// The records could not be read.
+    Unread,
 }
 
 /// The failures branch sync has logged: a worktree's path and which read of it failed.
@@ -4692,11 +4739,8 @@ impl Engine {
     /// name chip.
     pub fn directory_out_of_reach_prose(&self, session_id: &str) -> Option<crate::prose::Prose> {
         let session = self.session_by_id(session_id)?;
-        if self.worktree_replaced(session_id) {
-            return Some(crate::working_copy::replaced_working_copy_prose(
-                &session.display_label(),
-                Path::new(session.directory()),
-            ));
+        if let Some(refusal) = self.worktree_unconfirmed_prose(session_id) {
+            return Some(refusal);
         }
         let status = self.folder_repo_status(session_id);
         if status != crate::git::FolderRepoStatus::Missing {
@@ -4724,9 +4768,34 @@ impl Engine {
         self.replaced_worktrees.contains(session_id)
     }
 
+    /// Why dux cannot confirm managed agent `session_id`'s worktree is the one it made, so
+    /// nothing it does reaches the folder there: a look or a pass found another folder at its
+    /// path, or the start could not read which ones were found so. `None` for any other agent.
+    /// Asks memory only.
+    pub(crate) fn worktree_unconfirmed(&self, session_id: &str) -> Option<WorktreeUnconfirmed> {
+        if self.worktree_replaced(session_id) {
+            return Some(WorktreeUnconfirmed::Replaced);
+        }
+        (self.replaced_worktrees_unread
+            && self
+                .session_by_id(session_id)
+                .is_some_and(|session| session.workspace.as_managed().is_some()))
+        .then_some(WorktreeUnconfirmed::RecordsUnread)
+    }
+
+    /// The sentence every action that touches agent `session_id`'s folder refuses with while
+    /// dux cannot confirm its worktree is the one it made, as [`Self::worktree_unconfirmed`]
+    /// tells; `None` when nothing says so. Asks memory only.
+    pub fn worktree_unconfirmed_prose(&self, session_id: &str) -> Option<crate::prose::Prose> {
+        let why = self.worktree_unconfirmed(session_id)?;
+        let session = self.session_by_id(session_id)?;
+        Some(why.prose(&session.display_label(), Path::new(session.directory())))
+    }
+
     /// Learn that a look found a folder dux cannot confirm it made at managed agent
     /// `session_id`'s worktree; on a change, the branch and pull-request plans and the changes
-    /// watch follow it. Answers whether it changed.
+    /// watch follow it, and the person hears of any of the agent's programs still running
+    /// there. Answers whether it changed.
     pub(crate) fn learn_worktree_replaced(&mut self, session_id: &str) -> bool {
         let changed = self
             .session_by_id(session_id)
@@ -4734,8 +4803,38 @@ impl Engine {
             && self.replaced_worktrees.insert(session_id.to_string());
         if changed {
             self.follow_worktree_verdict(session_id);
+            self.tell_of_programs_left_running(session_id);
         }
         changed
+    }
+
+    /// Tell the person, in a status that stays until dismissed, that a provider or terminal of
+    /// agent `session_id` is still running in the folder dux just found is not the one it made:
+    /// dux stops none of them and starts nothing new there. Says nothing when none runs.
+    fn tell_of_programs_left_running(&self, session_id: &str) {
+        let Some(session) = self.session_by_id(session_id) else {
+            return;
+        };
+        let provider_runs = self
+            .tab_ids_for_session(session_id)
+            .iter()
+            .any(|tab| self.providers.contains_key(tab));
+        let terminal_runs = self
+            .companion_terminals
+            .values()
+            .any(|terminal| {
+                terminal.owner.as_ref() == crate::model::TerminalOwnerRef::Session(session_id)
+            });
+        if !provider_runs && !terminal_runs {
+            return;
+        }
+        self.post_status(
+            StatusUpdate::warning(crate::working_copy::replaced_while_running_text(
+                &session.display_label(),
+                Path::new(session.directory()),
+            ))
+            .sticky(),
+        );
     }
 
     /// Learn that the folder dux made is back at agent `session_id`'s worktree, as
@@ -4762,7 +4861,7 @@ impl Engine {
     /// found a worktree of its project's repository. False for a standalone folder, whose
     /// enumerators ask their own questions.
     pub(crate) fn worktree_out_of_reach(&self, session_id: &str) -> bool {
-        self.worktree_replaced(session_id)
+        self.worktree_unconfirmed(session_id).is_some()
             || self.session_by_id(session_id).is_some_and(|session| {
                 session.workspace.project_worktree().is_some()
                     && !session
@@ -6266,12 +6365,18 @@ impl Engine {
 
     /// Refreshes the shared session snapshot used by the branch-sync background
     /// worker.
-    pub fn update_branch_sync_sessions(&self) {
+    pub fn update_branch_sync_sessions(&mut self) {
         let previous = self
             .branch_sync_sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let records: HashMap<String, MadeWorktreeNow> = self
+            .sessions
+            .iter()
+            .map(|session| (session.id.clone(), self.made_worktree_now(session)))
+            .collect();
+        self.hold_verdicts_to_records(&records);
         // The database is read outside the plan's lock, so the branch-sync worker
         // never waits on a rebuild for a plan to read; the plan is swapped in below.
         // A standalone agent has no branch to keep in step with, and a worktree that is
@@ -6281,7 +6386,7 @@ impl Engine {
             .sessions
             .iter()
             .filter(|s| self.worktree_replaced(&s.id) || !self.worktree_out_of_reach(&s.id))
-            .filter_map(|s| self.branch_sync_entry(s, &previous))
+            .filter_map(|s| self.branch_sync_entry(s, &previous, records.get(&s.id)?))
             .collect();
         *self
             .branch_sync_sessions
@@ -6289,19 +6394,84 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
     }
 
-    /// The branch-sync entry for `session`, keeping its entry in `previous` when
-    /// the database cannot answer what history the agent has.
+    /// Hold what memory knows of each managed agent's worktree, being replaced or not, to
+    /// `records`, what the records say of each now: memory learns a worktree the records say
+    /// was replaced and forgets one they say is present. Once every record was read after the
+    /// start could not read them, every managed agent's worktree is in reach again but for
+    /// those. Agents whose worktree changed this way follow it as a learned verdict does.
+    fn hold_verdicts_to_records(&mut self, records: &HashMap<String, MadeWorktreeNow>) {
+        let mut learned = Vec::new();
+        for (session_id, now) in records {
+            let replaced = self.replaced_worktrees.contains(session_id);
+            match now {
+                MadeWorktreeNow::Replaced(_) if !replaced => {
+                    self.replaced_worktrees.insert(session_id.clone());
+                    learned.push(session_id.clone());
+                }
+                MadeWorktreeNow::Present(_) if replaced => {
+                    self.replaced_worktrees.remove(session_id);
+                    learned.push(session_id.clone());
+                }
+                MadeWorktreeNow::Replaced(_)
+                | MadeWorktreeNow::Present(_)
+                | MadeWorktreeNow::Gone
+                | MadeWorktreeNow::Unsettled
+                | MadeWorktreeNow::Unread => {}
+            }
+        }
+        let all_read = !records
+            .values()
+            .any(|now| matches!(now, MadeWorktreeNow::Unread));
+        let lifted = self.replaced_worktrees_unread && all_read;
+        if lifted {
+            self.replaced_worktrees_unread = false;
+            crate::logger::info(
+                "dux read its records of which worktrees it found replaced, so it works in the \
+                 worktrees of its agents again but for those",
+            );
+        }
+        if learned.is_empty() && !lifted {
+            return;
+        }
+        learned.sort();
+        for session_id in &learned {
+            let replaced = self.replaced_worktrees.contains(session_id);
+            crate::logger::info(&format!(
+                "[{session_id}] the records say the folder at the agent's worktree {}, which dux \
+                 had not learned",
+                if replaced {
+                    "is not the one dux made"
+                } else {
+                    "is the one dux made"
+                }
+            ));
+            if replaced {
+                self.tell_of_programs_left_running(session_id);
+            }
+        }
+        self.update_pr_sync_sessions();
+        let watched: Vec<String> = if lifted {
+            self.sessions.iter().map(|s| s.id.clone()).collect()
+        } else {
+            learned
+        };
+        for session_id in watched {
+            self.rewatch_if_watched(&session_id);
+        }
+    }
+
+    /// The branch-sync entry for `session`, whose worktree's record says `now`, keeping its
+    /// entry in `previous` when the database cannot answer what history the agent has.
     fn branch_sync_entry(
         &self,
         session: &crate::model::AgentSession,
         previous: &[BranchSyncEntry],
+        now: &MadeWorktreeNow,
     ) -> Option<BranchSyncEntry> {
         let worktree = session.workspace.project_worktree()?;
-        let recorded_folder = match (
-            self.made_worktree_now(session),
-            self.worktree_replaced(&session.id),
-        ) {
-            (MadeWorktreeNow::Present(recorded), false) => recorded,
+        let recorded_folder = match (now, self.worktree_replaced(&session.id)) {
+            (MadeWorktreeNow::Present(recorded), false) => *recorded,
+            (MadeWorktreeNow::Unsettled | MadeWorktreeNow::Unread, false) => None,
             (MadeWorktreeNow::Replaced(recorded), true) => {
                 return Some(BranchSyncEntry {
                     session_id: session.id.clone(),
@@ -6311,12 +6481,15 @@ impl Engine {
                     created_at: session.created_at,
                     unidentified_birth: None,
                     recorded_tips: Vec::new(),
-                    recorded_folder: Some(recorded),
+                    recorded_folder: Some(*recorded),
                     awaits_return: true,
                 });
             }
             (MadeWorktreeNow::Gone | MadeWorktreeNow::Replaced(_), _)
-            | (MadeWorktreeNow::Present(_), true) => return None,
+            | (
+                MadeWorktreeNow::Present(_) | MadeWorktreeNow::Unsettled | MadeWorktreeNow::Unread,
+                true,
+            ) => return None,
         };
         let history = match self.session_store.load_branch_history(&session.id) {
             Ok(history) => history,
@@ -6376,7 +6549,7 @@ impl Engine {
         session: &crate::model::AgentSession,
     ) -> MadeWorktreeNow {
         if session.workspace.as_managed().is_none() {
-            return MadeWorktreeNow::Present(None);
+            return MadeWorktreeNow::Unsettled;
         }
         match self.session_store.agent_worktree_now(&session.id) {
             Ok(Some(record)) => match record.state {
@@ -6392,16 +6565,16 @@ impl Engine {
                 crate::storage::WorktreeState::Creating
                 | crate::storage::WorktreeState::NotMade
                 | crate::storage::WorktreeState::Removing
-                | crate::storage::WorktreeState::Removed => MadeWorktreeNow::Present(None),
+                | crate::storage::WorktreeState::Removed => MadeWorktreeNow::Unsettled,
             },
-            Ok(None) => MadeWorktreeNow::Present(None),
+            Ok(None) => MadeWorktreeNow::Unsettled,
             Err(error) => {
                 crate::logger::warn(&format!(
                     "could not read the worktree record of agent {} for the branch-sync plan: \
                      {error:#}",
                     session.id
                 ));
-                MadeWorktreeNow::Present(None)
+                MadeWorktreeNow::Unread
             }
         }
     }
@@ -7238,11 +7411,7 @@ impl Engine {
         Some(match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
                 let worktree = PathBuf::from(&managed.worktree_path);
-                if let Some(refusal) = self
-                    .worktree_replaced(session_id)
-                    .then(|| self.directory_out_of_reach_prose(session_id))
-                    .flatten()
-                {
+                if let Some(refusal) = self.worktree_unconfirmed_prose(session_id) {
                     return Some(SessionGitAccess::Replaced { worktree, refusal });
                 }
                 match status {
@@ -7413,10 +7582,9 @@ impl Engine {
     pub(crate) fn folder_check(&self, session: &AgentSession) -> FolderCheck {
         let check = FolderCheck::new(session, self.project_checkout(session))
             .reporting_to(self.worker_tx.clone());
-        if self.worktree_replaced(&session.id) {
-            check.refusing_as_replaced()
-        } else {
-            check
+        match self.worktree_unconfirmed(&session.id) {
+            Some(why) => check.refusing_as(why),
+            None => check,
         }
     }
 
@@ -7662,9 +7830,7 @@ impl Engine {
             });
         }
         // Refused before a forced reconnect stops the provider running there.
-        if self.worktree_replaced(session_id)
-            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
-        {
+        if let Some(refusal) = self.worktree_unconfirmed_prose(session_id) {
             return Ok(ReconnectPlan::WorktreeMissing {
                 message: refusal.into(),
             });
@@ -8315,17 +8481,15 @@ impl Engine {
     }
 
     /// Why no new tab starts for agent `session_id`: it is mid-deletion, so its worktree is
-    /// about to go and a fresh provider would race `git::remove_worktree`, or a look found a
-    /// folder dux cannot confirm it made at its worktree.
+    /// about to go and a fresh provider would race `git::remove_worktree`, or dux cannot
+    /// confirm the folder at its worktree is the one it made.
     fn new_tab_refusal(&self, session_id: &str) -> Option<anyhow::Error> {
         if self.closing_sessions.contains(session_id) {
             return Some(anyhow::anyhow!(
                 "this agent is being deleted; cannot start a new tab"
             ));
         }
-        self.worktree_replaced(session_id)
-            .then(|| self.directory_out_of_reach_prose(session_id))
-            .flatten()
+        self.worktree_unconfirmed_prose(session_id)
             .map(|refusal| crate::answer::Refused::prose(refusal).into())
     }
 
@@ -9752,7 +9916,7 @@ mod tests {
     /// is still whole, so it keeps being rebuilt rather than freezing.
     #[test]
     fn a_poisoned_branch_sync_plan_is_still_rebuilt() {
-        let (engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
         let plan = Arc::clone(&engine.branch_sync_sessions);
         let _ = std::thread::spawn(move || {
             let _guard = plan.lock().expect("lock");
@@ -10805,7 +10969,7 @@ mod tests {
 
     #[test]
     fn the_branch_watcher_never_enrols_a_standalone_agent() {
-        let (engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
         engine.update_branch_sync_sessions();
         let enrolled: Vec<String> = engine
             .branch_sync_sessions

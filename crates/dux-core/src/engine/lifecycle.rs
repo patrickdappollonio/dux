@@ -2025,14 +2025,16 @@ pub struct RecreateWorkingCopyInputs {
 impl Engine {
     /// What recreating this agent's working copy would involve, or `None` when there
     /// is nothing to recreate: a MANAGED agent whose directory is gone, and whose worktree
-    /// a look did not find replaced by a folder dux cannot confirm it made.
+    /// dux has no reason to doubt is the one it made.
     pub fn recreate_working_copy_inputs(
         &self,
         session_id: &str,
     ) -> Option<RecreateWorkingCopyInputs> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let managed = session.workspace.as_managed()?;
-        if !self.working_copy_missing(session_id) || self.worktree_replaced(session_id) {
+        if !self.working_copy_missing(session_id)
+            || self.worktree_unconfirmed(session_id).is_some()
+        {
             return None;
         }
         Some(RecreateWorkingCopyInputs {
@@ -2393,13 +2395,18 @@ impl Engine {
                 })
             });
         let replaced = || {
-            let session = self
-                .session_by_id(session_id)
-                .filter(|_| self.worktree_replaced(session_id))?;
-            Some(crate::working_copy::replaced_working_copy_refusal(
-                std::path::Path::new(session.managed_worktree()?),
-                &session.display_label(),
-            ))
+            let session = self.session_by_id(session_id)?;
+            match self.worktree_unconfirmed(session_id)? {
+                crate::engine::WorktreeUnconfirmed::Replaced => {
+                    Some(crate::working_copy::replaced_working_copy_refusal(
+                        std::path::Path::new(session.managed_worktree()?),
+                        &session.display_label(),
+                    ))
+                }
+                crate::engine::WorktreeUnconfirmed::RecordsUnread => {
+                    self.worktree_unconfirmed_prose(session_id).map(Into::into)
+                }
+            }
         };
         match refusal.or_else(replaced) {
             Some(refusal) => crate::answer::Refused::status(refusal).into(),

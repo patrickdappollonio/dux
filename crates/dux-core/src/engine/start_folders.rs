@@ -218,8 +218,9 @@ impl Engine {
     }
 
     /// Learn, once at start, which agents' worktrees an earlier look found replaced by a
-    /// folder dux cannot confirm it made; the looks and the branch-sync passes tell the rest.
-    /// A read that fails is logged, and the next look tells them again.
+    /// folder dux cannot confirm it made; the looks and the branch-sync passes tell the rest,
+    /// and each branch-sync plan holds memory to the records. A read that fails is logged
+    /// once, and no managed agent's worktree is in reach until a branch-sync plan reads them.
     pub(crate) fn learn_replaced_worktrees(&mut self) {
         match self.session_store.agents_with_replaced_worktrees() {
             Ok(agents) => {
@@ -232,10 +233,13 @@ impl Engine {
                     }
                 }
             }
-            Err(err) => crate::logger::warn(&format!(
-                "could not read which agents' worktrees a look found replaced, so the next look \
-                 says it again: {err:#}"
-            )),
+            Err(err) => {
+                self.replaced_worktrees_unread = true;
+                crate::logger::warn(&format!(
+                    "could not read which agents' worktrees a look found replaced, so dux works \
+                     in no agent's worktree it made until a branch-sync plan reads them: {err:#}"
+                ));
+            }
         }
     }
 

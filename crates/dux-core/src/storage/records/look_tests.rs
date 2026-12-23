@@ -1574,6 +1574,22 @@ fn a_working_copy_on_a_branch_dux_cannot_prove_is_recreated_over_its_recorded_re
 /// Waits until a branch-sync pass of `engine`'s running loop has looked at `worktree` once
 /// more after now and the pass before it has ended, handing the engine what its workers send.
 fn next_pass_over(engine: &mut crate::engine::Engine, worktree: &std::path::Path) {
+    next_pass_said(engine, worktree);
+}
+
+/// [`next_pass_over`], answering each status the workers sent meanwhile: its sentence and
+/// whether it stays until dismissed.
+fn next_pass_said(
+    engine: &mut crate::engine::Engine,
+    worktree: &std::path::Path,
+) -> Vec<(String, bool)> {
+    let mut said = Vec::new();
+    let mut hand = |engine: &mut crate::engine::Engine, event: crate::worker::WorkerEvent| {
+        if let crate::worker::WorkerEvent::PollerStatus(status) = &event {
+            said.push((status.message.clone(), status.sticky));
+        }
+        let _ = engine.process_worker_event(event);
+    };
     for _ in 0..2 {
         let (looked_tx, looked_rx) = std::sync::mpsc::channel();
         crate::engine::branch_sync_hooks::before_look(
@@ -1589,7 +1605,7 @@ fn next_pass_over(engine: &mut crate::engine::Engine, worktree: &std::path::Path
                 .worker_rx
                 .recv_timeout(std::time::Duration::from_millis(20))
             {
-                let _ = engine.process_worker_event(event);
+                hand(engine, event);
             }
         }
     }
@@ -1597,8 +1613,9 @@ fn next_pass_over(engine: &mut crate::engine::Engine, worktree: &std::path::Path
         .worker_rx
         .recv_timeout(std::time::Duration::from_millis(200))
     {
-        let _ = engine.process_worker_event(event);
+        hand(engine, event);
     }
+    said
 }
 
 /// Puts a folder of its own, with a file in it, at `worktree`, as a person's copy is.
@@ -1795,4 +1812,147 @@ fn a_working_copy_written_through_a_link_is_recreated_over_its_recorded_registra
     crate::working_copy::recreate_working_copy(&repo, &through_link, "otter", "main", &owner)
         .expect("the working copy is put back over its own registration");
     assert!(worktree.exists());
+}
+
+/// Marks the record of `worktree` gone, replaced, behind the engine's back, as a look in
+/// another run or one whose verdict never reached the engine did.
+fn replaced_in_the_records(store: &SessionStore, worktree: &std::path::Path) {
+    let identity = crate::leftover_folders::folder_identity(worktree)
+        .unwrap()
+        .expect("a folder");
+    store
+        .conn
+        .execute(
+            "update worktree_records set state = 'gone', state_reason = 'replaced' where id = ?1",
+            rusqlite::params![record_id_at(store, worktree)],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "update worktree_records set dev = ?2, ino = ?3, birth_ns = ?4 where id = ?1",
+            rusqlite::params![
+                record_id_at(store, worktree),
+                identity.dev.cast_signed(),
+                identity.ino.cast_signed(),
+                identity.birth_ns
+            ],
+        )
+        .unwrap();
+}
+
+/// A record that says an agent's worktree was replaced, which the engine's memory does not
+/// know, is learned at the next branch-sync plan: dux leaves the folder alone from then on.
+#[test]
+fn a_branch_sync_plan_learns_a_replaced_worktree_the_engine_did_not_know() {
+    let (mut engine, _tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    replaced_in_the_records(&engine.session_store, &worktrees[0]);
+
+    engine.update_branch_sync_sessions();
+
+    let said = a_terminal_opens(&mut engine);
+    assert!(
+        said.as_ref()
+            .is_err_and(|said| said.contains("cannot confirm the folder at")),
+        "{said:?}"
+    );
+}
+
+/// A record that says an agent's worktree is present while the engine's memory says it was
+/// replaced is learned at the next branch-sync plan: dux works in the folder again.
+#[test]
+fn a_branch_sync_plan_forgets_a_replaced_worktree_the_records_say_is_present() {
+    let (mut engine, _tmp, _repo, _worktrees) = engine_with_records(&["agent"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    engine.replaced_worktrees.insert("s-agent".to_string());
+    assert!(a_terminal_opens(&mut engine).is_err());
+
+    engine.update_branch_sync_sessions();
+
+    assert_eq!(a_terminal_opens(&mut engine), Ok(()));
+}
+
+/// A start that cannot read which worktrees were found replaced says so once in dux.log and
+/// leaves every agent in a working copy dux made out of reach, each refusal saying why, until
+/// a branch-sync plan reads the records.
+#[test]
+fn a_start_that_cannot_read_the_records_leaves_every_managed_agent_out_of_reach_until_it_can() {
+    let (mut engine, _tmp, _repo, _worktrees) = engine_with_records(&["agent"]);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let _reads = engine.session_store.refuse_every_read_for_tests();
+
+    let ((), logged) = crate::logger::capture_for_test(|| engine.learn_replaced_worktrees());
+    let refused = [a_terminal_opens(&mut engine), a_terminal_opens(&mut engine)];
+    engine.update_branch_sync_sessions();
+    let still = a_terminal_opens(&mut engine);
+    engine.session_store.conn.flush_prepared_statement_cache();
+    engine
+        .session_store
+        .conn
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .unwrap();
+    engine.update_branch_sync_sessions();
+
+    let about = logged
+        .iter()
+        .filter(|line| line.contains("could not read"))
+        .count();
+    assert_eq!(about, 1, "{logged:?}");
+    for said in refused.iter().chain([&still]) {
+        assert!(
+            said.as_ref()
+                .is_err_and(|said| said.contains("could not read its records")),
+            "{said:?}"
+        );
+    }
+    assert_eq!(a_terminal_opens(&mut engine), Ok(()));
+}
+
+/// Once a branch-sync pass finds a folder other than the one dux made at an agent's worktree
+/// while a terminal of the agent runs there, dux leaves the terminal running and tells the
+/// person once, in a status that stays, that programs already running there keep running and
+/// that it starts nothing new there; a later plan says nothing more.
+#[test]
+fn a_replaced_worktree_with_a_terminal_running_there_is_said_once_and_the_terminal_runs_on() {
+    let (mut engine, tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = worktrees[0].clone();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    let (terminal, _) = engine
+        .create_companion_terminal("s-agent", 24, 80)
+        .expect("a terminal in the agent's worktree");
+    std::fs::rename(&worktree, tmp.path().join("aside")).unwrap();
+    another_folder_at(&worktree);
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+    engine.spawn_branch_sync_worker();
+
+    let first = next_pass_said(&mut engine, &worktree);
+    engine.update_branch_sync_sessions();
+    let later = next_pass_said(&mut engine, &worktree);
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    let told: Vec<_> = first
+        .iter()
+        .chain(&later)
+        .filter(|(said, _)| said.contains("keep running"))
+        .collect();
+    assert_eq!(told.len(), 1, "{first:?} {later:?}");
+    let (said, sticky) = told[0];
+    assert!(*sticky, "{said}");
+    assert!(said.contains("s-agent-title"), "{said}");
+    assert!(said.contains("start nothing new"), "{said}");
+    let running = engine
+        .companion_terminals
+        .get(&terminal)
+        .expect("the terminal is still there");
+    assert!(running.client.is_live(), "the terminal was stopped");
 }

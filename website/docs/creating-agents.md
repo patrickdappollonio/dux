@@ -850,15 +850,19 @@ worktree with `git worktree remove` and its path, then recreate. That command le
 registrations of your other worktrees as they are, a worktree on a disk that is not mounted
 included.
 
-While an agent runs, dux notices a worktree of yours put where the agent's was: the agent
-keeps the branch dux gave it, and its delete dialog offers none of your branches. From then
-on dux leaves that folder alone for the agent, as it does a folder that is gone: the Changes
+While an agent runs, dux notices a worktree of yours put where the agent's was, at its
+branch check (`branch_sync_interval` in `[ui]`; with it set to 0, only when dux starts or
+lists the project's worktrees, as its worktree manager does): the agent keeps the branch dux
+gave it, and its delete dialog offers none of your branches. From then on dux leaves that
+folder alone for the agent, as it does a folder that is gone: the Changes
 pane says why instead of listing what is there, and staging, unstaging, committing and
 discarding, push, pull, the startup command's rerun, a terminal, starting, restarting or
 adding a tab, a fork, renaming the agent together with its branch and, in the browser,
 opening, saving, creating, renaming or deleting a file in the editor and dropping a file
-for the agent are refused and say why. dux remembers this across a restart, and moving the
-folder dux made back to its path ends it.
+for the agent are refused and say why. The agent's CLI and its terminals that were already
+running in that folder keep running: dux stops none of them, and tells you once, in a
+message that stays until you dismiss it, that it starts nothing new there. dux remembers
+this across a restart, and moving the folder dux made back to its path ends it.
 
 Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree
 only while it is still the one dux made. A delete leaves the folder you put in its place,

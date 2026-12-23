@@ -466,3 +466,15 @@ fn whether_a_replaced_worktree_is_in_reach_is_answered_without_the_database() {
     assert!(recreate.is_none());
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+/// A deleted agent is forgotten as one whose worktree was found replaced, so an agent that
+/// later has its id inherits nothing of it.
+#[test]
+fn a_deleted_agent_is_forgotten_as_one_whose_worktree_was_replaced() {
+    let (mut engine, _tmp, _repo, _worktree) = replaced();
+    assert!(engine.worktree_replaced("s-agent"));
+
+    engine.finish_delete_session("s-agent").unwrap();
+
+    assert!(!engine.worktree_replaced("s-agent"));
+}

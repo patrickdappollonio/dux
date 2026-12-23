@@ -25,9 +25,9 @@ pub struct FolderCheck {
     project: Option<PathBuf>,
     /// Where the corrected verdict goes: the engine's own worker channel.
     report: Option<Sender<WorkerEvent>>,
-    /// Whether a look found a folder other than the one dux made at a managed agent's
-    /// worktree, so the check refuses without asking git.
-    replaced: bool,
+    /// Why dux cannot confirm a managed agent's worktree is the one it made, so the check
+    /// refuses without asking git; `None` when nothing says so.
+    unconfirmed: Option<super::WorktreeUnconfirmed>,
 }
 
 impl PartialEq for FolderCheck {
@@ -38,7 +38,7 @@ impl PartialEq for FolderCheck {
             && self.folder == other.folder
             && self.kind == other.kind
             && self.project == other.project
-            && self.replaced == other.replaced
+            && self.unconfirmed == other.unconfirmed
     }
 }
 
@@ -51,7 +51,7 @@ impl std::hash::Hash for FolderCheck {
         self.folder.hash(state);
         self.kind.hash(state);
         self.project.hash(state);
-        self.replaced.hash(state);
+        self.unconfirmed.hash(state);
     }
 }
 
@@ -66,14 +66,14 @@ impl FolderCheck {
             kind: session.workspace.kind(),
             project,
             report: None,
-            replaced: false,
+            unconfirmed: None,
         }
     }
 
-    /// This check, refusing without asking git: a look found a folder other than the one dux
-    /// made at the agent's worktree.
-    pub(crate) fn refusing_as_replaced(mut self) -> Self {
-        self.replaced = true;
+    /// This check, refusing without asking git because dux cannot confirm the agent's
+    /// worktree is the one it made, for `why`.
+    pub(crate) fn refusing_as(mut self, why: super::WorktreeUnconfirmed) -> Self {
+        self.unconfirmed = Some(why);
         self
     }
 
@@ -109,14 +109,12 @@ impl FolderCheck {
     ///
     /// The refusal, when git finds anything else at the folder.
     pub fn confirm(&self, doing: impl Into<Prose>) -> Result<(), FolderRefused> {
-        if self.replaced {
-            return Err(FolderRefused(
-                crate::working_copy::replaced_working_copy_write_refusal(
-                    &self.agent,
-                    doing.into(),
-                    &self.folder,
-                ),
-            ));
+        if let Some(why) = self.unconfirmed {
+            return Err(FolderRefused(why.write_refusal(
+                &self.agent,
+                doing.into(),
+                &self.folder,
+            )));
         }
         let looked = std::time::Instant::now();
         if self.holds() {
@@ -295,7 +293,7 @@ impl FolderCheck {
             kind: AgentWorkspaceKind::Managed,
             project: None,
             report: None,
-            replaced: false,
+            unconfirmed: None,
         }
     }
 }

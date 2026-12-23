@@ -434,6 +434,61 @@ pub(crate) fn replaced_working_copy_prose(agent_name: &str, folder: &Path) -> Pr
         .text(REPLACED_WORKING_COPY_REMEDY)
 }
 
+/// What the person can do while dux cannot read its records of the worktrees it made.
+const RECORDS_UNREAD_REMEDY: &str = "; see dux.log, and restart dux once its session database \
+     can be read.";
+
+/// The refusal of `doing` ("stage the file", "push") in agent `agent_name`'s working copy at
+/// `folder` while dux could not read its records of the worktrees it made: it cannot confirm
+/// the folder is its own, so it writes nothing there until it can.
+pub(crate) fn records_unread_write_refusal(
+    agent_name: &str,
+    doing: Prose,
+    folder: &Path,
+) -> Prose {
+    Prose::new()
+        .text("dux did not ")
+        .then(doing)
+        .text(" for agent ")
+        .quoted(agent_name)
+        .text(" because it could not read its records of the worktrees it made, so it cannot \
+               confirm the folder at ")
+        .name(shorten_home(folder))
+        .text(" is the one it made")
+        .text(RECORDS_UNREAD_REMEDY)
+}
+
+/// Why nothing dux does reaches agent `agent_name`'s working copy at `folder` while dux could
+/// not read its records of the worktrees it made.
+pub(crate) fn records_unread_prose(agent_name: &str, folder: &Path) -> Prose {
+    Prose::new()
+        .text("dux leaves the working copy of agent ")
+        .quoted(agent_name)
+        .text(" at ")
+        .name(shorten_home(folder))
+        .text(" alone because it could not read its records of the worktrees it made")
+        .text(RECORDS_UNREAD_REMEDY)
+}
+
+/// What dux says, once, when it finds a folder it cannot confirm it made at agent `label`'s
+/// working copy at `folder` while a provider or terminal of the agent runs there: dux stops
+/// none of them and starts nothing new there.
+pub(crate) fn replaced_while_running_text(
+    label: &str,
+    folder: &Path,
+) -> crate::status_text::StatusText {
+    crate::status_text![
+        "dux found a folder at ",
+        n(shorten_home(folder)),
+        ", the working copy of agent ",
+        q(label),
+        ", that it cannot confirm is the one it made. Programs already running in that folder \
+         keep running, and dux will start nothing new there; stop them yourself if they should \
+         not work in it, and put the folder dux made back there, or delete the agent if you no \
+         longer need it."
+    ]
+}
+
 /// The short label the agent row and the info panel show, where there is room
 /// for a marker rather than a sentence.
 pub const MISSING_WORKING_COPY_LABEL: &str = "working copy missing";

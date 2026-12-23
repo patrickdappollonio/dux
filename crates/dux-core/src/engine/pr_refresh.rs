@@ -217,10 +217,7 @@ impl Engine {
             ]));
         }
         // Finding them by branch reads the folder, which dux does only while it is in reach.
-        if !has_prs
-            && self.worktree_replaced(session_id)
-            && let Some(reason) = self.directory_out_of_reach_prose(session_id)
-        {
+        if !has_prs && let Some(reason) = self.worktree_unconfirmed_prose(session_id) {
             return Err(refusal(reason.into()));
         }
         if !has_prs && session.supports_branch_git() {

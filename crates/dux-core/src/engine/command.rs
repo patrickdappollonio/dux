@@ -1345,12 +1345,9 @@ impl Engine {
             ));
             return Some(StatusUpdate::error(refusal));
         }
-        // Nothing starts in a worktree a look found replaced by a folder dux
-        // cannot confirm it made. A gone folder is the launch's own to look at
-        // again, as it may be back.
-        if self.worktree_replaced(session_id)
-            && let Some(refusal) = self.directory_out_of_reach_prose(session_id)
-        {
+        // Nothing starts in a worktree dux cannot confirm it made. A gone folder
+        // is the launch's own to look at again, as it may be back.
+        if let Some(refusal) = self.worktree_unconfirmed_prose(session_id) {
             crate::logger::warn(&format!(
                 "refused to launch tab \"{tab_id}\" for agent \"{branch_name}\": dux cannot confirm \
                  the folder at its worktree is the one it made"

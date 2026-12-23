@@ -157,7 +157,7 @@ fn final_of(engine: &mut Engine, command: WireCommand) -> String {
     said
 }
 
-fn branch_sync_enrols(engine: &Engine) -> bool {
+fn branch_sync_enrols(engine: &mut Engine) -> bool {
     engine.update_branch_sync_sessions();
     engine
         .branch_sync_sessions
@@ -199,7 +199,7 @@ fn a_persons_worktree_of_the_project_has_the_branch_features() {
         worktree.ok().as_deref(),
         Some(persons.worktree.to_str().unwrap())
     );
-    assert!(branch_sync_enrols(&engine));
+    assert!(branch_sync_enrols(&mut engine));
     assert_eq!(
         pr_sync_discovers(&engine).as_deref(),
         Some(persons.worktree.to_str().unwrap())
@@ -295,7 +295,7 @@ fn a_persons_worktree_that_is_gone_or_not_the_projects_is_left_alone() {
         assert!(!refused.contains("working copy"), "{case}: {refused}");
 
         assert!(
-            !branch_sync_enrols(&engine),
+            !branch_sync_enrols(&mut engine),
             "{case}: branch sync enrolled it"
         );
         assert_eq!(
@@ -661,7 +661,7 @@ fn branch_sync_follows_a_branch_switched_outside_dux() {
     let (mut engine, _tmp) = persons.engine();
     probe(&mut engine);
     git(&persons.worktree, &["switch", "-q", "-c", "switched"]);
-    assert!(branch_sync_enrols(&engine));
+    assert!(branch_sync_enrols(&mut engine));
     let entry = engine
         .branch_sync_sessions
         .lock()
@@ -1330,7 +1330,7 @@ fn a_branch_sync_answer_read_before_the_verdict_changed_is_not_applied() {
     let (mut engine, _tmp) = persons.engine();
     probe(&mut engine);
     git(&persons.worktree, &["switch", "-q", "-c", "switched"]);
-    assert!(branch_sync_enrols(&engine));
+    assert!(branch_sync_enrols(&mut engine));
     let entry = engine
         .branch_sync_sessions
         .lock()

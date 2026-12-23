@@ -3777,8 +3777,10 @@ impl Engine {
         // So does the changed-files failure streak: an agent that is gone owes
         // no withdrawal of a warning about a repository nobody is watching.
         self.changed_files_failures.forget(&session.id);
-        // And branch sync's answer about its worktree's checkout.
+        // And branch sync's answer about its worktree's checkout, and whether its worktree was
+        // found replaced, which a later agent reusing the id must not inherit.
         self.no_branch_checked_out.remove(&session.id);
+        self.replaced_worktrees.remove(&session.id);
         // The detach state goes with the session too, so a later session that
         // reuses the id does not inherit a detach it never asked for.
         self.pr_prefs.remove(&session.id);
