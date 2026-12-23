@@ -142,6 +142,7 @@ pub(crate) use events::{
 };
 #[cfg(test)]
 pub(crate) use events::{remove_after_last_look, wait_then_last_look};
+pub(crate) use folder_check::adding_project_variables;
 pub use folder_check::{FolderCheck, FolderRefused};
 pub use folder_removal::program_working_in;
 pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_reaction};

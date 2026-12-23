@@ -73,7 +73,7 @@ impl FolderCheck {
     /// # Errors
     ///
     /// The refusal, when git finds anything else at the folder.
-    pub fn confirm(&self, doing: &str) -> Result<(), FolderRefused> {
+    pub fn confirm(&self, doing: impl Into<Prose>) -> Result<(), FolderRefused> {
         if self.holds() {
             return Ok(());
         }
@@ -84,7 +84,7 @@ impl FolderCheck {
                 status: verdict,
             });
         }
-        Err(FolderRefused(self.refusal(doing, status)))
+        Err(FolderRefused(self.refusal(doing.into(), status)))
     }
 
     /// One `rev-parse` in the folder, and for a worktree the person made one in
@@ -131,7 +131,7 @@ impl FolderCheck {
         }
     }
 
-    fn refusal(&self, doing: &str, status: FolderRepoStatus) -> Prose {
+    fn refusal(&self, doing: Prose, status: FolderRepoStatus) -> Prose {
         let folder = &self.folder;
         let state = match self.kind {
             AgentWorkspaceKind::Managed => match status {
@@ -169,6 +169,14 @@ impl FolderCheck {
         };
         crate::working_copy::folder_check_refusal(&self.agent, doing, state)
     }
+}
+
+/// What dux did not do when git did not confirm an agent's folder is a
+/// worktree of project `project`: give its processes the project's variables.
+pub(crate) fn adding_project_variables(project: &str) -> Prose {
+    Prose::new()
+        .text("add the variables of project ")
+        .quoted(project)
 }
 
 /// Why dux ran nothing in an agent's folder: it is not what dux last found.

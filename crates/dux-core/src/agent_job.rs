@@ -4438,8 +4438,10 @@ fn open_project_env_gate(request: &mut AgentLaunchRequest, worker_tx: &Sender<Wo
     let Some(gate) = request.project_env.take() else {
         return;
     };
-    let doing = format!("add the variables of project \"{}\"", gate.project);
-    match gate.check.confirm(&doing) {
+    match gate
+        .check
+        .confirm(crate::engine::adding_project_variables(&gate.project))
+    {
         Ok(()) => request.env = gate.env,
         Err(refused) => {
             let said = crate::prose::Prose::new()
