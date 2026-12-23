@@ -2753,7 +2753,7 @@ mod tests {
                 .expect("the probe answers");
             if matches!(
                 event,
-                crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+                crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
             ) {
                 answered += 1;
             }

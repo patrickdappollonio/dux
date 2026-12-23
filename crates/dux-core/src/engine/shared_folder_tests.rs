@@ -437,7 +437,7 @@ fn probe_folders(engine: &mut Engine, ids: &[&str]) {
             .expect("the probe answers");
         if matches!(
             event,
-            crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+            crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
         ) {
             answered += 1;
         }
@@ -464,7 +464,7 @@ fn until_probes_answer(engine: &mut Engine, count: usize) {
             .expect("the probe answers");
         if matches!(
             event,
-            crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+            crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
         ) {
             answered += 1;
         }

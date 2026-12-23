@@ -579,7 +579,10 @@ fn a_folder_another_agent_reaches_through_a_link_is_kept() {
             .worker_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("the probe answers");
-        if matches!(event, WorkerEvent::FolderRepoStatusReady { .. }) {
+        if matches!(
+            event,
+            WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
+        ) {
             answered += 1;
         }
         let _ = engine.process_worker_event(event);
@@ -621,7 +624,10 @@ fn a_delete_right_after_dux_opens_knows_the_agent_behind_a_link() {
                 .worker_rx
                 .recv_timeout(Duration::from_secs(10))
                 .expect("the probe answers");
-            if matches!(event, WorkerEvent::FolderRepoStatusReady { .. }) {
+            if matches!(
+                event,
+                WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
+            ) {
                 answered += 1;
             }
             let _ = engine.process_worker_event(event);

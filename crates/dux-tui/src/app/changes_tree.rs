@@ -4069,9 +4069,11 @@ mod tests {
                 origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
             });
         app.engine.sessions.push(plain_session);
-        let _ = app
-            .engine
-            .record_folder_repo_status("s-plain", dux_core::git::FolderRepoStatus::NoRepo);
+        let _ = app.engine.record_folder_repo_status(
+            "s-plain",
+            dux_core::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now(),
+        );
         app.rebuild_left_items();
         app.reselect_left_session("s-plain");
 
@@ -4112,9 +4114,11 @@ mod tests {
                 origin: dux_core::model::FolderOrigin::CreatedByDux(created.identity),
             });
         app.engine.sessions.push(plain_session);
-        let _ = app
-            .engine
-            .record_folder_repo_status("s-plain-busy", dux_core::git::FolderRepoStatus::NoRepo);
+        let _ = app.engine.record_folder_repo_status(
+            "s-plain-busy",
+            dux_core::git::FolderRepoStatus::NoRepo,
+            std::time::Instant::now(),
+        );
         app.rebuild_left_items();
         app.reselect_left_session("s-plain-busy");
 

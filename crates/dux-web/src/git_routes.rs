@@ -1295,12 +1295,13 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
     // `.git` switches the pane on this refresh rather than waiting for the next poll.
     if !access.supports_branch_git() {
         let dir = worktree.clone();
+        let looked = std::time::Instant::now();
         if let Ok(observed) =
             tokio::task::spawn_blocking(move || dux_core::git::folder_repo_status(&dir)).await
         {
             let _ = state
                 .engine
-                .record_folder_repo_status(session_id.clone(), observed)
+                .record_folder_repo_status(session_id.clone(), observed, looked)
                 .await;
         }
     }

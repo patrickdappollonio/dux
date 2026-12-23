@@ -358,10 +358,103 @@ fn a_late_verdict_from_an_older_look_is_dropped() {
             session_id: "x1".to_string(),
             status,
             looked,
+            probe: None,
         });
     }
 
     assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
+}
+
+/// A verdict the browser's own look records is ordered by when that look
+/// began, as every other look's is: an older look never replaces the verdict
+/// of a newer one, whichever records it.
+#[test]
+fn a_verdict_the_browser_records_is_ordered_by_when_its_look_began() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let oldest = Instant::now();
+    let older = oldest + Duration::from_millis(1);
+    let newer = older + Duration::from_millis(1);
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: older,
+        probe: None,
+    });
+
+    assert!(!engine.record_folder_repo_status("x1", FolderRepoStatus::Missing, oldest));
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
+
+    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::Missing, newer));
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: older,
+        probe: None,
+    });
+    assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::Missing);
+
+    let mut managed = crate::engine::test_support::sample_session("s1", "p1", "feature");
+    if let AgentWorkspace::Managed(copy) = &mut managed.workspace {
+        copy.worktree_path = persons.repo.to_string_lossy().into_owned();
+    }
+    engine.sessions.push(managed);
+    assert!(engine.record_managed_worktree_status("s1", FolderRepoStatus::Missing, newer));
+    assert!(!engine.record_managed_worktree_status("s1", FolderRepoStatus::WorkingRepo, older));
+    assert_eq!(engine.folder_repo_status("s1"), FolderRepoStatus::Missing);
+}
+
+/// git's confirmation that the folder is the project's worktree is a look of
+/// its own: a probe that began before it cannot put back that the folder is
+/// not a worktree.
+#[test]
+fn a_confirmation_outranks_a_look_that_began_before_it() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    let before = Instant::now();
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: before,
+        probe: None,
+    });
+    let session = engine.session_by_id("x1").unwrap().clone();
+    let between = Instant::now();
+
+    engine
+        .folder_check(&session)
+        .confirm("push")
+        .expect("the worktree is the project's");
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        engine.process_worker_event(event);
+    }
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "x1".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: between,
+        probe: None,
+    });
+
+    assert_eq!(
+        engine.folder_repo_status("x1"),
+        FolderRepoStatus::WorkingRepo
+    );
+}
+
+/// A verdict that arrives after its agent was deleted is dropped and leaves
+/// nothing behind about the folder.
+#[test]
+fn a_late_verdict_for_a_deleted_agent_leaves_nothing_behind() {
+    let (mut engine, _tmp) = test_engine();
+
+    engine.process_worker_event(WorkerEvent::FolderRepoStatusReady {
+        session_id: "deleted".to_string(),
+        status: FolderRepoStatus::NoRepo,
+        looked: Instant::now(),
+        probe: None,
+    });
+
+    assert!(!engine.folder_looks.knows("deleted"));
 }
 
 /// A probe asked for while one runs is followed by another once that one
@@ -375,7 +468,7 @@ fn a_probe_asked_for_while_one_runs_is_followed_by_another() {
 
     pump_until(
         &mut engine,
-        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == "x1"),
     );
 
     assert!(
@@ -394,13 +487,21 @@ fn the_browsers_look_records_a_persons_worktree_status() {
     let (mut engine, _tmp) = persons.engine();
     assert_eq!(probe(&mut engine), FolderRepoStatus::WorkingRepo);
 
-    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::NoRepo));
+    assert!(engine.record_folder_repo_status(
+        "x1",
+        FolderRepoStatus::NoRepo,
+        std::time::Instant::now()
+    ));
     assert_eq!(engine.folder_repo_status("x1"), FolderRepoStatus::NoRepo);
 
-    assert!(!engine.record_folder_repo_status("x1", FolderRepoStatus::WorkingRepo));
+    assert!(!engine.record_folder_repo_status(
+        "x1",
+        FolderRepoStatus::WorkingRepo,
+        std::time::Instant::now()
+    ));
     pump_until(
         &mut engine,
-        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+        |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, probe: Some(_), .. } if session_id == "x1"),
     );
     assert_eq!(
         engine.folder_repo_status("x1"),
@@ -895,7 +996,7 @@ fn a_persons_worktree_swapped_for_a_plain_folder_inside_the_checkout_is_never_wr
         if engine.folder_repo_status("x1") == FolderRepoStatus::WorkingRepo {
             pump_until(
                 &mut engine,
-                |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, .. } if session_id == "x1"),
+                |_, event| matches!(event, WorkerEvent::FolderRepoStatusReady { session_id, status, .. } if session_id == "x1" && *status != FolderRepoStatus::WorkingRepo),
             );
         }
         assert_eq!(
@@ -1166,7 +1267,11 @@ fn a_branch_sync_answer_read_before_the_verdict_changed_is_not_applied() {
     )
     .expect("the pass saw the switch");
 
-    assert!(engine.record_folder_repo_status("x1", FolderRepoStatus::NoRepo));
+    assert!(engine.record_folder_repo_status(
+        "x1",
+        FolderRepoStatus::NoRepo,
+        std::time::Instant::now()
+    ));
     engine.process_worker_event(WorkerEvent::BranchSyncReady(vec![update]));
 
     assert_eq!(

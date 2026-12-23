@@ -367,6 +367,7 @@ impl ChangesService {
             .for_each_concurrent(POLL_FANOUT, |(session_id, worktree, known)| {
                 let svc = Arc::clone(self);
                 async move {
+                    let looked = std::time::Instant::now();
                     let observed = match tokio::time::timeout(
                         PER_SESSION_TIMEOUT,
                         tokio::task::spawn_blocking(move || {
@@ -396,7 +397,7 @@ impl ChangesService {
                     if observed != known {
                         let applied = svc
                             .engine
-                            .record_managed_worktree_status(session_id.clone(), observed)
+                            .record_managed_worktree_status(session_id.clone(), observed, looked)
                             .await
                             == Ok(true);
                         if !applied {

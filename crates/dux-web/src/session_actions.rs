@@ -1695,6 +1695,7 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
     let Some((_, worktree, known)) = copies.into_iter().next() else {
         return unknown_session();
     };
+    let began = std::time::Instant::now();
     let looked = tokio::time::timeout(
         WORKING_COPY_LOOK_TIMEOUT,
         tokio::task::spawn_blocking(move || dux_core::git::managed_worktree_status(&worktree)),
@@ -1717,7 +1718,7 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
     if observed != known {
         let applied = match state
             .engine
-            .record_managed_worktree_status(id.clone(), observed)
+            .record_managed_worktree_status(id.clone(), observed, began)
             .await
         {
             Ok(applied) => applied,
@@ -2547,8 +2548,11 @@ mod tests {
                 .expect("the boot probe answers");
             let probed = matches!(
                 &event,
-                dux_core::worker::WorkerEvent::FolderRepoStatusReady { session_id, .. }
-                    if session_id == "s1"
+                dux_core::worker::WorkerEvent::FolderRepoStatusReady {
+                    session_id,
+                    probe: Some(_),
+                    ..
+                } if session_id == "s1"
             );
             let _ = engine.process_worker_event(event);
             if probed {

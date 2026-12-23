@@ -7290,7 +7290,7 @@ mod tests {
             };
             if matches!(
                 event,
-                crate::worker::WorkerEvent::FolderRepoStatusReady { .. }
+                crate::worker::WorkerEvent::FolderRepoStatusReady { probe: Some(_), .. }
             ) {
                 seen += 1;
             }

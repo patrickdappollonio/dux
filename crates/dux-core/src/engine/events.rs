@@ -6181,8 +6181,9 @@ impl Engine {
         &mut self,
         session_id: &str,
         status: crate::git::FolderRepoStatus,
+        looked: std::time::Instant,
     ) -> EventReaction {
-        let changed = self.apply_folder_repo_status(session_id, status);
+        let changed = self.apply_folder_repo_status(session_id, status, looked);
         if !changed || self.watched_session_id.as_deref() != Some(session_id) {
             return EventReaction::Nothing;
         }
@@ -6301,17 +6302,25 @@ impl Engine {
                 session_id,
                 status,
                 looked,
+                probe,
             } => {
-                let heard = self.folder_looks.heard(&session_id, looked);
-                if heard.ends_probe || self.session_by_id(&session_id).is_none() {
-                    self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.clone()));
+                // A verdict for an agent that is gone leaves nothing behind.
+                if self.session_by_id(&session_id).is_none() {
+                    self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id));
+                    return EventReaction::Nothing;
                 }
-                if heard.probe_again {
-                    self.spawn_folder_repo_probe(&session_id);
+                if let Some(token) = probe {
+                    let answered = self.folder_looks.probe_answered(&session_id, token);
+                    if answered.ends_probe {
+                        self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.clone()));
+                    }
+                    if answered.probe_again {
+                        self.spawn_folder_repo_probe(&session_id);
+                    }
                 }
                 // A look that began before the one behind the verdict held
                 // says nothing newer about the folder.
-                if !heard.newest {
+                if !self.folder_looks.is_newest(&session_id, looked) {
                     return EventReaction::Nothing;
                 }
                 // A look that finds the folder gone ends what was known of
@@ -6324,7 +6333,7 @@ impl Engine {
                     crate::folder_wait::note_gone(std::path::Path::new(written));
                     self.learn_real_folder(written.clone(), super::FolderLead::NoSuchFolder);
                 }
-                let reaction = self.process_folder_repo_status_ready(&session_id, status);
+                let reaction = self.process_folder_repo_status_ready(&session_id, status, looked);
                 if gone.is_some() {
                     self.with_parked_launches_dispatched(reaction)
                 } else {
@@ -9895,6 +9904,7 @@ mod tests {
             session_id: "deleted".into(),
             status: crate::git::FolderRepoStatus::WorkingRepo,
             looked: std::time::Instant::now(),
+            probe: None,
         });
 
         assert!(matches!(reaction, EventReaction::Nothing));

@@ -86,17 +86,28 @@ impl FolderCheck {
     pub fn confirm(&self, doing: impl Into<Prose>) -> Result<(), FolderRefused> {
         let looked = std::time::Instant::now();
         if self.holds() {
+            // A confirmation is a look too: no look that began before it may
+            // put back what it found before.
+            self.report(FolderRepoStatus::WorkingRepo, looked);
             return Ok(());
         }
         let status = self.classify();
-        if let (Some(verdict), Some(tx)) = (self.verdict(status), &self.report) {
-            let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
-                session_id: self.session_id.clone(),
-                status: verdict,
-                looked,
-            });
+        if let Some(verdict) = self.verdict(status) {
+            self.report(verdict, looked);
         }
         Err(FolderRefused(self.refusal(doing.into(), status)))
+    }
+
+    /// Report `status`, found by a look that began at `looked`, to the engine.
+    fn report(&self, status: FolderRepoStatus, looked: std::time::Instant) {
+        if let Some(tx) = &self.report {
+            let _ = tx.send(WorkerEvent::FolderRepoStatusReady {
+                session_id: self.session_id.clone(),
+                status,
+                looked,
+                probe: None,
+            });
+        }
     }
 
     /// One `rev-parse` in the folder, and for a worktree the person made one in

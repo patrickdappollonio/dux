@@ -1108,6 +1108,8 @@ pub enum WorkerEvent {
         /// When the look that found it began: a verdict from a look older than
         /// the one behind the verdict held is dropped.
         looked: std::time::Instant,
+        /// The engine's probe this answers; `None` for every other look.
+        probe: Option<crate::engine::ProbeToken>,
     },
     /// Where an agent's folder leads, sent by the folder probe before it asks
     /// git about the folder.
