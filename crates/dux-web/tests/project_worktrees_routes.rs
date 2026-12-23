@@ -98,6 +98,17 @@ async fn boot_with(removal_wait_seconds: Option<u16>, terminal: ProjectTerminal)
     boot_with_agents(removal_wait_seconds, terminal, |_| Vec::new()).await
 }
 
+/// A second project's folder under `root`, holding nothing but its own checkout.
+fn make_solo_checkout(root: &Path) -> PathBuf {
+    let solo = root.join("solo");
+    std::fs::create_dir_all(&solo).expect("create the test directory");
+    git(&solo, &["init", "-q", "-b", "main"]);
+    git(&solo, &["config", "user.email", "t@example.com"]);
+    git(&solo, &["config", "user.name", "Test"]);
+    git(&solo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    solo
+}
+
 /// [`boot_with`], with the agents `agents` makes from the scratch root saved
 /// beside `s1` before dux starts.
 async fn boot_with_agents(
@@ -143,13 +154,7 @@ async fn boot_with_agents(
     }
     std::fs::write(dirty.join("scratch.txt"), "unsaved work").expect("write the test file");
 
-    // A second project with nothing but its own checkout.
-    let solo = root.join("solo");
-    std::fs::create_dir_all(&solo).expect("create the test directory");
-    git(&solo, &["init", "-q", "-b", "main"]);
-    git(&solo, &["config", "user.email", "t@example.com"]);
-    git(&solo, &["config", "user.name", "Test"]);
-    git(&solo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let solo = make_solo_checkout(&root);
 
     let paths = paths_in(&root);
     {
@@ -381,11 +386,19 @@ async fn the_persons_own_worktrees_are_listed_apart_with_why_one_cannot_take_an_
     let (status, body) = list(f.addr, "p1").await;
     assert_eq!(status, 200, "got {body}");
     let persons = body["persons"].as_array().expect("persons array");
+    // Git names a worktree by its resolved path, the only spelling dux has for
+    // one the person made outside dux's folders, so rows are found by that.
+    let named_by_git = |path: &Path| {
+        std::fs::canonicalize(path.parent().expect("a parent folder"))
+            .expect("resolve the test folder")
+            .join(path.file_name().expect("a folder name"))
+    };
     let row = |path: &Path| {
+        let named = named_by_git(path);
         persons
             .iter()
-            .find(|row| row["worktree_path"] == path.to_string_lossy().as_ref())
-            .unwrap_or_else(|| panic!("no row for {} in {body}", path.display()))
+            .find(|row| row["worktree_path"] == named.to_string_lossy().as_ref())
+            .unwrap_or_else(|| panic!("no row for {} in {body}", named.display()))
     };
     let ext = row(&f.external);
     assert_eq!(ext["branch"], "ext");
@@ -394,7 +407,7 @@ async fn the_persons_own_worktrees_are_listed_apart_with_why_one_cannot_take_an_
     assert!(ext["agent_id"].is_null(), "{ext}");
     assert_eq!(
         ext["worktree_label"],
-        f.external.to_string_lossy().as_ref(),
+        named_by_git(&f.external).to_string_lossy().as_ref(),
         "outside any home, the label is the path"
     );
     assert!(
