@@ -39,12 +39,85 @@ pub fn as_folder_read<T>(read: impl FnOnce() -> T) -> T {
     listing_child::with_purpose(listing_child::Purpose::Neutral, read)
 }
 
-/// The git program, as this module starts it: no thread that asks no folder
-/// anything (see [`crate::folder_wait::ask_nothing`]) may. Other modules that
+/// The git program, started with a check: no thread that asks no folder
+/// anything (see [`crate::folder_wait::ask_nothing`]) may. Some modules that
 /// run git start it themselves, without this check.
-fn git_program() -> Command {
+pub(crate) fn git_program() -> Command {
     crate::folder_wait::may_reach_disk("git");
     Command::new("git")
+}
+
+thread_local! {
+    /// How long each git read through [`read_output`] on this thread may take,
+    /// while a mark from [`reads_limited_to`] lives.
+    static READ_LIMIT: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// While the returned mark lives, each git read on this thread that goes
+/// through [`read_output`] is stopped at `limit` and fails saying git did not
+/// answer, so work that must answer cannot hang on git without end.
+#[must_use = "the reads are limited only while the mark lives"]
+pub(crate) fn reads_limited_to(limit: std::time::Duration) -> ReadLimit {
+    ReadLimit {
+        before: READ_LIMIT.replace(Some(limit)),
+        _thread: std::marker::PhantomData,
+    }
+}
+
+/// The mark [`reads_limited_to`] returns; dropping it lifts the limit.
+#[derive(Debug)]
+pub(crate) struct ReadLimit {
+    before: Option<std::time::Duration>,
+    // The limit is the thread's, so it cannot be dropped on another one.
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Drop for ReadLimit {
+    fn drop(&mut self) {
+        READ_LIMIT.set(self.before);
+    }
+}
+
+/// Run the git read `command` and answer what it printed, stopped at the limit
+/// [`reads_limited_to`] set on this thread, if any.
+///
+/// # Errors
+///
+/// Fails when git cannot be run, or does not answer within the limit.
+pub(crate) fn read_output(command: &mut Command) -> Result<std::process::Output> {
+    let Some(limit) = READ_LIMIT.get() else {
+        return command
+            .output()
+            .map_err(|err| anyhow!("git could not be run: {err}"));
+    };
+    match crate::bounded_command::run_with_timeout(
+        command,
+        crate::bounded_command::ChildGroup::New,
+        limit,
+        crate::bounded_command::DEFAULT_READER_DRAIN,
+        "git",
+    ) {
+        crate::bounded_command::CommandOutcome::Completed(output) => Ok(output),
+        crate::bounded_command::CommandOutcome::TimedOut => {
+            let mut args = command.get_args();
+            let folder = args
+                .by_ref()
+                .find(|arg| *arg == "-C")
+                .and_then(|_| args.next())
+                .map_or_default(PathBuf::from);
+            Err(crate::command_output::CommandFailed::new(
+                "git did not answer",
+                folder,
+                &format!("git did not answer within {} seconds", limit.as_secs()),
+            )
+            .into())
+        }
+        crate::bounded_command::CommandOutcome::Failed(err)
+        | crate::bounded_command::CommandOutcome::NotFound(err) => {
+            Err(anyhow!("git could not be run: {err}"))
+        }
+    }
 }
 
 /// One entry of `git worktree list`: a working tree and what it has checked out.
@@ -156,17 +229,18 @@ pub(crate) const UNTRACKED_STATS_MAX_FILES: usize = 2000;
 /// `git symbolic-ref --quiet HEAD`, the full ref; callers derive the name with
 /// [`branch_name_from_head_ref`], because `--short` misnames a tag of that name.
 fn symbolic_head(repo_path: &Path) -> Result<std::process::Output> {
-    git_program()
-        .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "symbolic-ref",
-            "--quiet",
-            "HEAD",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("failed to inspect {}", repo_path.display()))
+    read_output(
+        git_program()
+            .args([
+                "-C",
+                repo_path.to_string_lossy().as_ref(),
+                "symbolic-ref",
+                "--quiet",
+                "HEAD",
+            ])
+            .stdin(Stdio::null()),
+    )
+    .with_context(|| format!("failed to inspect {}", repo_path.display()))
 }
 
 /// The branch name in a full `refs/heads/` ref, whole when HEAD points elsewhere
@@ -1058,17 +1132,15 @@ fn run_git_capture(
 ///
 /// Fails when git cannot be run or `git worktree list` fails.
 pub fn list_worktrees(repo_path: &Path) -> Result<Vec<GitWorktree>> {
-    let output = git_program()
-        .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "worktree",
-            "list",
-            "--porcelain",
-            "-z",
-        ])
-        .output()
-        .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
+    let output = read_output(git_program().args([
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "worktree",
+        "list",
+        "--porcelain",
+        "-z",
+    ]))
+    .with_context(|| format!("failed to list worktrees for {}", repo_path.display()))?;
     if !output.status.success() {
         return Err(git_failed(
             format!("git worktree list failed for {}", repo_path.display()),
@@ -2110,17 +2182,15 @@ pub struct UnpushedCommits {
 /// prints nothing for an empty namespace, so no output is the whole answer.
 pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> bool {
     let repo = repo_path.to_string_lossy();
-    git_program()
-        .args([
-            "-C",
-            repo.as_ref(),
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
-            "refs/remotes/",
-        ])
-        .output()
-        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+    read_output(git_program().args([
+        "-C",
+        repo.as_ref(),
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "refs/remotes/",
+    ]))
+    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
 }
 
 /// How many commits on `branches` are reachable from no remote-tracking ref,
@@ -2181,10 +2251,7 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
     args.push("--not".to_string());
     args.push("--remotes".to_string());
     args.push("--".to_string());
-    let output = git_program()
-        .args(&args)
-        .output()
-        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    let output = read_output(git_program().args(&args))?;
     // The caller names the branches; the error says only what git said.
     if !output.status.success() {
         return Err(if stderr_said(&output.stderr).is_empty() {
@@ -4254,16 +4321,14 @@ pub(crate) fn delete_created_branch_best_effort(repo_path: &Path, branch_name: &
 /// never "no such branch".
 pub fn resolve_branch_oid(repo_path: &Path, branch_name: &str) -> Result<Option<String>> {
     let reference = format!("refs/heads/{branch_name}");
-    let output = git_program()
-        .args([
-            "-C",
-            repo_path.to_string_lossy().as_ref(),
-            "for-each-ref",
-            "--format=%(objectname) %(refname)",
-            &reference,
-        ])
-        .output()
-        .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
+    let output = read_output(git_program().args([
+        "-C",
+        repo_path.to_string_lossy().as_ref(),
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        &reference,
+    ]))
+    .with_context(|| format!("failed to resolve {reference} in {}", repo_path.display()))?;
     if !output.status.success() {
         return Err(git_failed(
             format!("git could not resolve {reference}"),

@@ -114,6 +114,17 @@ pub(crate) fn run_command_with_timeout(
     reader_drain: Duration,
     label: &str,
 ) -> CommandOutcome {
+    run_with_timeout(&mut cmd, group, timeout, reader_drain, label)
+}
+
+/// [`run_command_with_timeout`], for a command the caller keeps.
+pub(crate) fn run_with_timeout(
+    cmd: &mut Command,
+    group: ChildGroup,
+    timeout: Duration,
+    reader_drain: Duration,
+    label: &str,
+) -> CommandOutcome {
     match group {
         ChildGroup::New => {
             cmd.process_group(0);

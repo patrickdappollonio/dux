@@ -3437,10 +3437,12 @@ impl Engine {
     /// removal waiting or running may delete, of any project's agent or of
     /// the worktree manager, which the project delete leaves to them and
     /// which [`crate::branch_history::project_lost_commits`] keeps to the
-    /// project's repository; and the checkouts of other projects with a delete
-    /// under way that has not yet decided which branches it removes, in whose
-    /// repository no count is certain. Read from memory only; the plans are made off
-    /// this thread, from the agents' recorded branches, by
+    /// project's repository; with them the branches every other deletion dux
+    /// admitted and has not ended may delete, from the registry
+    /// [`crate::worktree_ops::WorktreeOps::admit_branch_delete`] keeps; and the
+    /// deletions under way that have not yet named the branches they remove,
+    /// in whose repository no count is certain. Read from memory only; the
+    /// plans are made off this thread, from the agents' recorded branches, by
     /// [`crate::branch_history::project_lost_commits`].
     pub fn project_delete_branches(
         &self,
@@ -3458,10 +3460,8 @@ impl Engine {
             .running_in_project
             .values()
             .map(|running| running.leaving.clone());
-        let mut leaving: Vec<_> = parked
-            .chain(running)
-            .chain(self.removal_coordination.ops.branches_being_deleted())
-            .collect();
+        let (admitted, admitted_undecided) = self.removal_coordination.ops.branch_deletes();
+        let mut leaving: Vec<_> = parked.chain(running).chain(admitted).collect();
         // In one order whatever order the removals are kept in, so the same
         // removals make the same question.
         leaving.sort();
@@ -3502,10 +3502,14 @@ impl Engine {
                 })
             })
             .collect();
-        let mut undecided: Vec<std::path::PathBuf> = self
+        let mut undecided: Vec<crate::branch_history::Undecided> = self
             .undecided_deletes_elsewhere(project_id)
             .into_iter()
-            .map(|(_, checkout)| checkout)
+            .map(|checkout| crate::branch_history::Undecided {
+                repo: checkout,
+                deciding: crate::branch_history::Deciding::Delete,
+            })
+            .chain(admitted_undecided)
             .collect();
         undecided.sort();
         undecided.dedup();
@@ -3517,47 +3521,22 @@ impl Engine {
         }
     }
 
-    /// The ids of `project_id`'s agents whose own delete is under way: looking
-    /// for a mount, ending what runs in the worktree, or removing it. An agent
-    /// whose removal is waiting or running is no longer among the agents. With
-    /// them, other projects' agents whose delete has not decided its branches.
-    pub fn project_deletes_under_way(&self, project_id: &str) -> Vec<String> {
-        let listed = self
-            .sessions
-            .iter()
-            .filter(|session| {
-                session.project_id() == Some(project_id)
-                    && (self
-                        .removal_coordination
-                        .mount_checks
-                        .contains_key(&session.id)
-                        || self.delete_is_under_way(&session.id))
-            })
-            .map(|session| session.id.clone());
-        let parked = self
-            .pending_group_removals
-            .iter()
-            .map(|group| &group.removal)
-            .filter(|removal| removal.managed.project_id == project_id)
-            .map(|removal| removal.session_id.clone());
-        let running = self
-            .removal_coordination
-            .running_in_project
-            .iter()
-            .filter(|(_, running)| running.project_id == project_id)
-            .map(|(session_id, _)| session_id.clone());
-        let elsewhere = self
-            .undecided_deletes_elsewhere(project_id)
-            .into_iter()
-            .map(|(session_id, _)| session_id);
-        let mut ids: Vec<String> = listed
-            .chain(parked)
-            .chain(running)
-            .chain(elsewhere)
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
+    /// What a look at git about a delete of `project_id` is asked about: each
+    /// of its agents with its folder, and [`Self::project_delete_branches`].
+    /// Both surfaces ask git again when it changes. Read from memory only.
+    pub fn project_delete_question(
+        &self,
+        project_id: &str,
+    ) -> crate::branch_history::ProjectDeleteQuestion {
+        crate::branch_history::ProjectDeleteQuestion {
+            folders: self
+                .sessions
+                .iter()
+                .filter(|session| session.project_id() == Some(project_id))
+                .map(|session| (session.id.clone(), session.directory().to_string()))
+                .collect(),
+            branches: self.project_delete_branches(project_id),
+        }
     }
 
     /// Record branches a delete dialog's offer found in the agent's HEAD reflog

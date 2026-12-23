@@ -39,6 +39,9 @@ pub struct RemovalCoordination {
     pub(crate) cascade_members: HashMap<String, String>,
     /// Agents being created, by create op id, and the project each is for.
     pub(crate) creating: HashMap<String, Option<String>>,
+    /// The record of the branches each create in a project may delete when it
+    /// fails, by create op id, until the create has ended.
+    pub(crate) creates_may_delete: HashMap<String, crate::worktree_ops::BranchDeleteTicket>,
     /// The agent's label by session id, kept while its removal runs so a
     /// waiting status can name an agent whose record is already gone.
     pub(crate) labels: HashMap<String, String>,
@@ -644,6 +647,24 @@ impl Engine {
         self.removal_coordination
             .creating
             .insert(op_id.to_string(), project_id.map(str::to_string));
+        // The branch the create makes holds what it was made from, and a create
+        // that fails deletes it: until the create ends, no count in its
+        // repository takes it for a branch that stays.
+        if let Some(project) = project_id.and_then(|project_id| {
+            self.projects
+                .iter()
+                .find(|project| project.id == project_id)
+        }) {
+            let ticket = self.removal_coordination.ops.admit_branch_delete(
+                Path::new(&project.path),
+                crate::worktree_ops::BranchesGoing::Unnamed(
+                    crate::branch_history::Deciding::Create,
+                ),
+            );
+            self.removal_coordination
+                .creates_may_delete
+                .insert(op_id.to_string(), ticket);
+        }
     }
 
     /// Record an agent create ending, however it ended: release the path the
@@ -659,6 +680,7 @@ impl Engine {
             ops: self.removal_coordination.ops.clone(),
             owner: HoldOwner::CreateOp(op_id.to_string()),
         };
+        self.removal_coordination.creates_may_delete.remove(op_id);
         let Some(Some(project_id)) = self.removal_coordination.creating.remove(op_id) else {
             return release;
         };
@@ -1154,12 +1176,9 @@ impl Engine {
             || self.pending_deletions.contains(session_id)
     }
 
-    /// Other projects' agents whose delete, or whose project's, has not yet
-    /// decided which branches it removes, each with its project's checkout.
-    pub(crate) fn undecided_deletes_elsewhere(
-        &self,
-        project_id: &str,
-    ) -> Vec<(String, std::path::PathBuf)> {
+    /// The project checkouts of other projects' agents whose delete, or whose
+    /// project's, has not yet decided which branches it removes.
+    pub(crate) fn undecided_deletes_elsewhere(&self, project_id: &str) -> Vec<std::path::PathBuf> {
         self.sessions
             .iter()
             .filter_map(|session| {
@@ -1195,7 +1214,7 @@ impl Engine {
                     .map_or(managed.worktree_path.as_str(), |project| {
                         project.path.as_str()
                     });
-                Some((session.id.clone(), std::path::PathBuf::from(checkout)))
+                Some(std::path::PathBuf::from(checkout))
             })
             .collect()
     }
@@ -1450,8 +1469,9 @@ impl Engine {
         }
     }
 
-    /// Decides a worktree-manager removal against live state and, when admitted,
-    /// announces it; an occupant, a create or a removal under way refuses it.
+    /// Decides a worktree-manager removal against live state; an occupant, a
+    /// create or a removal under way refuses it. An admitted removal is
+    /// announced on the worker, once git has listed the worktree.
     /// What the person was asked, `asked`, is held against who made the
     /// worktree once git has listed it.
     pub fn admit_manager_removal(
@@ -1499,8 +1519,20 @@ impl Engine {
         self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
             requested.to_string_lossy().into_owned(),
         ));
+        // From here until the removal ends, the branch it may delete counts as
+        // going for a delete of a project of the same repository.
+        let branch =
+            (asked.branch() == crate::worktree_manager::BranchRemoval::Delete).then(|| {
+                self.removal_coordination.ops.admit_branch_delete(
+                    Path::new(&project.path),
+                    crate::worktree_ops::BranchesGoing::Unnamed(
+                        crate::branch_history::Deciding::Delete,
+                    ),
+                )
+            });
         Some(RemovalAdmission::Admitted(Box::new(AdmittedRemoval {
             ops: self.removal_coordination.ops.clone(),
+            branch,
             project,
             paths: self.paths.clone(),
             requested: requested.to_path_buf(),
@@ -1567,9 +1599,18 @@ impl Engine {
         self.settle_stop_programs(crate::folder_programs::Settled::Worktree(
             requested.to_string_lossy().into_owned(),
         ));
+        // The ticked branches count as going for a delete of a project of the
+        // same repository from here until the delete ends.
+        let branches = (!delete_branches.is_empty()).then(|| {
+            self.removal_coordination.ops.admit_branch_delete(
+                Path::new(&project.path),
+                crate::worktree_ops::BranchesGoing::Named(delete_branches.clone()),
+            )
+        });
         Some(LeftoverAdmission::Admitted(Box::new(
             AdmittedLeftoverRemoval {
                 ops: self.removal_coordination.ops.clone(),
+                _branches: branches,
                 project,
                 paths: self.paths.clone(),
                 requested: requested.to_path_buf(),

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -56,11 +56,7 @@ fn read_reflog(dir: &Path, reference: &str, limit: Option<usize>) -> Result<Vec<
     if let Some(limit) = limit {
         command.arg(format!("-n{limit}"));
     }
-    let output = command
-        .args([reference, "--"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    let output = crate::git::read_output(command.args([reference, "--"]).stdin(Stdio::null()))?;
     if !output.status.success() {
         return Err(crate::command_output::CommandFailed::new(
             "git log --walk-reflogs failed",
@@ -107,13 +103,13 @@ fn checkout_names(subject: &str) -> Option<(&str, &str)> {
 }
 
 fn local_branches(repo: &Path) -> Result<std::collections::HashSet<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["for-each-ref", "--format=%(refname)", "refs/heads/"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    let output = crate::git::read_output(
+        crate::git::git_program()
+            .arg("-C")
+            .arg(repo)
+            .args(["for-each-ref", "--format=%(refname)", "refs/heads/"])
+            .stdin(Stdio::null()),
+    )?;
     if !output.status.success() {
         return Err(crate::command_output::CommandFailed::new(
             "git for-each-ref failed",
@@ -350,14 +346,14 @@ pub(crate) fn descends_from(repo: &Path, name: &str, oid: &str) -> bool {
 // else when it could not answer, which is also how it says `oid` is no commit
 // git has, an answer of no once `commit_exists` confirms it.
 fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", "--", oid])
-        .arg(format!("refs/heads/{name}"))
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    let output = crate::git::read_output(
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["merge-base", "--is-ancestor", "--", oid])
+            .arg(format!("refs/heads/{name}"))
+            .stdin(Stdio::null()),
+    )?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -374,14 +370,14 @@ fn descends_from_checked(repo: &Path, name: &str, oid: &str) -> Result<bool> {
 // `rev-parse --verify --quiet` exits 1 when `oid` names no commit git has,
 // and with anything else when it could not look.
 fn commit_exists(repo: &Path, oid: &str) -> Result<bool> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-        .arg(format!("{oid}^{{commit}}"))
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| anyhow!("git could not be run: {err}"))?;
+    let output = crate::git::read_output(
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{oid}^{{commit}}"))
+            .stdin(Stdio::null()),
+    )?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -1828,14 +1824,64 @@ pub struct ProjectDeleteBranches {
     /// leaves the removals be, and a branch they may delete in the project's
     /// repository does not stay.
     pub(crate) leaving: Vec<Leaving>,
-    /// The checkouts of projects with a delete under way that has not yet
-    /// decided which branches it removes, sorted.
-    pub(crate) undecided: Vec<std::path::PathBuf>,
+    /// The deletions under way that have not yet decided which branches they
+    /// remove, sorted.
+    pub(crate) undecided: Vec<Undecided>,
 }
 
-/// Why dux cannot count an agent's commits while a delete under way in the
-/// repository has not decided which branches it removes.
-const ANOTHER_DELETE_UNDECIDED: &str = "another delete is under way in this repository";
+/// What a project delete is asked about when git is asked what it loses:
+/// each of the project's agents with its folder, and what the delete would
+/// do with each agent's branches, which every other delete in the repository
+/// changes. A surface asks git again when it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectDeleteQuestion {
+    /// Each of the project's agents, by id, with its folder.
+    pub folders: Vec<(String, String)>,
+    /// What the delete would do with the agents' branches.
+    pub branches: ProjectDeleteBranches,
+}
+
+impl ProjectDeleteQuestion {
+    /// The whole question as a short text, the same for the same question
+    /// while dux runs, which a client compares to know when to ask again: a
+    /// hash of its `Debug` text, so every field of the question takes part.
+    pub fn digest(&self) -> String {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::hash::DefaultHasher::new();
+        format!("{self:?}").hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+/// What a deletion under way is while it has not named the branches it
+/// deletes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Deciding {
+    /// A delete of an agent, a worktree or a project.
+    Delete,
+    /// An agent's create, which deletes the branch it made when it fails.
+    Create,
+}
+
+impl Deciding {
+    /// Why dux cannot count an agent's commits while this deletion has not
+    /// named the branches it deletes.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Delete => "another delete is under way in this repository",
+            Self::Create => "an agent is being created in this repository",
+        }
+    }
+}
+
+/// A deletion under way that has not yet named the branches it deletes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Undecided {
+    /// The checkout it runs git in, which names its repository.
+    pub(crate) repo: std::path::PathBuf,
+    /// What it is.
+    pub(crate) deciding: Deciding,
+}
 
 /// The branches one worktree removal under way may delete.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1980,6 +2026,7 @@ pub fn project_lost_commits(
     inputs: &ProjectDeleteBranches,
     worktrees: &crate::project_prose::ProjectWorktrees,
 ) -> Vec<AgentLostCommits> {
+    let _limit = crate::git::reads_limited_to(crate::folder_wait::SILENT_AFTER);
     let mut store = None;
     let mut going: Vec<Going<'_>> = Vec::new();
     for (index, agent) in inputs.agents.iter().enumerate() {
@@ -2038,7 +2085,12 @@ pub fn project_lost_commits(
         .filter(|removal| ours.holds(&removal.repo))
         .flat_map(|removal| removal.branches.iter().cloned())
         .collect();
-    let undecided = inputs.undecided.iter().any(|checkout| ours.holds(checkout));
+    let undecided = inputs
+        .undecided
+        .iter()
+        .filter(|undecided| ours.holds(&undecided.repo))
+        .map(|undecided| undecided.deciding)
+        .min();
     let all_going: Vec<&str> = going
         .iter()
         .flat_map(|going| going.may_go.iter().map(String::as_str))
@@ -2058,7 +2110,7 @@ pub fn project_lost_commits(
                     let oids: Vec<&str> =
                         branches.iter().map(|branch| branch.oid.as_str()).collect();
                     let counted = count_at(repo, &oids, &all_going, local);
-                    if undecided {
+                    if let Some(deciding) = undecided {
                         counted.and_then(|counted| {
                             // The count stands only when it is the same with
                             // every branch of the repository gone.
@@ -2067,7 +2119,7 @@ pub fn project_lost_commits(
                             if most.count == counted.count {
                                 Ok(counted)
                             } else {
-                                Err(ANOTHER_DELETE_UNDECIDED.to_string())
+                                Err(deciding.reason().to_string())
                             }
                         })
                     } else {

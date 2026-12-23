@@ -5079,16 +5079,7 @@ impl App {
         &self,
         project_id: &str,
     ) -> crate::app::ProjectDeleteQuestion {
-        crate::app::ProjectDeleteQuestion {
-            folders: self
-                .engine
-                .sessions
-                .iter()
-                .filter(|s| s.project_id() == Some(project_id))
-                .map(|s| (s.id.clone(), s.directory().to_string()))
-                .collect(),
-            branches: self.engine.project_delete_branches(project_id),
-        }
+        self.engine.project_delete_question(project_id)
     }
 
     /// Git's answer about a delete of `project_id`, while it still speaks of

@@ -136,7 +136,7 @@ describe("DeleteProjectDialog", () => {
   it("says it is asking git and holds the confirm until the plan has come", async () => {
     let answer: (plan: DeleteWorktreesPlan) => void = () => {}
     deleteWorktreesPlan.mockReturnValue(new Promise((resolve) => (answer = resolve)))
-    seed("p1", [project1], [sessionA, sessionB])
+    seed("p1", [{ ...project1, delete_question: "q2" }], [sessionA, sessionB])
     render(<DeleteProjectDialog />)
     expect(screen.getByText("Asking git which worktrees this delete removes and which commits go with them…")).toBeTruthy()
     const held = screen.getByRole("button", { name: "Delete project" }) as HTMLButtonElement
@@ -190,14 +190,14 @@ describe("DeleteProjectDialog", () => {
 
   it("asks git again when the project's agents change while it is open, holding the confirm meanwhile", async () => {
     goes("/w/duck-pond/a")
-    seed("p1", [project1], [sessionA])
+    seed("p1", [{ ...project1, delete_question: "q1" }], [sessionA])
     const { rerender } = render(<DeleteProjectDialog />)
     expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(1)
 
     let answer: (plan: DeleteWorktreesPlan) => void = () => {}
     deleteWorktreesPlan.mockReturnValue(new Promise((resolve) => (answer = resolve)))
-    seed("p1", [project1], [sessionA, sessionB])
+    seed("p1", [{ ...project1, delete_question: "q2" }], [sessionA, sessionB])
     rerender(<DeleteProjectDialog />)
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole("button", { name: /Delete project and/ })).toBeNull()
@@ -209,18 +209,24 @@ describe("DeleteProjectDialog", () => {
     expect(screen.getByRole("button", { name: "Delete project and 2 worktrees" })).toBeTruthy()
   })
 
-  it("asks git again when an agent's own delete starts while it is open", async () => {
+  it("asks git again whenever the question dux would ask about the delete changes, and only then", async () => {
     goes("/w/duck-pond/a")
-    seed("p1", [project1], [sessionA, sessionB])
+    seed("p1", [{ ...project1, delete_question: "q1" }], [sessionA, sessionB])
     const { rerender } = render(<DeleteProjectDialog />)
     expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(1)
 
-    seed("p1", [{ ...project1, deletes_under_way: ["s2"] }], [sessionA, sessionB])
+    // Another removal in the repository noting the branch it deletes changes
+    // the question and nothing else the page holds.
+    seed("p1", [{ ...project1, delete_question: "q2" }], [sessionA, sessionB])
     rerender(<DeleteProjectDialog />)
-
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
     expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
+
+    // A change dux does not ask about leaves the answer standing.
+    seed("p1", [{ ...project1, delete_question: "q2" }], [{ ...sessionA, title: "renamed" }, sessionB])
+    rerender(<DeleteProjectDialog />)
+    expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
   })
 
   it("dispatches the cascade delete on confirm, over who is attached only once they are named", async () => {

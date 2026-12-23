@@ -1041,16 +1041,21 @@ project's name, its folder, its base branch and the branch the folder is on righ
     agent (an agent whose own delete was already under way goes by the answers you gave
     that delete), so an agent whose branches all stay gets no line. When dux cannot tell
     whether a branch goes, or git cannot count, the dialog says so for that agent and why,
-    rather than staying quiet: check that agent's branches before you delete. It says so
-    too while another delete in the same repository, of another project or of one of its
-    agents, has not yet settled which branches it removes, and asks git again once it has.
+    rather than staying quiet: check that agent's branches before you delete. A branch that
+    another delete in the same repository removes counts as going while that delete runs,
+    whether it deletes another project, one of its agents, or a worktree or left-over folder
+    in the worktree manager. While such a delete has not yet settled which branches it
+    removes, or an agent is being created in the repository (a create that fails deletes the
+    branch it made), the dialog says it could not count for an agent whose commits that
+    could change, and why. It asks git again whenever any of this changes.
 
   ![The browser's Delete project dialog for a project with four agents: a yellow callout saying three of dux's worktrees are deleted and the worktree you made stays, and a red callout counting the uncommitted files in two worktrees and the commits only one agent's branch holds.](/screens/project-delete-dialog.png)
 
   ![The terminal UI's Delete Project dialog: the worktrees that are deleted and the one that is kept, listed under their headings, then in red the uncommitted files in two worktrees and the commits only one agent's branch holds.](/screens/tui-project-delete-confirm.png)
 
-  On the command line, `dux projects rm --delete-worktrees` tells the same before it asks:
-  the worktrees it deletes and the ones that stay, the uncommitted files, and the commits.
+  On the command line, `dux projects rm --delete-worktrees` tells the same before it asks,
+  and with `--yes` too: the worktrees it deletes and the ones that stay, the uncommitted
+  files, and the commits.
 
 - **Remove project…** forgets the project and its agents and leaves every worktree on
   disk.

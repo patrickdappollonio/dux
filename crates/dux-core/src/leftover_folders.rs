@@ -514,6 +514,9 @@ pub enum LeftoverRemovalOutcome {
 #[derive(Debug)]
 pub struct AdmittedLeftoverRemoval {
     pub(crate) ops: WorktreeOps,
+    /// The record of the ticked branches in `ops`, from the admission until the
+    /// delete ends, when this drops.
+    pub(crate) _branches: Option<crate::worktree_ops::BranchDeleteTicket>,
     pub(crate) project: Project,
     pub(crate) paths: DuxPaths,
     pub(crate) requested: PathBuf,
@@ -2555,5 +2558,89 @@ mod tests {
                 "{label} must not embed raw error {leaked:?}: {message}"
             );
         }
+    }
+
+    /// The branches a delete of a project of `fx`'s repository counts as going
+    /// because a removal under way deletes them.
+    fn counted_as_going(fx: &Fixture) -> Vec<String> {
+        fx.engine
+            .project_delete_branches("p1")
+            .leaving
+            .into_iter()
+            .flat_map(|leaving| leaving.branches)
+            .collect()
+    }
+
+    /// Deletes the left-over folder of `fx` with its branch `feat`, which git
+    /// is made to hold on to until the test lets it go: from the delete's
+    /// admission until it ends, `feat` counts as going for a project delete,
+    /// and not after; answers how the delete ended.
+    fn delete_holding_feat_meanwhile(fx: &Fixture) -> LeftoverRemovalOutcome {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = fx.repo.parent().unwrap();
+        let (deleting, go_on) = (root.join("deleting-feat"), root.join("go-on"));
+        let hook = fx.repo.join(".git/hooks/reference-transaction");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n\
+                 grep -q ' refs/heads/feat$' || exit 0\n\
+                 touch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; \
+                 i=$((i+1)); done\n",
+                deleting.display(),
+                go_on.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let LeftoverAdmission::Admitted(removal) = fx
+            .engine
+            .admit_leftover_removal("p1", &fx.folder, vec!["feat".to_string()])
+            .expect("a known project")
+        else {
+            panic!("the delete is admitted");
+        };
+        assert_eq!(counted_as_going(fx), ["feat"], "once admitted");
+        let run = std::thread::spawn(move || removal.run());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !deleting.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the delete never deleted feat"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let while_deleting = counted_as_going(fx);
+        std::fs::write(&go_on, "").unwrap();
+        let outcome = run.join().expect("the delete ends").expect("it answers");
+        assert_eq!(while_deleting, ["feat"], "while it deletes the branch");
+        assert_eq!(counted_as_going(fx), Vec::<String>::new(), "once it ended");
+        outcome
+    }
+
+    #[test]
+    fn a_leftover_delete_counts_its_ticked_branch_as_going_until_it_ends() {
+        let fx = fixture();
+
+        let outcome = delete_holding_feat_meanwhile(&fx);
+
+        assert!(
+            matches!(outcome, LeftoverRemovalOutcome::Removed { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_leftover_delete_whose_folder_is_gone_counts_its_ticked_branch_as_going_until_it_ends() {
+        let fx = fixture();
+        std::fs::remove_dir_all(&fx.folder).unwrap();
+
+        let outcome = delete_holding_feat_meanwhile(&fx);
+
+        assert!(
+            matches!(outcome, LeftoverRemovalOutcome::FolderAlreadyGone { .. }),
+            "{outcome:?}"
+        );
     }
 }

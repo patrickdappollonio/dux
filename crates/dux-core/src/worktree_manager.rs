@@ -379,7 +379,7 @@ pub enum RemovalAsked {
 
 impl RemovalAsked {
     /// What happens to the branch.
-    fn branch(self) -> BranchRemoval {
+    pub(crate) fn branch(self) -> BranchRemoval {
         match self {
             Self::Duxs(branch) => branch,
             Self::MakerUnknown => BranchRemoval::Keep,
@@ -464,7 +464,7 @@ fn refused_for_its_maker(maker: ManagerMaker, asked: RemovalAsked) -> Option<Rem
 }
 
 /// [`remove_managed_worktree`], one git attempt, its error kept typed so a caller
-/// can tell a failure worth another try; on `lease`, the branch it deletes is
+/// can tell a failure worth another try; on `ticket`, the branch it deletes is
 /// said again as git's listing names it right before the deletion.
 fn remove_managed_worktree_once(
     project: &Project,
@@ -472,7 +472,7 @@ fn remove_managed_worktree_once(
     sessions: &[AgentSession],
     requested: &Path,
     asked: RemovalAsked,
-    lease: Option<&crate::worktree_ops::RemovalLease>,
+    ticket: Option<&crate::worktree_ops::BranchDeleteTicket>,
 ) -> anyhow::Result<RemovalOutcome> {
     let repo_path = PathBuf::from(&project.path);
     let worktrees = git::list_worktrees(&repo_path)?;
@@ -495,8 +495,8 @@ fn remove_managed_worktree_once(
                 return Ok(refused);
             }
             if let Some(branch) = branch_to_delete(asked.branch(), branch.as_deref()) {
-                if let Some(lease) = lease {
-                    lease.note_deleting_branch(&repo_path, branch);
+                if let Some(ticket) = ticket {
+                    ticket.names(Some(branch));
                 }
                 // The user asked for the branch too: `remove_worktree` deletes the
                 // branch the worktree is on, and an unheld worktree has no recorded birth.
@@ -827,19 +827,17 @@ fn removal_refusal(
     }
 }
 
-/// Say on `lease` which branch of `project`'s repository the removal deletes,
-/// by git's listing, `classified`, and the person's answer, `asked`; a refused
-/// removal drops the lease, and what it said goes with it.
+/// Say on `ticket` which branch the removal deletes, by git's listing,
+/// `classified`, and the person's answer, `asked`.
 fn note_branch_going(
-    lease: &crate::worktree_ops::RemovalLease,
-    project: &Project,
+    ticket: Option<&crate::worktree_ops::BranchDeleteTicket>,
     classified: &Result<RemovalResolution, String>,
     asked: RemovalAsked,
 ) {
-    if let Ok(RemovalResolution::Removable { branch, .. }) = classified
-        && let Some(branch) = branch_to_delete(asked.branch(), branch.as_deref())
+    if let Some(ticket) = ticket
+        && let Ok(RemovalResolution::Removable { branch, .. }) = classified
     {
-        lease.note_deleting_branch(Path::new(&project.path), branch);
+        ticket.names(branch_to_delete(asked.branch(), branch.as_deref()));
     }
 }
 
@@ -875,13 +873,19 @@ fn end_processes_left_in(
     )
 }
 
-/// A removal the engine admitted: decided against live sessions and the registry,
-/// and already announced, so nothing new starts in the folder from here on.
+/// A removal the engine admitted: decided against live sessions and the registry.
+/// Nothing is announced yet: the worker announces the removal once git's
+/// listing confirms the folder is one of the project's worktrees, and nothing
+/// new starts in it from then on.
 #[derive(Debug)]
 pub struct AdmittedRemoval {
     /// The registry the removal claims the folder in, once git's listing confirms
     /// it is one of the project's worktrees: nothing is claimed before that.
     pub(crate) ops: WorktreeOps,
+    /// When the person asked for the branch too, its record in `ops` from the
+    /// admission until the removal ends: unnamed until git's listing names
+    /// the branch.
+    pub(crate) branch: Option<crate::worktree_ops::BranchDeleteTicket>,
     pub(crate) project: Project,
     pub(crate) paths: DuxPaths,
     pub(crate) requested: PathBuf,
@@ -993,7 +997,8 @@ impl AdmittedRemoval {
         // Re-validated under the claim: one occupancy rule (containment, never path
         // equality) over the agents and projects the session database has now.
         let reclassified = classify_requested_removal(&project, &paths, &requested);
-        note_branch_going(&lease, &project, &reclassified, asked);
+        let branch = self.branch.as_ref();
+        note_branch_going(branch, &reclassified, asked);
         let refused = removal_refusal(reclassified, asked).or_else(|| {
             match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None) {
                 Ok(None) => None,
@@ -1056,7 +1061,7 @@ impl AdmittedRemoval {
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
-                remove_managed_worktree_once(&project, &paths, &[], &worktree, asked, Some(&lease))
+                remove_managed_worktree_once(&project, &paths, &[], &worktree, asked, branch)
                     .map_err(|err| {
                         crate::leftover_folders::record_if_leftover(
                             &paths.sessions_db_path,
