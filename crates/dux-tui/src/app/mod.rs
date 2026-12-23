@@ -325,7 +325,7 @@ struct PruneViewContext {
 pub(crate) enum WorkingCopy {
     /// Its directory is gone.
     Missing,
-    /// Its directory is gone, and a look found a folder dux did not make at its path, so dux
+    /// Its directory is gone, and a look found a folder at its path dux cannot confirm it made, so dux
     /// offers no recreate for it.
     MissingReplaced,
     Present,

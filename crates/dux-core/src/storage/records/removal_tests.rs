@@ -1251,7 +1251,7 @@ fn a_recreate_refuses_a_replaced_record_and_not_one_seen_missing() {
 
     assert!(!worktrees[1].exists());
     assert!(
-        format!("{refused:#}").contains("a folder it did not make"),
+        format!("{refused:#}").contains("cannot confirm is the one it made"),
         "{refused:#}"
     );
     assert!(started.is_ok(), "{started:?}");

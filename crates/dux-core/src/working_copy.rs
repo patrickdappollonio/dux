@@ -428,25 +428,26 @@ pub const MISSING_WORKING_COPY_INFO_LINE: &str =
     "The working copy no longer exists on disk. Recreate it to get this agent running again.";
 
 /// The line the info panel shows on both surfaces, in place of
-/// [`MISSING_WORKING_COPY_INFO_LINE`], when a look found a folder dux did not make where a
-/// MANAGED agent's working copy was: dux offers no recreate for it.
+/// [`MISSING_WORKING_COPY_INFO_LINE`], when a look found a folder dux cannot confirm it made
+/// where a MANAGED agent's working copy was: dux offers no recreate for it.
 pub const REPLACED_WORKING_COPY_INFO_LINE: &str = "The working copy no longer exists on disk, \
-     and a folder dux did not make was at its path since, so dux will not put it back there. \
-     Delete this agent if you no longer need it.";
+     and dux found a folder at its path since that it cannot confirm is the one it made, so \
+     dux will not put a working copy back there. Delete this agent if you no longer need it.";
 
 /// The refusal of a recreate of agent `label`'s working copy at `folder`, where a look found a
-/// folder dux did not make after the worktree dux made was there.
+/// folder dux cannot confirm it made after the worktree dux made was there.
 pub(crate) fn replaced_working_copy_refusal(
     folder: &Path,
     label: &str,
 ) -> crate::status_text::StatusText {
     crate::status_text![
-        "dux found a folder it did not make at ",
-        n(shorten_home(folder)),
-        " after the working copy of agent ",
+        "After the working copy of agent ",
         q(label),
-        " was there, so it will not put a working copy back there: that folder may be someone \
-         else's. Delete this agent if you no longer need it."
+        " was at ",
+        n(shorten_home(folder)),
+        ", dux found a folder there that it cannot confirm is the one it made, so it will not \
+         put a working copy back there: that folder may be someone else's. Delete this agent if \
+         you no longer need it."
     ]
 }
 

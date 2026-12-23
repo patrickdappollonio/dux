@@ -2024,7 +2024,7 @@ pub struct RecreateWorkingCopyInputs {
 impl Engine {
     /// What recreating this agent's working copy would involve, or `None` when there
     /// is nothing to recreate: a MANAGED agent whose directory is gone, and whose worktree
-    /// a look did not find replaced by a folder dux did not make.
+    /// a look did not find replaced by a folder dux cannot confirm it made.
     pub fn recreate_working_copy_inputs(
         &self,
         session_id: &str,
@@ -2325,7 +2325,7 @@ impl Engine {
     }
 
     /// The refusal of a recreate whose agent's worktree record does not allow it: a look found
-    /// a folder dux did not make at its path, or the record no longer names a worktree dux can
+    /// a folder at its path dux cannot confirm it made, or the record no longer names a worktree dux can
     /// put back. Reads the session database.
     fn recreate_allowed_by_record(
         &self,

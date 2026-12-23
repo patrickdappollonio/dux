@@ -361,7 +361,8 @@ pub enum RecordRecreate {
     /// The record names the worktree dux made, or one a look found gone with nothing at its
     /// path: the recreate may put the working copy back on it.
     Allowed,
-    /// A look found a folder dux did not make at its path: the recreate puts nothing there.
+    /// A look found a folder at its path that dux cannot confirm it made: the recreate puts
+    /// nothing there.
     Replaced,
     /// The record no longer names a worktree dux can put back.
     NotLive,

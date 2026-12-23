@@ -840,21 +840,34 @@ a worktree of your own in its place, dux takes whatever is at that path afterwar
 its `worktrees/` directory, for one it cannot tell who made, never for its own, however
 often it looks. Recreating an agent's working copy brings the same worktree back as dux's,
 also after dux has found its folder gone, as long as nothing is at its path. Once dux has
-found a folder it did not make at that path, it no longer offers to recreate the working
-copy, and the agent's info says why. While an agent
-runs, dux notices a worktree of yours put where the agent's was: the agent keeps the branch
-dux gave it, and its delete dialog offers none of your branches.
+found a folder at that path that it cannot confirm is the one it made, it no longer offers
+to recreate the working copy, and the agent's info says why. A recreate also stops while
+git still registers a worktree at that path that you locked, or that is on a branch dux
+cannot show it created for the agent: unlock it, or clear git's stale registration of it,
+then recreate.
+
+While an agent runs, dux notices a worktree of yours put where the agent's was: the agent
+keeps the branch dux gave it, and its delete dialog offers none of your branches. From then
+on dux writes nothing in that folder for the agent: staging, unstaging, committing and
+discarding in the Changes pane, push, pull, the startup command's rerun and a terminal
+opened for the agent are refused and say why, while the Changes pane still shows what is
+there.
+
 Deleting an agent or a project with its worktrees, and a factory reset, remove a worktree
-only while it is still the one dux made; one you put in its place stays with its files and
-its branch, and dux says it kept it and why.
+only while it is still the one dux made. A delete leaves the folder you put in its place,
+with its files, git's registration of it and your branch, and still deletes the agent's
+branch when you ticked its box, but only one it shows it created for the agent that no
+worktree git lists has checked out; it says what became of the folder, the registration
+and the branch. A factory reset leaves the agent's branch there too.
 
 When the worktree's folder is not there, say because the disk it is on is not mounted,
 deleting the agent or its project, and a factory reset, leave git's registration of that
 worktree as it is, whoever made it, and say so. dux still deletes the agent's branch when
 you ticked its box, but only one it shows it created for the agent that no worktree git
 lists has checked out. Unregister the worktree from the worktree manager once you are sure
-the folder is not coming back. An agent whose worktree was already deleted and pruned is
-deleted saying its worktree was already gone.
+the folder is not coming back, or, once its project is deleted too, with
+`git worktree remove`. An agent whose worktree was already deleted and pruned is deleted as
+a plain success, saying its worktree was already gone.
 
 dux knows the folder it made, not just its path. If you restore dux's `worktrees/` directory
 from a backup, or copy it somewhere else, dux can no longer tell which worktrees in it it

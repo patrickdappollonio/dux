@@ -562,7 +562,7 @@ pub enum AgentWorkspaceView {
         /// working copy is there.
         recreate: Option<RecreateView>,
         /// Why no recreate is offered for a working copy that is gone, said in place of the
-        /// line that offers it: a look found a folder dux did not make at its path. `None`
+        /// line that offers it: a look found a folder at its path dux cannot confirm it made. `None`
         /// otherwise.
         recreate_refused: Option<String>,
     },

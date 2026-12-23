@@ -1092,7 +1092,7 @@ pub struct Engine {
     /// detached checkout, rebase or bisect). Runtime only; read through [`Engine::no_branch_checked_out`].
     pub no_branch_checked_out: HashSet<String>,
     /// Managed agents whose working copy is missing and whose worktree record a look found
-    /// replaced by a folder dux did not make, so no recreate is offered for them. Runtime only;
+    /// replaced by a folder dux cannot confirm it made, so no recreate is offered for them. Runtime only;
     /// read through [`Engine::worktree_replaced`].
     pub replaced_worktrees: HashSet<String>,
     /// The changed-files failure streaks, shared by both pollers so both surfaces say
@@ -4673,7 +4673,7 @@ impl Engine {
     }
 
     /// Whether agent `session_id`'s working copy is missing and its worktree record says a look
-    /// found a folder dux did not make at its path, so no recreate is offered for it.
+    /// found a folder at its path dux cannot confirm it made, so no recreate is offered for it.
     pub fn worktree_replaced(&self, session_id: &str) -> bool {
         self.replaced_worktrees.contains(session_id)
     }

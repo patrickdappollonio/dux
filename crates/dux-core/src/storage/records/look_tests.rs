@@ -994,7 +994,7 @@ fn a_working_copy_whose_worktree_was_replaced_is_not_recreated() {
         .begin_recreate_working_copy("s-swapped", crate::engine::TabsAfterRecreate::Leave)
         .expect_err("the recreate refuses");
     assert!(
-        format!("{refused:#}").contains("a folder it did not make"),
+        format!("{refused:#}").contains("cannot confirm is the one it made"),
         "{refused:#}"
     );
     assert!(!worktree.exists());

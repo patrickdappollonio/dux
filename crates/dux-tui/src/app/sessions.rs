@@ -9254,7 +9254,7 @@ mod tests {
         );
     }
 
-    /// An agent whose missing working copy a look found replaced by a folder dux did not make
+    /// An agent whose missing working copy a look found replaced by a folder dux cannot confirm it made
     /// is offered no recreate: the palette hides it, the info panel says why in place of the
     /// line that offers it, and a recreate asked for anyway says why.
     #[test]
@@ -9295,7 +9295,7 @@ mod tests {
         );
         assert!(matches!(app.prompt, PromptState::None));
         assert!(
-            app.status.message().contains("did not make"),
+            app.status.message().contains("cannot confirm is the one it made"),
             "got {}",
             app.status.message()
         );

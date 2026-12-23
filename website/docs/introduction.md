@@ -133,8 +133,8 @@ would normally name the project.
 > conversation. The browser has the same action in the agent's menu. The code changes that
 > were in the old directory are gone: this puts the directory back, not its contents.
 > It works for an agent in a working copy dux made for a project, as long as dux has not
-> found a folder it did not make at that path since; then dux offers no recreate, and the
-> agent's info says why. For an agent in a
+> found a folder at that path since that it cannot confirm is the one it made; then dux
+> offers no recreate, and the agent's info says why. For an agent in a
 > worktree you made, bring the worktree back with git; for a standalone agent, restore its
 > folder yourself. Or delete the agent.
 
