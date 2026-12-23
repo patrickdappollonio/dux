@@ -4654,13 +4654,13 @@ pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Re
 }
 
 /// Unregister from the repository at `repo_path` the worktree at `worktree_path`, whose
-/// folder is gone: `git worktree remove` without `--force`, which deletes only what is there
-/// and refuses a folder that came back holding work. Refused before git runs while anything
-/// is at the path again.
+/// folder is gone: only git's record of that one worktree is deleted, so a folder that comes
+/// back at the path meanwhile is left as it is. Refused while anything is at the path again.
 ///
 /// # Errors
 ///
-/// Fails when something is at the path, or git refuses, with git's reason.
+/// Fails when something is at the path, git has no worktree there, holds it locked, or its
+/// record cannot be deleted.
 pub fn unregister_gone_worktree(repo_path: &Path, worktree_path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(worktree_path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -4677,24 +4677,85 @@ pub fn unregister_gone_worktree(repo_path: &Path, worktree_path: &Path) -> Resul
             ));
         }
     }
-    let output = git_program()
-        .arg("-C")
-        .arg(repo_path)
-        // `--` so a dash-leading path is a positional, never an option.
-        .args(["worktree", "remove", "--"])
-        .arg(worktree_path)
-        .stdin(Stdio::null())
-        .output()?;
-    if output.status.success() {
-        return Ok(());
+    drop_worktree_registration(repo_path, worktree_path)
+}
+
+/// Deletes git's own record of the one worktree of the repository at `repo_path` whose folder
+/// git names `worktree_path`, its entry under the git common directory's `worktrees` folder,
+/// which is all `git worktree prune` deletes for it: the folder at `worktree_path` is never
+/// touched, whatever is there, and no other worktree is unregistered. Refused while git holds
+/// the worktree locked.
+fn drop_worktree_registration(repo_path: &Path, worktree_path: &Path) -> Result<()> {
+    let common = git_printed_path(
+        repo_path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok_or_else(|| {
+        anyhow!(
+            "git could not name the repository of {}, so dux did not unregister the worktree at \
+             {}",
+            repo_path.display(),
+            worktree_path.display()
+        )
+    })?;
+    let admin = std::fs::read_dir(common.join("worktrees"))
+        .with_context(|| {
+            format!(
+                "dux could not read git's list of worktrees, so it did not unregister the \
+                 worktree at {}",
+                worktree_path.display()
+            )
+        })?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|entry| {
+            registered_folder(entry).is_some_and(|folder| same_place(&folder, worktree_path))
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "git has no worktree registered at {}, so there is nothing to unregister",
+                worktree_path.display()
+            )
+        })?;
+    if admin.join("locked").exists() {
+        return Err(anyhow!(
+            "git holds the worktree at {} locked, so dux did not unregister it; unlock it with \
+             git worktree unlock first",
+            worktree_path.display()
+        ));
     }
-    Err(anyhow::Error::new(
-        crate::command_output::CommandFailed::new(
-            "git could not unregister the worktree",
-            worktree_path,
-            &String::from_utf8_lossy(&output.stderr),
-        ),
-    ))
+    std::fs::remove_dir_all(&admin).with_context(|| {
+        format!(
+            "dux could not delete git's record of the worktree at {}",
+            worktree_path.display()
+        )
+    })
+}
+
+/// The folder git's worktree entry `admin` names, read from its `gitdir` file, which holds
+/// the path of the worktree's `.git` file, relative to `admin` when git wrote it so.
+fn registered_folder(admin: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::fs::read(admin.join("gitdir")).ok()?;
+    let raw = raw.strip_suffix(b"\n").unwrap_or(&raw);
+    let dot_git = admin.join(std::ffi::OsStr::from_bytes(raw));
+    let mut folder = PathBuf::new();
+    for part in dot_git.parent()?.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                folder.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => folder.push(other),
+        }
+    }
+    Some(folder)
+}
+
+/// Whether `a` and `b` name one place: as written, or with the folders above each resolved.
+fn same_place(a: &Path, b: &Path) -> bool {
+    let resolved = |path: &Path| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+    a == b || resolved(a).is_some_and(|a| resolved(b).is_some_and(|b| a == b))
 }
 
 /// How long a worktree removal that failed while git still had the worktree
@@ -19056,6 +19117,40 @@ mod tests {
             "{err:#}"
         );
         assert!(live.exists(), "and the directory is untouched");
+    }
+
+    /// Unregistering a worktree whose folder came back after dux looked, holding only files
+    /// git ignores, leaves that folder and its files where they are, and every other worktree
+    /// registered.
+    #[test]
+    fn unregistering_a_gone_worktree_never_touches_a_folder_that_came_back() {
+        let repo = init_test_repo();
+        let common = repo.path().join(".git");
+        std::fs::create_dir_all(common.join("info")).unwrap();
+        std::fs::write(common.join("info/exclude"), "build.log\n").unwrap();
+        let gone = repo.path().join("wt-gone");
+        let other = repo.path().join("wt-other");
+        add_worktree_new_branch_at(repo.path(), &gone, "gone", Some("HEAD")).unwrap();
+        add_worktree_new_branch_at(repo.path(), &other, "other", Some("HEAD")).unwrap();
+        std::fs::write(gone.join("build.log"), "kept").unwrap();
+        let gone = gone.canonicalize().unwrap();
+
+        drop_worktree_registration(repo.path(), &gone).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(gone.join("build.log")).unwrap(),
+            "kept"
+        );
+        let listed: Vec<PathBuf> = list_worktrees(repo.path())
+            .unwrap()
+            .into_iter()
+            .map(|worktree| worktree.path)
+            .collect();
+        assert!(!listed.contains(&gone), "{listed:?}");
+        assert!(
+            listed.contains(&other.canonicalize().unwrap()),
+            "{listed:?}"
+        );
     }
 
     /// Nothing registered at the path is not an error: the add that follows is
