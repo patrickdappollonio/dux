@@ -116,6 +116,39 @@ fn confirm_by(
         .wait_until(deadline)
 }
 
+/// Why a terminal's project variables are held back, given where git's
+/// confirmation that `folder` is a worktree of `project` stands at the
+/// terminal's deadline; `None` once git confirmed it.
+fn why_not_confirmed(
+    found: crate::folder_wait::Late<Result<(), crate::prose::Prose>>,
+    folder: String,
+    project: &str,
+) -> Option<crate::prose::Prose> {
+    let asked = crate::prose::Prose::new()
+        .name(folder)
+        .text(" is a worktree of project ")
+        .quoted(project);
+    match found {
+        crate::folder_wait::Late::Answered(Ok(())) => None,
+        crate::folder_wait::Late::Answered(Err(refused)) => Some(refused),
+        crate::folder_wait::Late::Waiting => Some(
+            crate::prose::Prose::new()
+                .text("git did not answer in time whether ")
+                .then(asked)
+                .text(". Open another terminal once the folder answers."),
+        ),
+        crate::folder_wait::Late::Never => Some(
+            crate::prose::Prose::new()
+                .text("dux could not ask git whether ")
+                .then(asked)
+                .text(
+                    ": the check could not start or stopped without an answer. Open \
+                     another terminal to try again.",
+                ),
+        ),
+    }
+}
+
 impl Engine {
     /// Spawn a companion terminal in the session's worktree, running the
     /// configured terminal command, and return its `(terminal_id, label)`.
@@ -213,29 +246,20 @@ impl Engine {
         let check = self.folder_check(session);
         let folder = crate::home_path::shorten_home(check.folder());
         let why = if let Some(deadline) = git_by {
-            match confirm_by(
+            let found = confirm_by(
                 check,
                 crate::engine::adding_project_variables(project),
                 deadline,
-            ) {
-                crate::folder_wait::Late::Answered(Ok(())) => {
-                    let with_project = crate::engine::resolve_env_or_refuse(
-                        &self.config.env,
-                        overlay,
-                        "open the terminal",
-                    )?;
-                    return Ok((with_project, None));
-                }
-                crate::folder_wait::Late::Answered(Err(refused)) => refused,
-                crate::folder_wait::Late::Waiting | crate::folder_wait::Late::Never => {
-                    crate::prose::Prose::new()
-                        .text("git did not answer in time whether ")
-                        .name(folder)
-                        .text(" is a worktree of project ")
-                        .quoted(project)
-                        .text(". Open another terminal once the folder answers.")
-                }
-            }
+            );
+            let Some(why) = why_not_confirmed(found, folder, project) else {
+                let with_project = crate::engine::resolve_env_or_refuse(
+                    &self.config.env,
+                    overlay,
+                    "open the terminal",
+                )?;
+                return Ok((with_project, None));
+            };
+            why
         } else {
             crate::prose::Prose::new()
                 .text("The folder ")
@@ -726,6 +750,22 @@ mod tests {
     use crate::engine::test_support::{sample_project, sample_session, test_engine};
     use crate::ids::TabId;
     use crate::model::TerminalOwner;
+
+    /// A confirmation whose thread could not start or ended without an answer
+    /// is not reported as git being slow: the sentence says what happened.
+    #[test]
+    fn a_confirmation_that_never_answers_is_not_called_late() {
+        let why = super::why_not_confirmed(
+            crate::folder_wait::Late::Never,
+            "~/work/mine".to_string(),
+            "p1",
+        )
+        .expect("nothing was confirmed")
+        .plain();
+
+        assert!(!why.contains("in time"), "{why}");
+        assert!(why.contains("stopped without an answer"), "{why}");
+    }
 
     #[test]
     fn a_drop_on_any_tab_of_an_agent_lands_in_that_agent_s_upload_directory() {
