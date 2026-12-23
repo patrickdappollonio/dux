@@ -1939,11 +1939,27 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Remember a worktree removal the user asked for, until it has finished.
-    /// Replaces an earlier row for the same agent.
+    /// Test builds only: [`Self::insert_pending_worktree_removal_for`] an agent's delete.
+    #[cfg(test)]
     pub(crate) fn insert_pending_worktree_removal(
         &self,
         row: &PendingWorktreeRemoval,
+    ) -> Result<()> {
+        self.insert_pending_worktree_removal_for(row, WorktreeStateReason::AgentDelete)
+    }
+
+    /// Remember a worktree removal the user asked for, until it has finished, and
+    /// record in the same transaction that its worktree is being removed, for
+    /// `reason`. Replaces an earlier row for the same agent.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the row cannot be written, or recording the removal ended the
+    /// transaction; nothing is written then.
+    pub(crate) fn insert_pending_worktree_removal_for(
+        &self,
+        row: &PendingWorktreeRemoval,
+        reason: WorktreeStateReason,
     ) -> Result<()> {
         let managed = &row.managed;
         let sessions = row
@@ -1952,35 +1968,62 @@ impl SessionStore {
             .map(|session| format!("{}:{}:{}", session.sid, session.started_at, session.boot))
             .collect::<Vec<_>>()
             .join(",");
-        self.conn
-            .execute(
-                "insert or replace into pending_worktree_removals \
+        let tx = immediate_tx(&self.conn)?;
+        tx.execute(
+            "insert or replace into pending_worktree_removals \
                  (session_id, label, project_id, project_path, worktree_path, source_branch, \
                   branch_name, initial_branch, branch_provenance, delete_branch, \
                   process_sessions, process_snapshot, process_registry, created_at, branch_plan) \
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                params![
-                    row.session_id,
-                    row.label,
-                    managed.project_id,
-                    row.project_path,
-                    managed.worktree_path,
-                    managed.source_branch,
-                    managed.branch_name,
-                    managed.initial_branch,
-                    managed.branch_provenance.as_str(),
-                    // What a dux that predates plans reads if it finishes this removal:
-                    // its own answer, never NULL, which it would read as "decide by provenance".
-                    Some(row.branches.old_rule_answer(managed)),
-                    sessions,
-                    encode_identities(&row.process_snapshot),
-                    serde_json::to_string(&row.process_registry)
-                        .context("failed to encode a pending removal's processes")?,
-                    Utc::now().to_rfc3339(),
-                    row.branches.encode()?,
-                ],
+            params![
+                row.session_id,
+                row.label,
+                managed.project_id,
+                row.project_path,
+                managed.worktree_path,
+                managed.source_branch,
+                managed.branch_name,
+                managed.initial_branch,
+                managed.branch_provenance.as_str(),
+                // What a dux that predates plans reads if it finishes this removal:
+                // its own answer, never NULL, which it would read as "decide by provenance".
+                Some(row.branches.old_rule_answer(managed)),
+                sessions,
+                encode_identities(&row.process_snapshot),
+                serde_json::to_string(&row.process_registry)
+                    .context("failed to encode a pending removal's processes")?,
+                Utc::now().to_rfc3339(),
+                row.branches.encode()?,
+            ],
+        )
+        .context("failed to record a pending worktree removal")?;
+        let project_name: Option<String> = tx
+            .query_row(
+                "select name from projects where id = ?1",
+                params![managed.project_id],
+                |found| found.get(0),
             )
-            .context("failed to record a pending worktree removal")?;
+            .optional()?
+            .flatten();
+        records::keep_going(&tx, "record that a worktree is being removed", |tx| {
+            records::worktree_removing_in(
+                tx,
+                &self.worktrees_root,
+                &NewWorktreeRecord {
+                    project: RecordProject {
+                        id: &managed.project_id,
+                        name: project_name.as_deref(),
+                        path: Some(&row.project_path),
+                    },
+                    path: &managed.worktree_path,
+                    path_in_root: None,
+                    branch: Some(&managed.branch_name),
+                    branch_origin: WorktreeBranchOrigin::of(managed.branch_provenance),
+                },
+                reason,
+            )
+        })?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2221,8 +2264,8 @@ impl SessionStore {
     ) -> Result<bool> {
         let branches = encode_kept_branches(&record.branches);
         let identity = &record.identity;
-        let written = self
-            .conn
+        let tx = immediate_tx(&self.conn)?;
+        let written = tx
             .execute(
                 "insert or replace into leftover_worktree_folders \
                  (path, project_id, branches, branch_provenance, dev, ino, birth_ns, created_at) \
@@ -2240,6 +2283,10 @@ impl SessionStore {
                 ],
             )
             .context("failed to record a left-over worktree folder")?;
+        records::keep_going(&tx, "record a worktree folder left behind", |tx| {
+            records::worktree_folder_left_behind_in(tx, &self.worktrees_root, &record.path)
+        })?;
+        tx.commit()?;
         Ok(written > 0)
     }
 
@@ -2312,8 +2359,9 @@ impl SessionStore {
         .context("failed to read left-over worktree folders")
     }
 
-    /// Keeps only `branches` on the left-over record at `path`, while the row is the
-    /// one for the folder with this identity.
+    /// Keeps only `branches` on the left-over record at `path`, whose folder is gone,
+    /// while the row is the one for the folder with this identity; the worktree's
+    /// record no longer says its folder was left behind.
     ///
     /// # Errors
     ///
@@ -2324,7 +2372,8 @@ impl SessionStore {
         identity: &crate::leftover_folders::FolderIdentity,
         branches: &[crate::git::KeptBranch],
     ) -> Result<()> {
-        self.conn
+        let tx = immediate_tx(&self.conn)?;
+        let kept = tx
             .execute(
                 "update leftover_worktree_folders set branches = ?5 \
                  where path = ?1 and dev = ?2 and ino = ?3 and birth_ns is ?4",
@@ -2337,6 +2386,12 @@ impl SessionStore {
                 ],
             )
             .context("failed to keep a left-over folder's branches")?;
+        if kept > 0 {
+            records::keep_going(&tx, "record that a left-behind folder went", |tx| {
+                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root, path)
+            })?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -2351,7 +2406,8 @@ impl SessionStore {
         path: &str,
         identity: &crate::leftover_folders::FolderIdentity,
     ) -> Result<()> {
-        self.conn
+        let tx = immediate_tx(&self.conn)?;
+        let forgotten = tx
             .execute(
                 "delete from leftover_worktree_folders \
                  where path = ?1 and dev = ?2 and ino = ?3 and birth_ns is ?4",
@@ -2363,11 +2419,18 @@ impl SessionStore {
                 ],
             )
             .context("failed to forget a left-over worktree folder")?;
+        if forgotten > 0 {
+            records::keep_going(&tx, "record that a left-behind folder went", |tx| {
+                records::worktree_folder_no_longer_left_behind_in(tx, &self.worktrees_root, path)
+            })?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     /// Forget a pending worktree removal once it has ended, settling its worktree's record in
-    /// the same transaction: still present when `look` found it there, else removed.
+    /// the same transaction: still present when `look` found it there, else removed; with no
+    /// look, the record is left for the next start to settle.
     ///
     /// # Errors
     ///
@@ -2377,7 +2440,7 @@ impl SessionStore {
     pub fn delete_pending_worktree_removal_settled(
         &self,
         session_id: &str,
-        look: WorktreeLook,
+        look: Option<WorktreeLook>,
     ) -> Result<()> {
         let tx = immediate_tx(&self.conn)?;
         let path: Option<String> = tx
@@ -2392,23 +2455,12 @@ impl SessionStore {
             params![session_id],
         )
         .context("failed to clear a pending worktree removal")?;
-        if let Some(path) = path {
+        if let (Some(path), Some(look)) = (path, look) {
             records::keep_going(&tx, "settle a removed worktree's record", |tx| {
-                records::settle_removal_in(tx, &path, look)
+                records::settle_removal_in(tx, &self.worktrees_root, &path, look)
             })?;
         }
         tx.commit()?;
-        Ok(())
-    }
-
-    /// Forget a pending worktree removal, finished one way or the other.
-    pub(crate) fn delete_pending_worktree_removal(&self, session_id: &str) -> Result<()> {
-        self.conn
-            .execute(
-                "delete from pending_worktree_removals where session_id = ?1",
-                params![session_id],
-            )
-            .context("failed to clear a pending worktree removal")?;
         Ok(())
     }
 
@@ -3282,6 +3334,25 @@ impl SessionStore {
         )?;
         // A left-over folder is listed by its project's worktree manager, which
         // goes with the project.
+        let leftovers: Vec<String> = {
+            let mut stmt =
+                tx.prepare("select path from leftover_worktree_folders where project_id = ?1")?;
+            let rows = stmt.query_map(params![project_id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        records::keep_going(
+            &tx,
+            "record that a removed project's left-behind folders went",
+            |tx| {
+                leftovers.iter().try_for_each(|path| {
+                    records::worktree_folder_no_longer_left_behind_in(
+                        tx,
+                        &self.worktrees_root,
+                        path,
+                    )
+                })
+            },
+        )?;
         tx.execute(
             "delete from leftover_worktree_folders where project_id = ?1",
             params![project_id],
@@ -4986,7 +5057,9 @@ mod tests {
             loaded[0].managed.initial_branch, "feat-0",
             "only the renamed one moves"
         );
-        store.delete_pending_worktree_removal("a1").expect("delete");
+        store
+            .delete_pending_worktree_removal_settled("a1", None)
+            .expect("delete");
         assert_eq!(
             store.load_pending_worktree_removals().unwrap(),
             Vec::<PendingWorktreeRemoval>::new()

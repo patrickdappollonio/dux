@@ -1,0 +1,339 @@
+//! Worktree records written by removals, with real git: an agent delete, a
+//! project delete and the worktree manager say a worktree is being removed and
+//! settle its record by what is left, and a folder a removal leaves behind is
+//! marked until it is deleted.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rusqlite::params;
+
+use crate::engine::test_support::{
+    agent_worktree, delete_through_pipeline, finish_mount_check, git, repo, sample_project,
+    sample_session, test_engine,
+};
+use crate::engine::{Engine, WorktreeOnDelete};
+use crate::storage::SessionStore;
+use crate::worker::WorkerEvent;
+
+/// The newest record at `path`: its origin, how it was recorded, its state,
+/// why, and whether its folder was left behind.
+#[derive(Debug, PartialEq)]
+struct Record {
+    origin: String,
+    recorded_how: String,
+    state: String,
+    reason: Option<String>,
+    left_behind: bool,
+}
+
+fn record_at(store: &SessionStore, path: &Path) -> Record {
+    store
+        .conn
+        .query_row(
+            "select origin, recorded_how, state, state_reason, folder_left_behind \
+             from worktree_records where path = ?1 order by id desc limit 1",
+            params![path.to_str().unwrap()],
+            |row| {
+                Ok(Record {
+                    origin: row.get(0)?,
+                    recorded_how: row.get(1)?,
+                    state: row.get(2)?,
+                    reason: row.get(3)?,
+                    left_behind: row.get(4)?,
+                })
+            },
+        )
+        .unwrap()
+}
+
+fn record(origin: &str, how: &str, state: &str, reason: Option<&str>, left: bool) -> Record {
+    Record {
+        origin: origin.to_string(),
+        recorded_how: how.to_string(),
+        state: state.to_string(),
+        reason: reason.map(str::to_string),
+        left_behind: left,
+    }
+}
+
+/// What the view says of the newest record at `path` now.
+fn now_at(store: &SessionStore, path: &Path) -> String {
+    store
+        .conn
+        .query_row(
+            "select now from worktree_records_now where path = ?1 order by id desc limit 1",
+            params![path.to_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// An engine with project `p1` over a real repository, and its agents saved, each
+/// in a worktree at the path git names it.
+fn engine_with_agents(
+    names: &[&str],
+) -> (
+    Engine,
+    crate::test_scratch::ScratchDir,
+    PathBuf,
+    Vec<PathBuf>,
+) {
+    let (mut engine, tmp) = test_engine();
+    let repo = repo(tmp.path());
+    engine
+        .projects
+        .push(sample_project("p1", repo.to_str().unwrap()));
+    let real = tmp.path().canonicalize().unwrap();
+    let worktrees = names
+        .iter()
+        .map(|name| agent_worktree(&mut engine, &real, &repo, name))
+        .collect();
+    for session in engine.sessions.clone() {
+        engine.session_store.create_session(&session).unwrap();
+    }
+    (engine, tmp, repo, worktrees)
+}
+
+/// An agent deleted with its worktree records the worktree removed by that
+/// delete; one whose worktree git refused to remove records it still there.
+#[test]
+fn an_agent_delete_records_its_worktree_removed_or_still_there() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["gone", "locked"]);
+    git(&repo, &["worktree", "lock", worktrees[1].to_str().unwrap()]);
+
+    delete_through_pipeline(&mut engine, "s-gone", WorktreeOnDelete::Remove, None).unwrap();
+    let refused = delete_through_pipeline(&mut engine, "s-locked", WorktreeOnDelete::Remove, None);
+
+    assert!(refused.is_err(), "git removed a locked worktree");
+    assert!(!worktrees[0].exists() && worktrees[1].exists());
+    let store = &engine.session_store;
+    assert_eq!(
+        record_at(store, &worktrees[0]),
+        record(
+            "created",
+            "at_create",
+            "removed",
+            Some("agent_delete"),
+            false
+        )
+    );
+    assert_eq!(
+        record_at(store, &worktrees[1]),
+        record(
+            "created",
+            "at_create",
+            "present",
+            Some("not_removed"),
+            false
+        )
+    );
+    assert!(store.load_pending_worktree_removals().unwrap().is_empty());
+}
+
+/// Every event the engine's workers send until one matches, each processed.
+fn pump_until(engine: &mut Engine, mut matches: impl FnMut(&WorkerEvent) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(200)) else {
+            continue;
+        };
+        let hit = matches(&event);
+        engine.process_worker_event(event);
+        if hit {
+            return;
+        }
+    }
+    panic!("the expected worker event never arrived");
+}
+
+/// A project removed keeping its worktrees leaves each worktree recorded with no
+/// agent; a project deleted with its worktrees records each one removed by it.
+#[test]
+fn a_project_removal_keeps_its_worktrees_records_and_a_project_delete_removes_them() {
+    let (mut engine, tmp, _repo, kept) = engine_with_agents(&["kept"]);
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let other_repo = repo(&other);
+    engine
+        .projects
+        .push(sample_project("p2", other_repo.to_str().unwrap()));
+    let removed = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("worktrees/p2-name/removed");
+    git(
+        &other_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "removed",
+            removed.to_str().unwrap(),
+        ],
+    );
+    let mut session = sample_session("s-removed", "p2", "removed");
+    if let Some(managed) = session.workspace.as_managed_mut() {
+        managed.worktree_path = removed.to_string_lossy().into_owned();
+    }
+    engine.session_store.create_session(&session).unwrap();
+    engine.sessions.push(session);
+
+    engine
+        .apply(crate::engine::Command::RemoveProject {
+            project_id: "p1".to_string(),
+            project_name: "p1-name".to_string(),
+        })
+        .unwrap();
+    engine
+        .apply(crate::engine::Command::DeleteProject {
+            project_id: "p2".to_string(),
+            project_name: "p2-name".to_string(),
+        })
+        .unwrap();
+    finish_mount_check(&mut engine);
+    pump_until(&mut engine, |event| {
+        matches!(event, WorkerEvent::WorktreeRemoveCompleted { .. })
+    });
+
+    let store = &engine.session_store;
+    assert!(kept[0].exists() && !removed.exists());
+    assert_eq!(now_at(store, &kept[0]), "kept_no_agent");
+    assert_eq!(
+        record_at(store, &removed),
+        record(
+            "created",
+            "at_create",
+            "removed",
+            Some("project_delete"),
+            false
+        )
+    );
+}
+
+/// The worktree manager records a worktree it removes as removed by it, and one
+/// it removes that dux has no record of gets a record of unknown origin.
+#[test]
+fn the_worktree_manager_records_what_it_removes() {
+    use crate::worktree_manager::{BranchRemoval, RemovalAdmission, RemovalAsked};
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["kept"]);
+    engine.session_store.delete_session("s-kept").unwrap();
+    engine.sessions.clear();
+    // Inside a worktree of dux's, under a name an older dux could have given it.
+    let stray = worktrees[0].join("stray");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "stray", stray.to_str().unwrap()],
+    );
+
+    for (worktree, asked) in [
+        (&stray, RemovalAsked::MakerUnknown),
+        (&worktrees[0], RemovalAsked::Duxs(BranchRemoval::Keep)),
+    ] {
+        let admission = engine.admit_manager_removal("p1", worktree, asked);
+        let Some(RemovalAdmission::Admitted(ticket)) = admission else {
+            panic!("admitted, got {admission:?}");
+        };
+        ticket.run().expect("the manager removed it");
+    }
+
+    let store = &engine.session_store;
+    assert!(!worktrees[0].exists() && !stray.exists());
+    assert_eq!(
+        record_at(store, &worktrees[0]),
+        record(
+            "created",
+            "at_create",
+            "removed",
+            Some("worktree_manager"),
+            false
+        )
+    );
+    assert_eq!(
+        record_at(store, &stray),
+        record(
+            "unknown",
+            "at_removal",
+            "removed",
+            Some("worktree_manager"),
+            false
+        )
+    );
+}
+
+/// Puts a directory's write permission back when dropped.
+struct WritableAgain(PathBuf);
+
+impl Drop for WritableAgain {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A removal git could not empty the folder of records the worktree removed
+/// with its folder left behind; deleting that left-over folder clears the mark.
+#[test]
+fn a_folder_a_removal_leaves_behind_is_marked_until_it_is_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!(
+            "SKIPPED: running as root, so git can empty a directory with no write permission"
+        );
+        return;
+    }
+    let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["held"]);
+    engine
+        .session_store
+        .upsert_project(&crate::config::ProjectConfig {
+            id: "p1".to_string(),
+            path: repo.to_string_lossy().into_owned(),
+            name: None,
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .unwrap();
+    let held = worktrees[0].join("held");
+    std::fs::create_dir(&held).unwrap();
+    std::fs::write(held.join("lock"), "x").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable_again = WritableAgain(held);
+
+    let left = delete_through_pipeline(&mut engine, "s-held", WorktreeOnDelete::Remove, None);
+
+    assert!(left.is_err(), "git emptied a folder it could not write in");
+    assert!(worktrees[0].exists());
+    assert_eq!(
+        record_at(&engine.session_store, &worktrees[0]),
+        record(
+            "created",
+            "at_create",
+            "removed",
+            Some("agent_delete"),
+            true
+        )
+    );
+
+    drop(writable_again);
+    let admission = engine.admit_leftover_removal("p1", &worktrees[0], Vec::new());
+    let Some(crate::leftover_folders::LeftoverAdmission::Admitted(ticket)) = admission else {
+        panic!("the delete of the left-over folder was not admitted");
+    };
+    ticket.run().expect("the left-over folder was deleted");
+
+    assert!(!worktrees[0].exists());
+    assert_eq!(
+        record_at(&engine.session_store, &worktrees[0]),
+        record(
+            "created",
+            "at_create",
+            "removed",
+            Some("agent_delete"),
+            false
+        )
+    );
+}

@@ -189,7 +189,7 @@ fn settle_rolled_back_worktree(db_path: &Path, worktree: &Path) {
 }
 
 /// Whether a folder is at `path`, or `None` when the look failed. Blocking.
-fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook> {
+pub(crate) fn look_at_folder(path: &Path) -> Option<crate::storage::WorktreeLook> {
     match git::directory_presence(path) {
         git::DirectoryPresence::Present => Some(crate::storage::WorktreeLook::There),
         git::DirectoryPresence::Missing => Some(crate::storage::WorktreeLook::Missing),

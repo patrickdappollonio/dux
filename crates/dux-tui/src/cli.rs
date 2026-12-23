@@ -1221,6 +1221,7 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
             SessionWorktreeReset::Removed => removed.push(PathBuf::from(&managed.worktree_path)),
             SessionWorktreeReset::Skipped => {}
             SessionWorktreeReset::Left(failed) => {
+                record_reset_removals(paths, &removed, report);
                 return Err(ResetFailed { removed, failed }.into());
             }
         }
@@ -1230,7 +1231,7 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
 
     // What the loop above could not account for goes with the root, except a folder
     // a standalone agent occupies; it stops at the first entry it cannot remove.
-    sweep_worktrees_root(
+    if let Err(stopped) = sweep_worktrees_root(
         &paths.worktrees_root,
         &SweepKeeps {
             occupied: &occupied_folders,
@@ -1239,9 +1240,15 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
         },
         &mut removed,
         report,
-    )?;
+    ) {
+        record_reset_removals(paths, &stopped.removed, report);
+        return Err(stopped.into());
+    }
     delete_branches_kept_with_leftovers(&kept_with_leftovers, report);
-    remove_file_with_message(&paths.sessions_db_path, report)?;
+    if let Err(kept) = remove_file_with_message(&paths.sessions_db_path, report) {
+        record_reset_removals(paths, &removed, report);
+        return Err(kept);
+    }
     // No record names them any more, so they are the person's.
     for (path, mark) in &kept_folders {
         dux_core::agent_folders::let_go(path, *mark);
@@ -1259,6 +1266,22 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Records in the database a reset that stopped keeps that it removed `removed`
+/// and every worktree inside them; a failure is said as a warning.
+fn record_reset_removals(paths: &DuxPaths, removed: &[PathBuf], report: &mut ResetReport) {
+    if removed.is_empty() || !paths.sessions_db_path.exists() {
+        return;
+    }
+    let recorded = SessionStore::open_live(&paths.sessions_db_path)
+        .and_then(|store| store.worktrees_removed_by_reset(removed));
+    if let Err(error) = recorded {
+        report.warn(format_args!(
+            "warning: could not record in the session database which worktrees the reset \
+             removed: {error:#}"
+        ));
+    }
 }
 
 /// The folders dux created for standalone agents, still recorded or pending
@@ -4600,6 +4623,16 @@ mod tests {
                     let store = SessionStore::open(&harness.paths.sessions_db_path).expect("store");
                     assert_eq!(store.last_seen_version().unwrap().as_deref(), Some(version));
                     assert!(store.load_sessions().unwrap().is_empty());
+                    let records: i64 = rusqlite::Connection::open(&harness.paths.sessions_db_path)
+                        .expect("database")
+                        .query_row(
+                            "select (select count(*) from worktree_records) \
+                             + (select count(*) from agent_records)",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .expect("count the records");
+                    assert_eq!(records, 0, "the records go with the database");
                 }
             }
         }
@@ -4662,6 +4695,42 @@ mod tests {
         assert!(
             !removed.exists(),
             "what was removed before it stopped is gone"
+        );
+    }
+
+    /// A reset that stops part-way keeps the database, whose records say the
+    /// reset removed each worktree it removed before it stopped.
+    #[test]
+    fn a_reset_that_stops_part_way_records_the_worktrees_it_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let harness = ResetHarness::new();
+        let removed = harness.create_session("agent-1");
+        let locked = harness.paths.worktrees_root.join("stuck/locked");
+        fs::create_dir_all(&locked).expect("stuck folder");
+        fs::write(locked.join("still-writing.log"), "x").expect("file");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("chmod");
+
+        let result = run_reset(
+            &harness.paths,
+            ResetScope::Everything,
+            &mut ResetReport::discarding(),
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod back");
+
+        result.expect_err("one stuck folder stops the reset");
+        assert!(!removed.exists());
+        let recorded: (String, Option<String>) =
+            rusqlite::Connection::open(&harness.paths.sessions_db_path)
+                .expect("database")
+                .query_row(
+                    "select state, state_reason from worktree_records where path = ?1",
+                    [removed.to_str().expect("a text path")],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("the worktree has a record");
+        assert_eq!(
+            recorded,
+            ("removed".to_string(), Some("factory_reset".to_string()))
         );
     }
 

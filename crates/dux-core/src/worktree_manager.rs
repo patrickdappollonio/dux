@@ -1009,6 +1009,7 @@ impl AdmittedRemoval {
             )
             .map_err(kept)
         };
+        record_removal_begun(&paths, &project, &worktree);
         let outcome = crate::engine::remove_after_last_look_with(
             look,
             || {
@@ -1032,8 +1033,53 @@ impl AdmittedRemoval {
                 },
             },
         );
+        record_removal_ended(&paths, &worktree);
         lease.finish(lease_outcome(&outcome));
         outcome
+    }
+}
+
+/// Records that the manager is removing the worktree at `worktree`, with a record of
+/// unknown origin when dux has none; a failure is logged and the removal goes on.
+fn record_removal_begun(paths: &DuxPaths, project: &Project, worktree: &Path) {
+    let path = worktree.to_string_lossy();
+    let recorded =
+        crate::storage::SessionStore::open_live(&paths.sessions_db_path).and_then(|store| {
+            store.worktree_removing(
+                &crate::storage::NewWorktreeRecord {
+                    project: crate::storage::RecordProject {
+                        id: &project.id,
+                        name: Some(&project.name),
+                        path: Some(&project.path),
+                    },
+                    path: &path,
+                    path_in_root: None,
+                    branch: None,
+                    branch_origin: None,
+                },
+                crate::storage::WorktreeStateReason::WorktreeManager,
+            )
+        });
+    if let Err(err) = recorded {
+        crate::logger::warn(&format!(
+            "could not record that the worktree at {path} is being removed: {err:#}"
+        ));
+    }
+}
+
+/// Settles the record of the worktree the manager removed at `worktree` by a look at
+/// its folder; a failure is logged. Blocking.
+fn record_removal_ended(paths: &DuxPaths, worktree: &Path) {
+    let Some(look) = crate::agent_job::look_at_folder(worktree) else {
+        return;
+    };
+    let settled = crate::storage::SessionStore::open_live(&paths.sessions_db_path)
+        .and_then(|store| store.settle_removed_worktree(&worktree.to_string_lossy(), look));
+    if let Err(err) = settled {
+        crate::logger::warn(&format!(
+            "could not record what became of the worktree at {}: {err:#}",
+            worktree.display()
+        ));
     }
 }
 

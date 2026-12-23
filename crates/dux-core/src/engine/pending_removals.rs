@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use crate::engine::events::{RemovedBranches, StatusUpdate, perform_deferred_removal_in};
 use crate::engine::{DeferredWorktreeRemoval, Engine, RemovalProcesses};
 use crate::status_text::StatusText;
-use crate::storage::PendingWorktreeRemoval;
+use crate::storage::{PendingWorktreeRemoval, WorktreeLook};
 use crate::worker::WorkerEvent;
 
 /// How long a quit waits for git to remove a worktree once the agent's
@@ -170,7 +170,15 @@ impl Engine {
             // one write path.
             process_registry: crate::process_sessions::RegistrySnapshot::default(),
         };
-        if let Err(err) = self.session_store.insert_pending_worktree_removal(&row) {
+        let reason = if self.project_is_being_deleted(&removal.managed.project_id) {
+            crate::storage::WorktreeStateReason::ProjectDelete
+        } else {
+            crate::storage::WorktreeStateReason::AgentDelete
+        };
+        if let Err(err) = self
+            .session_store
+            .insert_pending_worktree_removal_for(&row, reason)
+        {
             crate::logger::error(&format!(
                 "could not record the worktree removal of agent {} to finish after a quit: {err:#}",
                 removal.session_id
@@ -183,12 +191,13 @@ impl Engine {
         );
     }
 
-    /// Clear a pending removal's row on the engine's own connection.
+    /// Clear the row of a pending removal that never ran on the engine's own
+    /// connection; its worktree's record says it is still there.
     pub(crate) fn forget_pending_removal(&self, session_id: &str) {
         self.process_registry.unwatch_pending(session_id);
         if let Err(err) = self
             .session_store
-            .delete_pending_worktree_removal(session_id)
+            .delete_pending_worktree_removal_settled(session_id, Some(WorktreeLook::There))
         {
             crate::logger::warn(&format!(
                 "could not clear the worktree removal of agent {session_id}: {err:#}"
@@ -419,7 +428,13 @@ impl Engine {
                     },
                     super::events::RemovalPlace::Worktree,
                 );
-                super::events::forget_pending_removal_in(&db_path, &row.session_id);
+                super::events::forget_pending_removal_in(
+                    &db_path,
+                    &row.session_id,
+                    crate::agent_job::look_at_folder(std::path::Path::new(
+                        &row.managed.worktree_path,
+                    )),
+                );
                 result
             })
             .map_err(|reason| StatusText::from(reason.into_prose()))

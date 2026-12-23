@@ -1764,11 +1764,15 @@ pub(crate) fn occupied_after_wait_message(
 }
 
 /// Clear a pending removal's row from a worker thread, on a connection of its
-/// own. A failure is logged: the next start re-runs an already-done removal,
-/// which git answers as a no-op.
-pub(crate) fn forget_pending_removal_in(db_path: &std::path::Path, session_id: &str) {
+/// own, settling its worktree's record by `look`. A failure is logged: the next
+/// start re-runs an already-done removal, which git answers as a no-op.
+pub(crate) fn forget_pending_removal_in(
+    db_path: &std::path::Path,
+    session_id: &str,
+    look: Option<crate::storage::WorktreeLook>,
+) {
     let cleared = crate::storage::SessionStore::open_live(db_path)
-        .and_then(|store| store.delete_pending_worktree_removal(session_id));
+        .and_then(|store| store.delete_pending_worktree_removal_settled(session_id, look));
     if let Err(err) = cleared {
         logger::warn(&format!(
             "could not clear the finished worktree removal of agent {session_id}: {err:#}"
@@ -4176,7 +4180,12 @@ impl Engine {
     ) {
         let message = format!("Could not start background worker: {err}");
         crate::logger::error(&message);
-        forget_pending_removal_in(db_path, &session_id);
+        // The removal never ran, so its worktree is where it was.
+        forget_pending_removal_in(
+            db_path,
+            &session_id,
+            Some(crate::storage::WorktreeLook::There),
+        );
         self.process_registry.unwatch_pending(&session_id);
         let _ = self
             .worker_tx
@@ -4290,7 +4299,13 @@ impl Engine {
                     );
                     // Finished either way: a failure has told the user what is left,
                     // and running it again at the next start would say it twice.
-                    forget_pending_removal_in(&db_path, &session_id);
+                    forget_pending_removal_in(
+                        &db_path,
+                        &session_id,
+                        crate::agent_job::look_at_folder(std::path::Path::new(
+                            &managed.worktree_path,
+                        )),
+                    );
                     unwatch.unwatch_pending(&session_id);
                     outcome
                 }
@@ -6772,7 +6787,7 @@ mod tests {
         // and its pointer has not moved yet.
         store.delete_agent_tab("slot-1").unwrap();
 
-        forget_pending_removal_in(&db, "s1");
+        forget_pending_removal_in(&db, "s1", None);
 
         let stored = store.load_sessions().unwrap();
         assert_eq!(stored[0].slot_tab_id, "slot-1");
