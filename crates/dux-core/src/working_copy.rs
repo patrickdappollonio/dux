@@ -73,9 +73,9 @@ fn registered_elsewhere_refusal(
     };
     crate::status_text![
         lead,
-        " and put no working copy there. If that worktree is gone for good, clear git's stale \
-         registration of it with ",
-        n("git worktree prune"),
+        " and put no working copy there. If that worktree is gone for good, clear git's \
+         registration of it alone with ",
+        n(format!("git worktree remove {}", folder.display())),
         ", then recreate the working copy; delete this agent if you no longer need it."
     ]
 }
@@ -1845,11 +1845,17 @@ mod tests {
     }
 
     /// A registration on a branch dux cannot show it created for the agent, and that no live
-    /// record says is the agent's, is refused with what the person can do besides deleting the
-    /// agent.
+    /// record says is the agent's, is refused with the command that clears that registration
+    /// alone; run on the repository, it leaves the registration of a sibling worktree whose
+    /// folder does not answer, as on a disk that is not mounted, and the recreate then puts the
+    /// working copy back.
     #[test]
-    fn a_registration_dux_cannot_show_is_the_agents_says_how_to_clear_it() {
+    fn a_registration_dux_cannot_show_is_the_agents_says_how_to_clear_it_alone() {
         let (repo, worktree) = repo_with_a_deleted_worktree();
+        let sibling = repo.path().join("wt").join("unmounted");
+        crate::git::add_worktree_new_branch_at(repo.path(), &sibling, "theirs", Some("main"))
+            .expect("a sibling worktree");
+        std::fs::remove_dir_all(&sibling).expect("its disk is not mounted");
         let owner = RecreateOwner {
             provenance: crate::model::BranchProvenance::AttachedExisting,
             birth: None,
@@ -1859,10 +1865,20 @@ mod tests {
 
         let refused = recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
             .expect_err("the recreate refuses");
-
         let said = format!("{refused:#}");
-        assert!(said.contains("git worktree prune"), "{said}");
+        let command = format!("git worktree remove {}", worktree.display());
+        assert!(said.contains(&command), "{said}");
         assert!(said.contains("then recreate"), "{said}");
         assert!(still_registered(repo.path(), &worktree));
+        run_git(
+            repo.path(),
+            &["worktree", "remove", worktree.to_str().expect("a path")],
+        );
+
+        assert!(!still_registered(repo.path(), &worktree));
+        assert!(still_registered(repo.path(), &sibling));
+        recreate_working_copy(repo.path(), &worktree, "feat", "main", &owner)
+            .expect("the working copy is put back");
+        assert!(worktree.join("on-the-branch.txt").exists());
     }
 }
