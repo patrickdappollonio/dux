@@ -142,9 +142,10 @@ fn rollback_created_worktree(
     }
 }
 
-/// Settles the record claimed at `claimed` once git answered: made where git made it, else
-/// never made, with a record of its own for a worktree git lists there in the repository at
-/// `repo`, since git can fail after making it. A failure is logged.
+/// Settles the record claimed at `claimed` once git answered: made where git made it, with
+/// the identity of its folder and of the repository's git common directory, else never made,
+/// with a record of its own for a worktree git lists there in the repository at `repo`, since
+/// git can fail after making it. A failure is logged.
 fn settle_claimed_worktree(
     db_path: &Path,
     id: crate::storage::WorktreeRecordId,
@@ -159,6 +160,11 @@ fn settle_claimed_worktree(
             crate::leftover_folders::folder_identity(path)
                 .ok()
                 .flatten(),
+            git::work_tree_identity(path).and_then(|(_, common)| {
+                crate::leftover_folders::folder_identity(&common)
+                    .ok()
+                    .flatten()
+            }),
         ),
         None => match look_at_claim(repo, claimed) {
             Some(look) => store.settle_claimed_worktree(id, &look),
@@ -264,15 +270,26 @@ pub(crate) fn settle_removal_record_later(
 }
 
 /// Settles the record `mark` names by a look at `worktree` begun after `ran`, when the removal
-/// ended; a folder that does not answer leaves it being removed, for the next start. Blocking.
+/// ended, a folder there by its identity; a folder that does not answer, or whose identity
+/// cannot be read, leaves it being removed, for the next start. Blocking.
 pub(crate) fn settle_removal_record(
     db_path: &Path,
     worktree: &Path,
     mark: crate::storage::RemovalMark,
     ran: std::time::Instant,
 ) {
-    let Some(look) = look_after(worktree, ran) else {
-        return;
+    let look = match look_after(worktree, ran) {
+        Some(crate::storage::WorktreeLook::Missing) => crate::storage::WorktreeLook::Missing,
+        Some(crate::storage::WorktreeLook::There | crate::storage::WorktreeLook::Folder(_)) => {
+            match crate::leftover_folders::worktree_look(worktree) {
+                Some(look @ crate::storage::WorktreeLook::Folder(_)) => look,
+                Some(
+                    crate::storage::WorktreeLook::There | crate::storage::WorktreeLook::Missing,
+                )
+                | None => return,
+            }
+        }
+        None => return,
     };
     let settled = crate::storage::SessionStore::open_live(db_path)
         .and_then(|store| store.settle_removed_worktree(mark, look));

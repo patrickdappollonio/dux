@@ -60,7 +60,8 @@ fn ignore_developer_git_config(command: &mut Command) -> &mut Command {
 
 /// Adds a worktree on a new `branch` at `at` to the repository at `repo`, as dux
 /// does for an agent of project `project_id`, and records in the session database
-/// at `db` that dux made it. Answers the worktree's real path.
+/// at `db` that dux made it, with its folder's and its repository's identities, as a
+/// create does. Answers the worktree's real path.
 ///
 /// # Panics
 ///
@@ -88,7 +89,30 @@ pub fn add_dux_worktree(
         String::from_utf8_lossy(&added.stderr)
     );
     let real = at.canonicalize().expect("the new worktree's real path");
-    record_dux_worktree(db, project_id, &real, Some(branch));
+    let store = crate::storage::SessionStore::open(db).expect("open the session database");
+    let path = real.to_string_lossy();
+    let claim = store
+        .claim_worktree_record(&crate::storage::NewWorktreeRecord {
+            project: crate::storage::RecordProject {
+                id: project_id,
+                name: None,
+                path: None,
+            },
+            path: &path,
+            path_in_root: None,
+            branch: Some(branch),
+            branch_origin: Some(crate::storage::WorktreeBranchOrigin::Created),
+        })
+        .expect("claim the worktree's record");
+    let identity = |folder: &std::path::Path| {
+        crate::leftover_folders::folder_identity(folder).expect("read a folder's identity")
+    };
+    let common = crate::git::work_tree_identity(&real)
+        .expect("the new worktree's repository")
+        .1;
+    store
+        .worktree_record_made(claim, &path, identity(&real), identity(&common))
+        .expect("record the worktree dux made");
     real
 }
 

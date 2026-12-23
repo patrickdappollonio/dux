@@ -39,6 +39,7 @@ import {
 import {
   chip,
   externalWorktreeNoteProse,
+  goneFolderRemovalProse,
   makerDoubtCaptionProse,
   type Prose,
   renderProse,
@@ -147,7 +148,8 @@ function removable(entry: ProjectWorktreeEntryView): boolean {
 
 // Defaults branch deletion on (unlike the server's `false` default) so a
 // leftover branch does not block recreating an agent with the same name.
-// A worktree dux cannot tell it made has no branch box: its branch is kept.
+// A worktree dux cannot tell it made, and one whose folder is not there, has no branch box:
+// its branch is kept.
 function ConfirmDeleteWorktree() {
   const { deleteWorktreeTarget, attachWorktreeEntries } = useDux()
   const open = deleteWorktreeTarget !== null
@@ -169,13 +171,15 @@ function ConfirmDeleteWorktree() {
   const entry = target?.entry
   const branch = entry?.branch ?? null
   const makerUnknown = entry?.maker === "unknown"
+  const folderGone = entry?.folder === "gone"
+  const offersBranch = branch !== null && !makerUnknown && !folderGone
   const wait = useConfirmWait(open, targetPath)
 
   async function handleConfirm() {
     if (!deleteWorktreeTarget || wait.pending) return
     const { projectId, entry: targetEntry } = deleteWorktreeTarget
     const unknown = targetEntry.maker === "unknown"
-    const withBranch = !unknown && branch !== null && deleteBranch
+    const withBranch = offersBranch && deleteBranch
     if (
       await wait.confirm(() =>
         deleteProjectWorktree(projectId, targetEntry.worktree_path, withBranch, unknown),
@@ -206,7 +210,11 @@ function ConfirmDeleteWorktree() {
       }}
     >
       <div data-testid="delete-worktree-confirm" className="grid gap-2">
-        {entry && makerUnknown ? (
+        {entry && folderGone ? (
+          <DialogCallout kind="caution">
+            <p>{renderProse(goneFolderRemovalProse(entry.worktree_path, branch))}</p>
+          </DialogCallout>
+        ) : entry && makerUnknown ? (
           <DialogCallout kind="destroys">
             <p>{renderProse(unknownMakerRemovalProse(entry.worktree_path, branch, dirtOf(entry)))}</p>
           </DialogCallout>
@@ -246,7 +254,7 @@ function ConfirmDeleteWorktree() {
           </>
         )}
       </div>
-      {branch !== null && !makerUnknown ? (
+      {offersBranch ? (
         <CheckboxRow
           id="delete-worktree-branch"
           checked={deleteBranch}

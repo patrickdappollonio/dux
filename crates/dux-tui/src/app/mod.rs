@@ -2691,17 +2691,22 @@ pub(crate) struct ConfirmDeleteWorktreePrompt {
 
 impl ConfirmDeleteWorktreePrompt {
     /// Whether the branch checkbox is rendered, and so whether the focus ring has
-    /// its checkbox stop: only for a branch on a worktree dux knows it made.
+    /// its checkbox stop: only for a branch on a worktree dux knows it made whose folder is
+    /// there.
     pub(crate) fn has_branch_checkbox(&self) -> bool {
-        self.branch.is_some() && self.maker == dux_core::worktree_manager::ManagerMaker::Dux
+        self.branch.is_some()
+            && self.maker == dux_core::worktree_manager::ManagerMaker::Dux
+            && self.dirty != dux_core::worktree_manager::DirtyState::NoFolder
     }
 
     /// What the person was asked, and answered, by this confirmation.
     pub(crate) fn asked(&self) -> dux_core::worktree_manager::RemovalAsked {
         use dux_core::worktree_manager::{BranchRemoval, ManagerMaker, RemovalAsked};
         match self.maker {
-            ManagerMaker::Unknown => RemovalAsked::MakerUnknown,
-            ManagerMaker::Dux if self.delete_branch => RemovalAsked::Duxs(BranchRemoval::Delete),
+            ManagerMaker::Unknown(_) => RemovalAsked::MakerUnknown,
+            ManagerMaker::Dux if self.delete_branch && self.has_branch_checkbox() => {
+                RemovalAsked::Duxs(BranchRemoval::Delete)
+            }
             ManagerMaker::Dux => RemovalAsked::Duxs(BranchRemoval::Keep),
         }
     }

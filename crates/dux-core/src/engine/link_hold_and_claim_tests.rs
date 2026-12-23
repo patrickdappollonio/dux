@@ -233,7 +233,9 @@ fn the_managers_worker_lists_a_worktree_dux_cannot_place_and_not_the_persons() {
     );
     assert_eq!(
         maker_of(&inner),
-        Some(crate::worktree_manager::ManagerMaker::Unknown),
+        Some(crate::worktree_manager::ManagerMaker::Unknown(
+            crate::worker::MakerDoubt::InDuxFolder,
+        )),
         "{listed:?}"
     );
     assert_eq!(maker_of(&persons), None, "{listed:?}");

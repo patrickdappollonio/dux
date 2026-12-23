@@ -34,6 +34,10 @@ pub enum MakerDoubt {
     ThroughLink,
     /// dux could not read its records of the worktrees it made.
     RecordsUnread,
+    /// dux made a worktree at its path once, and the one there now is not the one it made.
+    MadeHereOnce,
+    /// dux has a record of making a worktree at its path, and its folder could not be read.
+    FolderUnread,
 }
 
 /// What a worktree's folder is besides a worktree an agent could work in.

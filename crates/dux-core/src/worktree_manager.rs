@@ -55,10 +55,10 @@ impl DirtyState {
 pub enum ManagerMaker {
     /// dux made it.
     Dux,
-    /// dux cannot tell whether it or the person made it, so it may hold the
-    /// person's work: never adopted, and removed only with its branch kept,
-    /// after a confirmation that says so.
-    Unknown,
+    /// dux cannot tell whether it or the person made it, for the reason given, so it may hold
+    /// the person's work: never adopted, and removed only with its branch kept, after a
+    /// confirmation that says so.
+    Unknown(crate::worker::MakerDoubt),
 }
 
 /// Where a worktree the manager lists lies, and so whether it is removed from here.
@@ -145,32 +145,27 @@ impl ManagedWorktree {
             return Some(note);
         }
         (self.dirty == DirtyState::NoFolder).then(|| {
-            Prose::new().text(match self.maker {
-                ManagerMaker::Dux => {
-                    "Its folder is gone, so removing it only unregisters it from git."
-                }
-                ManagerMaker::Unknown => {
-                    "Its folder is gone, so removing it only unregisters it from git and keeps \
-                     its branch."
-                }
-            })
+            Prose::new().text(
+                "Its folder is not there, so removing it only unregisters it from git: nothing \
+                 on disk is touched, and its branch stays.",
+            )
         })
     }
 
-    /// Why dux cannot tell who made it, or `None` when dux made it. The
-    /// manager lists a worktree of unknown maker only for the one doubt
-    /// [`manager_row`] admits: it lies in dux's folder.
+    /// Why dux cannot tell who made it, or `None` when dux made it.
     pub fn maker_doubt(&self) -> Option<crate::worker::MakerDoubt> {
         match self.maker {
             ManagerMaker::Dux => None,
-            ManagerMaker::Unknown => Some(crate::worker::MakerDoubt::InDuxFolder),
+            ManagerMaker::Unknown(doubt) => Some(doubt),
         }
     }
 
-    /// Whether its removal may also delete its branch: only a branch on a
-    /// worktree dux knows it made.
+    /// Whether its removal may also delete its branch: only a branch on a worktree dux knows
+    /// it made whose folder is there, since one whose folder is not there is only unregistered.
     pub fn offers_branch_delete(&self) -> bool {
-        self.branch.is_some() && self.maker == ManagerMaker::Dux
+        self.branch.is_some()
+            && self.maker == ManagerMaker::Dux
+            && self.dirty != DirtyState::NoFolder
     }
 }
 
@@ -223,13 +218,17 @@ fn manager_row(entry: &ProjectWorktreeEntry) -> Option<(ManagerMaker, ManagerPla
                 (None, None) => ManagerPlace::OutsideDuxFolder,
             },
         )),
-        WorktreeMaker::Unknown(MakerDoubt::InDuxFolder)
+        WorktreeMaker::Unknown(doubt @ (MakerDoubt::InDuxFolder | MakerDoubt::MadeHereOnce))
             if entry.folder == WorktreeFolder::ProjectFolder || entry.folder_gone =>
         {
-            Some((ManagerMaker::Unknown, in_dux_folder?))
+            Some((ManagerMaker::Unknown(doubt), in_dux_folder?))
         }
         WorktreeMaker::Unknown(
-            MakerDoubt::InDuxFolder | MakerDoubt::ThroughLink | MakerDoubt::RecordsUnread,
+            MakerDoubt::InDuxFolder
+            | MakerDoubt::MadeHereOnce
+            | MakerDoubt::ThroughLink
+            | MakerDoubt::RecordsUnread
+            | MakerDoubt::FolderUnread,
         )
         | WorktreeMaker::Person => None,
     }
@@ -403,7 +402,7 @@ fn list_manageable_worktrees_told(
             let checked = match entry.maker {
                 ManagerMaker::Dux => git::worktree_is_dirty(&entry.path)
                     .map(|dirty| dirty.then_some(DirtyState::Dirty { files: None })),
-                ManagerMaker::Unknown => git::uncommitted_file_count(&entry.path)
+                ManagerMaker::Unknown(_) => git::uncommitted_file_count(&entry.path)
                     .map(|files| (files > 0).then_some(DirtyState::Dirty { files: Some(files) })),
             };
             entry.dirty = match checked {
@@ -446,54 +445,31 @@ pub fn look_at_records_later(
     })
 }
 
-/// Lists the worktrees of `project`'s repository and holds dux's records of them in the
-/// session database at `db` against that listing; a git that fails changes nothing, which
+/// Reads dux's records of `project`'s worktrees in the session database at `db`, then lists
+/// the worktrees of its repository and holds the records against that listing, so a record
+/// written while git lists is left for the next look; a git that fails changes nothing, which
 /// dux.log says. Blocking: it runs git.
 pub(crate) fn look_at_records(db: &Path, project: &Project, ops: &WorktreeOps) {
-    match git::list_worktrees(Path::new(&project.path)) {
-        Ok(listed) => hold_records(db, project, &listed, ops),
-        Err(err) => crate::logger::warn(&format!(
-            "could not list the worktrees of project {} to hold dux's records of them against \
-             what git lists, so the records stay as they are: {err:#}",
-            project.name
-        )),
-    }
-}
-
-/// Holds dux's records of `project`'s worktrees in the database at `db` against `listed`, git's
-/// listing just read, leaving a record whose folder a create, removal or recreate holds. Only
-/// an answer of the repository the project's checkout is changes a record: a checkout that is
-/// no longer a work tree's top level, or a listing without it, changes nothing. A failure is
-/// logged. Blocking: it runs git and looks at folders git no longer names.
-fn hold_records(db: &Path, project: &Project, listed: &[git::GitWorktree], ops: &WorktreeOps) {
-    let Some(repository) = listed_repository(project, listed) else {
-        crate::logger::warn(&format!(
-            "the checkout of project {} at {} is not the top level of a repository that git \
-             listed, so dux left its records of the project's worktrees as they are",
-            project.name, project.path
-        ));
-        return;
-    };
-    let free = |record: &crate::storage::HeldRecord| {
-        // Compared by what dux has learned, so a silent folder holds nothing up.
-        let _quiet = crate::folder_wait::ask_nothing();
-        ops.holders(&record.path).is_empty() && !ops.is_being_removed(&record.path)
-    };
     let held = (|| -> anyhow::Result<()> {
         if !db.try_exists()? {
             return Ok(());
         }
         let store = crate::storage::SessionStore::open_live(db)?;
-        let records = store
-            .worktree_records_to_hold(&project.path, &project.id)?
-            .into_iter()
-            .filter(free)
-            .collect();
-        let seen: Vec<_> = seen_by_git(&store, records, listed)
-            .into_iter()
-            .filter(|(record, _)| free(record))
-            .collect();
-        store.hold_worktree_records(&seen, repository)
+        let records = store.worktree_records_to_hold(&project.path, &project.id)?;
+        #[cfg(test)]
+        between_read_and_listing(&project.path);
+        let listed = match git::list_worktrees(Path::new(&project.path)) {
+            Ok(listed) => listed,
+            Err(err) => {
+                crate::logger::warn(&format!(
+                    "could not list the worktrees of project {} to hold dux's records of them \
+                     against what git lists, so the records stay as they are: {err:#}",
+                    project.name
+                ));
+                return Ok(());
+            }
+        };
+        hold_records(&store, project, records, &listed, ops)
     })();
     if let Err(err) = held {
         crate::logger::warn(&format!(
@@ -502,6 +478,63 @@ fn hold_records(db: &Path, project: &Project, listed: &[git::GitWorktree], ops: 
             project.name
         ));
     }
+}
+
+/// Test builds only: what a test runs once a look at the records of the project whose checkout
+/// is the path given has read them, before git lists its worktrees.
+#[cfg(test)]
+pub(crate) static BETWEEN_READ_AND_LISTING: std::sync::Mutex<
+    Vec<(String, Box<dyn FnOnce() + Send>)>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// Test builds only: runs what a test set to run for the look at project checkout `checkout`
+/// between its read of the records and git's listing.
+#[cfg(test)]
+fn between_read_and_listing(checkout: &str) {
+    let ran = {
+        let mut set = BETWEEN_READ_AND_LISTING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.iter()
+            .position(|(path, _)| path == checkout)
+            .map(|at| set.remove(at).1)
+    };
+    if let Some(run) = ran {
+        run();
+    }
+}
+
+/// Holds `records`, dux's records of `project`'s worktrees read before git's listing `listed`,
+/// against it, leaving a record whose folder a create, removal or recreate holds. Only an
+/// answer of the repository the project's checkout is changes a record: a checkout that is no
+/// longer a work tree's top level, or a listing without it, changes nothing. Blocking: it runs
+/// git and looks at folders.
+fn hold_records(
+    store: &crate::storage::SessionStore,
+    project: &Project,
+    records: Vec<crate::storage::HeldRecord>,
+    listed: &[git::GitWorktree],
+    ops: &WorktreeOps,
+) -> anyhow::Result<()> {
+    let Some(repository) = listed_repository(project, listed) else {
+        crate::logger::warn(&format!(
+            "the checkout of project {} at {} is not the top level of a repository that git \
+             listed, so dux left its records of the project's worktrees as they are",
+            project.name, project.path
+        ));
+        return Ok(());
+    };
+    let free = |record: &crate::storage::HeldRecord| {
+        // Compared by what dux has learned, so a silent folder holds nothing up.
+        let _quiet = crate::folder_wait::ask_nothing();
+        ops.holders(&record.path).is_empty() && !ops.is_being_removed(&record.path)
+    };
+    let records = records.into_iter().filter(free).collect();
+    let seen: Vec<_> = seen_by_git(store, records, listed)
+        .into_iter()
+        .filter(|(record, _)| free(record))
+        .collect();
+    store.hold_worktree_records(&seen, repository)
 }
 
 /// The identity of the git common directory of the repository whose top level `project`'s
@@ -525,13 +558,15 @@ fn listed_repository(
 }
 
 /// What `listed` says of each of `records`, matched by path, place, or the real folder the path
-/// leads to; one whose answer needs a folder that does not answer is left out. Blocking.
+/// leads to, a listed one whose folder is not the one recorded being replaced; one whose answer
+/// needs a folder that does not answer is left out. Blocking.
 fn seen_by_git(
     store: &crate::storage::SessionStore,
     records: Vec<crate::storage::HeldRecord>,
     listed: &[git::GitWorktree],
 ) -> Vec<(crate::storage::HeldRecord, crate::storage::GitListing)> {
     use crate::folder_wait::{FolderLead, Late};
+    use crate::leftover_folders::RecordedFolder;
     use crate::storage::GitListing;
     let names: Vec<(String, Option<String>)> = listed
         .iter()
@@ -549,7 +584,17 @@ fn seen_by_git(
         if names.iter().any(|(path, place)| {
             *path == record.path || (record.path_in_root.is_some() && *place == record.path_in_root)
         }) {
-            seen.push((record, GitListing::Listed));
+            match crate::leftover_folders::recorded_folder_within(
+                Path::new(&record.path),
+                record.identity,
+                crate::folder_wait::START_WAIT,
+            ) {
+                RecordedFolder::Same | RecordedFolder::Missing => {
+                    seen.push((record, GitListing::Listed));
+                }
+                RecordedFolder::Other => seen.push((record, GitListing::Replaced)),
+                RecordedFolder::Unread => {}
+            }
         } else {
             unnamed.push(record);
         }
@@ -764,8 +809,8 @@ pub fn remove_managed_worktree(
 /// kept.
 fn refused_for_its_maker(maker: ManagerMaker, asked: RemovalAsked) -> Option<RemovalOutcome> {
     match (maker, asked) {
-        (ManagerMaker::Unknown, RemovalAsked::Duxs(_)) => Some(RemovalOutcome::MakerUnknown),
-        (ManagerMaker::Dux, _) | (ManagerMaker::Unknown, RemovalAsked::MakerUnknown) => None,
+        (ManagerMaker::Unknown(_), RemovalAsked::Duxs(_)) => Some(RemovalOutcome::MakerUnknown),
+        (ManagerMaker::Dux, _) | (ManagerMaker::Unknown(_), RemovalAsked::MakerUnknown) => None,
     }
 }
 
@@ -802,8 +847,9 @@ fn remove_managed_worktree_once(
             if let Some(refused) = refused_for_its_maker(maker, asked) {
                 return Ok(refused);
             }
-            if folder_gone && maker == ManagerMaker::Unknown {
-                // Only git's registration goes: nothing on disk is the manager's to touch.
+            if folder_gone {
+                // Only git's registration goes, whoever made it: its folder may be on a disk
+                // that is not mounted, and its branch stays.
                 git::unregister_gone_worktree(&repo_path, &path)?;
                 return Ok(RemovalOutcome::Removed { path, branch: None });
             }
@@ -990,6 +1036,9 @@ pub fn unknown_maker_removal_prose(
     branch: Option<&str>,
     dirty: &DirtyState,
 ) -> crate::prose::Prose {
+    if *dirty == DirtyState::NoFolder {
+        return gone_folder_removal_prose(path, branch);
+    }
     let prose = crate::prose::Prose::new()
         .text("dux cannot tell whether you or dux made the worktree at ")
         .name(path)
@@ -1010,10 +1059,7 @@ pub fn unknown_maker_removal_prose(
              delete work. ",
             reason.trim_end_matches('.')
         )),
-        DirtyState::NoFolder => prose.text(
-            "Its folder is gone, so removing the worktree only unregisters it from git and \
-             touches nothing on disk. ",
-        ),
+        DirtyState::NoFolder => return gone_folder_removal_prose(path, branch),
     };
     match branch {
         Some(branch) => prose
@@ -1021,6 +1067,23 @@ pub fn unknown_maker_removal_prose(
             .name(branch)
             .text(" is kept: dux deletes only branches it knows it created."),
         None => prose.text("It has no branch checked out, so no branch goes with it."),
+    }
+}
+
+/// What the confirmation before removing the worktree at `path` whose folder is not there
+/// says, whoever made it: the folder may only be on a disk that is not mounted, the removal
+/// unregisters it from git and touches nothing on disk, and its `branch` stays.
+pub fn gone_folder_removal_prose(path: &str, branch: Option<&str>) -> crate::prose::Prose {
+    let prose = crate::prose::Prose::new()
+        .text("The folder of the worktree at ")
+        .name(path)
+        .text(
+            " is not there; it may be on a disk that is not mounted. Removing the worktree only \
+             unregisters it from git and touches nothing on disk. ",
+        );
+    match branch {
+        Some(branch) => prose.text("Its branch ").name(branch).text(" stays."),
+        None => prose.text("It has no branch checked out."),
     }
 }
 
@@ -2182,7 +2245,10 @@ mod tests {
             .iter()
             .find(|row| row.path == in_doubt)
             .unwrap_or_else(|| panic!("the worktree in doubt is listed: {rows:?}"));
-        assert_eq!(row.maker, ManagerMaker::Unknown);
+        assert_eq!(
+            row.maker,
+            ManagerMaker::Unknown(crate::worker::MakerDoubt::InDuxFolder)
+        );
         assert!(!row.is_adoptable(), "never offered as dux's to adopt");
         assert!(
             !row.offers_branch_delete(),
@@ -2343,7 +2409,10 @@ mod tests {
             .iter()
             .find(|row| row.path == legacy)
             .unwrap_or_else(|| panic!("the legacy worktree is listed: {rows:?}"));
-        assert_eq!(row.maker, ManagerMaker::Unknown);
+        assert_eq!(
+            row.maker,
+            ManagerMaker::Unknown(crate::worker::MakerDoubt::InDuxFolder)
+        );
         assert_eq!(row.dirty, DirtyState::Dirty { files: Some(2) });
 
         let refused = remove_managed_worktree(
@@ -2434,7 +2503,10 @@ mod tests {
             .iter()
             .find(|row| row.path == by_hand)
             .unwrap_or_else(|| panic!("the worktree is listed: {rows:?}"));
-        assert_eq!(row.maker, ManagerMaker::Unknown);
+        assert_eq!(
+            row.maker,
+            ManagerMaker::Unknown(crate::worker::MakerDoubt::InDuxFolder)
+        );
         assert_eq!(
             row.maker_doubt(),
             Some(crate::worker::MakerDoubt::InDuxFolder)
@@ -2445,14 +2517,17 @@ mod tests {
             .iter()
             .find(|row| row.path == gone)
             .unwrap_or_else(|| panic!("the worktree whose folder is gone is listed: {rows:?}"));
-        assert_eq!(gone_row.maker, ManagerMaker::Unknown);
+        assert_eq!(
+            gone_row.maker,
+            ManagerMaker::Unknown(crate::worker::MakerDoubt::InDuxFolder)
+        );
         assert_eq!(gone_row.dirty, DirtyState::NoFolder);
         assert!(gone_row.is_removable() && !gone_row.is_adoptable());
         assert_eq!(
             gone_row.note().map(|note| note.plain()).as_deref(),
             Some(
-                "Its folder is gone, so removing it only unregisters it from git and keeps its \
-                 branch."
+                "Its folder is not there, so removing it only unregisters it from git: nothing on \
+                 disk is touched, and its branch stays."
             )
         );
         let said =

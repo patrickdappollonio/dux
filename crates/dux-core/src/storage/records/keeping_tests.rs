@@ -469,7 +469,7 @@ fn a_worktree_made_where_git_names_a_live_record_ends_that_record() {
     let claimed = store.claim_worktree_record(&worktree("/link/w/a")).unwrap();
 
     store
-        .worktree_record_made(claimed, "/real/w/a", None)
+        .worktree_record_made(claimed, "/real/w/a", None, None)
         .unwrap();
 
     let state = |id: super::WorktreeRecordId| {

@@ -367,7 +367,7 @@ export interface ProjectWorktreeEntryView {
 }
 
 /** Why dux cannot tell who made a worktree; mirrors `dux_core::worker::MakerDoubt`. */
-export type MakerDoubt = "in_dux_folder" | "through_link" | "records_unread"
+export type MakerDoubt = "in_dux_folder" | "through_link" | "records_unread" | "made_here_once" | "folder_unread"
 
 /** Why no agent may be started in a worktree; mirrors `dux_core::worker::WorktreeUnavailable`. */
 export type WorktreeUnavailableView =

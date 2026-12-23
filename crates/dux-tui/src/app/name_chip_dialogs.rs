@@ -2008,8 +2008,31 @@ fn the_delete_worktree_dialog_reds_what_it_destroys_and_yellows_a_caution() {
         DirtyState::Unchecked("git timed out".into()),
     );
     assert_eq!(fg(&buf, "dux could not check this worktree"), warning);
-    let buf = prompt(ManagerMaker::Unknown, DirtyState::Dirty { files: Some(2) });
+    let buf = prompt(
+        ManagerMaker::Unknown(dux_core::worker::MakerDoubt::InDuxFolder),
+        DirtyState::Dirty { files: Some(2) },
+    );
     assert_eq!(fg(&buf, "dux cannot tell whether"), danger);
+    // A worktree whose folder is not there is only unregistered, whoever made it: the
+    // confirmation says its branch stays, and nothing is removed from disk.
+    for maker in [
+        ManagerMaker::Dux,
+        ManagerMaker::Unknown(dux_core::worker::MakerDoubt::InDuxFolder),
+    ] {
+        let buf = prompt(maker, DirtyState::NoFolder);
+        assert_eq!(fg(&buf, "it may be on a disk"), warning);
+        assert!(
+            occurrences(&buf, "Its branch").len() == 1,
+            "{}",
+            screen(&buf)
+        );
+        assert!(occurrences(&buf, "will be removed from disk").is_empty());
+        assert!(
+            occurrences(&buf, "Also delete").is_empty(),
+            "{}",
+            screen(&buf)
+        );
+    }
 }
 
 #[test]

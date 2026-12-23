@@ -301,6 +301,10 @@ export function makerDoubtCaptionProse(doubt: MakerDoubt): Prose {
       return prose`dux cannot tell who made it: it is reached through a link into or out of dux's own worktree folder.`
     case "records_unread":
       return prose`dux cannot tell who made it: dux could not read its records of the worktrees it made.`
+    case "made_here_once":
+      return prose`dux made a worktree here once, and cannot tell who made this one.`
+    case "folder_unread":
+      return prose`dux cannot tell who made it: dux made a worktree here, and this folder did not answer when dux looked.`
     default:
       return assertNever(doubt)
   }
@@ -320,6 +324,7 @@ export function unknownMakerRemovalProse(
   branch: string | null,
   dirt: WorktreeDirt,
 ): Prose {
+  if (dirt.state === "no_folder") return goneFolderRemovalProse(path, branch)
   const lead = prose`dux cannot tell whether you or dux made the worktree at ${chip(path)}, so it may hold your work. `
   const files = ((): string => {
     switch (dirt.state) {
@@ -334,7 +339,7 @@ export function unknownMakerRemovalProse(
       case "unchecked":
         return `dux could not count its uncommitted files (${dirt.reason.replace(/\.+$/, "")}), so removing the worktree may delete work. `
       case "no_folder":
-        return "Its folder is gone, so removing the worktree only unregisters it from git and touches nothing on disk. "
+        return ""
       default:
         return assertNever(dirt)
     }
@@ -344,4 +349,13 @@ export function unknownMakerRemovalProse(
       ? prose`It has no branch checked out, so no branch goes with it.`
       : prose`Its branch ${chip(branch)} is kept: dux deletes only branches it knows it created.`
   return prose`${lead}${files}${fate}`
+}
+
+// The confirmation before removing a worktree whose folder is not there, whoever made it;
+// mirrors `dux_core::worktree_manager::gone_folder_removal_prose`.
+export function goneFolderRemovalProse(path: string, branch: string | null): Prose {
+  const lead = prose`The folder of the worktree at ${chip(path)} is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git and touches nothing on disk. `
+  const fate =
+    branch === null ? prose`It has no branch checked out.` : prose`Its branch ${chip(branch)} stays.`
+  return prose`${lead}${fate}`
 }

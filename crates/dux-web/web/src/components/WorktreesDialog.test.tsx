@@ -91,10 +91,7 @@ function entry(
     maker_doubt: null,
     ...overrides,
   }
-  // Offered for removal as the server decides it, unless the test says otherwise.
-  const offered =
-    row.agent_id === null && !row.being_removed && !row.in_use && (row.maker === "unknown" || row.adoptable)
-  return { ...row, removal: overrides.removal ?? (offered ? "offered" : "held") }
+  return row
 }
 
 function persons(overrides: Partial<PersonsWorktreeView> = {}): PersonsWorktreeView {
@@ -166,6 +163,7 @@ describe("WorktreesDialog", () => {
           branch_name: "spike",
           branch: "spike",
           agent_id: "s1",
+          removal: "held",
           unavailable: { kind: "held_by_agent", name: "tidy-otter" },
         }),
         persons({
@@ -299,7 +297,7 @@ describe("WorktreesDialog", () => {
   })
 
   it("offers no removal of a worktree whose maker dux cannot tell while something uses it", async () => {
-    const menu = await unknownRowMenu({ in_use: "In use: a terminal open in it." })
+    const menu = await unknownRowMenu({ in_use: "In use: a terminal open in it.", removal: "held" })
     expect(screen.getByText("In use: a terminal open in it.")).toBeTruthy()
     expect(menu).toEqual(["Copy path"])
   })
@@ -370,22 +368,35 @@ describe("WorktreesDialog", () => {
     expect(await items(menus[1])).toEqual(["Copy path"])
   })
 
-  it("confirms unregistering a worktree whose maker dux cannot tell and whose folder is gone", () => {
-    const target = entry({
-      worktree_path: "/wt/acme/gone",
-      branch_name: "gone",
-      branch: "gone",
-      adoptable: false,
-      maker: "unknown",
-      folder: "gone",
-    })
-    seed([target], {
-      deleteWorktreeTarget: { projectId: "p1", entry: target },
-    } as unknown as Partial<DuxState>)
-    render(<WorktreesDialog />)
-    expect(screen.getByTestId("delete-worktree-confirm").textContent).toBe(
-      "Danger: dux cannot tell whether you or dux made the worktree at /wt/acme/gone, so it may hold your work. Its folder is gone, so removing the worktree only unregisters it from git and touches nothing on disk. Its branch gone is kept: dux deletes only branches it knows it created.",
-    )
+  it("confirms only unregistering a worktree whose folder is gone, whoever made it, and keeps its branch", () => {
+    for (const maker of ["unknown", "dux"] as const) {
+      deleteProjectWorktree.mockReset()
+      deleteProjectWorktree.mockResolvedValue({ ok: true })
+      const target = entry({
+        worktree_path: "/wt/acme/gone",
+        branch_name: "gone",
+        branch: "gone",
+        adoptable: false,
+        maker,
+        folder: "gone",
+      })
+      seed([target], {
+        deleteWorktreeTarget: { projectId: "p1", entry: target },
+      } as unknown as Partial<DuxState>)
+      render(<WorktreesDialog />)
+      expect(screen.getByTestId("delete-worktree-confirm").textContent, maker).toBe(
+        "Caution: The folder of the worktree at /wt/acme/gone is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git and touches nothing on disk. Its branch gone stays.",
+      )
+      expect(screen.queryByRole("checkbox", { hidden: true }), maker).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Delete worktree", hidden: true }))
+      expect(deleteProjectWorktree, maker).toHaveBeenCalledWith(
+        "p1",
+        "/wt/acme/gone",
+        false,
+        maker === "unknown",
+      )
+      cleanup()
+    }
   })
 
   it("is titled Worktrees and still offers adoption as a row action", () => {
@@ -430,6 +441,7 @@ describe("WorktreesDialog", () => {
         worktree_path: "/wt/held",
         adoptable: false,
         agent_id: "s1",
+        removal: "held",
         reason: "Already has an agent.",
       }),
     ])
@@ -449,6 +461,7 @@ describe("WorktreesDialog", () => {
         worktree_path: "/wt/held",
         adoptable: false,
         agent_id: "s1",
+        removal: "held",
         reason: "Already has an agent.",
       }),
     ])
@@ -465,6 +478,7 @@ describe("WorktreesDialog", () => {
         worktree_path: "/wt/held",
         adoptable: false,
         agent_id: "s1",
+        removal: "held",
         reason: "Already has an agent. In use: a terminal open in it.",
         in_use: "In use: a terminal open in it.",
       }),
@@ -488,6 +502,7 @@ describe("WorktreesDialog", () => {
         worktree_path: "/wt/going",
         adoptable: false,
         being_removed: true,
+        removal: "held",
         reason: "Being removed: its agent was just deleted.",
       }),
     ])
@@ -508,6 +523,7 @@ describe("WorktreesDialog", () => {
         branch_name: "busy",
         worktree_path: "/wt/busy",
         adoptable: false,
+        removal: "held",
         agent_id: null,
         being_removed: false,
         reason: "In use: a process dux started there that is still stopping.",
@@ -873,6 +889,7 @@ describe("WorktreesDialog", () => {
         worktree_path: "/wt/held",
         adoptable: false,
         agent_id: "s1",
+        removal: "held",
         reason: "Already has an agent.",
       }),
     ])

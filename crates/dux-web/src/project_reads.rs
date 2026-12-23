@@ -623,12 +623,12 @@ fn classify_managed_worktrees(
         note: entry.note(),
         maker: match entry.maker {
             dux_core::worktree_manager::ManagerMaker::Dux => "dux",
-            dux_core::worktree_manager::ManagerMaker::Unknown => "unknown",
+            dux_core::worktree_manager::ManagerMaker::Unknown(_) => "unknown",
         },
         uncommitted_files: match entry.dirty {
             dux_core::worktree_manager::DirtyState::Dirty { files } => files,
             dux_core::worktree_manager::DirtyState::Clean => match entry.maker {
-                dux_core::worktree_manager::ManagerMaker::Unknown => Some(0),
+                dux_core::worktree_manager::ManagerMaker::Unknown(_) => Some(0),
                 dux_core::worktree_manager::ManagerMaker::Dux => None,
             },
             dux_core::worktree_manager::DirtyState::Unchecked(_)

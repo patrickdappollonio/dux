@@ -134,6 +134,8 @@ fn engine_with_records(
     for session in std::mem::take(&mut engine.sessions) {
         engine.session_store.create_session(&session).unwrap();
     }
+    // A create records the repository it made each worktree in; a look does the same here.
+    look_ended(&engine);
     (engine, tmp, repo, worktrees)
 }
 
@@ -429,7 +431,7 @@ fn the_persons_worktree_where_duxs_was_is_never_duxs() {
             look_ended(&engine);
             assert_eq!(
                 maker(&engine),
-                WorktreeMaker::Unknown(MakerDoubt::InDuxFolder),
+                WorktreeMaker::Unknown(MakerDoubt::MadeHereOnce),
                 "made twice: {dux_made_it_twice}"
             );
         }
@@ -437,7 +439,7 @@ fn the_persons_worktree_where_duxs_was_is_never_duxs() {
         look_ended(&engine);
         assert_eq!(
             maker(&engine),
-            WorktreeMaker::Unknown(MakerDoubt::InDuxFolder),
+            WorktreeMaker::Unknown(MakerDoubt::MadeHereOnce),
             "made twice: {dux_made_it_twice}"
         );
         assert!(
@@ -494,7 +496,8 @@ fn a_worktree_git_no_longer_lists_with_its_folder_there_is_no_longer_a_worktree(
 }
 
 /// A worktree git still lists whose folder is gone, as on a disk that is not mounted, stays
-/// present: the manager lists it as dux's with its folder gone, and removes it.
+/// present: the manager lists it as dux's with its folder gone, offers no branch choice, and
+/// only unregisters it, its branch kept though the removal asked for the branch too.
 #[test]
 fn a_worktree_git_still_lists_without_its_folder_stays_present_and_removable() {
     use crate::worktree_manager::{
@@ -525,18 +528,20 @@ fn a_worktree_git_still_lists_without_its_folder_stays_present_and_removable() {
     assert_eq!(row.maker, ManagerMaker::Dux);
     assert_eq!(row.dirty, DirtyState::NoFolder);
     assert!(row.is_removable(), "{row:?}");
+    assert!(!row.offers_branch_delete(), "{row:?}");
     let removed = crate::worktree_manager::remove_managed_worktree(
         &engine.projects[0],
         &engine.paths,
         &[],
         worktree,
-        RemovalAsked::Duxs(BranchRemoval::Keep),
+        RemovalAsked::Duxs(BranchRemoval::Delete),
     )
     .unwrap();
     assert!(
-        matches!(removed, RemovalOutcome::Removed { .. }),
+        matches!(removed, RemovalOutcome::Removed { branch: None, .. }),
         "{removed:?}"
     );
+    assert!(crate::git::branch_exists(&repo, "unmounted").is_some());
     assert!(
         crate::git::list_worktrees(&repo)
             .unwrap()
@@ -625,8 +630,14 @@ fn a_rollback_that_could_not_look(
             branch_origin: Some(WorktreeBranchOrigin::Created),
         })
         .unwrap();
+    let common = crate::git::work_tree_identity(worktree).unwrap().1;
     store
-        .worktree_record_made(claim, worktree.to_str().unwrap(), None)
+        .worktree_record_made(
+            claim,
+            worktree.to_str().unwrap(),
+            None,
+            crate::leftover_folders::folder_identity(&common).unwrap(),
+        )
         .unwrap();
     remove(repo, worktree);
 }
@@ -915,4 +926,249 @@ fn a_renamed_agent_and_branch_follow_on_their_records_and_keep_the_first() {
         )
         .unwrap();
     assert_eq!(branches, ("old-name".to_string(), "new-name".to_string()));
+}
+
+/// Records the identity of the folder at `path` on its newest record, as a create does.
+fn record_folder_identity(store: &SessionStore, path: &std::path::Path) {
+    let identity = crate::leftover_folders::folder_identity(path)
+        .unwrap()
+        .expect("a folder");
+    store
+        .conn
+        .execute(
+            "update worktree_records set dev = ?2, ino = ?3, birth_ns = ?4 where id = ?1",
+            rusqlite::params![
+                record_id_at(store, path),
+                identity.dev.cast_signed(),
+                identity.ino.cast_signed(),
+                identity.birth_ns
+            ],
+        )
+        .unwrap();
+}
+
+/// Makes a worktree on a new `branch` at `path` as a create does: its record claimed first,
+/// then made by git, then marked made with its folder's and its repository's identities.
+fn create_as_dux(
+    store: &SessionStore,
+    repo: &std::path::Path,
+    path: &std::path::Path,
+    branch: &str,
+) {
+    let claim = store
+        .claim_worktree_record(&NewWorktreeRecord {
+            project: RecordProject {
+                id: "p1",
+                name: None,
+                path: repo.to_str(),
+            },
+            path: path.to_str().unwrap(),
+            path_in_root: None,
+            branch: Some(branch),
+            branch_origin: Some(WorktreeBranchOrigin::Created),
+        })
+        .unwrap();
+    crate::engine::test_support::git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            path.to_str().unwrap(),
+        ],
+    );
+    let common = crate::git::work_tree_identity(path).unwrap().1;
+    store
+        .worktree_record_made(
+            claim,
+            path.to_str().unwrap(),
+            crate::leftover_folders::folder_identity(path).unwrap(),
+            crate::leftover_folders::folder_identity(&common).unwrap(),
+        )
+        .unwrap();
+}
+
+/// dux's worktree removed by hand and the person's own added at its path with no listing
+/// between is gone, replaced, after the next look; once the person's folder is deleted too,
+/// unpruned, the manager never lists it as dux's and no removal deletes the person's branch.
+#[test]
+fn a_worktree_the_person_put_where_duxs_was_is_replaced_after_a_look() {
+    use crate::worktree_manager::{BranchRemoval, ManagerMaker, RemovalAsked};
+    let (engine, _tmp, repo, worktrees) = engine_with_records(&["swapped"]);
+    let worktree = &worktrees[0];
+    record_folder_identity(&engine.session_store, worktree);
+    look_ended(&engine);
+    std::fs::remove_dir_all(worktree).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "prune"]);
+    crate::engine::test_support::git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "mine",
+            worktree.to_str().unwrap(),
+        ],
+    );
+
+    look_ended(&engine);
+
+    assert_eq!(
+        state_at(&engine.session_store, worktree),
+        state("gone", Some("replaced"))
+    );
+    std::fs::remove_dir_all(worktree).unwrap();
+    look_ended(&engine);
+    let ops = crate::worktree_ops::WorktreeOps::new();
+    let rows = crate::worktree_manager::list_manageable_worktrees(
+        &engine.projects[0],
+        &engine.paths,
+        &[],
+        &ops,
+    )
+    .unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.path == *worktree)
+        .unwrap_or_else(|| panic!("listed: {rows:?}"));
+    assert_ne!(row.maker, ManagerMaker::Dux, "{row:?}");
+    for asked in [
+        RemovalAsked::Duxs(BranchRemoval::Delete),
+        RemovalAsked::MakerUnknown,
+    ] {
+        let _ = crate::worktree_manager::remove_managed_worktree(
+            &engine.projects[0],
+            &engine.paths,
+            &[],
+            worktree,
+            asked,
+        );
+        assert!(
+            crate::git::branch_exists(&repo, "mine").is_some(),
+            "{asked:?} deleted the person's branch"
+        );
+    }
+}
+
+/// A create that lands between a look's read of the records and git's listing is left
+/// present: the look holds only the records it read before it asked git.
+#[test]
+fn a_create_that_lands_while_a_look_lists_stays_present() {
+    let (engine, tmp, repo, _worktrees) = engine_with_records(&["kept"]);
+    look_ended(&engine);
+    let new = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("worktrees/p1-name/new");
+    let (db, at_repo, at_new) = (
+        engine.paths.sessions_db_path.clone(),
+        repo.clone(),
+        new.clone(),
+    );
+    crate::worktree_manager::BETWEEN_READ_AND_LISTING
+        .lock()
+        .unwrap()
+        .push((
+            engine.projects[0].path.clone(),
+            Box::new(move || {
+                let store = SessionStore::open_live(&db).unwrap();
+                create_as_dux(&store, &at_repo, &at_new, "new");
+            }),
+        ));
+
+    crate::worktree_manager::look_at_records(
+        &engine.paths.sessions_db_path,
+        &engine.projects[0],
+        &crate::worktree_ops::WorktreeOps::new(),
+    );
+
+    assert_eq!(
+        state_at(&engine.session_store, &new),
+        state("present", None)
+    );
+}
+
+/// A record no look has found listed, and no create made, is not marked gone by a look at a
+/// repository made where the project's checkout was: nothing shows it was ever this one's.
+#[test]
+fn a_record_never_found_listed_is_not_gone_by_a_look_at_a_replaced_repository() {
+    let (engine, tmp, repo, _worktrees) = engine_with_records(&[]);
+    let made = tmp.path().join("worktrees/p1-name/kept");
+    crate::engine::test_support::git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "kept",
+            made.to_str().unwrap(),
+        ],
+    );
+    let made = made.canonicalize().unwrap();
+    crate::test_git::record_dux_worktree(&engine.paths.sessions_db_path, "p1", &made, Some("kept"));
+    std::fs::rename(&repo, tmp.path().join("moved-away")).unwrap();
+    assert_eq!(crate::engine::test_support::repo(tmp.path()), repo);
+
+    look_ended(&engine);
+
+    assert_eq!(
+        state_at(&engine.session_store, &made),
+        state("present", None)
+    );
+}
+
+/// At a start, a record a removal left being removed whose folder is there is present again
+/// only while the folder is the one recorded; the person's folder at its path ends it gone.
+#[test]
+fn a_start_settles_a_record_left_removing_by_its_folder_identity() {
+    for swapped in [false, true] {
+        let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["left"]);
+        let left = &worktrees[0];
+        record_folder_identity(&engine.session_store, left);
+        engine
+            .session_store
+            .worktree_removing(
+                &NewWorktreeRecord {
+                    project: RecordProject {
+                        id: "p1",
+                        name: None,
+                        path: repo.to_str(),
+                    },
+                    path: left.to_str().unwrap(),
+                    path_in_root: None,
+                    branch: None,
+                    branch_origin: None,
+                },
+                WorktreeStateReason::WorktreeManager,
+            )
+            .unwrap();
+        if swapped {
+            remove(&repo, left);
+            crate::engine::test_support::git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "mine",
+                    left.to_str().unwrap(),
+                ],
+            );
+        }
+
+        engine.normalize_restored_sessions();
+
+        let wanted = if swapped {
+            state("gone", Some("replaced"))
+        } else {
+            state("present", Some("not_removed"))
+        };
+        start_until(&mut engine, left, &wanted);
+    }
 }

@@ -352,6 +352,9 @@ pub fn worktrees_rm(
             ),
         ));
     }
+    if entry.folder.as_deref() == Some("gone") {
+        return gone_folder_removal(&id, &name, entry, branch);
+    }
     if entry.maker_unknown() {
         return unknown_maker_removal(&id, &name, entry, branch);
     }
@@ -389,6 +392,46 @@ pub fn worktrees_rm(
             delete && entry.branch.is_some()
         ),
         worktree: entry.worktree_path.clone(),
+        branch: entry.branch.clone(),
+    })
+}
+
+/// The removal of `entry`, a worktree of project `name` (id `id`) whose folder is not there,
+/// whoever made it: its question says the removal only unregisters it and its branch stays,
+/// and a request to delete its branch is refused.
+fn gone_folder_removal(
+    id: &str,
+    name: &str,
+    entry: &ManagedEntry,
+    branch: BranchOnRemoval,
+) -> Result<WorktreeRemoval, CliError> {
+    let worktree = &entry.worktree_path;
+    if branch == BranchOnRemoval::Delete {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "The folder of the worktree at {worktree} is not there, so dux only unregisters \
+                 the worktree from git and does not delete its branch. Run the command again \
+                 without --delete-branch to unregister it and keep its branch."
+            ),
+        ));
+    }
+    let told =
+        crate::worktree_manager::gone_folder_removal_prose(worktree, entry.branch.as_deref())
+            .plain();
+    Ok(WorktreeRemoval {
+        question: format!("{told} Unregister the worktree at {worktree} from project {name}"),
+        path: format!(
+            "/api/v1/projects/{}/worktrees?path={}&delete_branch=false{}",
+            segment(id),
+            segment(worktree),
+            if entry.maker_unknown() {
+                "&maker_unknown=true"
+            } else {
+                ""
+            },
+        ),
+        worktree: worktree.clone(),
         branch: entry.branch.clone(),
     })
 }
@@ -1012,8 +1055,8 @@ mod tests {
     }
 
     /// A worktree dux made that this project does not remove is refused saying why, before
-    /// anything is sent; one dux cannot tell who made whose folder is gone is asked about as
-    /// only unregistered.
+    /// anything is sent; one whose folder is gone is asked about as only unregistered, its
+    /// branch kept, and a request to delete its branch is refused.
     #[test]
     fn a_worktree_not_removed_here_is_refused_and_a_gone_one_only_unregistered() {
         let dux = reads();
@@ -1028,12 +1071,20 @@ mod tests {
         let vanished = worktrees_rm(c, "app", "vanished", BranchOnRemoval::IfDuxCreatedIt).unwrap();
         assert!(
             vanished.question.contains(
-                "Its folder is gone, so removing the worktree only unregisters it from git and \
-                 touches nothing on disk."
+                "is not there; it may be on a disk that is not mounted. Removing the worktree \
+                 only unregisters it from git and touches nothing on disk. Its branch vanished \
+                 stays."
             ),
             "{}",
             vanished.question
         );
+        assert!(
+            vanished.path.contains("delete_branch=false"),
+            "{}",
+            vanished.path
+        );
+        let with_branch = worktrees_rm(c, "app", "vanished", BranchOnRemoval::Delete).unwrap_err();
+        assert_eq!(with_branch.exit, Exit::Usage);
         assert_eq!(changes(&dux), Vec::new());
     }
 

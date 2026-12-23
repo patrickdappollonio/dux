@@ -524,6 +524,14 @@ mod tests {
         )
     }
 
+    /// The confirmation of a worktree whose folder is not there.
+    fn gone_folder_removal(args: &Value) -> Prose {
+        crate::worktree_manager::gone_folder_removal_prose(
+            args["path"].as_str().expect("path"),
+            args["branch"].as_str(),
+        )
+    }
+
     /// The caption of a worktree row that cannot take an agent.
     fn worktree_unavailable_caption(args: &Value) -> Prose {
         use crate::worker::{MakerDoubt, WorktreeHolder, WorktreeUnavailable};
@@ -882,6 +890,7 @@ mod tests {
             ),
             "attached_entry" => build_attached_entry(args),
             "unknown_maker_removal" => unknown_maker_removal(args),
+            "gone_folder_removal" => gone_folder_removal(args),
             "worktree_unavailable_caption" => worktree_unavailable_caption(args),
             "persons_worktree_stays" => crate::delete_agent_prose::persons_worktree_stays_prose(
                 &s("worktree"),

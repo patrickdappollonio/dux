@@ -52,6 +52,10 @@ static TIP_LOOKS: Looks<PathBuf, BranchTips> = Looks::new();
 /// path; `None` when git did not answer.
 static CLAIM_LOOKS: Looks<(PathBuf, PathBuf), Option<ClaimLook>> = Looks::new();
 
+/// The looks at the folders of worktree records a removal left, by path; `None` when the
+/// folder could not be read or is no folder.
+static REMOVAL_LOOKS: Looks<PathBuf, Option<WorktreeLook>> = Looks::new();
+
 /// The folders dux is still waiting to hear from.
 #[derive(Debug, Default)]
 pub struct StartFolders {
@@ -68,7 +72,7 @@ pub struct StartFolders {
     tips: Vec<Look<BranchTips>>,
     /// The worktree records a removal left without saying how it ended, each with
     /// the look at its folder that settles it.
-    unsettled: Vec<(UnsettledWorktree, Look<Place>)>,
+    unsettled: Vec<(UnsettledWorktree, Look<Option<WorktreeLook>>)>,
     /// The records of creates that did not say how they ended, each with the question
     /// to git that settles it and whether dux.log says git has not answered.
     claims: Vec<(UnsettledWorktree, Look<Option<ClaimLook>>, Said)>,
@@ -234,7 +238,10 @@ impl Engine {
                 | WorktreeState::Removing
                 | WorktreeState::Removed
                 | WorktreeState::Gone => {
-                    let look = crate::folder_wait::look(Path::new(&record.path));
+                    let path = PathBuf::from(&record.path);
+                    let look = REMOVAL_LOOKS.ask(&path.clone(), move || {
+                        crate::leftover_folders::worktree_look(&path)
+                    });
                     self.start_folders.unsettled.push((record, look));
                 }
             }
@@ -261,7 +268,7 @@ impl Engine {
     }
 
     /// Settle each unsettled worktree record whose look answered: a removal's by
-    /// whether its folder is there, a create's by what git lists; a git that does not
+    /// whether its folder is there and is the one recorded, a create's by what git lists; a git that does not
     /// answer leaves the record creating, which dux.log says once, and says once more
     /// when git answers with an error after that, or that dux could not ask when the
     /// question never ran.
@@ -271,17 +278,11 @@ impl Engine {
             .unsettled
             .retain(|(record, look)| match look.take() {
                 Late::Waiting => true,
-                Late::Answered(place) if place.is_unheard() => false,
-                Late::Answered(place) => {
-                    let found = if place.is_gone() {
-                        WorktreeLook::Missing
-                    } else {
-                        WorktreeLook::There
-                    };
+                Late::Answered(Some(found)) => {
                     answered.push((record.removal, found));
                     false
                 }
-                Late::Never => false,
+                Late::Answered(None) | Late::Never => false,
             });
         for (mark, found) in answered {
             if let Err(err) = self.session_store.settle_removed_worktree(mark, found) {

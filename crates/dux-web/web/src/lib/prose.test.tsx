@@ -81,6 +81,7 @@ import {
   closeTabConversationProse,
   copyUncommittedLabelProse,
   externalWorktreeNoteProse,
+  goneFolderRemovalProse,
   terminalRunningProse,
   unknownMakerRemovalProse,
   type WorktreeDirt,
@@ -271,6 +272,8 @@ describe("the sentences both surfaces print", () => {
           args.branch as string | null,
           args.dirty as WorktreeDirt,
         )
+      case "gone_folder_removal":
+        return goneFolderRemovalProse(args.path as string, args.branch as string | null)
       case "worktree_unavailable_caption":
         return worktreeUnavailableCaptionProse(args as unknown as WorktreeUnavailableView)
       case "persons_worktree_stays":

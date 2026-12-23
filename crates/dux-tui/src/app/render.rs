@@ -8741,7 +8741,19 @@ impl App {
             &self.theme,
         ));
         body_lines.push(Line::from(""));
-        if prompt.maker == dux_core::worktree_manager::ManagerMaker::Unknown {
+        if prompt.dirty == dux_core::worktree_manager::DirtyState::NoFolder {
+            body_lines.extend(prose_lines(
+                &dux_core::worktree_manager::gone_folder_removal_prose(
+                    &prompt.path.display().to_string(),
+                    prompt.branch.as_deref(),
+                ),
+                " ",
+                Style::default().fg(self.theme.warning_fg),
+                &self.theme,
+            ));
+            return body_lines;
+        }
+        if prompt.maker != dux_core::worktree_manager::ManagerMaker::Dux {
             body_lines.extend(prose_lines(
                 &dux_core::worktree_manager::unknown_maker_removal_prose(
                     &prompt.path.display().to_string(),
@@ -32956,7 +32968,9 @@ mod tests {
         let PromptState::ConfirmDeleteWorktree(confirm) = &mut prompt else {
             unreachable!("removal_confirmation builds a removal confirmation");
         };
-        confirm.maker = dux_core::worktree_manager::ManagerMaker::Unknown;
+        confirm.maker = dux_core::worktree_manager::ManagerMaker::Unknown(
+            dux_core::worker::MakerDoubt::InDuxFolder,
+        );
         assert!(!confirm.has_branch_checkbox());
         assert_eq!(
             confirm.asked(),

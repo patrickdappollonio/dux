@@ -814,13 +814,19 @@ enum Nesting {
     InsideAnother,
 }
 
-/// The worktrees dux has a record of making, where each really is: its agents'
-/// worktrees in memory, and those the session database records dux created
-/// that are present or being removed, while the folder there is still the one
-/// dux recorded.
+/// The worktrees dux has a record of making, where each really is: those the session database
+/// records dux created that are present or being removed while the folder there is still the
+/// one dux recorded, and its agents' worktrees in memory that the database has no record of;
+/// the paths at which dux cannot tell, because a live record there names another folder or
+/// one that could not be read; and the paths where dux made a worktree that is gone.
 struct DuxMadeWorktrees {
     /// The real paths, each with the project dux made it for.
     paths: HashMap<PathBuf, MadeFor>,
+    /// The real paths of the worktrees dux has a live record at but cannot tell it made, each
+    /// with why.
+    doubted: HashMap<PathBuf, crate::worker::MakerDoubt>,
+    /// The real paths where dux made a worktree once whose record is gone.
+    once: std::collections::HashSet<PathBuf>,
     /// Whether the session database could be read; without it, a worktree that
     /// looks like the person's may still be one dux made.
     complete: bool,
@@ -839,11 +845,25 @@ enum MadeFor {
 /// name or folder.
 type ProjectNames = HashMap<String, Option<String>>;
 
-/// A worktree dux has a record of making: where, and for which project.
+/// What a record of a worktree dux created says of the folder at one of its paths now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MadeHere {
+    /// The worktree dux made is there, or its folder is gone with the record still present.
+    Made,
+    /// The record is present, and the folder there now is another one.
+    Other,
+    /// The record says the worktree dux made there is gone.
+    Gone,
+    /// The folder could not be read in time.
+    Unread,
+}
+
+/// A worktree dux has a record of making: where, for which project, and what is there now.
 struct MadeRecord {
     path: PathBuf,
     project_id: String,
     project_name: Option<String>,
+    here: MadeHere,
 }
 
 impl DuxMadeWorktrees {
@@ -851,54 +871,78 @@ impl DuxMadeWorktrees {
     /// listing of project `project_id` sees them; no database file means nothing
     /// was recorded there. Blocking.
     fn read(paths: &DuxPaths, sessions: &[AgentSession], project_id: &str) -> Self {
-        let mut recorded: Vec<MadeRecord> = sessions
-            .iter()
-            .filter_map(|session| session.workspace.as_managed())
-            .map(|managed| MadeRecord {
-                path: PathBuf::from(&managed.worktree_path),
-                project_id: managed.project_id.clone(),
-                project_name: None,
-            })
-            .collect();
-        let (complete, projects) = match recorded_in_database(paths) {
-            Ok((stored, projects)) => {
-                recorded.extend(stored);
-                (true, projects)
-            }
+        let (complete, stored, projects) = match recorded_in_database(paths) {
+            Ok((stored, projects)) => (true, stored, projects),
             Err(err) => {
                 crate::logger::warn(&format!(
                     "could not read the worktrees dux made from {}: {err:#}",
                     paths.sessions_db_path.display()
                 ));
-                (false, HashMap::new())
+                (false, Vec::new(), HashMap::new())
             }
         };
+        let made_for = |made_for_id: &str, name: Option<String>| match projects.get(made_for_id) {
+            Some(known) if made_for_id != project_id => MadeFor::OtherProject(
+                known
+                    .clone()
+                    .or(name)
+                    .unwrap_or_else(|| made_for_id.to_string()),
+            ),
+            Some(_) | None => MadeFor::ThisProject,
+        };
+        let mut made = HashMap::new();
+        let mut doubted = HashMap::new();
+        let mut once = std::collections::HashSet::new();
+        for record in stored {
+            if record.path.as_os_str().is_empty() {
+                continue;
+            }
+            let path = canonical_or_original(&record.path);
+            match record.here {
+                MadeHere::Made => {
+                    made.insert(path, made_for(&record.project_id, record.project_name));
+                }
+                MadeHere::Unread => {
+                    doubted.insert(path, crate::worker::MakerDoubt::FolderUnread);
+                }
+                MadeHere::Other => {
+                    doubted
+                        .entry(path)
+                        .or_insert(crate::worker::MakerDoubt::MadeHereOnce);
+                }
+                MadeHere::Gone => {
+                    once.insert(path);
+                }
+            }
+        }
+        doubted.retain(|path, _| !made.contains_key(path));
+        // An agent's worktree whose record was not written yet, or could not be read.
+        for managed in sessions
+            .iter()
+            .filter_map(|session| session.workspace.as_managed())
+            .filter(|managed| !managed.worktree_path.is_empty())
+        {
+            let path = canonical_or_original(Path::new(&managed.worktree_path));
+            if !doubted.contains_key(&path) && !once.contains(&path) {
+                made.entry(path)
+                    .or_insert_with(|| made_for(&managed.project_id, None));
+            }
+        }
         Self {
-            paths: recorded
-                .into_iter()
-                .filter(|made| !made.path.as_os_str().is_empty())
-                .map(|made| {
-                    let made_for = match projects.get(&made.project_id) {
-                        Some(name) if made.project_id != project_id => MadeFor::OtherProject(
-                            name.clone()
-                                .or(made.project_name)
-                                .unwrap_or(made.project_id),
-                        ),
-                        Some(_) | None => MadeFor::ThisProject,
-                    };
-                    (canonical_or_original(&made.path), made_for)
-                })
-                .collect(),
+            paths: made,
+            doubted,
+            once,
             complete,
         }
     }
 }
 
-/// Every worktree the session database at `paths` records dux created and is
-/// present or being removed, by its path and by its place in dux's worktree
-/// folder, which still leads to it after that folder moved, leaving out a path
-/// whose folder is not the one dux recorded or cannot be read; and the name of
-/// each project the database has, by id. Blocking: it looks at each folder.
+/// Every worktree the session database at `paths` records dux created, present, being removed
+/// or gone, by its path and by its place in dux's worktree folder, which still leads to it
+/// after that folder moved, each with what is there now: a folder that is not the one dux
+/// recorded, or a record that is gone, is one dux made there once; and the name of each
+/// project the database has, by id. Blocking: it looks at each folder, waiting a short while
+/// at most for each.
 fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<(Vec<MadeRecord>, ProjectNames)> {
     let db = &paths.sessions_db_path;
     if !db.try_exists()? {
@@ -928,8 +972,12 @@ fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<(Vec<MadeRecord>, Pr
                 .map(|place| paths.worktrees_root.join(place));
             std::iter::once(PathBuf::from(&made.path))
                 .chain(place)
-                .filter(|path| still_the_recorded_folder(path, made.identity))
                 .map(|path| MadeRecord {
+                    here: if made.gone {
+                        MadeHere::Gone
+                    } else {
+                        made_here(&path, made.identity)
+                    },
                     path,
                     project_id: made.project_id.clone(),
                     project_name: made.project_name.clone(),
@@ -940,20 +988,19 @@ fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<(Vec<MadeRecord>, Pr
     Ok((made, projects))
 }
 
-/// Whether the folder at `path` is the one dux recorded as `identity`: one with no recorded
-/// identity is trusted, and nothing there is a worktree whose folder is gone; a folder of
-/// another identity, or one that cannot be read, is not. Blocking.
-fn still_the_recorded_folder(
-    path: &Path,
-    identity: Option<crate::leftover_folders::FolderIdentity>,
-) -> bool {
-    let Some(identity) = identity else {
-        return true;
-    };
-    match crate::leftover_folders::folder_identity(&canonical_or_original(path)) {
-        Ok(Some(now)) => identity.is(&now),
-        Ok(None) => true,
-        Err(_) => false,
+/// What the folder at `path` is against `identity`, the one dux recorded for the worktree it
+/// made there: one with no recorded identity is trusted, and nothing there is a worktree
+/// whose folder is gone. Blocking for a short while at most.
+fn made_here(path: &Path, identity: Option<crate::leftover_folders::FolderIdentity>) -> MadeHere {
+    use crate::leftover_folders::RecordedFolder;
+    match crate::leftover_folders::recorded_folder_within(
+        path,
+        identity,
+        crate::folder_wait::START_WAIT,
+    ) {
+        RecordedFolder::Same | RecordedFolder::Missing => MadeHere::Made,
+        RecordedFolder::Other => MadeHere::Other,
+        RecordedFolder::Unread => MadeHere::Unread,
     }
 }
 
@@ -961,12 +1008,14 @@ fn still_the_recorded_folder(
 /// and lies as `nesting` says.
 ///
 /// A path that leads through a link into or out of dux's folder is in doubt. A
-/// worktree dux has a record of making is dux's, wherever it lies. Outside
-/// dux's folder it is the person's. In dux's folder, inside another worktree,
-/// it is the person's unless an older dux could have named the folder so;
-/// anywhere else there dux cannot tell. Without the records, a worktree that
-/// looks like the person's, or lies alone in the project's folder, is in doubt
-/// because the records went unread.
+/// worktree dux has a record of making is dux's, wherever it lies, and one at a path where a
+/// live record of dux's names another folder, or a folder that could not be read, is in
+/// doubt, wherever it lies. Outside dux's folder it is the person's. In dux's
+/// folder, inside another worktree, it is the person's unless an older dux could have named
+/// the folder so; anywhere else there dux cannot tell, and says so of a path where it made a
+/// worktree that is gone. Without the records, a worktree that
+/// looks like the person's, or lies alone in the project's folder, is in doubt because the
+/// records went unread.
 fn worktree_maker(
     folders: &DuxFolders,
     dux_made: &DuxMadeWorktrees,
@@ -985,6 +1034,9 @@ fn worktree_maker(
     if dux_made.paths.contains_key(canonical) {
         return WorktreeMaker::Dux;
     }
+    if let Some(doubt) = dux_made.doubted.get(canonical) {
+        return WorktreeMaker::Unknown(*doubt);
+    }
     let persons = if dux_made.complete {
         WorktreeMaker::Person
     } else {
@@ -1001,6 +1053,9 @@ fn worktree_maker(
             if nesting == Nesting::InsideAnother && !could_be_an_older_duxs_folder(relative) =>
         {
             persons
+        }
+        Ok(_) | Err(_) if dux_made.once.contains(canonical) => {
+            WorktreeMaker::Unknown(MakerDoubt::MadeHereOnce)
         }
         Ok(_) | Err(_) => WorktreeMaker::Unknown(MakerDoubt::InDuxFolder),
     }
@@ -1094,6 +1149,21 @@ pub fn worktree_unavailable_prose(
             .text(" and did not start an agent in it. Try again; ")
             .name("dux.log")
             .text(" says what went wrong."),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::MadeHereOnce) => worktree()
+            .text(
+                " is where dux once made a worktree, and dux cannot tell who made the one there \
+                 now, so it did not start an agent in it. If you made the worktree, move it to \
+                 another folder with ",
+            )
+            .name("git worktree move")
+            .text(", then try again."),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::FolderUnread) => Prose::new()
+            .text("dux could not read the folder of worktree ")
+            .name(path.as_ref())
+            .text(
+                ", so it cannot tell whether it made it and did not start an agent in it. Check \
+                 that the drive or network share it is on is connected, then try again.",
+            ),
         WorktreeUnavailable::FolderGone => worktree()
             .text(
                 " has no folder any more, so dux did not start an agent in it. Bring the folder \
@@ -1144,6 +1214,13 @@ pub fn worktree_unavailable_caption(
         WorktreeUnavailable::MakerUnknown(MakerDoubt::RecordsUnread) => Prose::new().text(
             "dux cannot tell who made it: dux could not read its records of the worktrees it \
              made.",
+        ),
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::MadeHereOnce) => {
+            Prose::new().text("dux made a worktree here once, and cannot tell who made this one.")
+        }
+        WorktreeUnavailable::MakerUnknown(MakerDoubt::FolderUnread) => Prose::new().text(
+            "dux cannot tell who made it: dux made a worktree here, and this folder did not \
+             answer when dux looked.",
         ),
         WorktreeUnavailable::FolderGone => Prose::new().text("Its folder is gone."),
         WorktreeUnavailable::NoBranch => Prose::new().text("It has no branch checked out."),
@@ -2322,6 +2399,7 @@ mod tests {
                 claim,
                 made.to_str().unwrap(),
                 crate::leftover_folders::folder_identity(&made).unwrap(),
+                None,
             )
             .unwrap();
         let maker = || {
@@ -2340,7 +2418,43 @@ mod tests {
         );
         assert_eq!(add_worktree(&project, "mine", &path), made);
 
-        assert_eq!(maker(), Maker::Unknown(MakerDoubt::InDuxFolder));
+        assert_eq!(maker(), Maker::Unknown(MakerDoubt::MadeHereOnce));
+    }
+
+    /// A worktree dux recorded outside its worktrees folder, with its folder's identity, is one
+    /// dux cannot tell who made, never the person's, while that folder cannot be read, and once
+    /// the folder there is another one.
+    #[test]
+    fn a_recorded_worktree_whose_folder_is_unread_or_another_is_one_dux_cannot_tell() {
+        use crate::worker::{MakerDoubt, WorktreeMaker as Maker};
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::test_scratch::ScratchDir::new();
+        let root = scratch.path();
+        let (project, paths) = demo_repository(root);
+        let outside = root.join("elsewhere").join("kept");
+        let kept = add_duxs_worktree(&project, &paths, "kept", &outside);
+        let maker = || {
+            let worktrees = git::list_worktrees(Path::new(&project.path)).unwrap();
+            entry_at(
+                &classify_project_worktrees(&project, &paths, &[], &[], worktrees),
+                &kept,
+            )
+            .made_by
+        };
+        assert_eq!(maker(), Maker::Dux);
+
+        let parent = kept.parent().unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = maker();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(unreadable, Maker::Unknown(MakerDoubt::FolderUnread));
+
+        crate::engine::test_support::git(
+            Path::new(&project.path),
+            &["worktree", "remove", "--force", kept.to_str().unwrap()],
+        );
+        assert_eq!(add_worktree(&project, "mine", &outside), kept);
+        assert_eq!(maker(), Maker::Unknown(MakerDoubt::MadeHereOnce));
     }
 
     /// A worktree git records at a path that is now a link into dux's folder is

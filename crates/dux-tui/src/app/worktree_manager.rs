@@ -1026,7 +1026,9 @@ mod tests {
     #[test]
     fn a_row_dux_cannot_tell_it_made_says_so() {
         let mut row = held_row("feature-x", None, None);
-        row.maker = dux_core::worktree_manager::ManagerMaker::Unknown;
+        row.maker = dux_core::worktree_manager::ManagerMaker::Unknown(
+            dux_core::worker::MakerDoubt::InDuxFolder,
+        );
         let screen = manager_screen(vec![row, held_row("free", None, None)]);
         let line = |branch: &str| {
             screen
@@ -1076,7 +1078,10 @@ mod tests {
             screen.find("br-gone").is_some_and(|at| at < heading),
             "a gone folder is removable:\n{screen}"
         );
-        assert!(line("br-gone").contains("Its folder is gone"), "{screen}");
+        assert!(
+            line("br-gone").contains("Its folder is not there"),
+            "{screen}"
+        );
         assert!(!line("br-gone").contains("uncommitted"), "{screen}");
     }
 

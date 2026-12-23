@@ -327,7 +327,7 @@ fn an_adopt_refuses_a_worktree_swapped_for_the_persons_since_the_listing() {
         })
         .expect("the create says why it refused");
     assert!(
-        said.contains("dux cannot tell whether it made it"),
+        said.contains("dux cannot tell who made the one there now"),
         "{said}"
     );
     assert!(
@@ -336,9 +336,10 @@ fn an_adopt_refuses_a_worktree_swapped_for_the_persons_since_the_listing() {
     );
 }
 
-/// The person's own worktree at a path where dux's record says its own worktree is, which
-/// the person swapped in between two looks, gets a record of its own when an agent starts
-/// in it: dux's record ends, and the worktree stays the person's.
+/// The person's own worktree at a path outside dux's worktrees folder where dux's record says
+/// its own worktree is, which the person swapped in between two looks, is one dux cannot tell
+/// who made until a look reads the folder there as another; then an agent started in it gets
+/// a record of its own, dux's record is gone, and the worktree stays the person's.
 #[test]
 fn an_agent_in_the_persons_worktree_where_duxs_was_gets_its_own_record() {
     let fx = Fixture::new();
@@ -367,6 +368,7 @@ fn an_agent_in_the_persons_worktree_where_duxs_was_gets_its_own_record() {
             claim,
             made.to_str().unwrap(),
             crate::leftover_folders::folder_identity(&made).unwrap(),
+            None,
         )
         .unwrap();
     git(
@@ -376,6 +378,20 @@ fn an_agent_in_the_persons_worktree_where_duxs_was_gets_its_own_record() {
     git(
         &fx.repo,
         &["worktree", "add", "-b", "mine", theirs.to_str().unwrap()],
+    );
+    let external = || CreateAgentRequest::ExternalWorktree {
+        project: fx.project.clone(),
+        worktree_path: theirs.clone(),
+        branch_name: "mine".to_string(),
+        custom_name: Some("mine".to_string()),
+        agents: Vec::new(),
+        projects: Vec::new(),
+    };
+    assert!(fx.create(external()).is_none(), "dux cannot tell yet");
+    crate::worktree_manager::look_at_records(
+        &fx.paths.sessions_db_path,
+        &fx.project,
+        &crate::worktree_ops::WorktreeOps::new(),
     );
 
     let agent = fx
@@ -798,7 +814,12 @@ fn a_start_never_settles_a_worktree_a_later_create_made() {
     let look = crate::agent_job::look_at_claim(&fx.repo, &path).expect("git answered");
     store.settle_claimed_worktree(old, &look).unwrap();
     store
-        .worktree_record_made(new, path.canonicalize().unwrap().to_str().unwrap(), None)
+        .worktree_record_made(
+            new,
+            path.canonicalize().unwrap().to_str().unwrap(),
+            None,
+            None,
+        )
         .unwrap();
 
     let states: Vec<_> = worktrees(&store)

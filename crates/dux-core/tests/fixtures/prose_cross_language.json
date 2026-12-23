@@ -2863,7 +2863,7 @@
       ]
     },
     {
-      "what": "removing a worktree whose maker dux cannot tell, whose folder is gone",
+      "what": "removing a worktree whose maker dux cannot tell, whose folder is not there",
       "sentence": "unknown_maker_removal",
       "args": {
         "path": "/w/dux/gone",
@@ -2873,18 +2873,33 @@
         }
       },
       "segments": [
-        "dux cannot tell whether you or dux made the worktree at ",
+        "The folder of the worktree at ",
         {
           "name": "/w/dux/gone",
           "quoted": false
         },
-        ", so it may hold your work. ",
-        "Its folder is gone, so removing the worktree only unregisters it from git and touches nothing on disk. Its branch ",
+        " is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git and touches nothing on disk. Its branch ",
         {
           "name": "gone",
           "quoted": false
         },
-        " is kept: dux deletes only branches it knows it created."
+        " stays."
+      ]
+    },
+    {
+      "what": "removing a worktree whose folder is not there, on no branch",
+      "sentence": "gone_folder_removal",
+      "args": {
+        "path": "/w/dux/gone",
+        "branch": null
+      },
+      "segments": [
+        "The folder of the worktree at ",
+        {
+          "name": "/w/dux/gone",
+          "quoted": false
+        },
+        " is not there; it may be on a disk that is not mounted. Removing the worktree only unregisters it from git and touches nothing on disk. It has no branch checked out."
       ]
     },
     {
@@ -3043,6 +3058,28 @@
       },
       "segments": [
         "dux cannot tell who made it: dux could not read its records of the worktrees it made."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: maker unknown, dux made one there once",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "maker_unknown",
+        "doubt": "made_here_once"
+      },
+      "segments": [
+        "dux made a worktree here once, and cannot tell who made this one."
+      ]
+    },
+    {
+      "what": "the caption of a worktree that cannot take an agent: maker unknown, its folder unread",
+      "sentence": "worktree_unavailable_caption",
+      "args": {
+        "kind": "maker_unknown",
+        "doubt": "folder_unread"
+      },
+      "segments": [
+        "dux cannot tell who made it: dux made a worktree here, and this folder did not answer when dux looked."
       ]
     },
     {

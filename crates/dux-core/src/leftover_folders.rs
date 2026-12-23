@@ -79,6 +79,101 @@ pub(crate) fn folder_identity(path: &Path) -> std::io::Result<Option<FolderIdent
     }
 }
 
+/// What is at a path, against the folder identity a record holds for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordedFolder {
+    /// The folder the record names is there, or a folder is there and the record holds no
+    /// identity to compare it with.
+    Same,
+    /// Something other than the recorded folder is there: another folder, a link, a file.
+    Other,
+    /// Nothing is there.
+    Missing,
+    /// The path could not be read, or did not answer in time.
+    Unread,
+}
+
+/// What a look at a path found, as [`identity_look`] answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum IdentityAt {
+    Folder(FolderIdentity),
+    NotAFolder,
+    Missing,
+    Unread,
+}
+
+/// The looks at folder identities under way, by path.
+static IDENTITY_LOOKS: crate::folder_wait::Looks<PathBuf, IdentityAt> =
+    crate::folder_wait::Looks::new();
+
+/// Looks at the identity of the folder `path` leads to on a thread of its own, or joins the
+/// look under way.
+fn identity_look(path: &Path) -> crate::folder_wait::Look<IdentityAt> {
+    let path = path.to_path_buf();
+    IDENTITY_LOOKS.ask(&path.clone(), move || {
+        crate::folder_wait::reach_disk(&path);
+        let real = match path.canonicalize() {
+            Ok(real) => real,
+            Err(err) => {
+                return match err.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+                        IdentityAt::Missing
+                    }
+                    _ => IdentityAt::Unread,
+                };
+            }
+        };
+        match folder_identity(&real) {
+            Ok(Some(identity)) => IdentityAt::Folder(identity),
+            Ok(None) => IdentityAt::NotAFolder,
+            Err(_) => IdentityAt::Unread,
+        }
+    })
+}
+
+/// What is at `path` against `recorded`, the identity a record holds, by a look that waits at
+/// most `limit`: a record with no identity trusts any folder there. Blocking for `limit` at most.
+pub(crate) fn recorded_folder_within(
+    path: &Path,
+    recorded: Option<FolderIdentity>,
+    limit: std::time::Duration,
+) -> RecordedFolder {
+    match identity_look(path).wait_within(limit) {
+        crate::folder_wait::Late::Answered(IdentityAt::Folder(now)) => match recorded {
+            Some(recorded) if !recorded.is(&now) => RecordedFolder::Other,
+            Some(_) | None => RecordedFolder::Same,
+        },
+        crate::folder_wait::Late::Answered(IdentityAt::NotAFolder) => RecordedFolder::Other,
+        crate::folder_wait::Late::Answered(IdentityAt::Missing) => RecordedFolder::Missing,
+        crate::folder_wait::Late::Answered(IdentityAt::Unread)
+        | crate::folder_wait::Late::Waiting
+        | crate::folder_wait::Late::Never => RecordedFolder::Unread,
+    }
+}
+
+/// What a look at the folder of a worktree record being removed finds at `path`, the folder's
+/// identity included, for its settle to compare with the one recorded; `None` when something
+/// other than a folder is there or it could not be read. Blocking for as long as the drive
+/// takes: a caller runs it on a thread of its own.
+pub(crate) fn worktree_look(path: &Path) -> Option<crate::storage::WorktreeLook> {
+    crate::folder_wait::reach_disk(path);
+    match path.canonicalize() {
+        Ok(real) => folder_identity(&real)
+            .ok()
+            .flatten()
+            .map(crate::storage::WorktreeLook::Folder),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Some(crate::storage::WorktreeLook::Missing)
+        }
+        Err(_) => None,
+    }
+}
+
 /// What is at a record's path now.
 enum FolderState {
     /// The folder that was left behind.
@@ -1542,6 +1637,30 @@ mod tests {
     use crate::engine::Engine;
     use crate::engine::test_support::{sample_project, sample_session, test_engine};
     use crate::test_scratch::ScratchDir;
+
+    /// A look at a recorded folder that does not answer gives up within its limit, saying it
+    /// could not read it, while one that answers says whether it is the folder recorded.
+    #[test]
+    fn a_look_at_a_recorded_folder_that_does_not_answer_is_unread_within_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("kept");
+        std::fs::create_dir(&folder).unwrap();
+        let identity = folder_identity(&folder).unwrap();
+        let limit = std::time::Duration::from_millis(300);
+        assert_eq!(
+            recorded_folder_within(&folder, identity, limit),
+            RecordedFolder::Same
+        );
+
+        let silenced = crate::folder_wait::silence(&folder);
+        let asked = std::time::Instant::now();
+        let silent = recorded_folder_within(&folder, identity, limit);
+        let waited = asked.elapsed();
+        drop(silenced);
+
+        assert_eq!(silent, RecordedFolder::Unread);
+        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let out = crate::test_git::fixture_git()
