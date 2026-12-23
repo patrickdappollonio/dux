@@ -33,7 +33,7 @@ pub struct FolderIdentity {
 impl FolderIdentity {
     /// Whether `now` is the folder this identity was recorded for: a recorded
     /// birth time must still match, and none leaves device and inode to decide.
-    fn is(&self, now: &FolderIdentity) -> bool {
+    pub(crate) fn is(&self, now: &FolderIdentity) -> bool {
         self.dev == now.dev
             && self.ino == now.ino
             && self

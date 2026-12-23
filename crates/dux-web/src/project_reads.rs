@@ -541,12 +541,15 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
             match tokio::task::spawn_blocking(move || {
                 let entries = classify_managed_worktrees(&inputs, &ops)?;
                 let (persons, unknown) = unmanaged_worktree_views(&inputs)?;
-                Ok::<_, String>((
-                    entries,
-                    leftover_folder_views(&inputs, &ops),
-                    persons,
-                    unknown,
-                ))
+                let leftovers = leftover_folder_views(&inputs, &ops);
+                // The answer is whole: the look at dux's records of these worktrees runs on
+                // its own, and nothing here waits for it.
+                dux_core::worktree_manager::look_at_records_later(
+                    &inputs.paths.sessions_db_path,
+                    &inputs.project,
+                    &ops,
+                );
+                Ok::<_, String>((entries, leftovers, persons, unknown))
             })
             .await
             {

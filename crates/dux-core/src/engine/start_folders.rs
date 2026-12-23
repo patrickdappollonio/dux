@@ -52,10 +52,6 @@ static TIP_LOOKS: Looks<PathBuf, BranchTips> = Looks::new();
 /// path; `None` when git did not answer.
 static CLAIM_LOOKS: Looks<(PathBuf, PathBuf), Option<ClaimLook>> = Looks::new();
 
-/// The holds of each repository's worktree records against what git lists of it, by
-/// repository.
-static RECORD_HOLDS: Looks<PathBuf, ()> = Looks::new();
-
 /// The folders dux is still waiting to hear from.
 #[derive(Debug, Default)]
 pub struct StartFolders {
@@ -205,18 +201,13 @@ impl Engine {
     /// Begin holding the worktree records of each project whose folder is there against
     /// what git lists of its repository, one repository per thread.
     fn hold_worktree_records(&mut self) {
-        let db = self.paths.sessions_db_path.clone();
-        let ops = self.worktree_ops().clone();
+        let db = &self.paths.sessions_db_path;
+        let ops = self.worktree_ops();
         let holds = self
             .projects
             .iter()
             .filter(|project| !project.path_missing)
-            .map(|project| {
-                let (project, db, ops) = (project.clone(), db.clone(), ops.clone());
-                RECORD_HOLDS.ask(&PathBuf::from(&project.path), move || {
-                    crate::worktree_manager::hold_records_at_start(&db, &project, &ops);
-                })
-            })
+            .map(|project| crate::worktree_manager::look_at_records_later(db, project, ops))
             .collect();
         self.start_folders.holds = holds;
     }

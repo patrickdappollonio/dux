@@ -267,7 +267,6 @@ fn list_manageable_worktrees_told(
     tell: impl FnOnce(&anyhow::Error) -> String,
 ) -> Result<Vec<ManagedWorktree>, String> {
     let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|e| tell(&e))?;
-    hold_records(&paths.sessions_db_path, project, &worktrees, ops);
     let classified = crate::project_browser::classify_project_worktrees(
         project,
         paths,
@@ -320,10 +319,27 @@ fn list_manageable_worktrees_told(
         .collect())
 }
 
+/// The looks at dux's records of a project's worktrees under way, one per project checkout.
+static RECORD_LOOKS: crate::folder_wait::Looks<PathBuf, ()> = crate::folder_wait::Looks::new();
+
+/// Begins a look at dux's records of `project`'s worktrees in the session database at `db` on a
+/// thread of its own, unless one for the project is under way, which this joins: nothing waits
+/// for it, so a listing answers first.
+pub fn look_at_records_later(
+    db: &Path,
+    project: &Project,
+    ops: &WorktreeOps,
+) -> crate::folder_wait::Look<()> {
+    let (db, project, ops) = (db.to_path_buf(), project.clone(), ops.clone());
+    RECORD_LOOKS.ask(&PathBuf::from(&project.path), move || {
+        look_at_records(&db, &project, &ops);
+    })
+}
+
 /// Lists the worktrees of `project`'s repository and holds dux's records of them in the
-/// session database at `db` against that listing, as a start does; a git that fails changes
-/// nothing, which dux.log says. Blocking: it runs git.
-pub(crate) fn hold_records_at_start(db: &Path, project: &Project, ops: &WorktreeOps) {
+/// session database at `db` against that listing; a git that fails changes nothing, which
+/// dux.log says. Blocking: it runs git.
+pub(crate) fn look_at_records(db: &Path, project: &Project, ops: &WorktreeOps) {
     match git::list_worktrees(Path::new(&project.path)) {
         Ok(listed) => hold_records(db, project, &listed, ops),
         Err(err) => crate::logger::warn(&format!(
@@ -335,14 +351,19 @@ pub(crate) fn hold_records_at_start(db: &Path, project: &Project, ops: &Worktree
 }
 
 /// Holds dux's records of `project`'s worktrees in the database at `db` against `listed`, git's
-/// listing just read, leaving a record whose folder a create, removal or recreate holds; a
-/// failure is logged. Blocking: it may look at folders git no longer names.
-pub(crate) fn hold_records(
-    db: &Path,
-    project: &Project,
-    listed: &[git::GitWorktree],
-    ops: &WorktreeOps,
-) {
+/// listing just read, leaving a record whose folder a create, removal or recreate holds. Only
+/// an answer of the repository the project's checkout is changes a record: a checkout that is
+/// no longer a work tree's top level, or a listing without it, changes nothing. A failure is
+/// logged. Blocking: it runs git and looks at folders git no longer names.
+fn hold_records(db: &Path, project: &Project, listed: &[git::GitWorktree], ops: &WorktreeOps) {
+    let Some(repository) = listed_repository(project, listed) else {
+        crate::logger::warn(&format!(
+            "the checkout of project {} at {} is not the top level of a repository that git \
+             listed, so dux left its records of the project's worktrees as they are",
+            project.name, project.path
+        ));
+        return;
+    };
     let free = |record: &crate::storage::HeldRecord| {
         // Compared by what dux has learned, so a silent folder holds nothing up.
         let _quiet = crate::folder_wait::ask_nothing();
@@ -362,7 +383,7 @@ pub(crate) fn hold_records(
             .into_iter()
             .filter(|(record, _)| free(record))
             .collect();
-        store.hold_worktree_records(&seen)
+        store.hold_worktree_records(&seen, repository)
     })();
     if let Err(err) = held {
         crate::logger::warn(&format!(
@@ -373,39 +394,54 @@ pub(crate) fn hold_records(
     }
 }
 
+/// The identity of the git common directory of the repository whose top level `project`'s
+/// checkout is, when `listed` names that checkout: `None` when git walks up from it to another
+/// repository or cannot say. Blocking: it runs git.
+fn listed_repository(
+    project: &Project,
+    listed: &[git::GitWorktree],
+) -> Option<crate::leftover_folders::FolderIdentity> {
+    let (top, common) = git::work_tree_identity(Path::new(&project.path))?;
+    if crate::project_browser::canonical_or_original(Path::new(&project.path)) != top
+        || !listed
+            .iter()
+            .any(|worktree| crate::project_browser::canonical_or_original(&worktree.path) == top)
+    {
+        return None;
+    }
+    crate::leftover_folders::folder_identity(&common)
+        .ok()
+        .flatten()
+}
+
 /// What `listed` says of each of `records`, matched by path, place, or the real folder the path
-/// leads to; a gone record comes back only for a worktree whose folder git finds, and one whose
-/// answer needs a folder that does not answer is left out. Blocking.
+/// leads to; one whose answer needs a folder that does not answer is left out. Blocking.
 fn seen_by_git(
     store: &crate::storage::SessionStore,
     records: Vec<crate::storage::HeldRecord>,
     listed: &[git::GitWorktree],
 ) -> Vec<(crate::storage::HeldRecord, crate::storage::GitListing)> {
     use crate::folder_wait::{FolderLead, Late};
-    use crate::storage::{GitListing, WorktreeState};
-    let names: Vec<(String, Option<String>, bool)> = listed
+    use crate::storage::GitListing;
+    let names: Vec<(String, Option<String>)> = listed
         .iter()
         .map(|worktree| {
             let path = worktree.path.to_string_lossy().into_owned();
             let place = store.worktree_place(&path);
-            (path, place, worktree.prunable)
+            (path, place)
         })
         .collect();
     let mut seen = Vec::new();
     let mut unnamed = Vec::new();
     for record in records {
-        let prunable = names
-            .iter()
-            .find(|(path, place, _)| {
-                *path == record.path
-                    || (record.path_in_root.is_some() && *place == record.path_in_root)
-            })
-            .map(|(_, _, prunable)| *prunable);
-        match (record.state, prunable) {
-            (WorktreeState::Gone, Some(false)) => seen.push((record, GitListing::Listed)),
-            (WorktreeState::Gone, _) => seen.push((record, GitListing::NotListed)),
-            (_, Some(_)) => seen.push((record, GitListing::Listed)),
-            (_, None) => unnamed.push(record),
+        // A worktree git still lists is present even when git would prune it for its folder
+        // being gone: a disk that is not mounted must not read as a worktree deleted.
+        if names.iter().any(|(path, place)| {
+            *path == record.path || (record.path_in_root.is_some() && *place == record.path_in_root)
+        }) {
+            seen.push((record, GitListing::Listed));
+        } else {
+            unnamed.push(record);
         }
     }
     let looks: Vec<_> = unnamed
@@ -421,14 +457,14 @@ fn seen_by_git(
             continue;
         };
         match place.lead {
-            FolderLead::NoSuchFolder => seen.push((record, GitListing::NotListed)),
+            FolderLead::NoSuchFolder => seen.push((record, GitListing::Missing)),
             FolderLead::Real(real) => {
                 if let Some(folders) = listed_folders.get_or_insert_with(|| real_folders_of(listed))
                 {
                     let listing = if folders.contains(&real) {
                         GitListing::Listed
                     } else {
-                        GitListing::NotListed
+                        GitListing::Unregistered
                     };
                     seen.push((record, listing));
                 }

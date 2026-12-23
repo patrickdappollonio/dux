@@ -5006,22 +5006,21 @@ impl Engine {
             move |tx| {
                 let result = crate::git::list_worktrees(Path::new(&project.path))
                     .map(|worktrees| {
-                        crate::worktree_manager::hold_records(
-                            &paths.sessions_db_path,
-                            &project,
-                            &worktrees,
-                            &ops,
-                        );
                         crate::project_browser::classify_project_worktrees(
                             &project, &paths, &sessions, &projects, worktrees,
                         )
                     })
                     .map_err(|err| format!("{err:#}"));
                 let _ = tx.send(WorkerEvent::ProjectWorktreesReady {
-                    project_id: project.id,
+                    project_id: project.id.clone(),
                     result,
                     status_op_id,
                 });
+                crate::worktree_manager::look_at_records_later(
+                    &paths.sessions_db_path,
+                    &project,
+                    &ops,
+                );
             },
         );
         if matches!(spawned, BackgroundSpawn::SpawnFailed) {
@@ -5088,12 +5087,17 @@ impl Engine {
                     Err(error) => (Err(error), Vec::new(), Vec::new()),
                 };
                 let _ = tx.send(WorkerEvent::ManageableWorktreesReady {
-                    project_id: project.id,
+                    project_id: project.id.clone(),
                     result,
                     leftovers,
                     others,
                     status_op_id,
                 });
+                crate::worktree_manager::look_at_records_later(
+                    &paths.sessions_db_path,
+                    &project,
+                    &ops,
+                );
             },
         );
         if matches!(spawned, BackgroundSpawn::SpawnFailed) {
