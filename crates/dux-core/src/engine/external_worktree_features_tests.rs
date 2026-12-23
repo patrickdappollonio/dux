@@ -556,6 +556,29 @@ fn the_startup_command_reruns_in_a_persons_worktree_with_the_projects_environmen
     );
 }
 
+/// A rerun git refuses, because a plain folder is in the worktree's place
+/// since the last look, says why with the folder's sentence and sends nobody
+/// to a log no run wrote.
+#[test]
+fn a_refused_startup_rerun_points_at_no_log() {
+    let persons = Persons::new();
+    let (mut engine, _tmp) = persons.engine();
+    probe(&mut engine);
+    engine.projects[0].startup_command = Some("true".to_string());
+    std::fs::remove_dir_all(&persons.worktree).unwrap();
+    std::fs::create_dir_all(&persons.worktree).unwrap();
+
+    let said = final_of(
+        &mut engine,
+        WireCommand::RerunStartupCommand {
+            session_id: "x1".to_string(),
+        },
+    );
+
+    assert!(said.contains("no longer a git worktree"), "{said}");
+    assert!(!said.contains("logs"), "{said}");
+}
+
 /// A project whose person's worktree lives inside the main checkout, at
 /// `.worktrees/mine`, the way many people keep them; the main checkout on
 /// `main` tracking origin's, with work staged, a change not staged, a file

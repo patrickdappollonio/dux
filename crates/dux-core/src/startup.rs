@@ -76,6 +76,33 @@ pub struct StartupCommandResult {
     pub log_path: PathBuf,
     /// `Ok` when the command succeeded, else the sentence saying how it failed.
     pub status: Result<(), StatusText>,
+    /// Whether git refused the run because the agent's folder is no longer
+    /// what dux last found: nothing ran, no log was written, and `status` is
+    /// the whole sentence.
+    pub refused: bool,
+}
+
+/// How a run that did not succeed ended, as a re-run's status reads it.
+#[derive(Clone, Debug)]
+pub struct StartupRunFailed {
+    /// The sentence saying how it failed.
+    pub said: StatusText,
+    /// Whether git refused the run, so no log was written to send anyone to.
+    pub refused: bool,
+}
+
+impl StartupCommandResult {
+    /// How the run ended, with whether git refused it.
+    ///
+    /// # Errors
+    ///
+    /// How the run failed, when it did.
+    pub fn ended(&self) -> Result<(), StartupRunFailed> {
+        self.status.clone().map_err(|said| StartupRunFailed {
+            said,
+            refused: self.refused,
+        })
+    }
 }
 
 /// One recorded startup command run.
@@ -301,6 +328,7 @@ pub(crate) fn run_startup_command(
             session_id: run.session.id,
             project_name: run.project.name,
             log_path,
+            refused: false,
         }
     }
 }
@@ -480,6 +508,7 @@ pub fn run_claimed_startup_command(
             session_id: run.session.id,
             project_name: run.project.name,
             log_path: log_dir.join("not-run.log"),
+            refused: false,
         };
     };
     // A re-run is asked for long after dux last looked at the worktree: one the
@@ -495,6 +524,7 @@ pub fn run_claimed_startup_command(
             session_id: run.session.id,
             project_name: run.project.name,
             log_path: log_dir.join("not-run.log"),
+            refused: true,
         };
     }
     // The folders above the run's own are dux's too: the project's folder and
@@ -535,6 +565,7 @@ pub fn run_claimed_startup_command(
             session_id: run.session.id,
             project_name: run.project.name,
             log_path,
+            refused: false,
         };
     }
 
@@ -545,6 +576,7 @@ pub fn run_claimed_startup_command(
         project_name: run.project.name,
         log_path,
         status,
+        refused: false,
     }
 }
 

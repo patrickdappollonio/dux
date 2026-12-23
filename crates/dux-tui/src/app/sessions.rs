@@ -4317,7 +4317,7 @@ impl App {
         &self,
         branch: &str,
         project_name: &str,
-    ) -> dux_core::engine::StatusOp<(), dux_core::status_text::StatusText> {
+    ) -> dux_core::engine::StatusOp<(), crate::startup::StartupRunFailed> {
         // Resolve the palette key here and bake it into the op's outcomes; the
         // status rides a separate event from the worker.
         let palette_key = self.bindings.label_for(Action::OpenPalette);
@@ -4337,12 +4337,16 @@ impl App {
                 )
             ])
         })
-        .on_failure(move |err: &dux_core::status_text::StatusText| {
+        .on_failure(move |failed: &crate::startup::StartupRunFailed| {
+            // A run git refused started nothing and wrote no log: its sentence is the whole answer.
+            if failed.refused {
+                return dux_core::engine::Final::error(failed.said.clone());
+            }
             dux_core::engine::Final::error(dux_core::status_text![
                 "Startup command failed for project ",
                 q(&failure_name),
                 ": ",
-                err,
+                &failed.said,
                 ". Run read-startup-command-logs for details."
             ])
         })
@@ -4426,7 +4430,7 @@ impl App {
                     },
                     run_claim,
                 );
-                let resolved = op.resolve(&result.status);
+                let resolved = op.resolve(&result.ended());
                 let _ = tx.send(WorkerEvent::StatusOpCompleted { resolved });
             },
             move |reason| {
@@ -9062,6 +9066,22 @@ mod tests {
             app.status.message()
         );
         assert!(!app.engine.process_registry.startup_running("session-1"));
+    }
+
+    /// A rerun git refuses, because the agent's working copy is no git
+    /// worktree of its own, says why and sends nobody to a log no run wrote.
+    #[test]
+    fn a_refused_startup_rerun_points_at_no_log() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.selected_left = 1;
+        app.engine.projects[0].startup_command = Some("true".to_string());
+
+        app.rerun_startup_command_on_agent();
+
+        let said =
+            crate::app::test_support::wait_for_status(&mut app, "no longer a git worktree");
+        assert!(!said.contains("logs"), "{said}");
     }
 
     /// The way out of a working copy the agent deleted from under itself. It is
@@ -20760,7 +20780,10 @@ mod tests {
             ("completed", Ok(())),
             (
                 "failed",
-                Err(dux_core::status_text::StatusText::plain("it exited 1")),
+                Err(crate::startup::StartupRunFailed {
+                    said: dux_core::status_text::StatusText::plain("it exited 1"),
+                    refused: false,
+                }),
             ),
         ] {
             let op = app.startup_rerun_op("fix-it", &project.name);
