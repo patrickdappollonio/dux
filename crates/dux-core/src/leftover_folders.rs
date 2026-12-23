@@ -1535,6 +1535,7 @@ fn busy_leftover_message(
         | crate::engine::KeptReason::Programs(_)
         | crate::engine::KeptReason::WorktreeInside(_)
         | crate::engine::KeptReason::NotTheOneMade(_)
+        | crate::engine::KeptReason::Replaced(_)
         | crate::engine::KeptReason::FolderGone { .. } => {
             text.push(".");
         }

@@ -449,7 +449,8 @@ pub fn project_deletion_final(outcome: &ProjectDeletionOutcome) -> Final {
     for (path, reason) in &outcome.kept_holding {
         text = match reason {
             // Whole sentences that name the worktree.
-            crate::engine::KeptReason::FolderGone { prose, .. } => {
+            crate::engine::KeptReason::FolderGone { prose, .. }
+            | crate::engine::KeptReason::Replaced(prose) => {
                 crate::status_text![text, " ", prose.clone()]
             }
             crate::engine::KeptReason::NeedsInstruction(_)

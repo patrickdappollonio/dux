@@ -905,7 +905,9 @@ pub(crate) fn perform_deferred_removal_in(
             place,
             &claim,
         )
-        .or_else(|| not_the_one_made_before_ending(&db_path, managed))
+        .or_else(|| {
+            not_the_one_made_before_ending(&db_path, project_path, managed, branches, place)
+        })
         {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
@@ -1034,40 +1036,72 @@ fn not_the_one_made(
         crate::worktree_manager::WorktreeToRemove::Kept(why) => {
             Some(KeptReason::NotTheOneMade(why))
         }
-        crate::worktree_manager::WorktreeToRemove::FolderGone => {
-            Some(folder_gone_kept(project_path, worktree, plan, place))
-        }
+        crate::worktree_manager::WorktreeToRemove::FolderGone => Some(left_in_place(
+            project_path,
+            worktree,
+            plan,
+            place,
+            LeftBecause::FolderGone,
+        )),
+        crate::worktree_manager::WorktreeToRemove::Replaced => Some(left_in_place(
+            project_path,
+            worktree,
+            plan,
+            place,
+            LeftBecause::Replaced,
+        )),
     }
 }
 
-/// Why a removal keeps `managed`'s worktree and its branch before it ends anything: it is not
-/// the one dux made, or dux cannot tell it is, as the session database at `db_path` records
-/// it. A folder that is not there is left to the last look, after whatever holds the path,
-/// such as a recreate, has let go. Blocking.
+/// Why a removal keeps `managed`'s worktree before it ends anything: it is not the one dux
+/// made, or dux cannot tell it is, as the session database at `db_path` records it; a folder
+/// other than the one dux made has `plan`'s branches handled as [`left_in_place`] says. A
+/// folder that is not there is left to the last look, after whatever holds the path, such as
+/// a recreate, has let go. Blocking: it runs git.
 fn not_the_one_made_before_ending(
     db_path: &std::path::Path,
+    project_path: &str,
     managed: &crate::model::ManagedWorkspace,
+    plan: &crate::branch_history::BranchPlan,
+    place: RemovalPlace,
 ) -> Option<KeptReason> {
-    match crate::worktree_manager::worktree_to_remove(
-        db_path,
-        std::path::Path::new(&managed.worktree_path),
-    ) {
+    let worktree = std::path::Path::new(&managed.worktree_path);
+    match crate::worktree_manager::worktree_to_remove(db_path, worktree) {
         crate::worktree_manager::WorktreeToRemove::Kept(why) => {
             Some(KeptReason::NotTheOneMade(why))
         }
+        crate::worktree_manager::WorktreeToRemove::Replaced => Some(left_in_place(
+            project_path,
+            worktree,
+            plan,
+            place,
+            LeftBecause::Replaced,
+        )),
         crate::worktree_manager::WorktreeToRemove::Duxs
         | crate::worktree_manager::WorktreeToRemove::FolderGone => None,
     }
 }
 
-/// What a removal of the worktree at `worktree`, in the repository at `project_path`, whose
-/// folder is not there, does with `plan`'s branches and says, worded for `place`. Blocking:
-/// it runs git.
-fn folder_gone_kept(
+/// Why a removal leaves a worktree's path as it is, handling the agent's branches itself.
+#[derive(Clone, Copy)]
+enum LeftBecause {
+    /// Nothing is at the path.
+    FolderGone,
+    /// A folder other than the one dux made is at the path.
+    Replaced,
+}
+
+/// What a removal of the worktree at `worktree`, in the repository at `project_path`, that
+/// leaves its path as it is for `because`, does with `plan`'s branches and says, worded for
+/// `place`: git's registration of whatever worktree is there stays, and only a branch git
+/// shows dux created for the agent that no registered worktree has checked out goes.
+/// Blocking: it runs git.
+fn left_in_place(
     project_path: &str,
     worktree: &std::path::Path,
     plan: &crate::branch_history::BranchPlan,
     place: RemovalPlace,
+    because: LeftBecause,
 ) -> KeptReason {
     let unregister = match place {
         RemovalPlace::Worktree => crate::worktree_manager::UnregisterFrom::Manager,
@@ -1078,23 +1112,33 @@ fn folder_gone_kept(
         worktree,
         plan,
     ) {
-        Ok(gone) => KeptReason::FolderGone {
-            prose: crate::worktree_manager::folder_gone_prose(worktree, &gone, unregister),
-            registration: gone.registration,
+        Ok(gone) => match because {
+            LeftBecause::FolderGone => KeptReason::FolderGone {
+                prose: crate::worktree_manager::folder_gone_prose(worktree, &gone, unregister),
+                registration: gone.registration,
+            },
+            LeftBecause::Replaced => KeptReason::Replaced(
+                crate::worktree_manager::replaced_prose(worktree, &gone, unregister),
+            ),
         },
         Err(err) => {
             logger::warn(&format!(
                 "could not list the worktrees of {project_path} for the removal of {}, whose \
-                 folder is not there: {err:#}",
+                 folder dux left as it is: {err:#}",
                 worktree.display()
             ));
+            let left = match because {
+                LeftBecause::FolderGone => "its folder is not there",
+                LeftBecause::Replaced => {
+                    "dux cannot confirm the folder there is the one it made, so it left the folder"
+                }
+            };
             KeptReason::NotTheOneMade(
                 crate::prose::Prose::new()
-                    .text(
-                        "its folder is not there and git could not list the repository's \
-                         worktrees, so dux left git's registration of it and its branches as \
-                         they are; ",
-                    )
+                    .text(format!(
+                        "{left}, and git could not list the repository's worktrees, so dux left \
+                         git's registration of it and its branches as they are; "
+                    ))
                     .name("dux.log")
                     .text(" says why"),
             )
@@ -1472,6 +1516,11 @@ pub enum KeptReason {
     /// The worktree is not the one dux made, or dux cannot tell it is, so its folder and branch
     /// are left as they are, which is no failure. Its prose says why.
     NotTheOneMade(crate::prose::Prose),
+    /// A folder other than the one dux made is at the worktree's path, so it stays with git's
+    /// registration of whatever worktree is there, and every branch dux cannot show it created
+    /// for the agent stays too, which is no failure. Its prose is whole sentences naming the
+    /// folder and the branches.
+    Replaced(crate::prose::Prose),
     /// Nothing is at the worktree's path, so git's registration of whatever worktree it has
     /// there stays, and every branch dux cannot show it created for the agent with it, which
     /// is no failure. Its prose is whole sentences naming the worktree and its branches.
@@ -1509,6 +1558,7 @@ impl KeptReason {
             | Self::AlreadyInstructs(prose)
             | Self::WorktreeInside(prose)
             | Self::NotTheOneMade(prose)
+            | Self::Replaced(prose)
             | Self::FolderGone { prose, .. } => prose,
             Self::Programs(kept) => &kept.prose,
         }
@@ -1521,6 +1571,7 @@ impl KeptReason {
             | Self::AlreadyInstructs(prose)
             | Self::WorktreeInside(prose)
             | Self::NotTheOneMade(prose)
+            | Self::Replaced(prose)
             | Self::FolderGone { prose, .. } => prose,
             Self::Programs(kept) => kept.prose,
         }
@@ -1558,6 +1609,7 @@ impl KeptReason {
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) => Self::AlreadyInstructs(prose),
             Self::WorktreeInside(_) => Self::WorktreeInside(prose),
             Self::NotTheOneMade(_) => Self::NotTheOneMade(prose),
+            Self::Replaced(_) => Self::Replaced(prose),
             Self::FolderGone { registration, .. } => Self::FolderGone {
                 prose,
                 registration,
@@ -1569,7 +1621,10 @@ impl KeptReason {
     /// folder that is not the one dux made, or a folder that is not there.
     pub(crate) fn keeps_without_failing(&self) -> bool {
         match self {
-            Self::WorktreeInside(_) | Self::NotTheOneMade(_) | Self::FolderGone { .. } => true,
+            Self::WorktreeInside(_)
+            | Self::NotTheOneMade(_)
+            | Self::Replaced(_)
+            | Self::FolderGone { .. } => true,
             Self::NeedsInstruction(_) | Self::AlreadyInstructs(_) | Self::Programs(_) => false,
         }
     }
@@ -1979,6 +2034,7 @@ pub(crate) fn occupied_after_wait_message(
         | KeptReason::Programs(_)
         | KeptReason::WorktreeInside(_)
         | KeptReason::NotTheOneMade(_)
+        | KeptReason::Replaced(_)
         | KeptReason::FolderGone { .. } => prose.text("."),
         KeptReason::NeedsInstruction(_) => prose.text(
             ". Remove it from the worktree manager once that has finished, if you still want it \
@@ -5368,7 +5424,7 @@ impl Engine {
             },
             (Err(reason), Some(kept)) if kept.keeps_without_failing() => {
                 let said = match kept {
-                    KeptReason::FolderGone { .. } => KeptSaid::Whole,
+                    KeptReason::FolderGone { .. } | KeptReason::Replaced(_) => KeptSaid::Whole,
                     KeptReason::NeedsInstruction(_)
                     | KeptReason::AlreadyInstructs(_)
                     | KeptReason::Programs(_)

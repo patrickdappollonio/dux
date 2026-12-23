@@ -428,6 +428,9 @@ pub enum RecordToRemove {
     /// dux made or adopted it, its folder's identity as recorded, `None` when dux did not read
     /// it.
     Duxs(Option<crate::leftover_folders::FolderIdentity>),
+    /// dux made or adopted the worktree there last, and a look found a folder other than the
+    /// one it made at its path since.
+    Replaced,
 }
 
 /// dux's worktrees folder, which dux keeps beside its database: as the database's
@@ -2731,8 +2734,9 @@ impl SessionStore {
         Ok(())
     }
 
-    /// What the live record of the worktree at `path`, present or being removed, says to a
-    /// removal of dux's own worktree there, as [`RecordToRemove`] tells.
+    /// What the newest record of a worktree dux made or adopted at `path` says to a removal of
+    /// dux's own worktree there, as [`RecordToRemove`] tells: present or being removed, or gone
+    /// because a look found another folder there.
     ///
     /// # Errors
     ///
@@ -2742,28 +2746,47 @@ impl SessionStore {
             .conn
             .query_row(
                 &format!(
-                    "select origin, recorded_how, dev, ino, birth_ns from worktree_records \
-                     where {AT_PATH} and state in ('present', 'removing') order by id desc limit 1"
+                    "select state, state_reason, dev, ino, birth_ns from worktree_records \
+                     where {AT_PATH} and origin <> ?3 and recorded_how not in (?4, ?5) \
+                     order by id desc limit 1"
                 ),
-                params![path, self.worktrees_root.now().place_of(path)],
+                params![
+                    path,
+                    self.worktrees_root.now().place_of(path),
+                    WorktreeOrigin::Imported.as_str(),
+                    WorktreeRecordedHow::AtRemoval.as_str(),
+                    WorktreeRecordedHow::FoundAtClaim.as_str(),
+                ],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(1)?,
                         identity_in(row, 2)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(match found {
-            Some((origin, how, identity))
-                if origin != WorktreeOrigin::Imported.as_str()
-                    && how != WorktreeRecordedHow::AtRemoval.as_str()
-                    && how != WorktreeRecordedHow::FoundAtClaim.as_str() =>
-            {
+        let Some((state, reason, identity)) = found else {
+            return Ok(RecordToRemove::NotDuxs);
+        };
+        let reason = reason.as_deref().and_then(WorktreeStateReason::from_stored);
+        Ok(match (WorktreeState::from_stored(&state), reason) {
+            (Some(WorktreeState::Present | WorktreeState::Removing), _) => {
                 RecordToRemove::Duxs(identity)
             }
-            Some(_) | None => RecordToRemove::NotDuxs,
+            (Some(WorktreeState::Gone), Some(WorktreeStateReason::Replaced)) => {
+                RecordToRemove::Replaced
+            }
+            (
+                Some(
+                    WorktreeState::Creating
+                    | WorktreeState::NotMade
+                    | WorktreeState::Removed
+                    | WorktreeState::Gone,
+                )
+                | None,
+                _,
+            ) => RecordToRemove::NotDuxs,
         })
     }
 

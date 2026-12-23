@@ -1864,6 +1864,11 @@ fn kept_unless_duxs(
             managed.worktree_path,
             why.plain()
         )),
+        dux_core::worktree_manager::WorktreeToRemove::Replaced => report.warn(format_args!(
+            "warning: keeping {}: dux cannot confirm the folder there is the one it made, so it \
+             left the folder and its branch as they are",
+            managed.worktree_path
+        )),
         dux_core::worktree_manager::WorktreeToRemove::FolderGone => {
             reset_with_folder_gone(managed, worktree, plan, report);
         }

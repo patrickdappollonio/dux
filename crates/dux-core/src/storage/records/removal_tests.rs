@@ -636,9 +636,7 @@ fn an_agent_delete_leaves_the_persons_worktree_put_where_its_own_was() {
         panic!("the worktree is kept, as no failure: {reaction:?}");
     };
     assert!(
-        reason
-            .message()
-            .contains("cannot confirm the folder there is the one it made"),
+        reason.message().contains("cannot confirm the folder at"),
         "{}",
         reason.message()
     );
@@ -680,8 +678,8 @@ fn a_project_delete_leaves_the_persons_worktree_put_where_its_agents_was() {
     the_persons_worktree_is_untouched(&repo, &worktrees[0], &theirs);
     assert!(engine.session_store.load_sessions().unwrap().is_empty());
     assert!(
-        said.iter().any(|said| said
-            .contains("was kept: dux cannot confirm the folder there is the one it made")),
+        said.iter()
+            .any(|said| said.contains("dux cannot confirm the folder at")),
         "{said:?}"
     );
 }
@@ -919,6 +917,53 @@ fn an_agent_delete_whose_worktree_was_already_gone_says_so() {
         crate::git::branch_exists(&repo, "pruned").is_none(),
         "{said}"
     );
+}
+
+/// An agent deleted with its worktree and every branch box ticked, after the person put their
+/// own worktree where the agent's was, leaves the person's folder, git's registration of it
+/// and their branch, deletes the branch dux created for the agent, which no worktree has
+/// checked out, and says what became of the folder, the registration and the branch; whether
+/// or not a look marked the record replaced first.
+#[test]
+fn an_agent_delete_whose_worktree_was_replaced_deletes_duxs_branch_and_says_what_it_left() {
+    for looked_first in [false, true] {
+        let (mut engine, _tmp, repo, worktrees) = engine_with_agents(&["swapped"]);
+        let worktree = &worktrees[0];
+        let theirs = put_the_persons_worktree_at(&repo, worktree);
+        if looked_first {
+            crate::worktree_manager::look_at_records(
+                &engine.paths.sessions_db_path,
+                &engine.projects[0],
+                &crate::worktree_ops::WorktreeOps::new(),
+            );
+            assert_eq!(
+                record_at(&engine.session_store, worktree).reason.as_deref(),
+                Some("replaced")
+            );
+        }
+
+        let ticked = ticking_everything_offered(&engine, "s-swapped");
+        let reaction = delete_with(&mut engine, "s-swapped", &ticked);
+
+        the_persons_worktree_is_untouched(&repo, worktree, &theirs);
+        assert!(
+            crate::git::branch_exists(&repo, "swapped").is_none(),
+            "looked first {looked_first}: dux's own branch goes, as asked: {reaction:?}"
+        );
+        let crate::engine::EventReaction::WorktreeRemoveKept { reason, .. } = reaction else {
+            panic!("looked first {looked_first}: the delete is no failure: {reaction:?}");
+        };
+        let said = reason.message();
+        for part in [
+            "cannot confirm the folder at",
+            "left the folder",
+            "git still registers a worktree there",
+            "worktree manager",
+            "deleted its branch",
+        ] {
+            assert!(said.contains(part), "looked first {looked_first}: {said}");
+        }
+    }
 }
 
 /// A recreate of an agent's working copy after the person put their own worktree where the
