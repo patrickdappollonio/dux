@@ -85,6 +85,8 @@ mod pr_refresh_tests;
 #[cfg(test)]
 mod project_added_during_delete_tests;
 #[cfg(test)]
+mod project_delete_commits_tests;
+#[cfg(test)]
 mod pull_guard_tests;
 #[cfg(test)]
 mod recursing_switch_tests;

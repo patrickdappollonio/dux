@@ -88,6 +88,7 @@ function goes(...removed: string[]) {
     holding: [],
     holding_others: [],
     persons: [],
+    lost_commits: [],
   })
 }
 
@@ -137,7 +138,7 @@ describe("DeleteProjectDialog", () => {
     deleteWorktreesPlan.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     seed("p1", [project1], [sessionA, sessionB])
     render(<DeleteProjectDialog />)
-    expect(screen.getByText("Asking git which worktrees this delete removes…")).toBeTruthy()
+    expect(screen.getByText("Asking git which worktrees this delete removes and which commits go with them…")).toBeTruthy()
     const held = screen.getByRole("button", { name: "Delete project" }) as HTMLButtonElement
     expect(held.hasAttribute("disabled") || held.getAttribute("aria-disabled") === "true").toBe(true)
     expect(screen.queryByTestId("delete-project-worktrees")).toBeNull()
@@ -153,7 +154,7 @@ describe("DeleteProjectDialog", () => {
     expect(deleteProject).not.toHaveBeenCalled()
 
     await act(async () => {
-      answer({ removed: ["/w/duck-pond/a"], holding: [], holding_others: ["/w/duck-pond/b"], persons: [] })
+      answer({ removed: ["/w/duck-pond/a"], holding: [], holding_others: ["/w/duck-pond/b"], persons: [], lost_commits: [] })
     })
     expect(screen.queryByText(/Asking git/)).toBeNull()
     const go = screen.getByRole("button", { name: "Delete project and 1 worktree" }) as HTMLButtonElement
@@ -170,7 +171,7 @@ describe("DeleteProjectDialog", () => {
     render(<DeleteProjectDialog />)
     const failed = await screen.findByTestId("delete-project-plan-failed")
     expect(failed.textContent).toBe(
-      "Caution: dux could not ask git which worktrees this delete removes. dux's engine could not be reached. Try again.",
+      "Caution: dux could not ask git which worktrees this delete removes and which commits go with them. dux's engine could not be reached. Try again.",
     )
     await vi.waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" })),
@@ -200,12 +201,26 @@ describe("DeleteProjectDialog", () => {
     rerender(<DeleteProjectDialog />)
     expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole("button", { name: /Delete project and/ })).toBeNull()
-    expect(screen.getByText("Asking git which worktrees this delete removes…")).toBeTruthy()
+    expect(screen.getByText("Asking git which worktrees this delete removes and which commits go with them…")).toBeTruthy()
 
     await act(async () => {
-      answer({ removed: ["/w/duck-pond/a", "/w/duck-pond/b"], holding: [], holding_others: [], persons: [] })
+      answer({ removed: ["/w/duck-pond/a", "/w/duck-pond/b"], holding: [], holding_others: [], persons: [], lost_commits: [] })
     })
     expect(screen.getByRole("button", { name: "Delete project and 2 worktrees" })).toBeTruthy()
+  })
+
+  it("asks git again when an agent's own delete starts while it is open", async () => {
+    goes("/w/duck-pond/a")
+    seed("p1", [project1], [sessionA, sessionB])
+    const { rerender } = render(<DeleteProjectDialog />)
+    expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
+    expect(deleteWorktreesPlan).toHaveBeenCalledTimes(1)
+
+    seed("p1", [{ ...project1, deletes_under_way: ["s2"] }], [sessionA, sessionB])
+    rerender(<DeleteProjectDialog />)
+
+    expect(deleteWorktreesPlan).toHaveBeenCalledTimes(2)
+    expect(await screen.findByRole("button", { name: "Delete project and 1 worktree" })).toBeTruthy()
   })
 
   it("dispatches the cascade delete on confirm, over who is attached only once they are named", async () => {
@@ -316,6 +331,37 @@ describe("DeleteProjectDialog", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
+  // The commits only an agent's branch holds go with the project: the red
+  // callout counts them by agent, and says so when git could not count them,
+  // never as none.
+  it("counts in its red callout the commits each agent's branch alone holds", async () => {
+    deleteWorktreesPlan.mockResolvedValue({
+      removed: ["/w/duck-pond/a", "/w/duck-pond/b"],
+      holding: [],
+      holding_others: [],
+      persons: [],
+      lost_commits: [
+        { session_id: "s1", count: 4, has_remote_refs: true, error: null },
+        { session_id: "s2", count: null, has_remote_refs: null, error: "git rev-list failed" },
+      ],
+    })
+    seed("p1", [project1], [
+      { ...sessionA, title: "warm-duck" },
+      { ...sessionB, title: "lost-duck" },
+    ])
+    render(<DeleteProjectDialog />)
+    const losses = await screen.findByTestId("delete-project-losses")
+    expect([...losses.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "4 commits in warm-duck are on no branch that stays and on no remote, and will be deleted.",
+      "dux could not count the commits in lost-duck that are on no branch that stays (git rev-list failed); check its branches before deleting the project.",
+    ])
+    expect(losses.textContent?.startsWith("Danger:")).toBe(true)
+    expect([...losses.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
+      "warm-duck",
+      "lost-duck",
+    ])
+  })
+
   // The delete never touches the worktree the person made, nor one of dux's
   // that git says another worktree is inside: neither is counted among those
   // that go, neither is asked about uncommitted files, and the yellow callout
@@ -342,6 +388,7 @@ describe("DeleteProjectDialog", () => {
       holding: [],
       holding_others: ["/w/duck-pond/b"],
       persons: ["/home/someone/src/api-hotfix"],
+      lost_commits: [],
     })
     seed("p1", [project1], [sessionA, sessionB, persons])
     render(<DeleteProjectDialog />)

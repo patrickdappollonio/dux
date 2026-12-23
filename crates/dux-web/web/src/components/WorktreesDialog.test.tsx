@@ -221,9 +221,7 @@ describe("WorktreesDialog", () => {
     expect(attachWorktree).toHaveBeenCalledWith("p1", "/srv/code/api-hotfix", "api-hotfix")
   })
 
-  // dux cannot tell who made it: it is neither one of dux's to start an agent
-  // in nor something in use, and the row says so.
-  it("lists a worktree whose maker dux cannot tell as such, never under In use", () => {
+  async function unknownRowMenu(overrides: Partial<ProjectWorktreeEntryView>): Promise<string[]> {
     seed([
       entry({
         worktree_path: "/wt/free/inner",
@@ -233,13 +231,30 @@ describe("WorktreesDialog", () => {
         maker: "unknown",
         uncommitted_files: 2,
         dirty: true,
+        ...overrides,
       }),
     ])
     render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: "Worktree actions" }))
+    await screen.findByRole("menu")
+    return screen.getAllByRole("menuitem").map((item) => item.textContent ?? "")
+  }
+
+  // dux cannot tell who made it: it is neither one of dux's to start an agent
+  // in nor something in use, and the row says so; nothing holds it, so its
+  // menu offers to remove it.
+  it("lists a worktree whose maker dux cannot tell as such, never under In use", async () => {
+    const menu = await unknownRowMenu({})
     expect(screen.queryByText("In use")).toBeNull()
     expect(screen.getByText("dux cannot tell who made these")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /inner/ })).toBeNull()
-    expect(screen.getAllByRole("button", { name: "Worktree actions" })).toHaveLength(1)
+    expect(menu).toEqual(["Copy path", "Delete worktree…"])
+  })
+
+  it("offers no removal of a worktree whose maker dux cannot tell while something uses it", async () => {
+    const menu = await unknownRowMenu({ in_use: "In use: a terminal open in it." })
+    expect(screen.getByText("In use: a terminal open in it.")).toBeTruthy()
+    expect(menu).toEqual(["Copy path"])
   })
 
   it("confirms removing a worktree whose maker dux cannot tell in the engine's words, keeping its branch", async () => {

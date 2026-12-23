@@ -783,6 +783,22 @@ fn removal_refusal(
     }
 }
 
+/// Say on `lease` which branch of `project`'s repository the removal deletes,
+/// by git's listing, `classified`, and the person's answer, `asked`; a refused
+/// removal drops the lease, and what it said goes with it.
+fn note_branch_going(
+    lease: &crate::worktree_ops::RemovalLease,
+    project: &Project,
+    classified: &Result<RemovalResolution, String>,
+    asked: RemovalAsked,
+) {
+    if let Ok(RemovalResolution::Removable { branch, .. }) = classified
+        && let Some(branch) = branch_to_delete(asked.branch(), branch.as_deref())
+    {
+        lease.note_deleting_branch(Path::new(&project.path), branch);
+    }
+}
+
 /// End what dux started in the folder and left behind, refusing while a
 /// standalone agent's processes run there, since those are never ended.
 fn end_processes_left_in(
@@ -933,6 +949,7 @@ impl AdmittedRemoval {
         // Re-validated under the claim: one occupancy rule (containment, never path
         // equality) over the agents and projects the session database has now.
         let reclassified = classify_requested_removal(&project, &paths, &requested);
+        note_branch_going(&lease, &project, &reclassified, asked);
         let refused = removal_refusal(reclassified, asked).or_else(|| {
             match crate::engine::stored_occupant(&paths.sessions_db_path, &ops, &worktree, None) {
                 Ok(None) => None,

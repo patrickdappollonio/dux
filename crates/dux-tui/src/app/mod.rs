@@ -625,13 +625,17 @@ pub(crate) struct App {
     /// The Delete Project dialog's uncommitted-file counter; dropping it stops
     /// the count.
     pub(crate) project_worktree_files: Option<ProjectWorktreeFilesJob>,
-    /// What the open Delete Project dialog's delete does with each worktree,
-    /// once git was asked which hold another worktree, by project id.
-    pub(crate) project_delete_worktrees:
-        Option<(String, dux_core::project_prose::ProjectWorktrees)>,
+    /// What git said the open Delete Project dialog's delete does with each
+    /// worktree and the branches that go with them.
+    pub(crate) project_delete_worktrees: Option<ProjectDeleteLook>,
     /// The Delete Project dialog's pending look at git, one-shot.
-    pub(crate) project_delete_worktrees_rx:
-        Option<mpsc::Receiver<(String, dux_core::project_prose::ProjectWorktrees)>>,
+    pub(crate) project_delete_worktrees_rx: Option<mpsc::Receiver<ProjectDeleteLook>>,
+    /// The project and question the last look at git was asked for, so the
+    /// dialog asks again when its agents or their own deletes change.
+    pub(crate) project_delete_asked: Option<(String, ProjectDeleteQuestion)>,
+    /// Why the last look at git for the Delete Project dialog ended without an
+    /// answer; the dialog offers to ask again.
+    pub(crate) project_delete_failed: Option<String>,
     /// The rename dialog's pending "was this branch pushed?" answer, one-shot.
     pub(crate) rename_pushed_rx:
         Option<mpsc::Receiver<(String, Result<bool, dux_core::prose::Prose>)>>,
@@ -3061,6 +3065,26 @@ impl DeleteBranchOffer {
     }
 }
 
+/// What a look at git about a delete of a project was asked about: each of
+/// its agents with its folder, and what the delete would do with each agent's
+/// branches, which an agent's own delete changes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProjectDeleteQuestion {
+    pub(crate) folders: Vec<(String, String)>,
+    pub(crate) branches: dux_core::branch_history::ProjectDeleteBranches,
+}
+
+/// What git said a delete of a project does: which of its agents' worktrees
+/// go and stay, and the commits the branches that go with them hold alone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProjectDeleteLook {
+    pub(crate) project_id: String,
+    /// What git was asked about.
+    pub(crate) asked_for: ProjectDeleteQuestion,
+    pub(crate) worktrees: dux_core::project_prose::ProjectWorktrees,
+    pub(crate) lost_commits: Vec<dux_core::branch_history::AgentLostCommits>,
+}
+
 /// One agent worktree the Delete Project dialog warns about, with the count of
 /// files not committed, `None` while git is still being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3821,18 +3845,18 @@ pub(crate) fn project_worktree_visual_rows(
         .filter(|(_, entry)| entry.is_project_checkout())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    let disabled = entries
+    let (held, unavailable): (Vec<usize>, Vec<usize>) = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| !entry.is_selectable() && !entry.is_project_checkout())
         .map(|(index, _)| index)
-        .collect::<Vec<_>>();
+        .partition(|index| entries[*index].holder.is_some());
 
     let mut rows = Vec::new();
     rows.push(ProjectWorktreeVisualRow::Header("Available Worktrees"));
     if available.is_empty() {
         // The note points at the agent-held section only when it is drawn.
-        let message = if disabled.is_empty() {
+        let message = if held.is_empty() {
             "No available worktrees."
         } else {
             "No available worktrees. Worktrees that already have agents are shown below."
@@ -3841,9 +3865,14 @@ pub(crate) fn project_worktree_visual_rows(
     } else {
         rows.extend(available.into_iter().map(ProjectWorktreeVisualRow::Entry));
     }
-    if !disabled.is_empty() {
+    if !held.is_empty() {
         rows.push(ProjectWorktreeVisualRow::Header("Already Has Agent"));
-        rows.extend(disabled.into_iter().map(ProjectWorktreeVisualRow::Entry));
+        rows.extend(held.into_iter().map(ProjectWorktreeVisualRow::Entry));
+    }
+    // Each of these rows says why, in the engine's words.
+    if !unavailable.is_empty() {
+        rows.push(ProjectWorktreeVisualRow::Header("Unavailable"));
+        rows.extend(unavailable.into_iter().map(ProjectWorktreeVisualRow::Entry));
     }
     if !project_checkout.is_empty() {
         rows.push(ProjectWorktreeVisualRow::Header("Project Checkout"));
@@ -5521,6 +5550,8 @@ impl App {
             project_worktree_files: None,
             project_delete_worktrees: None,
             project_delete_worktrees_rx: None,
+            project_delete_asked: None,
+            project_delete_failed: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
             uncommitted_files_rx: None,

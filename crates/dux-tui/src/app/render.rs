@@ -840,6 +840,22 @@ struct ProjectConfirmDialog<'a> {
     confirm_focused: bool,
     cancel_target: ButtonPressedTarget,
     confirm_target: ButtonPressedTarget,
+    /// What the confirm button does now.
+    act: ProjectConfirmAct,
+    /// Labels the button row keeps room for, so a label that changes with the
+    /// dialog's state never moves the buttons.
+    reserve_labels: &'a [&'a str],
+}
+
+/// What a project confirmation's confirm button does now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectConfirmAct {
+    /// It deletes or removes.
+    Destroys,
+    /// It waits, drawn disabled, for git to say what the delete removes.
+    Waits,
+    /// It asks git again after a look that failed.
+    Asks,
 }
 
 /// The colored state word on an agent row's second line, read off the same flags as
@@ -8567,6 +8583,8 @@ impl App {
 
     /// The worktree removal dialog's prose; its words are the web dialog's,
     /// pinned on both sides by `delete_worktree_title` and the constants beside it.
+    /// What the removal destroys is in the loss colour, as the web's callout
+    /// is; that dux could not check for changes is a caution.
     fn delete_worktree_body(
         &self,
         prompt: &crate::app::ConfirmDeleteWorktreePrompt,
@@ -8587,7 +8605,7 @@ impl App {
                     &prompt.dirty,
                 ),
                 " ",
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(self.theme.button_danger_border),
                 &self.theme,
             ));
             return body_lines;
@@ -8597,7 +8615,7 @@ impl App {
             name_chip(&prompt.path.display().to_string(), &self.theme),
             Span::styled(
                 format!(" will be removed from disk. {DELETE_WORKTREE_FORCED}"),
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(self.theme.button_danger_border),
             ),
         ]));
         if let Some(reason) = prompt.dirty.unchecked_reason() {
@@ -8611,7 +8629,7 @@ impl App {
         } else if prompt.dirty.has_uncommitted_work() {
             body_lines.push(Line::from(Span::styled(
                 format!(" {DELETE_WORKTREE_DIRTY}"),
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(self.theme.button_danger_border),
             )));
         }
         match (prompt.branch.as_deref(), prompt.delete_branch) {
@@ -8630,7 +8648,7 @@ impl App {
                 ),
                 " ",
                 Style::default().fg(if delete_branch {
-                    self.theme.warning_fg
+                    self.theme.button_danger_border
                 } else {
                     self.theme.hint_desc_fg
                 }),
@@ -8753,8 +8771,9 @@ impl App {
             }
         };
         let session_suffix = entry
-            .existing_session_id()
-            .map_or_default(|id| format!("  agent {id}"));
+            .holder
+            .as_ref()
+            .map_or_default(|holder| format!("  agent {}", holder.name));
         let kind_style = if !entry.is_selectable() {
             Style::default().fg(self.theme.hint_dim_desc_fg)
         } else if !entry.is_external() {
@@ -8773,7 +8792,8 @@ impl App {
             self.theme.hint_dim_desc_fg
         });
         let name = ellipsize_middle(&entry.display_name(), path_col);
-        ListItem::new(Line::from(vec![
+        let dim = Style::default().fg(self.theme.hint_dim_desc_fg);
+        let mut spans = vec![
             Span::styled(
                 format!("  {}", pad_to_width(&name, path_col)),
                 style.add_modifier(Modifier::BOLD),
@@ -8781,11 +8801,21 @@ impl App {
             Span::styled(format!("  {kind:<8}"), kind_style),
             Span::styled("  branch: ", branch_label_style),
             Span::styled(entry.branch_name.as_str(), branch_value_style),
-            Span::styled(
-                session_suffix,
-                Style::default().fg(self.theme.hint_dim_desc_fg),
-            ),
-        ]))
+            Span::styled(session_suffix, dim),
+        ];
+        // A row under no heading that says why it cannot be picked says it itself.
+        if entry.holder.is_none()
+            && !entry.is_project_checkout()
+            && let Some(reason) = entry.unavailable()
+        {
+            spans.push(Span::styled("  ", dim));
+            spans.extend(prose_spans(
+                &dux_core::project_browser::worktree_unavailable_caption(&reason),
+                dim,
+                &self.theme,
+            ));
+        }
+        ListItem::new(Line::from(spans))
     }
 
     fn render_pick_project_prompt(&mut self, frame: &mut Frame<'_>) {
@@ -10467,8 +10497,10 @@ impl App {
         };
     }
 
-    /// "Delete project?": the core body, the browser's words, and a Cancel /
-    /// Delete pair, Cancel focused. Delete is Danger: the cascade removes every worktree.
+    /// "Delete project?": the browser's description, then the worktrees that
+    /// are deleted and those kept as two lists, then what is lost in red, and
+    /// a Cancel / Delete pair, Cancel focused. Delete is Danger: the cascade
+    /// removes every worktree.
     fn render_confirm_delete_project_prompt(&mut self, frame: &mut Frame<'_>) {
         self.repaint_project_confirm_count();
         let PromptState::ConfirmDeleteProject {
@@ -10483,15 +10515,32 @@ impl App {
         else {
             return;
         };
-        let body = dux_core::project_prose::delete_project_confirm_prose(
+        let look = self.project_delete_look(project_id);
+        let failed = look.is_none() && self.project_delete_failure(project_id).is_some();
+        let body = dux_core::project_prose::delete_project_description_prose(
             Some(project_name),
             *agent_count,
-            &self.delete_project_worktrees(project_id),
+            look.map(|look| &look.worktrees),
         );
         let confirm_focused = focus.is_confirm();
         let attached = attached.clone();
-        let notes =
-            self.project_worktree_files_lines(worktree_files, confirm_inner_width(frame.area()));
+        let notes = self.delete_project_notes(
+            project_id,
+            worktree_files,
+            confirm_inner_width(frame.area()),
+        );
+        // The confirm waits for git's answer; after a look that failed it asks again.
+        let (confirm_label, act) = match (look.is_some(), failed) {
+            (true, _) => (
+                guarded_confirm_label("Delete", &attached),
+                ProjectConfirmAct::Destroys,
+            ),
+            (false, true) => ("Ask again".to_string(), ProjectConfirmAct::Asks),
+            (false, false) => (
+                guarded_confirm_label("Delete", &attached),
+                ProjectConfirmAct::Waits,
+            ),
+        };
         let (cancel_button, confirm_button) = self.render_project_confirm(
             frame,
             &ProjectConfirmDialog {
@@ -10499,10 +10548,12 @@ impl App {
                 body: &body,
                 notes,
                 attached: &attached,
-                confirm_label: &guarded_confirm_label("Delete", &attached),
+                confirm_label: &confirm_label,
                 confirm_focused,
                 cancel_target: ButtonPressedTarget::ConfirmDeleteProjectCancel,
                 confirm_target: ButtonPressedTarget::ConfirmDeleteProjectConfirm,
+                act,
+                reserve_labels: &["Delete", "Ask again"],
             },
         );
         self.overlay_layout.active = OverlayMouseLayout::ConfirmDeleteProject {
@@ -10540,6 +10591,8 @@ impl App {
                 confirm_focused,
                 cancel_target: ButtonPressedTarget::ConfirmRemoveProjectCancel,
                 confirm_target: ButtonPressedTarget::ConfirmRemoveProjectConfirm,
+                act: ProjectConfirmAct::Destroys,
+                reserve_labels: &[],
             },
         );
         self.overlay_layout.active = OverlayMouseLayout::ConfirmRemoveProject {
@@ -10599,15 +10652,26 @@ impl App {
                 ),
                 act: ConfirmButton::new(
                     dialog.confirm_label,
-                    ButtonKind::Danger,
+                    match dialog.act {
+                        ProjectConfirmAct::Destroys | ProjectConfirmAct::Waits => {
+                            ButtonKind::Danger
+                        }
+                        ProjectConfirmAct::Asks => ButtonKind::Confirm,
+                    },
                     dialog.confirm_target,
                     if dialog.confirm_focused {
                         FocusState::Focused
                     } else {
                         FocusState::Unfocused
                     },
-                ),
-                reserve_labels: &[],
+                )
+                .availability(match dialog.act {
+                    ProjectConfirmAct::Destroys | ProjectConfirmAct::Asks => {
+                        crate::app::confirm_dialog::Availability::Enabled
+                    }
+                    ProjectConfirmAct::Waits => crate::app::confirm_dialog::Availability::Disabled,
+                }),
+                reserve_labels: dialog.reserve_labels,
             },
         );
         (layout.cancel, layout.act)
@@ -13531,16 +13595,24 @@ impl App {
         branches: &DeleteAgentBranchBoxes,
         inner_width: u16,
     ) -> [Vec<Line<'static>>; 2] {
-        let warning = Style::default().fg(self.theme.warning_fg);
-        let lines = |prose: &Option<Prose>| {
+        let lines = |prose: &Option<Prose>, color| {
             prose.as_ref().map_or_default(|prose| {
-                self.hanging_prose_lines(prose, warning, DELETE_AGENT_WARNING_INDENT, inner_width)
+                self.hanging_prose_lines(
+                    prose,
+                    Style::default().fg(color),
+                    DELETE_AGENT_WARNING_INDENT,
+                    inner_width,
+                )
             })
         };
-        // What the ticks lose goes last, under whichever boxes are there.
-        let mut last = lines(&branches.others_warning);
-        last.extend(lines(&branches.loss));
-        [lines(&branches.current_warning), last]
+        // Who dux cannot vouch for is a caution; what the ticks lose, last,
+        // under whichever boxes are there, is a loss.
+        let mut last = lines(&branches.others_warning, self.theme.warning_fg);
+        last.extend(lines(&branches.loss, self.theme.button_danger_border));
+        [
+            lines(&branches.current_warning, self.theme.warning_fg),
+            last,
+        ]
     }
 
     /// One measuring pass over every checkbox the delete dialog will paint, each
@@ -13605,7 +13677,8 @@ impl App {
     }
 
     /// One worktree's uncommitted-files line, shared by the agent and project delete
-    /// dialogs: muted while git is asked, warning once it counts files or fails, else nothing.
+    /// dialogs: muted while git is asked, in the loss colour once it counts files
+    /// or fails, as the browser's are, else nothing.
     fn worktree_files_lines(
         &self,
         agent: &str,
@@ -13620,25 +13693,89 @@ impl App {
             ),
             Some(answer) => (
                 copy::worktree_files_prose(agent, answer),
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(self.theme.button_danger_border),
             ),
         };
         prose.map_or_default(|prose| self.indented_prose_lines(&prose, style, inner_width))
     }
 
-    /// The Delete Project dialog's line per agent worktree, in the agent delete
+    /// The Delete Project dialog under its description: whether git is still
+    /// asked, the worktrees deleted and kept as two lists under headings in
+    /// the caution colour, then what the delete loses, in the agent delete
     /// dialog's words and colours; a clean worktree says nothing.
-    fn project_worktree_files_lines(
+    fn delete_project_notes(
         &self,
+        project_id: &str,
         worktree_files: &[crate::app::ProjectWorktreeFiles],
         inner_width: u16,
     ) -> Vec<Line<'static>> {
-        worktree_files
+        let heading = Style::default().fg(self.theme.warning_fg);
+        // Until git has answered, the dialog says it is asking, or that it
+        // could not, and names nothing from its own records.
+        let Some(look) = self.project_delete_look(project_id) else {
+            return match self.project_delete_failure(project_id) {
+                Some(reason) => self.indented_prose_lines(
+                    &dux_core::project_prose::delete_project_plan_failed_prose()
+                        .text(format!(" {reason}")),
+                    heading,
+                    inner_width,
+                ),
+                None => self.indented_prose_lines(
+                    &dux_core::project_prose::delete_project_asking_git_prose(),
+                    Style::default().fg(self.theme.hint_desc_fg),
+                    inner_width,
+                ),
+            };
+        };
+        let mut sections: Vec<Vec<Line<'static>>> = Vec::new();
+        let list = |title: &str, entries: Vec<Prose>| {
+            let mut lines = vec![Line::from(Span::styled(format!(" {title}"), heading))];
+            for entry in &entries {
+                lines.extend(self.hanging_prose_lines(entry, Style::default(), "   ", inner_width));
+            }
+            lines
+        };
+        if !worktree_files.is_empty() {
+            sections.push(list(
+                "Deleted:",
+                worktree_files
+                    .iter()
+                    .map(|entry| Prose::new().name(&entry.agent_label))
+                    .collect(),
+            ));
+        }
+        let kept = dux_core::project_prose::delete_project_kept_entries(&look.worktrees);
+        if !kept.is_empty() {
+            sections.push(list("Kept:", kept));
+        }
+        let mut losses: Vec<Line<'static>> = worktree_files
             .iter()
             .flat_map(|entry| {
                 self.worktree_files_lines(&entry.agent_label, entry.answer.as_ref(), inner_width)
             })
-            .collect()
+            .collect();
+        for agent in &look.lost_commits {
+            if let Some(prose) =
+                dux_core::project_prose::project_lost_commits_prose(&agent.agent, &agent.lost)
+            {
+                losses.extend(self.indented_prose_lines(
+                    &prose,
+                    Style::default().fg(self.theme.button_danger_border),
+                    inner_width,
+                ));
+            }
+        }
+        if !losses.is_empty() {
+            sections.push(losses);
+        }
+        let mut lines = Vec::new();
+        for (index, section) in sections.into_iter().enumerate() {
+            if index > 0 {
+                lines.push(Line::from(""));
+            }
+            lines.extend(section);
+        }
+        lines
     }
 
     /// What stands in for the branch boxes while git has not answered or could not,
@@ -13741,11 +13878,11 @@ impl App {
         } else if on_delete == dux_core::engine::WorktreeOnDelete::Remove {
             body_lines.push(Line::from(Span::styled(
                 " All uncommitted and unpushed changes in this",
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(self.theme.button_danger_border),
             )));
             body_lines.push(Line::from(Span::styled(
                 " worktree will be permanently lost.",
-                Style::default().fg(self.theme.warning_fg),
+                Style::default().fg(self.theme.button_danger_border),
             )));
         } else {
             body_lines.push(Line::from(Span::styled(
@@ -14394,7 +14531,7 @@ impl App {
             .map_or_default(|prose| {
                 self.hanging_prose_lines(
                     &prose,
-                    Style::default().fg(self.theme.warning_fg),
+                    Style::default().fg(self.theme.button_danger_border),
                     DELETE_AGENT_WARNING_INDENT,
                     inner_width,
                 )

@@ -28,9 +28,13 @@ import { errorNotice, spoken } from "@/lib/jsonRequest"
 import { type DeleteWorktreesPlan, projectsApi } from "@/lib/projectsApi"
 import { sessionsApi } from "@/lib/sessionsApi"
 import {
+  deleteProjectAskingGitProse,
   deleteProjectDescriptionProse,
   deleteProjectGoingProse,
   deleteProjectKeptProse,
+  deleteProjectPlanFailedProse,
+  deleteProjectStillAskingProse,
+  projectLostCommitsProse,
 } from "@/lib/projectConfirm"
 import { type Prose, proseText, renderProse } from "@/lib/prose"
 
@@ -70,7 +74,7 @@ function useDeletePlan(open: boolean, projectId: string | null, agents: string) 
           state: {
             kind: "failed",
             prose: [
-              "dux could not ask git which worktrees this delete removes.",
+              ...deleteProjectPlanFailedProse(),
               ...(reason === null ? [] : [" ", ...(typeof reason === "string" ? [reason] : reason)]),
             ],
           },
@@ -176,12 +180,15 @@ export function DeleteProjectDialog() {
     ) ?? []
   const agentCount = projectSessions.length
   const worktrees = projectSessions.map((s) => agentWorktree(s.workspace))
-  const agents = projectSessions
-    .map((s, index) => {
+  // An agent's own delete starting or ending changes what this delete does
+  // with its branches, so git is asked again then too.
+  const agents = [
+    ...projectSessions.map((s, index) => {
       const worktree = worktrees[index]
       return `${s.id}:${worktree.kind === "none" ? "" : worktree.path}`
-    })
-    .join("\n")
+    }),
+    `deleting:${(project?.deletes_under_way ?? []).join(",")}`,
+  ].join("\n")
   const { state: planState, retry } = useDeletePlan(isOpen, deleteProjectTarget, agents)
   const plan = planState.kind === "ready" ? planState.plan : null
   const labelOf = (path: string) => {
@@ -212,7 +219,24 @@ export function DeleteProjectDialog() {
     return [{ id: s.id, name: sessionLabel(s) }]
   })
   const notes = useProjectWorktreeNotes(isOpen, going)
-  const losses = notes.filter(({ note }) => note.tone !== "quiet")
+  // The commits each agent's branches hold alone go with them.
+  const commits = (plan?.lost_commits ?? []).flatMap((lost) => {
+    const session = projectSessions.find((s) => s.id === lost.session_id)
+    if (session === undefined) return []
+    const prose = projectLostCommitsProse(
+      sessionLabel(session),
+      lost.count !== null && lost.has_remote_refs !== null
+        ? { count: lost.count, has_remote_refs: lost.has_remote_refs }
+        : { failed: lost.error ?? "no count came back" },
+    )
+    return prose === null ? [] : [{ id: `commits:${lost.session_id}`, prose }]
+  })
+  const losses = [
+    ...notes
+      .filter(({ note }) => note.tone !== "quiet")
+      .map(({ id, note }) => ({ id, prose: note.prose })),
+    ...commits,
+  ]
   const looking = notes.filter(({ note }) => note.tone === "quiet")
   const removedCount = plan?.removed.length ?? 0
 
@@ -243,8 +267,8 @@ export function DeleteProjectDialog() {
           disabledReason:
             guarded.disabledReason ??
             (planState.kind === "looking"
-              ? "dux is still asking git which worktrees this delete removes."
-              : "dux could not ask git which worktrees this delete removes. Retry first."),
+              ? proseText(deleteProjectStillAskingProse())
+              : `${proseText(deleteProjectPlanFailedProse())} Retry first.`),
         }
 
   const body =
@@ -271,7 +295,7 @@ export function DeleteProjectDialog() {
         <>
           {planState.kind === "looking" && (
             <p className="text-sm text-muted-foreground">
-              Asking git which worktrees this delete removes…
+              {renderProse(deleteProjectAskingGitProse())}
             </p>
           )}
           {planState.kind === "failed" && (
@@ -299,8 +323,8 @@ export function DeleteProjectDialog() {
           )}
           {losses.length > 0 && (
             <DialogCallout kind="destroys" data-testid="delete-project-losses">
-              {losses.map(({ id, note }) => (
-                <p key={id}>{renderProse(note.prose)}</p>
+              {losses.map(({ id, prose }) => (
+                <p key={id}>{renderProse(prose)}</p>
               ))}
             </DialogCallout>
           )}
