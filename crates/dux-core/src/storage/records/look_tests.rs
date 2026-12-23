@@ -1698,3 +1698,47 @@ fn a_look_tells_the_engine_a_worktree_it_found_replaced_and_back() {
     );
     assert_eq!(a_terminal_opens(&mut engine), Ok(()));
 }
+
+/// An agent whose worktree path is written through a link to the folder dux's record names is
+/// the record's: its working copy, deleted without a prune on a branch dux cannot show it
+/// created, is recreated over git's registration, which the record says is its own.
+#[test]
+fn a_working_copy_written_through_a_link_is_recreated_over_its_recorded_registration() {
+    let (mut engine, tmp, repo, worktrees) = engine_with_records(&["otter"]);
+    let worktree = &worktrees[0];
+    let link = tmp.path().join("linked");
+    std::os::unix::fs::symlink(worktree.parent().unwrap(), &link).unwrap();
+    let through_link = link.join("otter");
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let managed = engine.sessions[0].workspace.as_managed_mut().unwrap();
+    managed.branch_provenance = crate::model::BranchProvenance::AttachedExisting;
+    managed.worktree_path = through_link.to_string_lossy().into_owned();
+    let identity = crate::branch_history::branch_creation_entry(&repo, "otter")
+        .unwrap()
+        .expect("the branch's creation entry");
+    engine
+        .session_store
+        .record_branches_seen(
+            "s-otter",
+            &[crate::branch_history::SeenBranch {
+                name: "otter".to_string(),
+                identity: Some(identity.clone()),
+                tip: None,
+            }],
+        )
+        .unwrap();
+    engine
+        .session_store
+        .fill_birth_identity("s-otter", "otter", &identity)
+        .unwrap();
+    std::fs::remove_dir_all(worktree).unwrap();
+    // dux learns where the link leads as it looks at the agent's folder.
+    let _ = crate::folder_wait::look(&through_link).wait();
+
+    let owner = engine.recreate_owner("s-otter").expect("a managed agent");
+
+    assert!(owner.recorded.is_some(), "{owner:?}");
+    crate::working_copy::recreate_working_copy(&repo, &through_link, "otter", "main", &owner)
+        .expect("the working copy is put back over its own registration");
+    assert!(worktree.exists());
+}

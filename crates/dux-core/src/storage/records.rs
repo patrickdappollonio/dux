@@ -377,6 +377,8 @@ pub struct AgentWorktree {
     pub identity: Option<crate::leftover_folders::FolderIdentity>,
     /// The path it names.
     pub path: String,
+    /// Its place under dux's worktrees folder, when it is inside it.
+    pub path_in_root: Option<String>,
     /// The branch dux last followed the worktree onto while the record was live.
     pub branch_last: Option<String>,
 }
@@ -395,14 +397,18 @@ pub enum RecordRecreate {
 }
 
 impl AgentWorktree {
-    /// The branch dux last followed the worktree at `path` onto, while this record is live and
-    /// names that path; `None` otherwise.
+    /// The branch dux last followed the worktree onto, while this record is live and names the
+    /// worktree at `place` under dux's worktrees folder, or, when the record or the worktree is
+    /// not inside it, at the real path `real`, as the other records' lookups compare; `None`
+    /// otherwise.
     #[must_use]
-    pub fn live_branch_at(&self, path: &str) -> Option<&str> {
+    pub fn live_branch_at(&self, place: Option<&str>, real: &std::path::Path) -> Option<&str> {
+        let here = match (self.path_in_root.as_deref(), place) {
+            (Some(recorded), Some(asked)) => recorded == asked,
+            _ => std::path::Path::new(&self.path) == real,
+        };
         match self.state {
-            WorktreeState::Creating | WorktreeState::Present | WorktreeState::Removing
-                if self.path == path =>
-            {
+            WorktreeState::Creating | WorktreeState::Present | WorktreeState::Removing if here => {
                 self.branch_last.as_deref()
             }
             WorktreeState::Creating
@@ -2689,7 +2695,7 @@ impl SessionStore {
             .conn
             .query_row(
                 "select w.id, w.state, w.state_reason, w.dev, w.ino, w.birth_ns, w.path, \
-                 w.branch_last \
+                 w.branch_last, w.path_in_root \
                  from agent_records a join worktree_records w on w.id = a.worktree_id \
                  where a.agent_id = ?1 order by a.seq desc limit 1",
                 params![agent_id],
@@ -2701,22 +2707,24 @@ impl SessionStore {
                         identity_in(row, 3)?,
                         row.get::<_, String>(6)?,
                         row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(
-            found.and_then(|(id, state, reason, identity, path, branch_last)| {
+        Ok(found.and_then(
+            |(id, state, reason, identity, path, branch_last, path_in_root)| {
                 Some(AgentWorktree {
                     id: WorktreeRecordId(id),
                     state: WorktreeState::from_stored(&state)?,
                     reason: reason.as_deref().and_then(WorktreeStateReason::from_stored),
                     identity,
                     path,
+                    path_in_root,
                     branch_last,
                 })
-            }),
-        )
+            },
+        ))
     }
 
     /// Records that the worktree of record `id`, while live, is on `branch` now.

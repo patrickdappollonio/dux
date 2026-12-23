@@ -2088,11 +2088,17 @@ impl Engine {
     }
 
     /// The branch dux last followed agent `session_id`'s worktree at `worktree` onto, while its
-    /// record is live there; `None` otherwise, a failed read included, which is logged. Reads
-    /// the session database.
+    /// record is live there, by its place under the worktrees folder or else the real folder
+    /// dux last learned `worktree` leads to; `None` otherwise, a failed read included, which is
+    /// logged. Reads the session database, and nothing from disk.
     fn recorded_worktree_branch(&self, session_id: &str, worktree: &str) -> Option<String> {
         match self.session_store.agent_worktree_now(session_id) {
-            Ok(record) => record?.live_branch_at(worktree).map(str::to_string),
+            Ok(record) => record?
+                .live_branch_at(
+                    self.session_store.worktree_place(worktree).as_deref(),
+                    &crate::folder_wait::known_real(std::path::Path::new(worktree)),
+                )
+                .map(str::to_string),
             Err(err) => {
                 crate::logger::warn(&format!(
                     "could not read the worktree record of agent {session_id}: {err:#}"
