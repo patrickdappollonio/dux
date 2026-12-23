@@ -78,15 +78,20 @@ impl FolderCheck {
     }
 
     /// Whether git finds the folder a work tree's top level in the repository of the
-    /// project's checkout. Blocking: it runs git.
+    /// project's checkout, and that repository lists a worktree at the folder's path.
+    /// Blocking: it runs git.
     pub(crate) fn worktree_of_its_project(&self) -> bool {
         let Some(common) = crate::git::top_level_common_dir(&self.folder) else {
             return false;
         };
-        self.project
-            .as_deref()
-            .and_then(crate::git::work_tree_identity)
-            .is_some_and(|(_, projects)| projects == common)
+        let Some(project) = self.project.as_deref() else {
+            return false;
+        };
+        crate::git::work_tree_identity(project).is_some_and(|(_, projects)| projects == common)
+            && matches!(
+                crate::git::listed_worktree_at(project, &self.folder),
+                Ok(Some(_))
+            )
     }
 
     /// This check, reporting a stale verdict on `tx` as the engine's probe would.

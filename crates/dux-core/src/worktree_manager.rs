@@ -774,7 +774,8 @@ fn run_hook(hooks: &BetweenHooks, path: &Path) {
 /// Holds `records`, dux's records of `project`'s worktrees read before git's listing `listed`,
 /// against it, leaving a record whose folder a create, removal or recreate holds. Only an
 /// answer of the repository the project's checkout is changes a record: a checkout that is no
-/// longer a work tree's top level, or a listing without it, changes nothing. Blocking: it runs
+/// longer a work tree's top level, or a listing without it, changes nothing; and the folder dux
+/// made comes back only while git finds it a worktree of that repository. Blocking: it runs
 /// git and looks at folders.
 fn hold_records(
     store: &crate::storage::SessionStore,
@@ -800,8 +801,21 @@ fn hold_records(
     let seen: Vec<_> = seen_by_git(store, records, listed)
         .into_iter()
         .filter(|(record, _)| free(record))
+        .filter(|(record, listing)| {
+            *listing != crate::storage::GitListing::Returned
+                || worktree_of(Path::new(&record.path), repository)
+        })
         .collect();
     store.hold_worktree_records(&seen, repository)
+}
+
+/// Whether git finds `folder` the top level of a work tree of the repository whose git common
+/// directory has identity `repository`, as the folder dux made must be to come back.
+/// Blocking: it runs git.
+fn worktree_of(folder: &Path, repository: crate::leftover_folders::FolderIdentity) -> bool {
+    git::top_level_common_dir(folder)
+        .and_then(|common| crate::leftover_folders::folder_identity(&common).ok().flatten())
+        .is_some_and(|common| common.is(&repository))
 }
 
 /// The identity of the git common directory of the repository whose top level `project`'s

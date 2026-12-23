@@ -4041,8 +4041,8 @@ type BranchSyncFailures = crate::command_output::RepeatedFailures<(String, &'sta
 
 /// The update that says the folder dux made is back at `entry`'s worktree path, a worktree of
 /// its project's repository, after a look found another there: a folder with the identity the
-/// record holds that git finds the top level of a work tree of that repository. `None`
-/// otherwise. Blocking: it runs git.
+/// record holds that git finds the top level of a work tree of that repository, which lists a
+/// worktree at that path. `None` otherwise. Blocking: it runs git.
 fn folder_returned(entry: &BranchSyncEntry) -> Option<crate::worker::BranchSyncUpdate> {
     let (record, recorded) = entry.recorded_folder?;
     let crate::storage::WorktreeLook::Folder(now) =

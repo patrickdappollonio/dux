@@ -1956,3 +1956,72 @@ fn a_replaced_worktree_with_a_terminal_running_there_is_said_once_and_the_termin
         .expect("the terminal is still there");
     assert!(running.client.is_live(), "the terminal was stopped");
 }
+
+/// The folder dux made, moved back to its path after a pass found another there, comes back
+/// at a branch-sync pass only while git lists it at that path as a worktree of the project:
+/// one git lists elsewhere, since it was repaired while it was aside, stays out of reach.
+#[test]
+fn a_pass_takes_the_folder_dux_made_back_only_where_git_lists_it() {
+    let (mut engine, tmp, repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = worktrees[0].clone();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let aside = tmp.path().join("aside");
+    std::fs::rename(&worktree, &aside).unwrap();
+    crate::engine::test_support::git(&repo, &["worktree", "repair", aside.to_str().unwrap()]);
+    another_folder_at(&worktree);
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+    engine.spawn_branch_sync_worker();
+    next_pass_over(&mut engine, &worktree);
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    std::fs::rename(&aside, &worktree).unwrap();
+    next_pass_over(&mut engine, &worktree);
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("gone", Some("replaced"))
+    );
+    assert!(a_terminal_opens(&mut engine).is_err());
+}
+
+/// The folder dux made, moved back to its path after a look found another there, comes back
+/// at a look only while it is a worktree of the project's repository: one whose link to the
+/// repository was deleted stays out of reach, though git still lists it there.
+#[test]
+fn a_look_takes_the_folder_dux_made_back_only_while_it_is_a_worktree_of_the_repository() {
+    let (mut engine, tmp, _repo, worktrees) = engine_with_records(&["agent"]);
+    let worktree = worktrees[0].clone();
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let aside = tmp.path().join("aside");
+    std::fs::rename(&worktree, &aside).unwrap();
+    another_folder_at(&worktree);
+    look_ended(&engine);
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::WorktreeVerdicts(_))
+    });
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    std::fs::remove_file(aside.join(".git")).unwrap();
+    std::fs::rename(&aside, &worktree).unwrap();
+    look_ended(&engine);
+    while let Ok(event) = engine
+        .worker_rx
+        .recv_timeout(std::time::Duration::from_millis(200))
+    {
+        let _ = engine.process_worker_event(event);
+    }
+
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("gone", Some("replaced"))
+    );
+    assert!(a_terminal_opens(&mut engine).is_err());
+}
