@@ -2193,6 +2193,29 @@ pub(super) fn note_worktree_gone_in(
     Ok(())
 }
 
+/// [`SessionStore::note_worktree_replaced`] on `conn`, for a caller inside a transaction.
+pub(super) fn note_worktree_replaced_in(
+    conn: &Connection,
+    id: WorktreeRecordId,
+    compared: Option<crate::leftover_folders::FolderIdentity>,
+) -> Result<()> {
+    conn.execute(
+        "update worktree_records set state = 'gone', state_reason = ?2, state_changed_at = ?3, \
+         checked_at = ?3 where id = ?1 and state = 'present' \
+         and dev is ?4 and ino is ?5 and birth_ns is ?6",
+        params![
+            id.0,
+            WorktreeStateReason::Replaced.as_str(),
+            Utc::now().to_rfc3339(),
+            compared.map(|i| i.dev.cast_signed()),
+            compared.map(|i| i.ino.cast_signed()),
+            compared.and_then(|i| i.birth_ns),
+        ],
+    )
+    .context("failed to record that a look found another folder at a worktree")?;
+    Ok(())
+}
+
 /// [`SessionStore::follow_worktree_branch`] on `conn`, for a caller inside a transaction.
 pub(super) fn follow_worktree_branch_in(
     conn: &Connection,
@@ -2455,6 +2478,22 @@ impl SessionStore {
         note_worktree_gone_in(&self.conn, id, reason)
     }
 
+    /// Records that a look found a folder other than the one record `id` names at its path,
+    /// having compared it with `compared`, the identity the look read from the record: the
+    /// record is gone, replaced, only while it is present and still holds that identity, so a
+    /// look that read it before a recreate leaves the recreated worktree as it is.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails.
+    pub fn note_worktree_replaced(
+        &self,
+        id: WorktreeRecordId,
+        compared: Option<crate::leftover_folders::FolderIdentity>,
+    ) -> Result<()> {
+        note_worktree_replaced_in(&self.conn, id, compared)
+    }
+
     /// The record of the worktree the newest record of agent `agent_id` names, if any, the
     /// agent deleted included.
     ///
@@ -2677,7 +2716,7 @@ impl SessionStore {
                     )?;
                 }
                 GitListing::Replaced => {
-                    note_worktree_gone_in(&tx, record.id, WorktreeStateReason::Replaced)?;
+                    note_worktree_replaced_in(&tx, record.id, record.identity)?;
                 }
                 GitListing::Missing => {
                     note_worktree_gone_in(&tx, record.id, WorktreeStateReason::SeenMissing)?;
@@ -3227,7 +3266,7 @@ mod tests {
             .note_worktree_gone(gone, WorktreeStateReason::SeenMissing)
             .unwrap();
         store
-            .note_worktree_gone(replaced, WorktreeStateReason::Replaced)
+            .note_worktree_replaced(replaced, None)
             .unwrap();
         store.worktree_record_recreated(gone, None).unwrap();
         store.worktree_record_recreated(replaced, None).unwrap();

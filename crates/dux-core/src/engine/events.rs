@@ -5187,8 +5187,8 @@ impl Engine {
         let mut identified = false;
         let mut replaced = false;
         for update in updates {
-            if let Some(record) = update.replaced {
-                self.note_worktree_replaced(&update.session_id, record);
+            if let Some((record, compared)) = update.replaced {
+                self.note_worktree_replaced(&update.session_id, record, compared);
                 replaced = true;
                 continue;
             }
@@ -5293,16 +5293,22 @@ impl Engine {
     }
 
     /// Record that a branch-sync pass read a folder other than the one record `record` names
-    /// at the worktree dux made for agent `session_id`: the record is gone, replaced, and the
-    /// agent keeps the branch dux gave it. A failure is logged.
-    fn note_worktree_replaced(&self, session_id: &str, record: crate::storage::WorktreeRecordId) {
+    /// at the worktree dux made for agent `session_id`, comparing it with `compared`: the
+    /// record is gone, replaced, while it still holds that identity, and the agent keeps the
+    /// branch dux gave it. A failure is logged.
+    fn note_worktree_replaced(
+        &self,
+        session_id: &str,
+        record: crate::storage::WorktreeRecordId,
+        compared: crate::leftover_folders::FolderIdentity,
+    ) {
         logger::warn(&format!(
             "[{session_id}] the folder at the agent's worktree is not the one dux made, so its \
              branch is no longer followed there"
         ));
         if let Err(err) = self
             .session_store
-            .note_worktree_gone(record, crate::storage::WorktreeStateReason::Replaced)
+            .note_worktree_replaced(record, Some(compared))
         {
             logger::warn(&format!(
                 "could not record that the worktree of agent {session_id} was replaced: {err:#}"

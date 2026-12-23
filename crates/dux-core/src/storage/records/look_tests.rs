@@ -1394,3 +1394,97 @@ fn the_branch_sync_sees_the_persons_worktree_put_where_an_agents_was() {
         "{offered:?}"
     );
 }
+
+/// Moves the folder of `worktree` aside, out of git's reach, and prunes it, so a recreate
+/// makes a folder of another inode where it was.
+fn moved_aside(repo: &std::path::Path, worktree: &std::path::Path) {
+    let aside = worktree.with_file_name("moved-aside");
+    std::fs::rename(worktree, &aside).unwrap();
+    crate::engine::test_support::git(repo, &["worktree", "prune"]);
+}
+
+/// A branch-sync pass that took its plan before a recreate and looked at the folder after it
+/// compares the recreated folder with the identity recorded before: the record, which holds
+/// the recreated folder's identity by then, is left present.
+#[test]
+fn a_branch_sync_pass_begun_before_a_recreate_does_not_mark_the_recreated_worktree_replaced() {
+    let (mut engine, _tmp, repo, worktrees) = engine_with_records(&["fresh"]);
+    let worktree = worktrees[0].clone();
+    record_folder_identity(&engine.session_store, &worktree);
+    engine.sessions = engine.session_store.load_sessions().unwrap();
+    let before = record_id_at(&engine.session_store, &worktree);
+    engine
+        .branch_sync_wait
+        .slice_ms
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    engine.config.ui.branch_sync_interval = 1;
+    engine.update_branch_sync_sessions();
+    let (took_tx, took_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    crate::engine::branch_sync_hooks::before_look(
+        &worktree,
+        Box::new(move || {
+            took_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+        }),
+    );
+    engine.spawn_branch_sync_worker();
+    took_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a pass took its plan");
+
+    moved_aside(&repo, &worktree);
+    recreated_on_its_record(&mut engine, "s-fresh", &worktree, before);
+    go_tx.send(()).unwrap();
+    pump_until(&mut engine, |event| {
+        matches!(event, crate::worker::WorkerEvent::BranchSyncReady(_))
+    });
+    engine
+        .branch_sync_interval_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+
+    assert_eq!(
+        state_at(&engine.session_store, &worktree),
+        state("present", Some("recreated"))
+    );
+}
+
+/// A look that read a record before a recreate and found the recreated folder at its path
+/// leaves the record present: it compared the folder with the identity recorded before.
+#[test]
+fn a_look_that_read_a_record_before_a_recreate_does_not_mark_it_replaced() {
+    let (engine, _tmp, repo, worktrees) = engine_with_records(&["fresh"]);
+    let worktree = &worktrees[0];
+    record_folder_identity(&engine.session_store, worktree);
+    let store = &engine.session_store;
+    let read = store
+        .worktree_records_to_hold(repo.to_str().unwrap(), "p1")
+        .unwrap();
+    let repository = crate::leftover_folders::folder_identity(
+        &crate::git::work_tree_identity(worktree).unwrap().1,
+    )
+    .unwrap()
+    .unwrap();
+    moved_aside(&repo, worktree);
+    crate::engine::test_support::git(
+        &repo,
+        &["worktree", "add", "-q", worktree.to_str().unwrap(), "fresh"],
+    );
+    store
+        .worktree_record_recreated(
+            WorktreeRecordId(record_id_at(store, worktree)),
+            crate::leftover_folders::folder_identity(worktree).unwrap(),
+        )
+        .unwrap();
+
+    let seen: Vec<_> = read
+        .into_iter()
+        .map(|record| (record, GitListing::Replaced))
+        .collect();
+    store.hold_worktree_records(&seen, repository).unwrap();
+
+    assert_eq!(
+        state_at(store, worktree),
+        state("present", Some("recreated"))
+    );
+}

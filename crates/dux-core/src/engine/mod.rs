@@ -3842,6 +3842,8 @@ impl Engine {
                     .clone();
                 let mut updates = Vec::new();
                 for entry in &snapshot {
+                    #[cfg(test)]
+                    branch_sync_hooks::looking(&entry.worktree_path);
                     // Another folder where dux made the agent's worktree holds a branch that
                     // is not the agent's, so nothing is read there.
                     if let Some(replaced) = folder_replaced(entry) {
@@ -3872,6 +3874,40 @@ impl Engine {
                 LoopControl::Continue
             },
         );
+    }
+}
+
+/// Test builds only: what a test runs when a branch-sync pass, its plan taken, is about to look
+/// at the folder of a worktree.
+#[cfg(test)]
+pub(crate) mod branch_sync_hooks {
+    /// What runs once before a pass looks at a worktree, by the worktree's path.
+    type BeforeLook = (String, Box<dyn FnOnce() + Send>);
+
+    /// The hooks set, each for one worktree.
+    static BEFORE_LOOK: std::sync::Mutex<Vec<BeforeLook>> = std::sync::Mutex::new(Vec::new());
+
+    /// Sets `run` to run, once, when a pass is about to look at the folder of `worktree`.
+    pub(crate) fn before_look(worktree: &std::path::Path, run: Box<dyn FnOnce() + Send>) {
+        BEFORE_LOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((worktree.to_string_lossy().into_owned(), run));
+    }
+
+    /// Runs, once, what a test set to run before a pass looks at `worktree`.
+    pub(super) fn looking(worktree: &str) {
+        let run = {
+            let mut set = BEFORE_LOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set.iter()
+                .position(|(path, _)| path == worktree)
+                .map(|at| set.remove(at).1)
+        };
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 
@@ -3935,7 +3971,7 @@ fn folder_replaced(entry: &BranchSyncEntry) -> Option<crate::worker::BranchSyncU
         moved_to: None,
         seen: Vec::new(),
         birth_identity: None,
-        replaced: Some(record),
+        replaced: Some((record, recorded)),
     })
 }
 
