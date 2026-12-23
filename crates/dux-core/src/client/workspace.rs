@@ -2996,6 +2996,13 @@ struct UncommittedReply {
     unlooked: Option<crate::delete_agent_prose::NotLooked>,
 }
 
+impl UncommittedReply {
+    /// The file count the server answered, or why it did not count.
+    fn answer(&self) -> crate::delete_agent_prose::UncommittedAnswer {
+        uncommitted_answer(self.count, self.error.as_ref(), self.unlooked.as_ref())
+    }
+}
+
 /// A file count as the server answered it, or why it did not count.
 fn uncommitted_answer(
     count: Option<u32>,
@@ -3026,7 +3033,7 @@ pub fn uncommitted_files_reply_for_tests(
     body: &str,
 ) -> crate::delete_agent_prose::UncommittedAnswer {
     let reply: UncommittedReply = serde_json::from_str(body).expect("an uncommitted-files answer");
-    uncommitted_answer(reply.count, reply.error.as_ref(), reply.unlooked.as_ref())
+    reply.answer()
 }
 
 /// Test builds only: the uncommitted-files answer the command line reads from `body`, an answer
@@ -3059,10 +3066,7 @@ fn read_uncommitted_files(
             "/api/v1/sessions/{}/uncommitted-files",
             segment(&agent.id)
         ))
-        .map_or_else(
-            |error| Err(error.message.into()),
-            |reply| uncommitted_answer(reply.count, reply.error.as_ref(), reply.unlooked.as_ref()),
-        )
+        .map_or_else(|error| Err(error.message.into()), |reply| reply.answer())
 }
 
 /// The delete dialogs' line about the files a worktree removal deletes with

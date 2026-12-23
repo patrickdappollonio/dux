@@ -1369,6 +1369,9 @@ struct RegistryInner {
     /// Told, in a sentence, when a deleted agent's startup command would not
     /// stop (the engine raises it as a warning), and the grace it is given.
     startup_stop: Option<(Duration, StartupStopNotice)>,
+    /// Test builds only: saving was stopped, so no writer starts again.
+    #[cfg(any(test, feature = "test-support"))]
+    saving_stopped: bool,
 }
 
 /// Who is told, in a sentence, that a deleted agent's startup command would
@@ -1817,6 +1820,10 @@ impl AgentProcessRegistry {
 
     /// Start the writer for `db_path`, if none runs yet.
     fn ensure_writer(inner: &mut RegistryInner, db_path: &std::path::Path) {
+        #[cfg(any(test, feature = "test-support"))]
+        if inner.saving_stopped {
+            return;
+        }
         if inner.writer.is_none() {
             inner.pending_store = Some(db_path.to_path_buf());
             inner.writer = RegistryWriter::spawn(db_path.to_path_buf());
@@ -1928,6 +1935,7 @@ impl AgentProcessRegistry {
         let (target, progress) = {
             let mut inner = self.lock();
             let queued = inner.queued;
+            inner.saving_stopped = true;
             match inner.writer.take() {
                 Some(writer) => (queued, Arc::clone(&writer.progress)),
                 None => return true,
@@ -3776,6 +3784,26 @@ mod tests {
             after_restart.segments().contains(&want_chip),
             "after a restart the refusal no longer keeps the terminal chip: {:?}",
             after_restart.segments()
+        );
+    }
+
+    /// A registry whose saving was stopped for a test starts no writer again, so nothing is
+    /// written into the folder the test then removes.
+    #[test]
+    fn a_registry_stopped_for_a_test_starts_no_writer_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sessions.sqlite3");
+        drop(crate::storage::SessionStore::open(&db).unwrap());
+        let registry = AgentProcessRegistry::default();
+        registry.attach_store(&db);
+        assert!(registry.stop_saving_for_tests(Duration::from_secs(10)));
+
+        registry.attach_store(&db);
+        registry.watch_pending("row", tmp.path(), &db);
+
+        assert!(
+            registry.lock().writer.is_none(),
+            "a writer started after the stop"
         );
     }
 }
