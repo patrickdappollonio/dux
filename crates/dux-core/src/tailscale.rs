@@ -2503,9 +2503,17 @@ mod identity_tests {
         let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
         assert!(socket_answers(&live), "a listening daemon");
 
+        // A child another test thread spawns holds a copy of every open socket
+        // until it execs, so this socket never listens and a copy of it stays open.
         let stale = dir.path().join("stale.sock");
-        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-        assert!(stale.exists(), "the file outlives its listener");
+        let bound =
+            socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        bound
+            .bind(&socket2::SockAddr::unix(&stale).unwrap())
+            .unwrap();
+        let _copy = bound.try_clone().unwrap();
+        drop(bound);
+        assert!(stale.exists(), "the file outlives its socket");
         assert!(!socket_answers(&stale), "a leftover socket file");
 
         let plain = dir.path().join("plain");
