@@ -1180,6 +1180,9 @@ impl App {
         {
             return false;
         }
+        if answer == ConfirmAnswer::Confirm && !self.project_delete_answered(&project_id) {
+            return false;
+        }
         let asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Cancel {
             self.set_info(dux_core::project_prose::delete_project_cancelled_message(
@@ -1204,6 +1207,32 @@ impl App {
         };
         let outcome = self.guarded_by(&asked, |app| app.run_delete_project(&project));
         self.settle_guarded(asked, outcome);
+        false
+    }
+
+    /// Whether git has said what a delete of `project_id` removes, which a
+    /// confirm waits for: while it is still asked, the confirm is refused and
+    /// says so; once the look failed, the confirm asks git again instead.
+    fn project_delete_answered(&mut self, project_id: &str) -> bool {
+        if self.project_delete_look(project_id).is_some() {
+            return true;
+        }
+        let failed = self.project_delete_failure(project_id).is_some();
+        let project = self
+            .engine
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .cloned();
+        match project {
+            Some(project) if failed => self.ask_git_about_project_worktrees(&project),
+            // A project gone from under the dialog is said so by the confirm.
+            None => return true,
+            Some(_) => {
+                self.set_warning(dux_core::project_prose::delete_project_still_asking_prose());
+            }
+        }
+        self.mark_frame_dirty();
         false
     }
 

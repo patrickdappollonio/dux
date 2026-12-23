@@ -475,6 +475,13 @@ pub(crate) enum EngineRequest {
     /// The inputs for classifying a project's managed worktrees. `None` when the
     /// project id is unknown; the git classification runs off-thread.
     ProjectWorktreeInputs(String, oneshot::Sender<Option<ProjectWorktreeInputs>>),
+    /// What a delete of the project needs to plan each of its agents'
+    /// branches, for the plans to be made and resolved off-thread; no agents
+    /// for an unknown project.
+    ProjectDeleteBranches(
+        String,
+        oneshot::Sender<dux_core::branch_history::ProjectDeleteBranches>,
+    ),
     /// The refusal a wire command would meet at admission now, so a route answers it
     /// before running slow checks.
     WireAdmissionRefusal(
@@ -2512,6 +2519,16 @@ impl EngineHandle {
             .await
     }
 
+    /// What a delete of `project_id` needs to plan its agents' branches.
+    pub(crate) async fn project_delete_branches(
+        &self,
+        project_id: String,
+    ) -> Result<dux_core::branch_history::ProjectDeleteBranches, Unanswered> {
+        let (tx, rx) = oneshot::channel();
+        self.question(EngineRequest::ProjectDeleteBranches(project_id, tx), rx)
+            .await
+    }
+
     /// The refusal `command` would meet at admission now; `None` when it would be
     /// admitted.
     pub(crate) async fn wire_admission_refusal(
@@ -2827,6 +2844,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::FileDropRefreshTarget(..)
         | EngineRequest::ProjectPath(..)
         | EngineRequest::ProjectWorktreeInputs(..)
+        | EngineRequest::ProjectDeleteBranches(..)
         | EngineRequest::WireAdmissionRefusal(..)
         // Announces a removal in the worktree registry; no spine row changes
         // until the removal finishes and the listing is asked again.
@@ -4799,6 +4817,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::StandaloneShortcutInputs(..)
         | EngineRequest::RefreshChangedFiles(..)
         | EngineRequest::ProjectWorktreeInputs(..)
+        | EngineRequest::ProjectDeleteBranches(..)
         | EngineRequest::WireAdmissionRefusal(..)
         | EngineRequest::AdmitManagerRemoval { .. }
         | EngineRequest::AdmitLeftoverRemoval { .. }
@@ -5589,6 +5608,9 @@ fn handle_request(
         ),
         EngineRequest::ProjectWorktreeInputs(project_id, reply) => {
             answer(reply, project_worktree_inputs(engine, &project_id));
+        }
+        EngineRequest::ProjectDeleteBranches(project_id, reply) => {
+            answer(reply, engine.project_delete_branches(&project_id));
         }
         EngineRequest::WireAdmissionRefusal(command, reply) => {
             answer(reply, engine.wire_admission_refusal(&command));
@@ -12150,6 +12172,11 @@ mod tests {
                 "CreateProjectTerminal",
                 EngineRequest::CreateProjectTerminal("p1".into(), None, dead_reply()),
                 true,
+            ),
+            (
+                "ProjectDeleteBranches",
+                EngineRequest::ProjectDeleteBranches("p1".into(), dead_reply()),
+                false,
             ),
         ];
         answers.extend(request_kind_answers_second());

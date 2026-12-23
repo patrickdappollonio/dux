@@ -51,7 +51,14 @@ import {
   leftoverDeleteTitle,
   leftoverKeptBranchProse,
 } from "./leftoverFolder"
-import { deleteProjectProse, removeProjectProse } from "./projectConfirm"
+import {
+  deleteProjectAskingGitProse,
+  deleteProjectDescriptionProse,
+  deleteProjectPlanFailedProse,
+  deleteProjectStillAskingProse,
+  projectLostCommitsProse,
+  removeProjectProse,
+} from "./projectConfirm"
 import {
   chip,
   type Prose,
@@ -235,17 +242,29 @@ describe("the sentences both surfaces print", () => {
         return worktreeBaseNoteProse(args.branch as string)
       case "add_project_heuristic_note":
         return HEURISTIC_BRANCH_NOTE_PROSE
-      case "delete_project_confirm":
-        return deleteProjectProse(
+      case "delete_project_description": {
+        const worktrees = args.worktrees as Record<string, string[] | undefined> | null
+        return deleteProjectDescriptionProse(
           (args.project_name as string | null) ?? undefined,
           args.agent_count as number,
-          {
-            removed: (args.removed as string[] | undefined) ?? [],
-            holding: (args.holding as string[] | undefined) ?? [],
-            persons: (args.persons as string[] | undefined) ?? [],
-            holding_others: (args.holding_others as string[] | undefined) ?? [],
-          },
+          worktrees === null
+            ? null
+            : {
+                removed: worktrees.removed ?? [],
+                holding: worktrees.holding ?? [],
+                persons: worktrees.persons ?? [],
+                holding_others: worktrees.holding_others ?? [],
+              },
         )
+      }
+      case "delete_project_asking_git":
+        return deleteProjectAskingGitProse()
+      case "delete_project_still_asking":
+        return deleteProjectStillAskingProse()
+      case "delete_project_plan_failed":
+        return deleteProjectPlanFailedProse()
+      case "delete_project_lost_commits":
+        return projectLostCommitsProse(args.agent as string, args.lost as UnpushedAnswer) ?? []
       case "unknown_maker_removal":
         return unknownMakerRemovalProse(
           args.path as string,

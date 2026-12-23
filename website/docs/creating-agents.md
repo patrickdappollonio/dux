@@ -1012,16 +1012,32 @@ project's name, its folder, its base branch and the branch the folder is on righ
   One status follows the whole delete and, when it ends, says how many worktrees went and
   names each one it kept or could not remove, and why.
 
-  Its confirmation says what goes and what stays before you confirm: how many worktrees dux
-  made it removes, each worktree you made that stays, and each worktree dux made that stays
-  because another worktree is inside it. For each worktree it removes that holds
-  uncommitted files, it says how many there are, as the agent delete dialog does; it says
-  so while git is still looking and when git could not look, and says nothing for a
-  worktree with every file committed. You can confirm without waiting for those counts. In
-  the browser the confirm button waits until git has said which worktrees go, then names
-  how many it deletes, and a retry appears when git could not answer.
-  `dux projects rm --delete-worktrees` asks the same way and names the worktrees you made
-  that stay.
+  Before you confirm, the dialog asks git which worktrees the delete removes and which
+  commits go with them, and its delete button waits for that answer. If dux could not ask,
+  the dialog says so and why, and lets you ask again: the browser offers **Retry**, and in
+  the terminal UI the delete button turns into **Ask again**. Once git has answered, the
+  dialog counts the worktrees it will remove and names the ones it keeps (the terminal UI
+  lists each under its own heading), and in red it says what goes with them:
+
+  - **Uncommitted files:** for each worktree it removes, how many files are not committed,
+    counted as the agent delete dialog counts them. The dialog says it is still looking
+    while git counts, and says so when git could not look; a worktree with every file
+    committed gets no line. The delete button does not wait for these counts.
+  - **Commits:** for each agent whose branch goes with its worktree, how many commits on it
+    are on no branch that stays and no remote. A commit that two branches leaving together
+    both hold is counted with each. The delete removes only the branch dux created for an
+    agent (an agent whose own delete was already under way goes by the answers you gave
+    that delete), so an agent whose branches all stay gets no line. When dux cannot tell
+    whether a branch goes, or git cannot count, the dialog says so for that agent and why,
+    rather than staying quiet: check that agent's branches before you delete.
+
+  ![The browser's Delete project dialog for a project with four agents: a yellow callout saying three of dux's worktrees are deleted and the worktree you made stays, and a red callout counting the uncommitted files in two worktrees and the commits only one agent's branch holds.](/screens/project-delete-dialog.png)
+
+  ![The terminal UI's Delete Project dialog: the worktrees that are deleted and the one that is kept, listed under their headings, then in red the uncommitted files in two worktrees and the commits only one agent's branch holds.](/screens/tui-project-delete-confirm.png)
+
+  On the command line, `dux projects rm --delete-worktrees` names the worktrees you made
+  that stay before it asks.
+
 - **Remove project…** forgets the project and its agents and leaves every worktree on
   disk.
 

@@ -1118,7 +1118,7 @@ impl Engine {
 
     /// Whether a delete of this agent is already under way: its worktree
     /// removal announced, or running.
-    fn delete_is_under_way(&self, session_id: &str) -> bool {
+    pub(super) fn delete_is_under_way(&self, session_id: &str) -> bool {
         self.removal_coordination.claims.contains_key(session_id)
             || self.pending_deletions.contains(session_id)
     }

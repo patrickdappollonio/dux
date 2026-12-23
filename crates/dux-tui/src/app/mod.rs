@@ -625,13 +625,17 @@ pub(crate) struct App {
     /// The Delete Project dialog's uncommitted-file counter; dropping it stops
     /// the count.
     pub(crate) project_worktree_files: Option<ProjectWorktreeFilesJob>,
-    /// What the open Delete Project dialog's delete does with each worktree,
-    /// once git was asked which hold another worktree, by project id.
-    pub(crate) project_delete_worktrees:
-        Option<(String, dux_core::project_prose::ProjectWorktrees)>,
+    /// What git said the open Delete Project dialog's delete does with each
+    /// worktree and the branches that go with them.
+    pub(crate) project_delete_worktrees: Option<ProjectDeleteLook>,
     /// The Delete Project dialog's pending look at git, one-shot.
-    pub(crate) project_delete_worktrees_rx:
-        Option<mpsc::Receiver<(String, dux_core::project_prose::ProjectWorktrees)>>,
+    pub(crate) project_delete_worktrees_rx: Option<mpsc::Receiver<ProjectDeleteLook>>,
+    /// The project and agents the last look at git was asked for, so the dialog
+    /// asks again when its agents change.
+    pub(crate) project_delete_asked: Option<(String, Vec<(String, String)>)>,
+    /// Why the last look at git for the Delete Project dialog ended without an
+    /// answer; the dialog offers to ask again.
+    pub(crate) project_delete_failed: Option<String>,
     /// The rename dialog's pending "was this branch pushed?" answer, one-shot.
     pub(crate) rename_pushed_rx:
         Option<mpsc::Receiver<(String, Result<bool, dux_core::prose::Prose>)>>,
@@ -3059,6 +3063,17 @@ impl DeleteBranchOffer {
                     .is_some_and(dux_core::branch_history::BranchOffer::others_default)
             })
     }
+}
+
+/// What git said a delete of a project does: which of its agents' worktrees
+/// go and stay, and the commits the branches that go with them hold alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectDeleteLook {
+    pub(crate) project_id: String,
+    /// The project's agents and their folders when git was asked.
+    pub(crate) asked_for: Vec<(String, String)>,
+    pub(crate) worktrees: dux_core::project_prose::ProjectWorktrees,
+    pub(crate) lost_commits: Vec<dux_core::branch_history::AgentLostCommits>,
 }
 
 /// One agent worktree the Delete Project dialog warns about, with the count of
@@ -5521,6 +5536,8 @@ impl App {
             project_worktree_files: None,
             project_delete_worktrees: None,
             project_delete_worktrees_rx: None,
+            project_delete_asked: None,
+            project_delete_failed: None,
             rename_pushed_rx: None,
             pr_clone_check_rx: None,
             uncommitted_files_rx: None,
