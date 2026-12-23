@@ -3019,7 +3019,9 @@ fn uncommitted_answer(
 /// Panics when `body` is not such an answer.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
-pub fn uncommitted_files_reply_for_tests(body: &str) -> crate::delete_agent_prose::UncommittedAnswer {
+pub fn uncommitted_files_reply_for_tests(
+    body: &str,
+) -> crate::delete_agent_prose::UncommittedAnswer {
     let reply: UncommittedReply = serde_json::from_str(body).expect("an uncommitted-files answer");
     uncommitted_answer(reply.count, reply.error.as_ref(), reply.unlooked.as_ref())
 }

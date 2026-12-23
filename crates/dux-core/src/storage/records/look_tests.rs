@@ -2251,8 +2251,9 @@ fn a_failed_read_of_a_replaced_agents_record_is_logged_as_such_and_tells_nothing
         "{failed:?}"
     );
     assert!(
-        !failed.iter().any(|line| line.contains("worktree says")
-            || line.contains("it says")),
+        !failed
+            .iter()
+            .any(|line| line.contains("worktree says") || line.contains("it says")),
         "{failed:?}"
     );
     assert!(
@@ -2289,11 +2290,12 @@ fn an_unread_record_that_reads_gone_or_unsettled_is_logged_as_what_it_says() {
             )
             .unwrap();
 
-        let ((), logged) =
-            crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
+        let ((), logged) = crate::logger::capture_for_test(|| engine.update_branch_sync_sessions());
 
         assert!(
-            !logged.iter().any(|line| line.contains("is the one dux made")),
+            !logged
+                .iter()
+                .any(|line| line.contains("is the one dux made")),
             "{state}: {logged:?}"
         );
         assert!(

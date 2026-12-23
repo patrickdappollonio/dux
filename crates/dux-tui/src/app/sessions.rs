@@ -12972,9 +12972,9 @@ mod tests {
         };
         assert_eq!(
             answers(&app),
-            vec![Some(Err(dux_core::delete_agent_prose::NotCounted::NotLooked(
-                unlooked
-            )))]
+            vec![Some(Err(
+                dux_core::delete_agent_prose::NotCounted::NotLooked(unlooked)
+            ))]
         );
     }
 
