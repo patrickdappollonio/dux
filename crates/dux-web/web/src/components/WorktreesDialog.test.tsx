@@ -77,8 +77,8 @@ function entry(
     worktree_path: LONG_PATH,
     branch: LONG_BRANCH,
     adoptable: true,
-    removable: true,
-    folder_gone: false,
+    removal: "offered",
+    folder: "here",
     note: null,
     reason: null,
     dirty: false,
@@ -91,16 +91,10 @@ function entry(
     maker_doubt: null,
     ...overrides,
   }
-  // Removable as the server decides it, unless the test says otherwise.
-  return {
-    ...row,
-    removable:
-      overrides.removable ??
-      (row.agent_id === null &&
-        !row.being_removed &&
-        !row.in_use &&
-        (row.maker === "unknown" || row.adoptable)),
-  }
+  // Offered for removal as the server decides it, unless the test says otherwise.
+  const offered =
+    row.agent_id === null && !row.being_removed && !row.in_use && (row.maker === "unknown" || row.adoptable)
+  return { ...row, removal: overrides.removal ?? (offered ? "offered" : "held") }
 }
 
 function persons(overrides: Partial<PersonsWorktreeView> = {}): PersonsWorktreeView {
@@ -343,15 +337,15 @@ describe("WorktreesDialog", () => {
         worktree_path: "/wt/other/theirs",
         branch_name: "theirs",
         adoptable: false,
-        removable: false,
+        removal: "elsewhere",
         note: ["dux made it for project ", { name: "other", quoted: false }, ", so remove it from that project's worktrees."],
       }),
       entry({
         worktree_path: "/wt/acme/gone",
         branch_name: "gone",
         adoptable: false,
-        removable: true,
-        folder_gone: true,
+        removal: "offered",
+        folder: "gone",
         note: ["Its folder is gone, so removing it only unregisters it from git."],
       }),
     ])
@@ -383,7 +377,7 @@ describe("WorktreesDialog", () => {
       branch: "gone",
       adoptable: false,
       maker: "unknown",
-      folder_gone: true,
+      folder: "gone",
     })
     seed([target], {
       deleteWorktreeTarget: { projectId: "p1", entry: target },

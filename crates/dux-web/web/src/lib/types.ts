@@ -335,10 +335,12 @@ export interface ProjectWorktreeEntryView {
   /** Actual branch name, or null when detached (used for branch-delete eligibility). */
   branch: string | null
   adoptable: boolean
-  /** Whether the manager offers to remove it. */
-  removable: boolean
-  /** Its folder is gone, so removing it only unregisters it from git. */
-  folder_gone: boolean
+  /** Whether the manager offers to remove it: `held` while an agent, something else or a
+   * removal under way keeps it, `elsewhere` when this project does not remove it (`note`
+   * says why). */
+  removal: "offered" | "held" | "elsewhere"
+  /** `gone` when its folder is gone, so removing it only unregisters it from git. */
+  folder: "here" | "gone"
   /** Why dux does not remove it here, or that its folder is gone and what removing it
    * does; null when the row has nothing to say. */
   note: Prose | null

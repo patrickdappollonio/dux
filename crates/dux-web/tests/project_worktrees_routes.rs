@@ -585,12 +585,12 @@ async fn the_listing_says_which_worktrees_dux_made_are_removed_here_and_which_fo
     assert_eq!(status, 200, "got {body}");
     let former_row = entry(&body, "former");
     assert_eq!(former_row["maker"], "dux", "{former_row}");
-    assert_eq!(former_row["removable"], true, "{former_row}");
+    assert_eq!(former_row["removal"], "offered", "{former_row}");
     assert_eq!(former_row["adoptable"], false, "{former_row}");
     assert!(former_row["note"].is_null(), "{former_row}");
     let theirs_row = entry(&body, "theirs");
     assert_eq!(theirs_row["maker"], "dux", "{theirs_row}");
-    assert_eq!(theirs_row["removable"], false, "{theirs_row}");
+    assert_eq!(theirs_row["removal"], "elsewhere", "{theirs_row}");
     assert_eq!(
         theirs_row["note"],
         serde_json::json!([
@@ -601,8 +601,8 @@ async fn the_listing_says_which_worktrees_dux_made_are_removed_here_and_which_fo
     );
     let gone_row = entry(&body, "gone");
     assert_eq!(gone_row["maker"], "unknown", "{gone_row}");
-    assert_eq!(gone_row["folder_gone"], true, "{gone_row}");
-    assert_eq!(gone_row["removable"], true, "{gone_row}");
+    assert_eq!(gone_row["folder"], "gone", "{gone_row}");
+    assert_eq!(gone_row["removal"], "offered", "{gone_row}");
 
     let (status, said) = delete(f.addr, "p1", &theirs).await;
     assert_eq!(status, 409, "another project's worktree is refused: {said}");

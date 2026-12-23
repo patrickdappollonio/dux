@@ -835,11 +835,7 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
             held_by,
             text(&entry, "in_use"),
             flag(&entry, "being_removed"),
-            entry
-                .get("note")
-                .and_then(|note| serde_json::from_value::<crate::prose::Prose>(note.clone()).ok())
-                .map(|note| note.plain())
-                .unwrap_or_default(),
+            note_of(&entry),
         ];
         if let Some(fields) = entry.as_object_mut() {
             fields.insert("made_by".to_string(), json!(made_by));
@@ -885,6 +881,14 @@ pub fn worktrees_ls(client: &Client, query: &str, shape: Shape) -> Result<String
         },
         shape,
     ))
+}
+
+/// What the worktree manager's row `entry` says besides its branch and path, as plain text.
+fn note_of(entry: &Value) -> String {
+    entry
+        .get("note")
+        .and_then(|note| serde_json::from_value::<crate::prose::Prose>(note.clone()).ok())
+        .map_or_default(|note| note.plain())
 }
 
 /// What `dux agents ls` lists of each agent.

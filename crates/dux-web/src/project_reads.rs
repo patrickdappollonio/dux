@@ -367,10 +367,13 @@ struct ProjectWorktreeEntryView {
     /// `null` for dux's.
     maker_doubt: Option<dux_core::worker::MakerDoubt>,
     adoptable: bool,
-    /// Whether the manager offers to remove it.
-    removable: bool,
-    /// Its folder is gone, so removing it only unregisters it from git.
-    folder_gone: bool,
+    /// Whether the manager offers to remove it: `offered`; `held` while an agent, something
+    /// else or a removal under way keeps it; `elsewhere` when this project's manager does
+    /// not remove it, which `note` says why.
+    removal: &'static str,
+    /// `gone` when its folder is gone, so removing it only unregisters it from git, else
+    /// `here`.
+    folder: &'static str,
     /// What the row says besides its branch and path, or `null`: why dux does not
     /// remove it here, or that its folder is gone and what removing it does.
     note: Option<Prose>,
@@ -605,8 +608,18 @@ fn classify_managed_worktrees(
     .into_iter()
     .map(|entry| ProjectWorktreeEntryView {
         adoptable: entry.is_adoptable(),
-        removable: entry.is_removable(),
-        folder_gone: entry.dirty == dux_core::worktree_manager::DirtyState::NoFolder,
+        removal: if entry.is_removable() {
+            "offered"
+        } else if entry.removed_here() {
+            "held"
+        } else {
+            "elsewhere"
+        },
+        folder: if entry.dirty == dux_core::worktree_manager::DirtyState::NoFolder {
+            "gone"
+        } else {
+            "here"
+        },
         note: entry.note(),
         maker: match entry.maker {
             dux_core::worktree_manager::ManagerMaker::Dux => "dux",

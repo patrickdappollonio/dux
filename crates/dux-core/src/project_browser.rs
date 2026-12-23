@@ -749,9 +749,13 @@ pub fn classify_project_worktrees(
                 made_by,
                 checkout,
                 holder: holder_by_path.get(canonical_path).cloned(),
-                in_project_folder: canonical_path.starts_with(&folders.project),
-                in_dux_folder: canonical_path.starts_with(dux_folder)
-                    && canonical_path != dux_folder,
+                folder: if canonical_path.starts_with(&folders.project) {
+                    crate::worker::WorktreeFolder::ProjectFolder
+                } else if canonical_path.starts_with(dux_folder) && canonical_path != dux_folder {
+                    crate::worker::WorktreeFolder::ElsewhereInDuxFolder
+                } else {
+                    crate::worker::WorktreeFolder::OutsideDuxFolder
+                },
                 made_for_other: match (&made_by, dux_made.paths.get(canonical_path)) {
                     (crate::worker::WorktreeMaker::Dux, Some(MadeFor::OtherProject(name))) => {
                         Some(name.clone())
@@ -831,6 +835,10 @@ enum MadeFor {
     OtherProject(String),
 }
 
+/// The name of each project the session database has, by id; `None` for one it names by no
+/// name or folder.
+type ProjectNames = HashMap<String, Option<String>>;
+
 /// A worktree dux has a record of making: where, and for which project.
 struct MadeRecord {
     path: PathBuf,
@@ -891,9 +899,7 @@ impl DuxMadeWorktrees {
 /// folder, which still leads to it after that folder moved, leaving out a path
 /// whose folder is not the one dux recorded or cannot be read; and the name of
 /// each project the database has, by id. Blocking: it looks at each folder.
-fn recorded_in_database(
-    paths: &DuxPaths,
-) -> anyhow::Result<(Vec<MadeRecord>, HashMap<String, Option<String>>)> {
+fn recorded_in_database(paths: &DuxPaths) -> anyhow::Result<(Vec<MadeRecord>, ProjectNames)> {
     let db = &paths.sessions_db_path;
     if !db.try_exists()? {
         return Ok((Vec::new(), HashMap::new()));

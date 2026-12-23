@@ -39,12 +39,12 @@ struct ManagedEntry {
     /// Its uncommitted files, counted for a worktree of unknown maker.
     #[serde(default)]
     uncommitted_files: Option<u32>,
-    /// Whether the manager removes it from this project now.
+    /// `elsewhere` when this project's manager does not remove it, which `note` says why.
     #[serde(default)]
-    removable: bool,
-    /// Its folder is gone, so its removal only unregisters it from git.
+    removal: Option<String>,
+    /// `gone` when its folder is gone, so its removal only unregisters it from git.
     #[serde(default)]
-    folder_gone: bool,
+    folder: Option<String>,
     /// Why the manager does not remove it here, or that its folder is gone.
     #[serde(default)]
     note: Option<crate::prose::Prose>,
@@ -338,7 +338,11 @@ pub fn worktrees_rm(
     };
     // A worktree dux made that this project does not remove says why on its row; one held
     // or in use is the running dux's to refuse, in its own words.
-    if let Some(why) = entry.note.as_ref().filter(|_| !entry.removable) {
+    if let Some(why) = entry
+        .note
+        .as_ref()
+        .filter(|_| entry.removal.as_deref() == Some("elsewhere"))
+    {
         return Err(CliError::new(
             Exit::Usage,
             format!(
@@ -413,7 +417,9 @@ fn unknown_maker_removal(
         ));
     }
     let dirty = match entry.uncommitted_files {
-        _ if entry.folder_gone => crate::worktree_manager::DirtyState::NoFolder,
+        _ if entry.folder.as_deref() == Some("gone") => {
+            crate::worktree_manager::DirtyState::NoFolder
+        }
         Some(0) => crate::worktree_manager::DirtyState::Clean,
         files @ Some(_) => crate::worktree_manager::DirtyState::Dirty { files },
         None if entry.dirty => crate::worktree_manager::DirtyState::Dirty { files: None },
@@ -759,21 +765,21 @@ mod tests {
     const LISTING: &str = r#"{
         "entries":[
             {"worktree_path":"/wt/app/feat","branch_name":"feat","branch":"feat","dirty":true,
-             "removable":true},
+             "removal":"offered"},
             {"worktree_path":"/wt/app/loose","branch_name":"detached abc1234","branch":null,
-             "removable":true},
+             "removal":"offered"},
             {"worktree_path":"/wt/other/feat-2","branch_name":"feat-2","branch":"feat-2",
-             "removable":true},
+             "removal":"offered"},
             {"worktree_path":"/wt/app/two","branch_name":"feat-2","branch":"feat-2",
-             "removable":true},
+             "removal":"offered"},
             {"worktree_path":"/wt/app/feat/feature-x","branch_name":"feature-x",
              "branch":"feature-x","dirty":true,"maker":"unknown","uncommitted_files":2,
-             "maker_doubt":"in_dux_folder","removable":true},
+             "maker_doubt":"in_dux_folder","removal":"offered"},
             {"worktree_path":"/wt/beta/theirs","branch_name":"theirs","branch":"theirs",
-             "removable":false,"note":["dux made it for project ",
+             "removal":"elsewhere","note":["dux made it for project ",
              {"name":"beta","quoted":false},", so remove it from that project's worktrees."]},
             {"worktree_path":"/wt/app/vanished","branch_name":"vanished","branch":"vanished",
-             "maker":"unknown","maker_doubt":"in_dux_folder","removable":true,"folder_gone":true,
+             "maker":"unknown","maker_doubt":"in_dux_folder","removal":"offered","folder":"gone",
              "note":["Its folder is gone, so removing it only unregisters it from git and keeps its branch."]}
         ],
         "leftovers":[

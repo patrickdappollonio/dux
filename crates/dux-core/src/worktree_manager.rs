@@ -205,28 +205,28 @@ fn place_note(place: &ManagerPlace) -> Option<crate::prose::Prose> {
 /// so its registration can be cleaned. `None` for every other worktree, the
 /// person's among them.
 fn manager_row(entry: &ProjectWorktreeEntry) -> Option<(ManagerMaker, ManagerPlace)> {
-    use crate::worker::{MakerDoubt, WorktreeMaker};
+    use crate::worker::{MakerDoubt, WorktreeFolder, WorktreeMaker};
     if entry.checkout.is_some() {
         return None;
     }
-    let in_dux_folder = if entry.in_project_folder {
-        ManagerPlace::ProjectFolder
-    } else {
-        ManagerPlace::ElsewhereInDuxFolder
+    let in_dux_folder = match entry.folder {
+        WorktreeFolder::ProjectFolder => Some(ManagerPlace::ProjectFolder),
+        WorktreeFolder::ElsewhereInDuxFolder => Some(ManagerPlace::ElsewhereInDuxFolder),
+        WorktreeFolder::OutsideDuxFolder => None,
     };
     match entry.made_by {
         WorktreeMaker::Dux => Some((
             ManagerMaker::Dux,
-            match &entry.made_for_other {
-                Some(name) => ManagerPlace::OtherProject { name: name.clone() },
-                None if entry.in_dux_folder => in_dux_folder,
-                None => ManagerPlace::OutsideDuxFolder,
+            match (&entry.made_for_other, in_dux_folder) {
+                (Some(name), _) => ManagerPlace::OtherProject { name: name.clone() },
+                (None, Some(place)) => place,
+                (None, None) => ManagerPlace::OutsideDuxFolder,
             },
         )),
         WorktreeMaker::Unknown(MakerDoubt::InDuxFolder)
-            if entry.in_project_folder || entry.folder_gone =>
+            if entry.folder == WorktreeFolder::ProjectFolder || entry.folder_gone =>
         {
-            Some((ManagerMaker::Unknown, in_dux_folder))
+            Some((ManagerMaker::Unknown, in_dux_folder?))
         }
         WorktreeMaker::Unknown(
             MakerDoubt::InDuxFolder | MakerDoubt::ThroughLink | MakerDoubt::RecordsUnread,

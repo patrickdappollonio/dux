@@ -132,7 +132,7 @@ function WorktreeRowBody({
 
 // What dux knows of an `unknown` row's uncommitted files, as its confirmation says it.
 function dirtOf(entry: ProjectWorktreeEntryView): WorktreeDirt {
-  if (entry.folder_gone) return { state: "no_folder" }
+  if (entry.folder === "gone") return { state: "no_folder" }
   if (entry.uncommitted_files_error !== null) {
     return { state: "unchecked", reason: entry.uncommitted_files_error }
   }
@@ -142,7 +142,7 @@ function dirtOf(entry: ProjectWorktreeEntryView): WorktreeDirt {
 
 // Whether the manager offers to remove the row, as the server decided it.
 function removable(entry: ProjectWorktreeEntryView): boolean {
-  return entry.removable
+  return entry.removal === "offered"
 }
 
 // Defaults branch deletion on (unlike the server's `false` default) so a
@@ -575,19 +575,15 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const adoptable = duxs.filter((e) => e.adoptable)
   // Removed from here but no agent starts in them: under a former project
   // name, or with their folder gone. Each says why.
-  const removableOnly = duxs.filter((e) => e.removable && !e.adoptable)
+  const removableOnly = duxs.filter((e) => e.removal === "offered" && !e.adoptable)
   const attached = duxs.filter(
-    (e) => !e.removable && !e.being_removed && e.agent_id !== null,
+    (e) => e.removal === "held" && !e.being_removed && e.agent_id !== null,
   )
   // Another project's, or outside dux's worktree folder: each says why.
-  const notHere = duxs.filter(
-    (e) =>
-      !e.removable && !e.being_removed && e.agent_id === null && !e.in_use && e.note !== null,
-  )
+  const notHere = duxs.filter((e) => e.removal === "elsewhere" && !e.being_removed)
   // Occupied by a non-owning process (e.g. standalone agent or stopping CLI).
   const inUse = duxs.filter(
-    (e) =>
-      !e.removable && !e.being_removed && e.agent_id === null && !notHere.includes(e),
+    (e) => e.removal === "held" && !e.being_removed && e.agent_id === null,
   )
   const unknownMaker = attachWorktreeEntries.filter(
     (e) => e.maker === "unknown" && !e.being_removed,

@@ -50,6 +50,17 @@ pub enum WorktreeCheckout {
     MainWorkingTree,
 }
 
+/// Where a worktree lies against dux's worktree folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeFolder {
+    /// In dux's worktree folder for the project listed.
+    ProjectFolder,
+    /// In dux's worktree folder, under another project's name.
+    ElsewhereInDuxFolder,
+    /// Outside dux's worktree folder.
+    OutsideDuxFolder,
+}
+
 /// The agent that works in a worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeHolder {
@@ -100,10 +111,8 @@ pub struct ProjectWorktreeEntry {
     pub checkout: Option<WorktreeCheckout>,
     /// The agent already working in it, if any.
     pub holder: Option<WorktreeHolder>,
-    /// It lies in dux's worktree folder for this project.
-    pub in_project_folder: bool,
-    /// It lies in dux's worktree folder, under any project's name.
-    pub in_dux_folder: bool,
+    /// Where it lies against dux's worktree folder.
+    pub folder: WorktreeFolder,
     /// The name of the other dux project dux made it for, when dux made it for
     /// one other than the project listed.
     pub made_for_other: Option<String>,
@@ -162,7 +171,7 @@ impl ProjectWorktreeEntry {
         }
         match self.made_by {
             WorktreeMaker::Unknown(doubt) => return Some(WorktreeUnavailable::MakerUnknown(doubt)),
-            WorktreeMaker::Dux if !self.in_project_folder => {
+            WorktreeMaker::Dux if self.folder != WorktreeFolder::ProjectFolder => {
                 return Some(WorktreeUnavailable::OutsideProjectFolder);
             }
             WorktreeMaker::Dux | WorktreeMaker::Person => {}
