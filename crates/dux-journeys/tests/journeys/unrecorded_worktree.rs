@@ -29,8 +29,7 @@ const FAKE_AGENT: &str = "fake";
 
 /// The sentence the listing gives a worktree in dux's folder that dux has no
 /// record of making.
-const NO_RECORD: &str =
-    "dux cannot tell who made it: it is in dux's own worktree folder, and dux has no record of \
+const NO_RECORD: &str = "dux cannot tell who made it: it is in dux's own worktree folder, and dux has no record of \
      making it.";
 
 /// What the person has of the worktree, by name.
@@ -198,7 +197,10 @@ async fn an_agent_started_in_it_and_deleted(dux: &Dux, client: &Client, made: &H
     )
     .await;
     assert!(
-        refused.code != 0 && refused.output().contains("dux cannot tell whether it made it"),
+        refused.code != 0
+            && refused
+                .output()
+                .contains("dux cannot tell whether it made it"),
         "an agent of the project in the worktree is refused: {}",
         refused.output()
     );
